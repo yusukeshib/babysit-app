@@ -87,6 +87,8 @@ struct Fake {
     /// with an empty conversation, `get_session_stats`) as pi does, after
     /// the session's output.
     answer_sync: Arc<AtomicBool>,
+    /// `babysit list` fails on every host (the network is down).
+    fail_lists: Arc<AtomicBool>,
 }
 
 impl Fake {
@@ -124,6 +126,7 @@ impl Fake {
             events_eof: Arc::default(),
             hold_reads: Arc::default(),
             answer_sync: Arc::default(),
+            fail_lists: Arc::default(),
         }
     }
     /// Adds (or replaces) a row.
@@ -423,6 +426,9 @@ impl Transport for Fake {
         _: crate::transport::SessionScope,
     ) -> Result<Vec<SessionInfo>> {
         self.log.lock().unwrap().lists += 1;
+        if self.fail_lists.load(Ordering::SeqCst) {
+            anyhow::bail!("{host} unreachable");
+        }
         Ok(self
             .rows
             .lock()
@@ -4508,6 +4514,151 @@ fn reconnect_restarts_the_list_and_the_open_session() {
         "s1",
         "the same session stays open"
     );
+}
+
+/// `network_changed` wakes the pauses before trying again (see
+/// [`crate::wake`]) and drops no connection, unlike `reconnect`.
+#[test]
+fn network_changed_wakes_retries_without_reconnecting() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let (attaches, open) = (fake.log(|l| l.attaches.len()), fake.open());
+    let woken = deck.h.with(|e| e.wake.listen());
+    deck.act(json!({"name": "network_changed"})).unwrap();
+    futures::executor::block_on(woken);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(fake.log(|l| l.attaches.len()), attaches);
+    assert_eq!(fake.open(), open, "no connection dropped");
+    assert_eq!(deck.driver_session(), Some(SessionRef::new("local", "s1")));
+}
+
+/// While the open session's connection does not work after it worked,
+/// `$.session.stale_text` says how old the transcript is, published again
+/// only when the text changes; it goes once the connection works again
+/// (which wakes the other retries) and once the session exited.
+#[test]
+fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let stale = |d: &Value| d["session"]["stale_text"].clone();
+    // Connecting for the first time: nothing shown is old.
+    assert_eq!(deck.data()["session"]["status"], "connecting");
+    assert_eq!(stale(&deck.data()), "");
+    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    assert_eq!(deck.data()["session"]["status"], "live");
+    assert_eq!(stale(&deck.data()), "");
+    deck.inject(vec![Update::State(ConnState::Reconnecting { offset: 0 })]);
+    let d = deck.data();
+    assert_eq!(stale(&d), "updated just now");
+    assert!(shown(&d, "header-stale"));
+    // The clock publishes it again only when it reads differently.
+    let (texts, patches) = deck.h.with(|e| {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        e.subscribe(tx);
+        let now = e.clock;
+        e.open.as_mut().unwrap().seen.set_at(now - 58);
+        e.mark();
+        e.publish();
+        while rx.try_recv().is_ok() {}
+        let mut texts = Vec::new();
+        let mut patches = Vec::new();
+        for t in [now, now + 1, now + 2, now + 3, now + 62] {
+            e.tick(t);
+            e.publish();
+            texts.push(e.publishing.published["session"]["stale_text"].clone());
+            let mut n = 0;
+            while rx.try_recv().is_ok() {
+                n += 1;
+            }
+            patches.push(n);
+        }
+        // Back to the real time.
+        e.tick(now);
+        (texts, patches)
+    });
+    assert_eq!(
+        texts,
+        [
+            "updated just now",
+            "updated just now",
+            "updated 1 min ago",
+            "updated 1 min ago",
+            "updated 2 min ago"
+        ]
+    );
+    assert_eq!(patches, [0, 0, 1, 0, 1]);
+    // Live again: gone, and the other retries are woken.
+    let woken = deck.h.with(|e| e.wake.listen());
+    deck.inject(vec![Update::State(ConnState::Live)]);
+    futures::executor::block_on(woken);
+    assert_eq!(stale(&deck.data()), "");
+    // Not once the session exited.
+    deck.inject(vec![Update::State(ConnState::Reconnecting { offset: 0 })]);
+    assert_eq!(stale(&deck.data()), "updated just now");
+    deck.inject(vec![Update::State(ConnState::Exited(SessionStatus {
+        state: SessionState::Stopped("exited".into()),
+        output_bytes: 0,
+        exit_code: Some(0),
+    }))]);
+    let d = deck.data();
+    assert_eq!(stale(&d), "");
+    assert!(!shown(&d, "header-stale"));
+}
+
+/// A deck transcript kept when switched away from is as old as when it
+/// was left while it shows again reconnecting.
+#[test]
+fn a_kept_transcript_is_as_old_as_when_it_was_left() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.inject(vec![
+        Update::Reset { messages: vec![] },
+        Update::Dialogs(DialogScan::default()),
+    ]);
+    let left = deck.h.with(|e| {
+        let at = e.clock - 600;
+        e.open.as_mut().unwrap().seen.set_at(at);
+        at
+    });
+    deck.open("local", "s2");
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["session"]["status"], "reconnecting");
+    assert_eq!(
+        deck.h.with(|e| e.open.as_ref().unwrap().seen.at()),
+        Some(left)
+    );
+    assert_eq!(d["session"]["stale_text"], "updated 10 min ago");
+}
+
+/// While no host's list can be read, a list with rows says how old they
+/// are (`$.deck.list_stale_text`); once a host lists again, it goes.
+#[test]
+fn the_list_says_how_old_it_is_while_offline() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    assert_eq!(deck.data()["deck"]["list_stale_text"], "");
+    fake.fail_lists.store(true, Ordering::SeqCst);
+    let d = deck.wait_data("the list offline", |d| {
+        d["deck"]["list_stale_text"] == "offline · list updated just now"
+    });
+    assert!(!sessions(&d).is_empty(), "the rows stay");
+    assert!(shown(&d, "list-stale"));
+    deck.h.with(|e| {
+        let at = e.clock - 3 * 60;
+        e.list.seen.set_at(at);
+    });
+    assert_eq!(
+        deck.data()["deck"]["list_stale_text"],
+        "offline · list updated 3 min ago"
+    );
+    fake.fail_lists.store(false, Ordering::SeqCst);
+    let d = deck.wait_data("the list back", |d| d["deck"]["list_stale_text"] == "");
+    assert!(!shown(&d, "list-stale"));
 }
 
 #[test]

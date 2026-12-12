@@ -18,7 +18,8 @@
 //!    started with (these, or a later attachment's probe, step 6) is
 //!    answered within [`SYNC_TIMEOUT`] (the input can get lost on its way
 //!    to pi), they are sent again on the same attachment; when that goes
-//!    unanswered too, the driver attaches again (step 6).
+//!    unanswered for [`REATTACH_TIMEOUT`] too, the driver attaches again
+//!    (step 6).
 //! 4. The snapshot has no extension dialogs, and pi may still wait for one
 //!    it asked before we synced. Meanwhile the output before O is read
 //!    backwards in growing chunks (`babysit log`, read-only, alongside the
@@ -39,7 +40,10 @@
 //!    the current offset, sooner after progress and backing off while
 //!    attaches end without output. A later attachment starts with a
 //!    `get_state` probe, and counts as working once it read something; an
-//!    outage is reported once ([`Link`]). When the session stopped, or the
+//!    outage is reported once ([`Link`]). The pauses before attaching again
+//!    (and between tries of the first `status`, which is asked for as long
+//!    as the driver runs) end early when the engine's [`Wake`] says the
+//!    network may work again. When the session stopped, or the
 //!    engine says it ended ([`EndSignal`]), read the rest of its output
 //!    ([`read_rest`]) and report it. When its output is shorter than the
 //!    offset (it restarted), sync again from a snapshot.
@@ -83,6 +87,7 @@ use crate::tail::{
     read_earlier_filtered,
 };
 use crate::transport::{LogFilter, SessionRef, SessionState, SessionStatus, Transport};
+use crate::wake::Wake;
 
 /// The connection to the open session, as reported by the driver.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,7 +102,9 @@ pub enum ConnState {
     Reconnecting { offset: u64 },
     /// The session is no longer running.
     Exited(SessionStatus),
-    /// The driver gave up (status or attach failed).
+    /// The driver gave up (an attach or a log could not start, or the
+    /// snapshot failed again and again). A failing `status` is asked
+    /// again, never given up on.
     Error(String),
 }
 
@@ -809,8 +816,7 @@ fn response_id(bytes: &[u8]) -> Option<&str> {
 }
 
 /// How long the commands an attachment starts with may go unanswered
-/// before they are written again on it, and then before the driver attaches
-/// again.
+/// before they are written again on it.
 /// (Long in unit tests, whose fake attachments never answer; the watchdog's
 /// own tests set their timing.)
 pub(crate) const SYNC_TIMEOUT: Duration = if cfg!(test) {
@@ -820,6 +826,12 @@ pub(crate) const SYNC_TIMEOUT: Duration = if cfg!(test) {
 };
 /// [`SYNC_TIMEOUT`] in the app.
 const APP_SYNC_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long the commands written again may go unanswered before the driver
+/// attaches again: longer than [`SYNC_TIMEOUT`], so a network whose round
+/// trip takes a few seconds still proves its attachment instead of
+/// replacing it again and again (a connection that is gone the transport's
+/// keepalive ends).
+const REATTACH_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// A resumed transcript catches up from its offset while at most this much
 /// output came after it; with more, a snapshot is cheaper.
@@ -831,10 +843,14 @@ pub(crate) struct Timing {
     sleep: Rc<dyn Fn(Duration) -> LocalBoxFuture<'static, ()>>,
     /// See [`SYNC_TIMEOUT`].
     sync_timeout: Duration,
+    /// See [`REATTACH_TIMEOUT`].
+    reattach_timeout: Duration,
+    /// Ends the pauses before trying again after a failure ([`Self::retry`]).
+    wake: Wake,
 }
 
 impl Timing {
-    pub(crate) fn real() -> Self {
+    pub(crate) fn real(wake: Wake) -> Self {
         Self {
             sleep: Rc::new(|d| {
                 async move {
@@ -843,11 +859,25 @@ impl Timing {
                 .boxed_local()
             }),
             sync_timeout: SYNC_TIMEOUT,
+            reattach_timeout: REATTACH_TIMEOUT,
+            wake,
         }
     }
 
     pub(crate) fn sleep(&self, d: Duration) -> LocalBoxFuture<'static, ()> {
         (self.sleep)(d)
+    }
+
+    /// The pause before trying again after a failure: `d`, or less when
+    /// the wake says the network may work again meanwhile (after this
+    /// call).
+    pub(crate) fn retry(&self, d: Duration) -> LocalBoxFuture<'static, ()> {
+        let woken = self.wake.listen();
+        let timer = self.sleep(d);
+        async move {
+            futures::future::select(timer, woken).await;
+        }
+        .boxed_local()
     }
 }
 
@@ -863,14 +893,17 @@ pub struct Start {
     pub resume: Option<u64>,
 }
 
-/// Retries of the first `status` before giving up.
-const STATUS_RETRIES: u32 = 4;
+/// The first pause before the first `status` is asked again, doubling to
+/// [`RETRY_MAX`].
+const STATUS_RETRY: Duration = Duration::from_secs(1);
 
 /// The first pause before attaching again, after an attach that read
 /// something.
 pub(crate) const RETRY_MIN: Duration = Duration::from_millis(300);
-/// The longest pause between attaches that read nothing.
-pub(crate) const RETRY_MAX: Duration = Duration::from_secs(10);
+/// The longest pause between attaches that read nothing (and between
+/// tries of the first `status`): short, so the session connects again
+/// within the half minute a train stands in a station.
+pub(crate) const RETRY_MAX: Duration = Duration::from_secs(5);
 
 /// The next pause before reconnecting: short after progress, doubling (up
 /// to [`RETRY_MAX`]) while connections end without output.
@@ -882,27 +915,31 @@ pub(crate) fn next_delay(previous: Duration, progressed: bool) -> Duration {
     }
 }
 
-/// The first `status` of a session, retried a few times (reported as
-/// notices).
+/// The first `status` of a session, asked again for as long as the driver
+/// runs (the session is open): from [`STATUS_RETRY`], doubling to
+/// [`RETRY_MAX`], sooner when the wake says the network may work again.
+/// The first failure is reported as a notice, not every one.
 pub(crate) async fn status_with_retries<T: Transport>(
     transport: &T,
     session: &SessionRef,
     updates: &UnboundedSender<Update>,
     timing: &Timing,
-) -> Result<SessionStatus> {
-    let mut attempt = 0u32;
+) -> SessionStatus {
+    let mut delay = STATUS_RETRY;
+    let mut told = false;
     loop {
         match transport.status(session).await {
-            Ok(s) => return Ok(s),
-            Err(e) if attempt < STATUS_RETRIES => {
-                attempt += 1;
-                let _ = updates.unbounded_send(Update::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!("status failed (attempt {attempt}), retrying: {e:#}"),
-                });
-                timing.sleep(Duration::from_secs(attempt as u64)).await;
+            Ok(s) => return s,
+            Err(e) => {
+                if !std::mem::replace(&mut told, true) {
+                    let _ = updates.unbounded_send(Update::Notice {
+                        level: NoticeLevel::Warning,
+                        text: format!("status failed, retrying: {e:#}"),
+                    });
+                }
+                timing.retry(delay).await;
+                delay = (delay * 2).min(RETRY_MAX);
             }
-            Err(e) => return Err(e.context("status failed")),
         }
     }
 }
@@ -922,11 +959,13 @@ pub async fn run_session<T: Transport>(
     updates: UnboundedSender<Update>,
 ) -> Result<()> {
     let start = Start::default();
-    run_session_from(transport, session, start, commands, end, updates).await
+    let wake = Wake::default();
+    run_session_from(transport, session, start, commands, end, updates, wake).await
 }
 
 /// [`run_session`], resuming a transcript synced before when `start` says
-/// so.
+/// so; `wake` ends the pauses before trying again after a failure (see
+/// [`crate::wake`]).
 pub async fn run_session_from<T: Transport>(
     transport: &T,
     session: SessionRef,
@@ -934,8 +973,9 @@ pub async fn run_session_from<T: Transport>(
     commands: UnboundedReceiver<Command>,
     end: EndSignal,
     updates: UnboundedSender<Update>,
+    wake: Wake,
 ) -> Result<()> {
-    let timing = Timing::real();
+    let timing = Timing::real(wake);
     let result = drive(transport, session, start, commands, end, &updates, &timing).await;
     if let Err(e) = &result {
         let _ = updates.unbounded_send(Update::State(ConnState::Error(format!("{e:#}"))));
@@ -1049,15 +1089,16 @@ pub(crate) enum Pause {
     Ended(SessionStatus),
 }
 
-/// Waits `delay` or until `end` fires, refusing `commands` meanwhile (and
-/// ending when they close).
+/// Waits `delay` (less when the wake says the network may work again, see
+/// [`Timing::retry`]) or until `end` fires, refusing `commands` meanwhile
+/// (and ending when they close).
 pub(crate) async fn pause(
     delay: Duration,
     timing: &Timing,
     mut commands: Option<&mut UnboundedReceiver<Command>>,
     end: &mut (impl Future<Output = SessionStatus> + Unpin),
 ) -> Pause {
-    let mut timer = timing.sleep(delay);
+    let mut timer = timing.retry(delay);
     futures::future::poll_fn(|cx| {
         if let Poll::Ready(s) = end.poll_unpin(cx) {
             return Poll::Ready(Pause::Ended(s));
@@ -1323,7 +1364,7 @@ async fn drive<T: Transport>(
             // The header shows the state (`connecting…`), as for a
             // read-only session; the transcript gets no notice for it.
             send(Update::State(ConnState::Connecting));
-            let status = status_with_retries(transport, &session, updates, timing).await?;
+            let status = status_with_retries(transport, &session, updates, timing).await;
             if !status.is_running() {
                 send(Update::State(ConnState::Exited(status)));
                 return Ok(());
@@ -1373,8 +1414,9 @@ async fn drive<T: Transport>(
         let mut attached = write_lines(&mut att.writer, &first).await;
         torn = !attached;
         // Armed while the commands written here go unanswered (input to
-        // the attach can get lost); fires once to write them again, then
-        // to attach again.
+        // the attach can get lost); fires once to write them again (after
+        // `sync_timeout`), then to attach again (after `reattach_timeout`
+        // more).
         let mut watchdog = attached.then(|| timing.sleep(timing.sync_timeout));
         let mut resent = false;
         // The attachment read something: it works.
@@ -1493,7 +1535,7 @@ async fn drive<T: Transport>(
                         ),
                     });
                     if write_lines(&mut att.writer, &again).await {
-                        watchdog = Some(timing.sleep(timing.sync_timeout));
+                        watchdog = Some(timing.sleep(timing.reattach_timeout));
                     } else {
                         torn = true;
                         attached = false;
@@ -1616,8 +1658,8 @@ pub(crate) mod testing {
 
     impl Clock {
         /// The driver timing of this clock, with `sync_timeout` for the
-        /// watchdog.
-        pub(crate) fn timing(&self, sync_timeout: Duration) -> Timing {
+        /// watchdog's first step (its second is the app's) and `wake`.
+        pub(crate) fn timing(&self, sync_timeout: Duration, wake: Wake) -> Timing {
             let clock = self.clone();
             Timing {
                 sleep: Rc::new(move |d| {
@@ -1631,6 +1673,8 @@ pub(crate) mod testing {
                     .boxed_local()
                 }),
                 sync_timeout,
+                reattach_timeout: REATTACH_TIMEOUT,
+                wake,
             }
         }
 
@@ -2233,13 +2277,18 @@ mod tests {
 
         /// [`Harness::start`] on `pipe`.
         fn start_on(pipe: Pipe, output_bytes: u64, start: Start) -> Self {
+            Self::start_with(pipe, output_bytes, start, Wake::default())
+        }
+
+        /// [`Harness::start_on`] with `wake`.
+        fn start_with(pipe: Pipe, output_bytes: u64, start: Start, wake: Wake) -> Self {
             let pool = LocalPool::new();
             pipe.output_bytes.store(output_bytes, Ordering::SeqCst);
             let clock = Clock::default();
             let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded();
             let (up_tx, up_rx) = futures::channel::mpsc::unbounded();
             let (end_tx, end_rx) = oneshot::channel();
-            let (p, timing) = (pipe.clone(), clock.timing(APP_SYNC_TIMEOUT));
+            let (p, timing) = (pipe.clone(), clock.timing(APP_SYNC_TIMEOUT, wake));
             let result = Rc::new(RefCell::new(None));
             let done = result.clone();
             pool.spawner()
@@ -2401,10 +2450,14 @@ mod tests {
         assert_eq!(ids.len(), 6, "new ids");
         assert!(h.notices().iter().any(|n| n.contains("sending them again")));
 
-        // Unanswered again: the attachment goes, and the driver attaches
-        // again through the reconnect path (status, then a pause). It was
-        // never live, so it stays connecting.
-        h.advance(APP_SYNC_TIMEOUT);
+        // Unanswered again for the longer second step (a slow network's
+        // answer still counts until then): the attachment goes, and the
+        // driver attaches again through the reconnect path (status, then
+        // a pause). It was never live, so it stays connecting.
+        h.advance(REATTACH_TIMEOUT - Duration::from_millis(1));
+        assert!(h.is_open(0));
+        assert_eq!(h.writes(0).len(), 6, "written twice only");
+        h.advance(Duration::from_millis(1));
         assert!(!h.is_open(0));
         assert!(h.notices().iter().any(|n| n.contains("attaching again")));
         assert!(
@@ -2503,7 +2556,7 @@ mod tests {
             ["get_state", "get_session_stats"],
             "written again"
         );
-        h.advance(APP_SYNC_TIMEOUT);
+        h.advance(REATTACH_TIMEOUT);
         assert!(!h.is_open(0));
         h.advance(RETRY_MAX);
         assert_eq!(h.attaches(), 2);
@@ -2537,7 +2590,7 @@ mod tests {
         assert_eq!(h.count(|u| matches!(u, Update::State(ConnState::Live))), 0);
         h.advance(APP_SYNC_TIMEOUT);
         assert_eq!(h.types(1), ["get_state", "get_state"], "written again");
-        h.advance(APP_SYNC_TIMEOUT);
+        h.advance(REATTACH_TIMEOUT);
         assert!(!h.is_open(1));
         h.advance(RETRY_MAX);
         assert_eq!(h.attaches(), 3);
@@ -2586,6 +2639,92 @@ mod tests {
             2
         );
         assert_eq!(h.notices().len(), 2, "{:?}", h.notices());
+    }
+
+    /// On a network whose round trip takes seconds, the answer to what was
+    /// written again arrives after the first step of the watchdog: it still
+    /// proves the attachment, which is not replaced.
+    #[test]
+    fn a_slow_answer_within_the_second_step_proves_the_attachment() {
+        let mut h = Harness::start(100, Start::default());
+        h.sync();
+        h.cut(0);
+        h.advance(RETRY_MAX);
+        assert_eq!(h.attaches(), 2);
+        h.advance(APP_SYNC_TIMEOUT);
+        assert_eq!(h.types(1), ["get_state", "get_state"], "written again");
+        h.advance(REATTACH_TIMEOUT / 2);
+        let probe = h.id_of(1, "get_state");
+        h.output(1, response(&probe, "get_state", json!({})));
+        assert_eq!(h.count(|u| matches!(u, Update::State(ConnState::Live))), 1);
+        h.advance(REATTACH_TIMEOUT * 4);
+        assert!(h.is_open(1));
+        assert_eq!(h.attaches(), 2);
+    }
+
+    /// The first `status` fails for as long as the host cannot be reached:
+    /// the driver asks again (backing off to [`RETRY_MAX`]) without giving
+    /// up, says so once, and syncs once the host answers.
+    #[test]
+    fn the_first_status_is_asked_until_it_answers() {
+        let pipe = Pipe::default();
+        pipe.status_fails.store(true, Ordering::SeqCst);
+        let mut h = Harness::start_on(pipe, 100, Start::default());
+        for _ in 0..8 {
+            h.advance(RETRY_MAX);
+        }
+        assert!(h.pipe.statuses.load(Ordering::SeqCst) >= 8);
+        assert!(!h.finished(), "the driver runs");
+        assert_eq!(h.attaches(), 0);
+        assert_eq!(h.notices().len(), 1, "{:?}", h.notices());
+        assert!(
+            !h.seen
+                .iter()
+                .any(|u| matches!(u, Update::State(ConnState::Error(_))))
+        );
+        h.pipe.status_fails.store(false, Ordering::SeqCst);
+        h.advance(RETRY_MAX);
+        assert_eq!(h.attaches(), 1);
+        assert_eq!(h.since(0), 100);
+        h.sync();
+        assert!(h.seen.iter().any(|u| matches!(u, Update::Reset { .. })));
+    }
+
+    /// The wake ends the pauses after a failure at once: between tries of
+    /// the first `status`, and before attaching again. It does not touch
+    /// an attachment that works.
+    #[test]
+    fn the_wake_ends_the_pauses_after_a_failure() {
+        let pipe = Pipe::default();
+        pipe.status_fails.store(true, Ordering::SeqCst);
+        let wake = Wake::default();
+        let mut h = Harness::start_with(pipe, 100, Start::default(), wake.clone());
+        for _ in 0..4 {
+            h.advance(RETRY_MAX);
+        }
+        let asked = h.pipe.statuses.load(Ordering::SeqCst);
+        h.pipe.status_fails.store(false, Ordering::SeqCst);
+        wake.notify();
+        h.run();
+        assert_eq!(h.pipe.statuses.load(Ordering::SeqCst), asked + 1);
+        assert_eq!(h.attaches(), 1, "without the clock");
+        h.sync();
+        // A working attachment stays.
+        wake.notify();
+        h.run();
+        assert!(h.is_open(0));
+        assert_eq!(h.attaches(), 1);
+        // The pause after it ended (while attaches read nothing) ends too.
+        h.pipe.dead_attaches.store(true, Ordering::SeqCst);
+        h.cut(0);
+        for _ in 0..3 {
+            h.advance(RETRY_MAX);
+        }
+        let attaches = h.attaches();
+        h.pipe.dead_attaches.store(false, Ordering::SeqCst);
+        wake.notify();
+        h.run();
+        assert_eq!(h.attaches(), attaches + 1);
     }
 
     /// A `get_messages` answer without a snapshot is asked again, and the

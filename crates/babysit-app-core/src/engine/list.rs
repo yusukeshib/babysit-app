@@ -14,16 +14,18 @@ use async_executor::{LocalExecutor, Task};
 use async_io::Timer;
 use futures::channel::mpsc;
 use futures::future::{Either, select};
-use futures::{FutureExt as _, StreamExt as _};
+use futures::{FutureExt, StreamExt as _};
 
 use serde_json::json;
 
-use super::{Engine, Reply, StateFile};
+use super::stale::Seen;
+use super::{Engine, Reply, StateFile, now_secs};
 use crate::filter::{Filter, SavedSession, SavedState};
 use crate::pi::reducer::NoticeLevel;
 use crate::sessions::{self, Direction, POLL_INTERVAL};
 use crate::tags::{self, TagColor, Tags};
 use crate::transport::{SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _};
+use crate::wake::Wake;
 use crate::watch::{HostEvent, HostSessions, watch_host};
 
 /// How long changes of the session list are gathered before they are
@@ -68,6 +70,12 @@ pub(super) struct SessionList {
     pub(super) list_error: Option<String>,
     pub(super) hosts_error: Option<String>,
     pub(super) list_loaded: bool,
+    /// Some host's list is followed now (see
+    /// [`HostSessions::any_connected`]).
+    pub(super) up: bool,
+    /// When some host's list was last known to be followed
+    /// (`$.deck.list_stale_text`).
+    pub(super) seen: Seen,
     /// Session list filter, persisted to `state_file`.
     pub(super) filter: Filter,
     /// `~/.config/babysit-app/state.json`; `None`: not persisted.
@@ -107,6 +115,8 @@ impl SessionList {
             list_error: None,
             hosts_error: None,
             list_loaded: false,
+            up: false,
+            seen: Seen::default(),
             filter: state.filter,
             state_file,
             collapsed_hosts: state.collapsed_hosts,
@@ -302,8 +312,9 @@ impl Engine {
             let (fixed_tx, fixed_rx) = mpsc::unbounded();
             self.list.fixed_tx = Some(fixed_tx);
             let fixed = self.list.fixed_hosts();
+            let wake = self.wake.clone();
             self.pollers = vec![
-                self.spawn_task(|weak| watch_sessions(weak, t, fixed, fixed_rx)),
+                self.spawn_task(|weak| watch_sessions(weak, t, fixed, fixed_rx, wake)),
                 self.spawn_task(|weak| read_this_host(weak, this_host)),
             ];
         }
@@ -598,6 +609,11 @@ struct Watch {
     kick: mpsc::UnboundedSender<()>,
     /// A `babysit hosts` result for `$.hosts` not given to the engine yet.
     hosts: Option<anyhow::Result<Vec<String>>>,
+    /// The last `babysit hosts` failed.
+    hosts_failed: bool,
+    /// Ends the watchers' pauses after a failure; notified when a host
+    /// lists again, or `babysit hosts` answers again, after a failure.
+    wake: Wake,
     changed: bool,
 }
 
@@ -608,7 +624,8 @@ impl Watch {
             return;
         }
         let (t, tx, h) = (self.transport.clone(), self.tx.clone(), host.to_owned());
-        let task = ex.spawn(async move { watch_host(&t, h, tx).await });
+        let wake = self.wake.clone();
+        let task = ex.spawn(async move { watch_host(&t, h, tx, &wake).await });
         self.watchers.insert(host.to_owned(), task);
     }
 
@@ -621,6 +638,10 @@ impl Watch {
             WatchMsg::Hosts(generation, _) if generation != self.generation.get() => false,
             WatchMsg::Hosts(_, Ok(hosts)) => {
                 let recovered = matches!(self.hosts, Some(Err(_)));
+                // The network may work again.
+                if std::mem::replace(&mut self.hosts_failed, false) {
+                    self.wake.notify();
+                }
                 self.hosts = Some(Ok(hosts.clone()));
                 self.reported = Some(hosts);
                 self.set_known(ex) || recovered
@@ -632,6 +653,7 @@ impl Watch {
                     self.set_known(ex);
                 }
                 self.hosts = Some(Err(e));
+                self.hosts_failed = true;
                 first
             }
             WatchMsg::Fixed(fixed) => {
@@ -661,6 +683,11 @@ impl Watch {
             WatchMsg::Event(host, _) if !self.watchers.contains_key(&host) => false,
             WatchMsg::Event(host, ev) => {
                 let first = !self.state.reported(&host);
+                // A host lists again after its stream failed: the network
+                // may work again.
+                if matches!(ev, HostEvent::Snapshot(_)) && self.state.errors.contains_key(&host) {
+                    self.wake.notify();
+                }
                 self.changed |= self.state.apply(&host, ev);
                 first
             }
@@ -713,18 +740,21 @@ impl Watch {
 /// Keeps the session list current: the one owner of the host set. It
 /// follows the fixed hosts (`fixed`, then what `fixed_rx` tells) from the
 /// start, reads `babysit hosts` ([`HOSTS_INTERVAL`] after each answer,
-/// [`POLL_INTERVAL`] after each failed call, at once when the fixed hosts
-/// change) and keeps one watcher per host ([`watch_host`]: `babysit events`, or
+/// [`POLL_INTERVAL`] after each failed call or sooner when `wake` is
+/// notified, at once when the fixed hosts change) and keeps one watcher
+/// per host ([`watch_host`], with `wake`: `babysit events`, or
 /// polling where a host has none), adding and removing watchers, rows and
 /// `$.hosts` as hosts come and go. A host's first report and host set
 /// changes are published at once; later changes are gathered for
 /// [`LIST_COALESCE`]. The list is loaded once every known host has
-/// reported.
+/// reported. It notifies `wake` when a host lists again, or `babysit
+/// hosts` answers again, after a failure.
 async fn watch_sessions(
     weak: Weak<RefCell<Engine>>,
     transport: SharedTransport,
     fixed: Vec<String>,
     fixed_rx: mpsc::UnboundedReceiver<Vec<String>>,
+    wake: Wake,
 ) {
     let (tx, rx) = mpsc::unbounded::<(String, HostEvent)>();
     let (hosts_tx, hosts_rx) = mpsc::unbounded::<(u64, anyhow::Result<Vec<String>>)>();
@@ -743,6 +773,8 @@ async fn watch_sessions(
         generation: generation.clone(),
         kick,
         hosts: None,
+        hosts_failed: false,
+        wake: wake.clone(),
         changed: false,
     };
     let ex = match weak.upgrade() {
@@ -764,7 +796,13 @@ async fn watch_sessions(
             if hosts_tx.unbounded_send((at, r)).is_err() {
                 return;
             }
-            let timer = Timer::after(if ok { HOSTS_INTERVAL } else { POLL_INTERVAL });
+            // After a failure, the wake cuts the pause short.
+            let timer = if ok {
+                Either::Left(FutureExt::map(Timer::after(HOSTS_INTERVAL), drop))
+            } else {
+                Either::Right(FutureExt::map(wake.sleep(POLL_INTERVAL), drop))
+            };
+            futures::pin_mut!(timer);
             if let Either::Right((None, _)) = select(timer, kicked.next()).await {
                 return;
             }
@@ -821,6 +859,15 @@ async fn watch_sessions(
         }
         if error != e.list.list_error {
             e.list.list_error = error;
+            e.mark();
+        }
+        // Whether the list is followed now (`$.deck.list_stale_text`).
+        let up = state.any_connected();
+        if up {
+            e.list.seen.confirmed(now_secs());
+        }
+        if up != e.list.up {
+            e.list.up = up;
             e.mark();
         }
         e.list.healthy_hosts = w

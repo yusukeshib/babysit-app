@@ -7,7 +7,10 @@
 //! ([`TailnetTransport`]); the hosts to start from are added in the app
 //! (`add_host`). There is one full-screen window, so no window bounds are
 //! kept. The definition is the built-in one unless the app's configuration
-//! directory holds a `ui.json`, read at start.
+//! directory holds a `ui.json`, read at start. Back in the foreground the
+//! app connects again at once (`reconnect`); when the network path changes
+//! ([`crate::ios_network`]) it tries at once what waits to be tried again
+//! (`network_changed`), dropping no connection.
 
 use babysit_app_core::engine::{Engine, StateFile};
 use babysit_app_core::link;
@@ -30,7 +33,7 @@ pub fn run() {
     let app = gpui::Application::with_platform(platform).with_assets(gpui_kit::assets::Assets);
     // `babysit://` links (the bundle declares the scheme), held until the
     // window exists.
-    let (url_tx, mut url_rx) = futures::channel::mpsc::unbounded::<String>();
+    let (url_tx, url_rx) = futures::channel::mpsc::unbounded::<String>();
     app.on_open_urls(move |urls| {
         for url in urls {
             let _ = url_tx.unbounded_send(url);
@@ -66,7 +69,7 @@ pub fn run() {
             })?;
             // iOS drops a suspended app's connections: back in the
             // foreground, connect again at once instead of after the retry
-            // backoff (up to a minute).
+            // backoff.
             {
                 let view = view.clone();
                 cx.update(|cx| {
@@ -82,9 +85,33 @@ pub fn run() {
                     .detach();
                 });
             }
-            // A link from outside: `local` is no host here, so it is
-            // reported as not found.
-            while let Some(url) = url_rx.next().await {
+            // The network path's changes, and links from outside.
+            enum Incoming {
+                Url(String),
+                NetworkChanged,
+            }
+            let (network_tx, network_rx) = futures::channel::mpsc::unbounded::<()>();
+            crate::ios_network::monitor(network_tx);
+            let mut incoming = futures::stream::select(
+                url_rx.map(Incoming::Url),
+                network_rx.map(|()| Incoming::NetworkChanged),
+            );
+            while let Some(msg) = incoming.next().await {
+                let url = match msg {
+                    Incoming::Url(url) => url,
+                    Incoming::NetworkChanged => {
+                        let view = view.clone();
+                        let told = cx.update_window(handle, move |_, _, cx| {
+                            view.update(cx, |v, cx| v.network_changed(cx));
+                        });
+                        if told.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                // A link from outside: `local` is no host here, so it is
+                // reported as not found.
                 let session = match link::parse(&url) {
                     Ok(link::Link::Open(session)) => session,
                     Err(e) => {

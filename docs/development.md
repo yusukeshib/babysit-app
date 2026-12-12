@@ -70,7 +70,8 @@ hosts. At first the app has no host: enter one in the list, as
 found through it. The app has no other way to add or remove hosts. On an iPhone the list and a session take turns (the back
 button or the edge swipe returns to the list). The iOS app is a limited
 edition: it has no Rename, Stop, color tags or interrupt. Back in the foreground, the
-app connects again at once. The fonts embedded for iOS (`ios/fonts`) are Noto Sans and
+app connects again at once; when the network path changes (Wi-Fi, cellular, back in
+coverage), it tries at once the connections waiting to be tried again. The fonts embedded for iOS (`ios/fonts`) are Noto Sans and
 Noto Sans Mono, under the SIL Open Font License.
 
 ## App icon

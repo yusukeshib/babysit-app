@@ -46,6 +46,7 @@ use crate::transport::{
     LogFilter, LogStream, SessionRef, SessionStatus, Transport, is_usage_error,
 };
 use crate::ui::data::const_str;
+use crate::wake::Wake;
 
 /// Bytes of a Log line kept (the rest is dropped; the Log view shows
 /// [`MAX_LINE_CHARS`] characters anyway).
@@ -629,15 +630,17 @@ impl TailMode {
 /// states, as [`crate::pi::sync::run_session`] does. When the session ends
 /// while it is followed (`end` fires, or `status` says so after the stream
 /// ended), the rest of the output is read and the session reported as
-/// exited with that status. Never writes to the session.
+/// exited with that status. Never writes to the session. `wake` ends the
+/// pauses before trying again after a failure (see [`crate::wake`]).
 pub async fn run_tail<T: Transport>(
     transport: &T,
     session: SessionRef,
     mode: TailMode,
     end: EndSignal,
     updates: UnboundedSender<Update>,
+    wake: Wake,
 ) -> Result<()> {
-    let timing = Timing::real();
+    let timing = Timing::real(wake);
     let result = drive_tail(transport, session, mode, end, &updates, &timing).await;
     if let Err(e) = &result {
         let _ = updates.unbounded_send(Update::State(ConnState::Error(format!("{e:#}"))));
@@ -702,7 +705,9 @@ async fn drive_tail<T: Transport>(
     send(Update::State(ConnState::Connecting));
     // Known to have ended (its list row): never follow it.
     let known_end = end.try_recv().ok().flatten();
-    let status = status_with_retries(transport, &session, updates, timing).await?;
+    let status = status_with_retries(transport, &session, updates, timing).await;
+    // Or told while `status` was asked again (which can take long).
+    let known_end = known_end.or_else(|| end.try_recv().ok().flatten());
     let start = match mode {
         TailMode::Transcript => tail_start_within(status.output_bytes, TRANSCRIPT_STEP_BYTES),
         TailMode::Log => tail_start(status.output_bytes),
@@ -1243,11 +1248,17 @@ mod tests {
 
     impl Tail {
         fn start(logs: Logs) -> Self {
+            Self::start_with(logs, Wake::default())
+        }
+
+        /// [`Tail::start`] with `wake`.
+        fn start_with(logs: Logs, wake: Wake) -> Self {
             let pool = LocalPool::new();
             let clock = Clock::default();
             let (up_tx, up_rx) = unbounded();
             let (end_tx, end_rx) = oneshot::channel();
-            let (l, timing) = (logs.clone(), clock.timing(Duration::from_secs(3600)));
+            let timing = clock.timing(Duration::from_secs(3600), wake);
+            let l = logs.clone();
             let result = Rc::new(RefCell::new(None));
             let done = result.clone();
             pool.spawner()
@@ -1429,6 +1440,51 @@ mod tests {
         assert!(t.seen.contains(&Update::Offset(13)));
     }
 
+    /// A host that cannot be reached when the session opens: the first
+    /// `status` is asked again for as long as the driver runs (reported
+    /// once), sooner when the wake says the network is back, and the
+    /// session is read once it answers.
+    #[test]
+    fn the_first_status_is_asked_until_it_answers() {
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = b"first\n".to_vec();
+        logs.status_fails.store(true, Ordering::SeqCst);
+        let wake = Wake::default();
+        let mut t = Tail::start_with(logs, wake.clone());
+        for _ in 0..8 {
+            t.advance(RETRY_MAX);
+        }
+        assert_eq!(t.opened(), 0);
+        assert!(t.result.borrow().is_none(), "the driver runs");
+        let notices = |t: &Tail| t.count(|u| matches!(u, Update::Notice { .. }));
+        assert_eq!(notices(&t), 1, "{:?}", t.seen);
+        // Back: the wake ends the pause at once, without the clock.
+        t.logs.status_fails.store(false, Ordering::SeqCst);
+        wake.notify();
+        t.run();
+        assert_eq!(t.opened(), 1);
+        t.output(0, b"first\n");
+        assert_eq!(t.frames(), ["first"]);
+        assert_eq!(notices(&t), 1);
+    }
+
+    /// The wake ends the pause before following again after the stream
+    /// ended; it does not end a stream that works.
+    #[test]
+    fn the_wake_ends_the_pause_before_following_again() {
+        let wake = Wake::default();
+        let mut t = Tail::start_with(Logs::default(), wake.clone());
+        t.output(0, b"first\n");
+        wake.notify();
+        t.run();
+        assert_eq!(t.opened(), 1, "a working stream stays");
+        t.cut(0);
+        assert_eq!(t.opened(), 1, "pausing");
+        wake.notify();
+        t.run();
+        assert_eq!(t.opened(), 2);
+    }
+
     /// A `babysit log` that fails part way is an error, not the whole
     /// output of a session that ended.
     #[test]
@@ -1446,6 +1502,7 @@ mod tests {
             TailMode::Transcript,
             end_rx,
             up_tx,
+            Wake::default(),
         ));
         assert!(r.is_err());
         let mut seen = Vec::new();

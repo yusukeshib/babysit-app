@@ -61,7 +61,8 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     state of its kind: commands for a controlled deck session, the replay
     history for a read-only transcript, Log and Screen for a process),
     `actions` (Stop, New, Rename, busy, notices), `data` (`$`) and
-    `publish` (patches). `$` is serialized from typed structs, and the
+    `publish` (patches) and `stale` (how old a disconnected transcript
+    and list are). `$` is serialized from typed structs, and the
     data model schema (`ui::data`) is made of the same types, so the two
     cannot differ. An action that fails says why in `$.deck.notice`; what
     happens in the open session (including a command it refused) is a
@@ -127,8 +128,11 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   windows, whose list is a drawer, and where a session opened from within
   the one shown slides in as a push and Back slides it out as a pop: view
   state only, from the page left's data and copies of its lists), pads its content by the window's safe-area and
-  keyboard insets, and sends `reconnect` when the app comes back to the
-  foreground (iOS drops a suspended app's connections). The window holds only view state
+  keyboard insets, sends `reconnect` when the app comes back to the
+  foreground (iOS drops a suspended app's connections), and
+  `network_changed` when Network.framework's path monitor (`ios_network`,
+  its C API) reports a change to a path that can be used, but not the
+  report it starts with (see Flaky networks below). The window holds only view state
   (scroll, expanded blocks, focus, hover, draft text, the New Session and
   Rename sheets, its notice, the app update, the history of sessions it
   showed: every change of the header's session is a visit, and
@@ -193,7 +197,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   transport), then the hosts the user added (`add_host`,
   saved in `state.json`; without `local`, only `ts://<name>`). The other
   hosts follow once `babysit hosts` answers (re-read every 60 s, every 5 s
-  while it fails, and at once when the fixed hosts change; an answer to a
+  while it fails or sooner on the wake, and at once when the fixed hosts change; an answer to a
   call made before that change is dropped). Hosts that
   appear get a watcher; hosts that go take their watcher and rows along;
   `$.hosts` follows. Each host's first snapshot is shown at once; later
@@ -203,7 +207,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   even without `--recent` (an older babysit) has its list polled every 5 s
   instead (`list --json --recent 6h`, or every session once that is
   rejected), and `events` tried again every 60 s; any other end of a stream
-  is a disconnect, retried with backoff. `babysit events` ends when its stdin closes,
+  is a disconnect, tried again after 3 s (a stream that ends before `hello`,
+  or a failed poll, doubles the pause up to 10 s; see Flaky networks
+  below). `babysit events` ends when its stdin closes,
   so the app keeps that pipe open. Rows are shared (`Arc`) between the
   host watchers and the engine, not copied. Each row's `status` from
   babysit is shown as is (`dead` when the owner died without recording an
@@ -250,12 +256,17 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   with `get_state` and `get_session_stats`). A watchdog guards every
   attach: when none of the commands it started with is answered within
   1.5 s (input to the attach can get lost), they are written again on the
-  same attach, and after a second miss the driver attaches again through
-  the reconnect path. An attach counts as working only once it read
+  same attach, and when they still go unanswered 6 s after that the
+  driver attaches again through the reconnect path: on a network whose
+  round trip takes seconds an attach still proves itself, rather than
+  being replaced again and again (the transport ends a connection that
+  is gone: the tailnet's keepalive gives up after 10 s of silence). An attach counts as working only once it read
   something (pi answers the probe); until then the session stays
   connecting or reconnecting. After a disconnect it re-attaches from the exact byte offset it
   has read, so nothing is lost or duplicated; attaches that read nothing
-  back off up to 10 s. An outage adds one `reconnecting` notice (and the
+  back off up to 5 s. The first `status` is asked again for as long as
+  the session is open (from 1 s, doubling up to 5 s), never given up on.
+  An outage adds one `reconnecting` notice (and the
   first failed `status` of it), however many attaches it takes; the attach
   that works ends it with `reconnected`. Commands are written only while attached and live:
   one sent while connecting, reconnecting or after the end is refused with
@@ -347,11 +358,45 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   line. A `babysit log` that failed is an error, not the end of the
   output. After a disconnect the stream follows again from one byte before
   its offset (that byte is dropped), so a stream that works shows it at
-  once, even without new output; outages are reported as for a deck
-  session. A transcript that starts inside the output tells whether a run
+  once, even without new output; outages are reported, and the first
+  `status` asked again, as for a deck session. A transcript that starts inside the output tells whether a run
   was active there from its first run boundary, as the dialog scan does:
   a dialog before a first `agent_settled` was that run's. Nothing is ever
   written to a read-only session.
+- **Flaky networks** (a phone on a train): connections fail often and the
+  network comes back for short times, so the pauses before trying again
+  after a failure stay short (the list's up to 10 s, a session's up to
+  5 s), and they end at once when something shows the network works
+  again. The engine holds one wake (`wake::Wake`), shared by the list
+  watchers, the `babysit hosts` reader and the open session's driver;
+  it notifies it when a host's list streams (or is polled) again after
+  it failed, when `babysit hosts` answers again after it failed, when
+  the open session's connection works again (`Resumed`, or `Live` after
+  an outage), and on `network_changed`, an engine action (not a
+  definition action) the iOS window sends when the network path
+  changes. A notification ends only the pauses after a failure that wait
+  then: a poll's interval while the host answers, `babysit hosts`' 60 s
+  after an answer and the watchdog keep their time, and no connection is
+  dropped (unlike `reconnect`: the tailnet's TCP connections can outlive
+  a change of path).
+- **How old what is shown is**: while the open session's connection does
+  not work (reconnecting, connecting again, error) after it worked,
+  `$.session.stale_text` says how old its transcript is (`updated just
+  now`, `updated 3 min ago`, `updated 2 h ago`), and while the list has
+  rows but no host's list is followed (every stream failed),
+  `$.deck.list_stale_text` says how old they are (`offline · list
+  updated 3 min ago`); both are empty otherwise, before a connection
+  ever worked, and for a session that exited. The time is when the
+  connection was last known to work: when it last delivered, or the
+  engine's clock last ticked while it was up. A tick more than 3 s after
+  the one before (the app was suspended, the machine slept) confirms
+  nothing, and later ticks confirm nothing until the connection delivers
+  again, so a connection that died meanwhile counts from before the gap.
+  A deck transcript kept when switched away from keeps its time. The
+  texts are made by the engine and change at most once a minute; `$` is
+  published again only then. The default definition shows them after the
+  session's subtitle (the Mac's header, the iPhone's navigation bar) and
+  above the list's errors.
 - **Status line**: the deck driver sends `get_state`, `get_messages` and
   `get_session_stats` when it syncs, `get_session_stats` after each
   assistant `message_end`, and `get_state` and `get_session_stats` after

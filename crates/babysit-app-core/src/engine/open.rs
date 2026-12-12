@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::cache::Cached;
-use super::{Engine, Reply};
+use super::stale::Seen;
+use super::{Engine, Reply, now_secs};
 use crate::framing::Frame;
 use crate::pi::reducer::{NoticeLevel, OpenDialog, Transcript, apply};
 use crate::pi::rpc::{DialogAnswer, Kind, Line, Response, StreamingBehavior, command};
@@ -137,6 +138,9 @@ pub(super) struct OpenSession {
     /// and, for every kind, its connection and command notices.
     pub(super) transcript: Transcript,
     pub(super) body: Body,
+    /// When its connection was last known to work
+    /// (`$.session.stale_text`).
+    pub(super) seen: Seen,
     /// Last progress redraw while replaying a read-only backlog.
     last_progress: Option<Instant>,
     /// When the next pending dialog times out (milliseconds since the
@@ -275,6 +279,7 @@ impl OpenSession {
             conn,
             driver: None,
             transcript,
+            seen: Seen::default(),
             last_progress: None,
             expiry: None,
         }
@@ -590,7 +595,7 @@ impl Engine {
             .cache
             .take(&session)
             .filter(|c| control && c.started_at == started_at);
-        let (transcript, start) = match cached {
+        let (transcript, start, seen) = match cached {
             Some(c) => {
                 // Shown as it was, reconnecting until attached.
                 conn.offset = c.offset;
@@ -599,9 +604,9 @@ impl Engine {
                     sync: Rc::new(RefCell::new(c.sync)),
                     resume: Some(c.offset),
                 };
-                (c.transcript, start)
+                (c.transcript, start, c.seen)
             }
-            None => (Transcript::new(), Start::default()),
+            None => (Transcript::new(), Start::default(), Seen::default()),
         };
         let (up_tx, mut up_rx) = mpsc::unbounded();
         let target = session.clone();
@@ -616,12 +621,21 @@ impl Engine {
             }
             None => Some(end_tx),
         };
+        let wake = self.wake.clone();
         let (commands, run) = if control {
             let (cmd_tx, cmd_rx) = mpsc::unbounded();
             let driver_start = start.clone();
             let run = self.ex.spawn(async move {
-                let r =
-                    run_session_from(&transport, target, driver_start, cmd_rx, end_rx, up_tx).await;
+                let r = run_session_from(
+                    &transport,
+                    target,
+                    driver_start,
+                    cmd_rx,
+                    end_rx,
+                    up_tx,
+                    wake,
+                )
+                .await;
                 if let Err(e) = r {
                     eprintln!("babysit-app: session driver: {e:#}");
                 }
@@ -635,7 +649,7 @@ impl Engine {
                 TailMode::Transcript
             };
             let run = self.ex.spawn(async move {
-                if let Err(e) = run_tail(&transport, target, mode, end_rx, up_tx).await {
+                if let Err(e) = run_tail(&transport, target, mode, end_rx, up_tx, wake).await {
                     eprintln!("babysit-app: read-only driver: {e:#}");
                 }
                 done_flag.set(true);
@@ -664,6 +678,7 @@ impl Engine {
                 pump,
             }),
             transcript,
+            seen,
             last_progress: None,
             expiry: None,
         });
@@ -704,6 +719,7 @@ impl Engine {
                 .list
                 .row(&open.session)
                 .and_then(|r| r.started_at.clone()),
+            seen: open.seen,
         };
         self.cache.put(open.session.clone(), cached);
     }
@@ -893,18 +909,31 @@ impl Engine {
                 _ => u.apply_to(transcript),
             }
         }
+        // The connection works again after a failure (or a kept transcript
+        // resumed): the network may work again for the others too.
+        if updates
+            .iter()
+            .any(|u| matches!(u, Update::Resumed | Update::State(ConnState::Live)))
+        {
+            self.wake.notify();
+        }
         if waiting_changed {
             self.track_waiting();
         }
         self.track_dialogs();
         let Some(OpenSession {
             conn,
+            seen,
             last_progress,
             ..
         }) = self.open.as_mut()
         else {
             return;
         };
+        // What arrives while the connection works confirms it.
+        if conn.is_live() {
+            seen.confirmed(now_secs());
+        }
         // Replaying the backlog: publishing per batch scrolled the
         // transcript through the whole history for seconds. Publish only a
         // progress status (throttled) until the offset reaches the output

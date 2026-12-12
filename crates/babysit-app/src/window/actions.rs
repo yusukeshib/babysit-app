@@ -49,6 +49,14 @@ impl WindowView {
         self.send_action(Action::Reconnect, Then::Nothing, cx);
     }
 
+    /// Tells the engine that the network path changed (the iOS path
+    /// monitor): connections that wait to be tried again after a failure
+    /// are tried at once; none is dropped.
+    #[cfg(target_os = "ios")]
+    pub fn network_changed(&mut self, cx: &mut Context<Self>) {
+        self.send_action(Action::NetworkChanged, Then::Nothing, cx);
+    }
+
     /// Opens `session` (with the kind of its list row, once the list is
     /// loaded).
     pub fn open_session(&mut self, session: SessionRef, cx: &mut Context<Self>) {

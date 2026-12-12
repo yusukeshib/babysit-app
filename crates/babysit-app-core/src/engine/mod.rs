@@ -18,7 +18,17 @@
 //! - [`actions`]: Stop, New, Rename, the busy state and notices;
 //! - [`data`]: `$`, built from typed structs (the data model schema's
 //!   types, see [`crate::ui::data`]);
-//! - [`publish`]: what changed, and the patches built from it.
+//! - [`publish`]: what changed, and the patches built from it;
+//! - [`stale`]: how old the open transcript and the session list are
+//!   while their connections do not work.
+//!
+//! It holds one [`Wake`] (see [`crate::wake`]): the list watchers and the
+//! open session's driver end their pauses before trying again after a
+//! failure when it is notified, which the engine does when the network
+//! seems to work again (a host's list streams again after it failed, the
+//! open session's connection works again, `babysit hosts` answers again
+//! after it failed) or the window says the network path changed
+//! ([`Action::NetworkChanged`]).
 //!
 //! It runs on its own thread with a single-threaded executor; the drivers
 //! are runtime-agnostic futures (async-process / async-io), no tokio.
@@ -59,6 +69,7 @@ mod handle;
 mod list;
 mod open;
 mod publish;
+mod stale;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -74,6 +85,7 @@ use crate::filter::Filter;
 use crate::pi::reducer::OpenDialog;
 use crate::transport::{SessionRef, SharedTransport};
 use crate::ui::DataUses;
+use crate::wake::Wake;
 use actions::{Notice, PendingStop};
 use list::SessionList;
 use open::{OpenSession, PendingOpen};
@@ -191,8 +203,13 @@ pub struct Engine {
     /// What was published, and to whom.
     publishing: Publishing,
     /// Now, in seconds since the epoch, for the durations of
-    /// `$.children`: set every second by the clock task.
+    /// `$.children` and how old what is shown is (`$.session.stale_text`,
+    /// `$.deck.list_stale_text`): set every second by the clock task.
     clock: u64,
+    /// Ends the pauses before trying again after a failure: notified when
+    /// the network seems to work again (see [`crate::wake`]). Shared with
+    /// the list watchers and the open session's driver.
+    wake: Wake,
     /// The clock task.
     clock_task: Option<Task<()>>,
 }
@@ -228,6 +245,7 @@ impl Engine {
                 waiting_timer: None,
                 publishing: Publishing::new(),
                 clock: now_secs(),
+                wake: Wake::default(),
                 clock_task: None,
             })
         });
@@ -287,11 +305,12 @@ impl Engine {
 
     fn action(&mut self, action: Action, reply: Reply) {
         // Any other action cancels a Stop waiting for confirmation; loading
-        // earlier output is not one the user chose (a list scrolled to its
-        // start runs it).
+        // earlier output and a change of the network are not ones the user
+        // chose (a list scrolled to its start runs the first, the system
+        // the second).
         if !matches!(
             action,
-            Action::StopSession { .. } | Action::LoadEarlier { .. }
+            Action::StopSession { .. } | Action::LoadEarlier { .. } | Action::NetworkChanged
         ) {
             self.cancel_pending_stop();
         }
@@ -357,6 +376,10 @@ impl Engine {
                 self.reconnect();
                 Ok(())
             }
+            Action::NetworkChanged => {
+                self.wake.notify();
+                Ok(())
+            }
             Action::SetTag { host, id, color } => self.set_tag(&host, &id, color),
             Action::SetFilter { field, value } => self.change_filter(|f| f.set(field, &value)),
             Action::ToggleFilter { field, value } => {
@@ -385,8 +408,7 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Sets [`Engine::clock`] every second; the data model changes with it
-/// only while the open session has running children (their durations).
+/// Ticks [`Engine::clock`] every second (see [`Engine::tick`]).
 async fn clock(weak: Weak<RefCell<Engine>>) {
     loop {
         // At the next whole second, so every duration ticks together.
@@ -395,10 +417,29 @@ async fn clock(weak: Weak<RefCell<Engine>>) {
             .map_or(0, |d| d.subsec_millis());
         async_io::Timer::after(std::time::Duration::from_millis(1000 - u64::from(ms))).await;
         let Some(e) = weak.upgrade() else { return };
-        let mut e = e.borrow_mut();
-        e.clock = now_secs();
-        if e.has_children() {
-            e.mark();
+        e.borrow_mut().tick(now_secs());
+    }
+}
+
+impl Engine {
+    /// A second of the clock, at `now`: sets [`Engine::clock`] and moves on
+    /// when the open session and the session list were last known to be
+    /// connected (see [`stale`]). The data model changes with it only while
+    /// the open session has running children (their durations) or when how
+    /// old the transcript or the list is reads differently (once a minute
+    /// at most).
+    fn tick(&mut self, now: u64) {
+        let before = self.stale_texts();
+        let gap = now > self.clock + stale::CLOCK_GAP;
+        self.clock = now;
+        let up = self.list.up;
+        self.list.seen.tick(now, up, gap);
+        if let Some(open) = &mut self.open {
+            let live = open.conn.is_live();
+            open.seen.tick(now, live, gap);
+        }
+        if self.has_children() || self.stale_texts() != before {
+            self.mark();
         }
     }
 }
