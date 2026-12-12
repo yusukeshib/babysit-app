@@ -722,7 +722,6 @@
         "type": "sheet",
         "visible": "$.view.new_session",
         "dismiss": "cancel_new_session",
-        "focus": "new-cwd",
         "children": [
           {
             "id": "new-touch-bar",
@@ -733,7 +732,7 @@
             "children": [
               { "id": "new-touch-leading", "type": "row", "width": 88, "children": [{ "id": "new-touch-cancel", "type": "button", "label": "Cancel", "variant": "tinted", "action": "cancel_new_session" }] },
               { "id": "new-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "new-touch-heading", "type": "text", "text": "New Session", "style": "title", "truncate": true }] },
-              { "id": "new-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "new-touch-confirm", "type": "button", "label": "Start", "variant": "tinted", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}", "cwd": "{{ $.input.new-cwd }}" } }] }
+              { "id": "new-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "new-touch-confirm", "type": "button", "label": "Start", "variant": "tinted", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}" } }] }
             ]
           },
           { "id": "new-title", "type": "text", "text": "New Session", "style": "title", "visible": "!$.view.touch" },
@@ -746,14 +745,7 @@
             "default": "{{ $.view.new_session.host }}",
             "placeholder": "Host"
           },
-          { "id": "new-help", "type": "text", "text": "Starts pi under babysit. Leave the folder empty to use the home folder.", "style": "secondary" },
-          {
-            "id": "new-cwd",
-            "type": "textarea",
-            "placeholder": "Working folder",
-            "max_rows": 1,
-            "submit": { "name": "new_session", "host": "{{ $.input.new-host }}", "cwd": "{{ $.input.new-cwd }}" }
-          },
+          { "id": "new-help", "type": "text", "text": "Starts pi under babysit in the host's home folder.", "style": "secondary" },
           {
             "id": "new-buttons",
             "type": "row",
@@ -762,7 +754,7 @@
             "visible": "!$.view.touch",
             "children": [
               { "id": "new-cancel", "type": "button", "label": "Cancel", "variant": "bordered", "action": "cancel_new_session" },
-              { "id": "new-create", "type": "button", "label": "Create", "variant": "default", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}", "cwd": "{{ $.input.new-cwd }}" } }
+              { "id": "new-create", "type": "button", "label": "Create", "variant": "default", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}" } }
             ]
           }
         ]
@@ -804,7 +796,7 @@
                 "type": "row",
                 "visible": "!$.view.touch",
                 "children": [
-                  { "id": "host-new", "type": "button", "icon": "plus", "variant": "borderless", "hover_only": true, "tooltip": "New Session on {{ item.label }}", "action": { "name": "begin_new_session", "host": "{{ item.host }}" } }
+                  { "id": "host-new", "type": "button", "icon": "plus", "variant": "borderless", "hover_only": true, "tooltip": "New Session on {{ item.label }}", "action": { "name": "new_session", "host": "{{ item.host }}" } }
                 ]
               }
             ]

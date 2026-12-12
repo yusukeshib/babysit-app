@@ -797,9 +797,7 @@ impl Transport for TailnetTransport {
     }
 
     async fn run(&self, spec: &RunSpec) -> Result<SessionRef> {
-        let out = self
-            .output(&spec.host, args::run(spec, spec.cwd.as_deref()))
-            .await?;
+        let out = self.output(&spec.host, args::run(spec, None)).await?;
         let v: Value = serde_json::from_slice(&out)?;
         let id = v
             .get("id")

@@ -335,7 +335,6 @@ fn dialogs_asked_before_attaching_are_answered() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         namespace: "babysit-app-test".into(),
-        cwd: None,
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
     .expect("start fake pi");
@@ -464,7 +463,6 @@ fn dialogs_asked_before_large_snapshots_are_found() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         namespace: "babysit-app-test".into(),
-        cwd: None,
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
     .expect("start fake pi");
@@ -553,7 +551,6 @@ fn open_sync_and_resume_by_offset() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         namespace: "babysit-app-test".into(),
-        cwd: None,
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
     .expect("start fake pi");
@@ -691,7 +688,6 @@ fn earlier_output_is_filtered_when_babysit_can() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         namespace: "babysit-app-test".into(),
-        cwd: None,
         command: vec!["sh".into(), "-c".into(), format!("printf '%s\\n' {script}")],
     }))
     .expect("start printf");

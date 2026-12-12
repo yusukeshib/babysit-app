@@ -284,8 +284,10 @@ impl Transport for Fake {
         Ok(hosts)
     }
     async fn run(&self, spec: &RunSpec) -> Result<SessionRef> {
-        self.log.lock().unwrap().runs.push(spec.clone());
-        Ok(SessionRef::new(spec.host.clone(), "new1"))
+        let mut log = self.log.lock().unwrap();
+        log.runs.push(spec.clone());
+        let id = format!("new{}", log.runs.len());
+        Ok(SessionRef::new(spec.host.clone(), id))
     }
     async fn kill(&self, session: &SessionRef) -> Result<()> {
         self.log.lock().unwrap().kills.push(session.clone());
@@ -489,8 +491,24 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
     assert_eq!(d["deck"]["notice"], Value::Null);
     assert!(fake.log(|l| l.kills.is_empty()));
 
-    // The sheet: opened for a host, cwd from its textarea (empty: the
-    // host's default directory); starting closes it.
+    // On the Mac the host is known: a session starts at once, with no
+    // sheet (and no folder: the transport starts it in the home folder).
+    action(
+        cx,
+        &view,
+        json!({"name": "begin_new_session", "host": "local"}),
+        None,
+    );
+    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    settle(cx, &view, "the new session", |v, _| {
+        v.data()["session"]["id"] == "new1"
+    });
+    let runs = fake.log(|l| l.runs.clone());
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].host, "local");
+
+    // On a touch screen the sheet chooses the host; starting closes it.
+    view.update(cx, |v, _| v.touch = true);
     action(
         cx,
         &view,
@@ -514,16 +532,16 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
             .any(|i| i["key"] == "host:ts://h1" && i["collapsed"] == true)
     });
     assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
-    let form = json!({"name": "new_session", "host": "{{ $.view.new_session.host }}", "cwd": "{{ $.input.new-cwd }}"});
+    let form = json!({"name": "new_session", "host": "{{ $.view.new_session.host }}"});
     action(cx, &view, form, None);
     assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
-    settle(cx, &view, "the new session", |v, _| {
-        v.data()["session"]["id"] == "new1"
+    settle(cx, &view, "the second new session", |v, _| {
+        v.data()["session"]["id"] == "new2"
     });
     let runs = fake.log(|l| l.runs.clone());
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].host, "local");
-    assert_eq!(runs[0].cwd, None);
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[1].host, "local");
+    view.update(cx, |v, _| v.touch = false);
 
     // A read-only row's Stop asks first (item scope).
     let d = data(cx, &view);
@@ -1460,16 +1478,12 @@ fn interrupt_puts_the_queue_back_in_the_composer(cx: &mut TestAppContext) {
         v.data()["session"]["can_abort"] == true
     });
     // A sheet is open: Esc closes it and interrupts nothing.
-    action(
-        cx,
-        &view,
-        json!({"name": "begin_new_session", "host": "local"}),
-        None,
-    );
+    action(cx, &view, json!("begin_rename"), None);
     redraw(cx, &view);
+    assert_ne!(data(cx, &view)["view"]["rename"], Value::Null);
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
     assert_eq!(count("clear_queue") + count("abort"), 0);
     // The Filter has focus: Esc there does not interrupt either.
     cx.simulate_keystrokes("cmd-f");
@@ -1715,28 +1729,18 @@ fn the_composer_keeps_focus(cx: &mut TestAppContext) {
 
     // A sheet's field has focus while the sheet is open; Esc closes it and
     // the composer has focus again.
-    action(
-        cx,
-        &view,
-        json!({"name": "begin_new_session", "host": "local"}),
-        None,
-    );
+    action(cx, &view, json!("begin_rename"), None);
     redraw(cx, &view);
-    assert!(focused(cx, &view, "new-cwd"));
+    assert!(focused(cx, &view, "rename-title"));
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
     assert!(focused(cx, &view, "input"));
     // Cancel (a button or a click outside the sheet) does the same.
-    action(
-        cx,
-        &view,
-        json!({"name": "begin_new_session", "host": "local"}),
-        None,
-    );
+    action(cx, &view, json!("begin_rename"), None);
     redraw(cx, &view);
-    assert!(focused(cx, &view, "new-cwd"));
-    action(cx, &view, json!("cancel_new_session"), None);
+    assert!(focused(cx, &view, "rename-title"));
+    action(cx, &view, json!("cancel_rename"), None);
     redraw(cx, &view);
     assert!(focused(cx, &view, "input"));
 }
@@ -2111,7 +2115,9 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     live_s1(cx, &view, &fake);
-    // A sheet, a notice of the window's own, and the rename sheet.
+    // A sheet (the new-session one, on a touch screen), a notice of the
+    // window's own, and the rename sheet.
+    view.update(cx, |v, _| v.touch = true);
     action(
         cx,
         &view,
@@ -2150,9 +2156,10 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     });
 }
 
-/// ⌘N and ⌘F are the default definition's keys: ⌘N opens the New Session
-/// sheet for the open session's host (`shortcuts`), ⌘F focuses the Filter
-/// (its textarea's `shortcut`), and File > New Session… runs ⌘N.
+/// ⌘N and ⌘F are the default definition's keys: ⌘N starts a session on
+/// the open session's host, else this Mac, with no sheet (`shortcuts`), ⌘F
+/// focuses the Filter (its textarea's `shortcut`), and File > New Session
+/// runs ⌘N.
 #[gpui_kit::test]
 fn definition_keys(cx: &mut TestAppContext) {
     let fake = Fake::new();
@@ -2181,24 +2188,29 @@ fn definition_keys(cx: &mut TestAppContext) {
     redraw(cx, &view);
     cx.simulate_keystrokes("cmd-n");
     redraw(cx, &view);
-    // No session open: no host is chosen for it.
-    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "");
-    assert!(focused(cx, &view, "new-cwd"));
-    cx.simulate_keystrokes("escape");
+    // No session open: on this Mac.
+    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    settle(cx, &view, "the new session", |v, _| {
+        v.data()["session"]["id"] == "new1"
+    });
+    assert_eq!(fake.log(|l| l.runs[0].host.clone()), "local");
     live_s1(cx, &view, &fake);
     redraw(cx, &view);
     assert!(focused(cx, &view, "input"));
     cx.simulate_keystrokes("cmd-f");
     redraw(cx, &view);
     assert!(focused(cx, &view, "filter-query"));
-    // The File menu's item without a key in the definition runs the action.
-    action(cx, &view, json!("cancel_new_session"), None);
+    // The File menu's item without a key in the definition runs the
+    // action: on the open session's host.
     cx.dispatch_action(super::NewSessionSheet);
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
+    settle(cx, &view, "the second new session", |v, _| {
+        v.data()["session"]["id"] == "new2"
+    });
+    assert_eq!(fake.log(|l| l.runs[1].host.clone()), "local");
 }
 
-/// File > New Session… shows ⌘N from launch: the app sets the menus
+/// File > New Session shows ⌘N from launch: the app sets the menus
 /// before a window exists, and macOS takes an item's key from the keymap
 /// at that moment (the first binding of the item's action).
 #[gpui_kit::test]
@@ -2211,18 +2223,18 @@ fn new_session_menu_item_has_its_key_at_launch(cx: &mut TestAppContext) {
             .filter(|m| m.name == "File")
             .flat_map(|m| &m.items)
             .find_map(|i| match i {
-                gpui_kit::OwnedMenuItem::Action { name, action, .. } if name == "New Session…" => {
+                gpui_kit::OwnedMenuItem::Action { name, action, .. } if name == "New Session" => {
                     Some(action.boxed_clone())
                 }
                 _ => None,
             })
-            .expect("File > New Session…");
+            .expect("File > New Session");
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
         let binding = keymap
             .bindings_for_action(action.as_ref())
             .next()
-            .expect("New Session… has no key binding when the menus are set");
+            .expect("New Session has no key binding when the menus are set");
         let [k] = binding.keystrokes() else {
             panic!("one keystroke");
         };
@@ -2308,24 +2320,12 @@ fn window_keys_cannot_be_bound_by_a_definition(cx: &mut TestAppContext) {
 }
 
 /// A sheet that opens focuses its `focus` textarea with the textarea's
-/// `value` selected: the rename sheet starts from the title, the New
-/// Session sheet empty.
+/// `value` selected: the rename sheet starts from the title.
 #[gpui_kit::test]
 fn opening_a_sheet_sets_and_focuses_its_field(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     live_s1(cx, &view, &fake);
-    set_input(cx, &view, "new-cwd", "left over");
-    action(
-        cx,
-        &view,
-        json!({"name": "begin_new_session", "host": "local"}),
-        None,
-    );
-    redraw(cx, &view);
-    assert!(focused(cx, &view, "new-cwd"));
-    assert_eq!(input_text(cx, &view, "new-cwd"), "");
-    action(cx, &view, json!("cancel_new_session"), None);
     let row = json!({"kind": "session", "host": "local", "id": "s2", "title": "Fix the build"});
     action(cx, &view, json!("begin_rename"), Some(row));
     redraw(cx, &view);

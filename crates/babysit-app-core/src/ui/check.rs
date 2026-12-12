@@ -2642,7 +2642,7 @@ mod tests {
             &at(3, "/hots"),
             e,
             "`new_session` takes no `hots`; did you mean `host`?",
-            "cwd, host",
+            "host",
         );
         has(
             &at(3, ""),
@@ -2694,7 +2694,7 @@ mod tests {
     fn session_primitives_and_action_arguments() {
         let ok = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
             {"id": "host", "type": "select", "options": "$.hosts", "default": "local"},
-            {"id": "cwd", "type": "textarea", "submit": {"name": "new_session", "host": "{{ $.input.host }}", "cwd": "{{ $.input.cwd }}"}},
+            {"id": "go", "type": "button", "label": "Start", "action": {"name": "new_session", "host": "{{ $.input.host }}"}},
             {"id": "stop", "type": "button", "label": "Stop", "action": "stop_session"},
             {"id": "list", "type": "virtual_list", "items": "$.sessions", "follow_tail": false}
         ]}, "templates": [
@@ -2808,7 +2808,7 @@ mod tests {
                 ]}
             ]},
             {"id": "sheet", "type": "sheet", "visible": "$.view.new_session", "dismiss": "cancel_new_session", "children": [
-                {"id": "cwd", "type": "textarea", "submit": {"name": "new_session", "host": "{{ $.view.new_session.host }}", "cwd": "{{ $.input.cwd }}"}}
+                {"id": "create", "type": "button", "label": "Create", "action": {"name": "new_session", "host": "{{ $.view.new_session.host }}"}}
             ]}
         ]}}"#;
         let c = check(ok);

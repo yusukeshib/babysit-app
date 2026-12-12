@@ -218,14 +218,12 @@ pub enum ActionSpec {
     /// when it comes back to the foreground).
     Reconnect {},
     /// Start `pi --mode rpc` under babysit on `host` (namespace pi-rpc,
-    /// optional `cwd`), then open it. Closes the new-session sheet.
+    /// in the home folder there; there is no choice of folder), then open
+    /// it. Closes the new-session sheet.
     NewSession {
         /// babysit host (`local`, `ts://<name>`, ...), e.g.
         /// `{{ $.input.<select id> }}`.
         host: Text,
-        /// Working directory on the host (empty: the host's default).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<Text>,
     },
     /// Open the new-session sheet with `host` chosen (default: the open
     /// session's host, else none); `$.view.new_session` is set while it is
@@ -1108,9 +1106,8 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::ShowList {} => Local(LocalAction::ShowList),
         ActionSpec::HideList {} => Local(LocalAction::HideList),
         ActionSpec::Reconnect {} => Engine(Action::Reconnect),
-        ActionSpec::NewSession { host, cwd } => Engine(Action::NewSession {
+        ActionSpec::NewSession { host } => Engine(Action::NewSession {
             host: host.text(scope).ok_or("new_session: choose a host")?,
-            cwd: text(cwd),
         }),
         ActionSpec::BeginNewSession { host } => Local(LocalAction::BeginNewSession {
             host: text(host).or_else(|| current.map(|s| s.host.clone())),
@@ -1344,13 +1341,7 @@ mod tests {
             [("input".into(), false, ArgKind::Plain)]
         );
         assert_eq!(args("send_rpc"), [("rpc".into(), true, ArgKind::Json)]);
-        assert_eq!(
-            args("new_session"),
-            [
-                ("cwd".into(), false, ArgKind::Text),
-                ("host".into(), true, ArgKind::Text)
-            ]
-        );
+        assert_eq!(args("new_session"), [("host".into(), true, ArgKind::Text)]);
         let fields = ["query", "hosts", "kinds", "running_only", "namespace"].map(String::from);
         assert_eq!(
             args("set_filter"),
@@ -1571,8 +1562,7 @@ mod tests {
 
     #[test]
     fn session_actions_use_arguments_item_or_current() {
-        let data =
-            json!({"input": {"new-host": "ts://h2", "new-cwd": "  /srv/app\n", "empty": ""}});
+        let data = json!({"input": {"new-host": "ts://h2", "empty": ""}});
         let item = json!({"kind": "session", "host": "ts://h1", "id": "abc"});
         let scope = Scope::new(&data);
         let in_item = scope.with_item(&item);
@@ -1618,26 +1608,15 @@ mod tests {
             Action::CancelStop
         );
 
-        let new = spec(json!({"name": "new_session",
-            "host": "{{ $.input.new-host }}", "cwd": "{{ $.input.new-cwd }}"}));
+        let new = spec(json!({"name": "new_session", "host": "{{ $.input.new-host }}"}));
         assert_eq!(
             engine(resolve(&new, cx(scope, None))),
             Action::NewSession {
                 host: "ts://h2".into(),
-                cwd: Some("/srv/app".into())
             }
         );
         let no_host = spec(json!({"name": "new_session", "host": "{{ $.input.empty }}"}));
         assert!(resolve(&no_host, cx(scope, None)).is_err());
-        let no_cwd =
-            spec(json!({"name": "new_session", "host": "local", "cwd": "{{ $.input.empty }}"}));
-        assert_eq!(
-            engine(resolve(&no_cwd, cx(scope, None))),
-            Action::NewSession {
-                host: "local".into(),
-                cwd: None
-            }
-        );
 
         // Renaming: an empty title removes it.
         let rename = |v: &str| spec(json!({"name": "rename_session", "value": v}));

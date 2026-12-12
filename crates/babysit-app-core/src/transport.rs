@@ -107,7 +107,7 @@ pub(crate) mod args {
         owned(&["tailnet", "status", "--json"])
     }
 
-    /// `babysit run`, detached, in `cwd` when given.
+    /// `babysit run`, detached, with `--cwd cwd` when given.
     pub fn run(spec: &RunSpec, cwd: Option<&str>) -> Vec<String> {
         let mut a = owned(&[
             "run",
@@ -358,12 +358,12 @@ pub fn parse_tailnet_self(json: &[u8]) -> Result<Option<String>> {
         .map(|n| format!("ts://{n}")))
 }
 
-/// What to start with `run`.
+/// What to start with `run`. It always starts in the home folder of its
+/// host: there is no choice of folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSpec {
     pub host: String,
     pub namespace: String,
-    pub cwd: Option<String>,
     pub command: Vec<String>,
 }
 
@@ -1409,7 +1409,7 @@ impl Transport for CliTransport {
 
     async fn run(&self, spec: &RunSpec) -> Result<SessionRef> {
         let mut c = self.command(&spec.host);
-        let cwd = run_cwd(spec, std::env::var("HOME").ok());
+        let cwd = run_cwd(&spec.host, std::env::var("HOME").ok());
         c.args(args::run(spec, cwd.as_deref()));
         let v: Value = serde_json::from_slice(&self.output(c).await?)?;
         let id = v
@@ -1432,15 +1432,15 @@ impl Transport for CliTransport {
     }
 }
 
-/// The `--cwd` of `babysit run` for `spec`: its own, else the home folder
-/// `home` on `local`. Without `--cwd`, babysit starts a local command in
-/// the caller's working directory, which is `/` for an app opened from the
-/// Finder; other hosts already start in the login home.
-fn run_cwd(spec: &RunSpec, home: Option<String>) -> Option<String> {
-    match &spec.cwd {
-        Some(cwd) => Some(cwd.clone()),
-        None if spec.host == "local" => home.filter(|h| !h.is_empty()),
-        None => None,
+/// The `--cwd` of `babysit run` on `host`: the home folder `home` on
+/// `local`. Without `--cwd`, babysit starts a local command in the
+/// caller's working directory, which is `/` for an app opened from the
+/// Finder; other hosts already start in the login home (SSH, and
+/// `babysit serve` since babysit 0.29.1).
+fn run_cwd(host: &str, home: Option<String>) -> Option<String> {
+    match host {
+        "local" => home.filter(|h| !h.is_empty()),
+        _ => None,
     }
 }
 
@@ -1450,28 +1450,12 @@ mod tests {
 
     #[test]
     fn run_cwd_defaults_to_home_only_on_local() {
-        let spec = |host: &str, cwd: Option<&str>| RunSpec {
-            host: host.into(),
-            namespace: "pi-rpc".into(),
-            cwd: cwd.map(Into::into),
-            command: vec!["pi".into()],
-        };
         let home = || Some("/Users/me".into());
-        assert_eq!(
-            run_cwd(&spec("local", None), home()),
-            Some("/Users/me".into())
-        );
-        assert_eq!(
-            run_cwd(&spec("local", Some("/srv")), home()),
-            Some("/srv".into())
-        );
-        assert_eq!(run_cwd(&spec("local", None), None), None);
-        assert_eq!(run_cwd(&spec("local", None), Some("".into())), None);
-        assert_eq!(run_cwd(&spec("ts://h", None), home()), None);
-        assert_eq!(
-            run_cwd(&spec("ts://h", Some("/srv")), home()),
-            Some("/srv".into())
-        );
+        assert_eq!(run_cwd("local", home()), Some("/Users/me".into()));
+        assert_eq!(run_cwd("local", None), None);
+        assert_eq!(run_cwd("local", Some("".into())), None);
+        assert_eq!(run_cwd("ts://h", home()), None);
+        assert_eq!(run_cwd("user@h", home()), None);
     }
 
     /// A log filter adds `--until` and one `--skip-json` per rule after
