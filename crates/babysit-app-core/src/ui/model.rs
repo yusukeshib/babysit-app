@@ -60,6 +60,9 @@ pub enum TextStyle {
     Numeric,
     /// Monospaced text (transcripts, commands): 12 pt, primary label.
     Code,
+    /// Monospaced and emphasized without a color (a tool call's name):
+    /// 12 pt semibold, primary label.
+    CodeStrong,
     /// Monospaced, secondary label.
     CodeSecondary,
     /// Monospaced, tertiary label.

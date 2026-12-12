@@ -27,7 +27,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::style::{
-    MONO_FONT, Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, UI_FONT, control_text_size,
+    Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, UI_FONT, control_text_size, mono_font,
     text_metrics, touch,
 };
 use crate::window::{Download, OptionSelect, WindowView};
@@ -227,7 +227,7 @@ fn surface(d: Div, s: Option<Surface>, cx: &App) -> Div {
 
 /// The face of a text role: monospaced or the UI font.
 fn font_of(mono: bool) -> &'static str {
-    if mono { MONO_FONT } else { UI_FONT }
+    if mono { mono_font() } else { UI_FONT }
 }
 
 fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
@@ -284,7 +284,7 @@ fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
     }
     d = surface(d, props.surface, cx);
     if props.mono {
-        d = d.font_family(MONO_FONT);
+        d = d.font_family(mono_font());
     }
     // Laid out, not painted: GPUI paints nothing of a hidden element and
     // registers none of its listeners.
@@ -525,7 +525,7 @@ fn raw_json(
     let (size, _, _) = text_metrics(TextStyle::CodeSecondary);
     let text = pretty_json(v, max_lines);
     let d = div()
-        .font_family(MONO_FONT)
+        .font_family(mono_font())
         .text_size(env.size(size - 1.))
         .text_color(p.secondary)
         .bg(p.code)
@@ -931,7 +931,7 @@ fn text_with(
             ))
         });
         return d
-            .font_family(MONO_FONT)
+            .font_family(mono_font())
             .flex()
             .flex_col()
             .children(lines.collect::<Vec<_>>())

@@ -128,7 +128,8 @@ skipped.
 - **Transcript**: the fonts above. The user's messages are on an accent-tinted band.
   Thinking is dim italic. A tool call is a one-line header (tool name,
   summary, links, status) that expands to its arguments and result on a
-  click. The summary is plain text. The links a tool result carries
+  click. The tool name stands out by weight (`code_strong`, semibold),
+  not by a color: it is not a link. The summary is plain text. The links a tool result carries
   (`details.links`, such as a babysit session's id) are accent text
   after the summary, separated by a quiet ` · `. They show collapsed or
   open, and a click on a link
@@ -285,7 +286,6 @@ skipped.
 | Selection, running, links, the user's messages | Accent |
 | Error, failed tool, session that ended with an error, context over 90 % | Red |
 | Needs attention (pending dialog), warning, interrupted, context over 70 % | Orange |
-| Tool names | Blue |
 | A session's color tag (the user's choice) | That system color (red, orange, yellow, green, blue, purple, gray) |
 | Edit diff | Removed lines red, added lines green |
 | Everything else | Label colors (primary, secondary, tertiary) |
@@ -325,7 +325,8 @@ app comes back to the foreground. SF Pro and SF Mono as on the Mac.
 | `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Subheadline (15) |
 | `headline` | a host's section header | 11 semibold | Footnote, semibold (13) |
 | `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Caption 1 (12) |
-| `code`, `diff` | tool names, commands, results, diffs | 12 mono | Footnote, SF Mono (13) |
+| `code`, `diff` | commands, results, diffs | 12 mono | Footnote, SF Mono (13) |
+| `code_strong` | tool names | 12 mono semibold | Footnote, SF Mono, bold (13) |
 
 Transcript text is one step below Body on purpose: a transcript is dense
 and long, as a document is, while the list and the controls stay at
