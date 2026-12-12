@@ -34,9 +34,9 @@ use serde_json::Value;
 use zstd::stream::raw::{Decoder, InBuffer, Operation, OutBuffer};
 
 use super::{
-    Attachment, BoxReader, CALL_TIMEOUT, LogStream, ProcessFailed, RunSpec, SessionInfo,
-    SessionRef, SessionScope, SessionStatus, StreamGuard, Transport, args, parse_host_list,
-    parse_put, parse_status,
+    Attachment, BoxReader, CALL_TIMEOUT, FilterlessHosts, LogFilter, LogStream, ProcessFailed,
+    RunSpec, SessionInfo, SessionRef, SessionScope, SessionStatus, StreamGuard, Transport, args,
+    parse_host_list, parse_put, parse_status,
 };
 use crate::screen::{Screen, parse_screenshot};
 
@@ -103,6 +103,8 @@ pub struct TailnetTransport {
     /// Where to dial each host (`ts://<name>`): learned from `babysit hosts
     /// --json`, or set by tests.
     addrs: Arc<Mutex<HashMap<String, SocketAddr>>>,
+    /// Hosts whose babysit rejected [`Transport::log_with`]'s flags.
+    filterless: FilterlessHosts,
 }
 
 impl TailnetTransport {
@@ -666,16 +668,34 @@ impl Transport for TailnetTransport {
     }
 
     fn log(&self, session: &SessionRef, since: u64, follow: bool) -> Result<LogStream> {
+        self.log_with(session, since, follow, &LogFilter::default())
+    }
+
+    fn log_with(
+        &self,
+        session: &SessionRef,
+        since: u64,
+        follow: bool,
+        filter: &LogFilter,
+    ) -> Result<LogStream> {
         // Stdin closed at once: this connection cannot write to the session.
         let s = self.stream(
             &session.host,
-            args::log(session, since, follow),
+            args::log_with(session, since, follow, filter),
             StreamStdin::Closed,
         )?;
         Ok(LogStream {
             reader: Box::pin(s.reader),
             guard: Box::new(s.guard),
         })
+    }
+
+    fn log_filter_unsupported(&self, host: &str) -> bool {
+        self.filterless.contains(host)
+    }
+
+    fn set_log_filter_unsupported(&self, host: &str) {
+        self.filterless.insert(host);
     }
 
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {

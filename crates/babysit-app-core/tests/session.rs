@@ -19,7 +19,7 @@ use babysit_app_core::pi::rpc::{DialogAnswer, command};
 use babysit_app_core::pi::sync::{Command, ConnState, Update, run_session};
 use babysit_app_core::screen::Screen;
 use babysit_app_core::transport::{
-    Attachment, CliTransport, LogStream, RunSpec, SessionInfo, SessionRef, SessionScope,
+    Attachment, CliTransport, LogFilter, LogStream, RunSpec, SessionInfo, SessionRef, SessionScope,
     SessionStatus, Transport,
 };
 use futures::channel::mpsc;
@@ -94,6 +94,21 @@ impl Transport for CuttingTransport {
     }
     fn log(&self, s: &SessionRef, since: u64, follow: bool) -> Result<LogStream> {
         self.inner.log(s, since, follow)
+    }
+    fn log_with(
+        &self,
+        s: &SessionRef,
+        since: u64,
+        follow: bool,
+        filter: &LogFilter,
+    ) -> Result<LogStream> {
+        self.inner.log_with(s, since, follow, filter)
+    }
+    fn log_filter_unsupported(&self, host: &str) -> bool {
+        self.inner.log_filter_unsupported(host)
+    }
+    fn set_log_filter_unsupported(&self, host: &str) {
+        self.inner.set_log_filter_unsupported(host)
     }
     async fn screenshot(&self, s: &SessionRef) -> Result<Screen> {
         self.inner.screenshot(s).await
@@ -643,5 +658,89 @@ fn open_sync_and_resume_by_offset() {
     futures::executor::block_on(cli.kill(&session)).expect("kill fake pi");
     if let Err(e) = result {
         std::panic::resume_unwind(e);
+    }
+}
+
+/// Earlier transcript output is read without the lines a transcript leaves
+/// out (`babysit log --until --skip-json`, babysit 0.30.0) when the host's
+/// babysit can; an older babysit rejects the flags, and the app reads the
+/// plain output instead and remembers the host.
+#[test]
+fn earlier_output_is_filtered_when_babysit_can() {
+    if !babysit_available() {
+        assert!(
+            std::env::var_os("BABYSIT_APP_REQUIRE_BABYSIT").is_none(),
+            "babysit is required but not found"
+        );
+        eprintln!("skipping: babysit not found");
+        return;
+    }
+    let lines = [
+        r#"{"type":"agent_start"}"#,
+        r#"{"type":"turn_end"}"#,
+        r#"{"type":"message_end","n":1}"#,
+        r#"{"type":"agent_end"}"#,
+        r#"{"type":"agent_settled"}"#,
+    ];
+    let script = lines
+        .iter()
+        .map(|l| format!("'{l}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cli = CliTransport::new();
+    let session = futures::executor::block_on(cli.run(&RunSpec {
+        host: "local".into(),
+        namespace: "babysit-app-test".into(),
+        cwd: None,
+        command: vec!["sh".into(), "-c".into(), format!("printf '%s\\n' {script}")],
+    }))
+    .expect("start printf");
+    let end = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        let s = futures::executor::block_on(cli.status(&session)).expect("status");
+        if !s.is_running() {
+            break s;
+        }
+        assert!(Instant::now() < end, "the session did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let expected: usize = lines.iter().map(|l| l.len() + 1).sum();
+    assert_eq!(status.output_bytes, expected as u64);
+
+    let read = || {
+        futures::executor::block_on(babysit_app_core::tail::fetch_earlier(
+            &cli,
+            &session,
+            0,
+            status.output_bytes,
+        ))
+        .expect("earlier output")
+    };
+    let texts = |frames: &[babysit_app_core::framing::Frame]| {
+        frames
+            .iter()
+            .map(|f| String::from_utf8(f.bytes.clone()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let frames = read();
+    if cli.log_filter_unsupported("local") {
+        eprintln!("babysit cannot filter its log: read plain");
+        assert_eq!(texts(&frames), lines);
+        // Remembered: plain at once.
+        assert_eq!(texts(&read()), lines);
+    } else {
+        assert_eq!(texts(&frames), [lines[0], lines[2], lines[4]]);
+        let starts: Vec<u64> = frames.iter().map(|f| f.start).collect();
+        let at = |i: usize| lines[..i].iter().map(|l| l.len() as u64 + 1).sum::<u64>();
+        assert_eq!(starts, [at(0), at(2), at(4)]);
+        // Up to `until`: the lines that start before it.
+        let frames = futures::executor::block_on(babysit_app_core::tail::fetch_earlier(
+            &cli,
+            &session,
+            1,
+            at(3),
+        ))
+        .expect("earlier output");
+        assert_eq!(texts(&frames), [lines[2]]);
     }
 }

@@ -167,6 +167,13 @@ pub(super) enum Body {
         /// never reads the output before its offset, so dialogs not reported
         /// before it was kept would never show.
         dialogs_reported: bool,
+        /// Until the transcript syncs: the last output before the attach,
+        /// replayed as a read-only transcript would show it
+        /// ([`Update::Preview`]), whose items `$.current.items` shows
+        /// meanwhile. Only shown: never written to, kept or cached, and
+        /// without an `earlier` row; everything else (state, stats,
+        /// dialogs) is the transcript's. Dropped whenever `synced` changes.
+        preview: Option<Box<Transcript>>,
     },
     /// A read-only transcript replayed from the session's output, with
     /// load earlier: `pi_rpc` sessions, and deck sessions that do not run
@@ -229,6 +236,7 @@ impl Body {
                 sync,
                 synced: resumed,
                 dialogs_reported: resumed,
+                preview: None,
             }
         } else if conn.kind == SessionKind::Process {
             Body::Process(Process {
@@ -283,6 +291,17 @@ impl OpenSession {
             Body::Deck { .. } => {}
         }
         tasks
+    }
+
+    /// The transcript whose items `$.current.items` shows: a deck session's
+    /// preview while it has one ([`Body::Deck`]), else the transcript.
+    pub(super) fn shown_transcript(&self) -> &Transcript {
+        match &self.body {
+            Body::Deck {
+                preview: Some(p), ..
+            } => p,
+            _ => &self.transcript,
+        }
     }
 
     pub(super) fn replay(&self) -> Option<&Replay> {
@@ -774,17 +793,33 @@ impl Engine {
             if let Body::Deck {
                 synced,
                 dialogs_reported,
+                preview,
                 ..
             } = &mut *body
             {
                 match u {
                     // A snapshot has no dialogs: the scan reports them.
-                    Update::Reset { .. } => (*synced, *dialogs_reported) = (true, false),
+                    Update::Reset { .. } => {
+                        (*synced, *dialogs_reported) = (true, false);
+                        *preview = None;
+                    }
                     Update::Dialogs(_) => *dialogs_reported = true,
-                    Update::Resumed => (*synced, *dialogs_reported) = (true, true),
+                    Update::Resumed => {
+                        (*synced, *dialogs_reported) = (true, true);
+                        *preview = None;
+                    }
                     // Syncing (again) from a snapshot.
                     Update::State(ConnState::Connecting) => {
-                        (*synced, *dialogs_reported) = (false, false)
+                        (*synced, *dialogs_reported) = (false, false);
+                        *preview = None;
+                    }
+                    // Shown until the snapshot comes, which supersedes it.
+                    Update::Preview { frames, from } if !*synced => {
+                        let mut t = replay_from(*from);
+                        for f in frames {
+                            apply_frame(&mut t, &f.bytes, f.start);
+                        }
+                        *preview = Some(Box::new(t));
                     }
                     _ => {}
                 }
@@ -959,11 +994,7 @@ impl Engine {
         // `$.current.items` had the `earlier` row first.
         let old_keys: Vec<u64> = transcript.items.iter().map(|i| i.key).collect();
         replay.history.prepend(&frames);
-        let mut t = Transcript::new();
-        t.set_source(gap_source(from));
-        if from > 0 {
-            t.run_state_unknown();
-        }
+        let mut t = replay_from(from);
         replay.history.replay(&mut t);
         replay.from = (from > 0).then_some(from);
         let new_first = i64::from(replay.from.is_some());
@@ -1474,12 +1505,31 @@ impl History {
         };
         for (i, (line, start)) in history_lines(&self.bytes).zip(&self.starts).enumerate() {
             apply_others(t, i);
-            // As `Update::Frame` applies it.
-            t.set_source(line_source(*start));
-            apply(t, &Line::parse(line));
+            apply_frame(t, line, *start);
         }
         apply_others(t, usize::MAX);
     }
+}
+
+/// An empty transcript of a replay whose output starts at byte `from`,
+/// as reading from there starts it ([`Update::Tail`]): what comes before
+/// its first line is keyed from `from`, and a transcript that starts
+/// inside the output does not know whether a run is active.
+fn replay_from(from: u64) -> Transcript {
+    let mut t = Transcript::new();
+    t.set_source(gap_source(from));
+    if from > 0 {
+        t.run_state_unknown();
+    }
+    t
+}
+
+/// Applies a replay's line (`bytes`, starting at byte `start` of the
+/// output) to `t`, as [`Update::Frame`] does: its items are keyed from
+/// its offset.
+fn apply_frame(t: &mut Transcript, bytes: &[u8], start: u64) {
+    t.set_source(line_source(start));
+    apply(t, &Line::parse(bytes));
 }
 
 /// How long [`Engine::take_queue`] waits for the `clear_queue` response.

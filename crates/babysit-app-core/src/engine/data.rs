@@ -587,10 +587,11 @@ impl Engine {
         })
     }
 
-    /// The rows of `$.current.items`: none while replaying, else the items,
-    /// after a first row for the earlier part when a read-only transcript
-    /// does not start at the beginning of the output (loaded on scrolling
-    /// up).
+    /// The rows of `$.current.items`: none while replaying, else the items
+    /// (a deck session's preview's until it syncs, see
+    /// [`OpenSession::shown_transcript`]), after a first row for the earlier
+    /// part when a read-only transcript does not start at the beginning of
+    /// the output (loaded on scrolling up).
     pub(super) fn row_ids(&self) -> Vec<RowId> {
         let Some(open) = self.open.as_ref().filter(|_| !self.replaying()) else {
             return Vec::new();
@@ -603,7 +604,7 @@ impl Engine {
             });
         earlier
             .into_iter()
-            .chain(open.transcript.items.iter().map(|i| RowId::Item {
+            .chain(open.shown_transcript().items.iter().map(|i| RowId::Item {
                 key: i.key,
                 rev: i.rev(),
             }))
@@ -621,7 +622,7 @@ impl Engine {
             RowId::Item { .. } => {
                 let open = self.open.as_ref().expect("items of the open session");
                 let offset = usize::from(open.replay().is_some_and(|r| r.from.is_some()));
-                Row::Item(open.transcript.items[index - offset].data(self.uses))
+                Row::Item(open.shown_transcript().items[index - offset].data(self.uses))
             }
         };
         to_value(row)

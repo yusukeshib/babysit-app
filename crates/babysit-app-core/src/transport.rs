@@ -27,7 +27,7 @@ pub use tailnet::TailnetTransport;
 /// The `babysit` arguments (after `--host <host>`) of each operation, the
 /// same for every transport.
 pub(crate) mod args {
-    use super::{RunSpec, SessionRef, SessionScope};
+    use super::{LogFilter, RunSpec, SessionRef, SessionScope};
 
     /// The `--recent` window of [`SessionScope::Recent`].
     pub const RECENT: &str = "6h";
@@ -58,6 +58,19 @@ pub(crate) mod args {
             a.push("--follow".to_owned());
         }
         a.extend(owned(&["--since", &since.to_string()]));
+        a
+    }
+
+    /// [`log`] with `filter` (babysit 0.30.0): `--until N` when it has an
+    /// end, and one `--skip-json` per skip rule.
+    pub fn log_with(s: &SessionRef, since: u64, follow: bool, filter: &LogFilter) -> Vec<String> {
+        let mut a = log(s, since, follow);
+        if let Some(until) = filter.until {
+            a.extend(owned(&["--until", &until.to_string()]));
+        }
+        for rule in filter.skip {
+            a.extend(owned(&["--skip-json", rule]));
+        }
         a
     }
 
@@ -376,6 +389,34 @@ pub struct LogStream {
     pub guard: Box<dyn StreamGuard>,
 }
 
+/// What a `babysit log` leaves out (babysit 0.30.0, see
+/// [`Transport::log_with`]). The default leaves out nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LogFilter {
+    /// Stop after the line that holds byte `until - 1` (`--until`): no line
+    /// that starts at or after `until` is sent.
+    pub until: Option<u64>,
+    /// `--skip-json` rules, each `K=V[,K=V...]`: a complete line that is a
+    /// JSON object whose leading top-level string members match every
+    /// `K=V` of one rule is replaced by a marker line
+    /// ([`crate::framing::skip_marker`]) that says how long it was.
+    pub skip: &'static [&'static str],
+}
+
+impl LogFilter {
+    /// Leaves out nothing: a plain `babysit log`.
+    pub fn is_empty(&self) -> bool {
+        self.until.is_none() && self.skip.is_empty()
+    }
+}
+
+/// Whether `e` is a babysit process's usage error
+/// ([`ProcessFailed::is_usage_error`]): it rejected the command line.
+pub(crate) fn is_usage_error(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ProcessFailed>()
+        .is_some_and(ProcessFailed::is_usage_error)
+}
+
 /// What keeps a stream's connection open (dropping it closes the
 /// connection), and says how the connection ended.
 ///
@@ -442,6 +483,34 @@ pub trait Transport: Send + Sync + 'static {
     /// the current end of the output. Read-only by construction: nothing is
     /// ever written to the session.
     fn log(&self, session: &SessionRef, since: u64, follow: bool) -> Result<LogStream>;
+    /// [`Self::log`] leaving out what `filter` says (`--until`,
+    /// `--skip-json`, babysit 0.30.0): skipped lines arrive as marker lines
+    /// ([`crate::framing::skip_marker`]). An older babysit rejects the
+    /// flags with a usage error ([`ProcessFailed`]) from
+    /// [`StreamGuard::finish`], before any output. A transport without
+    /// filters (the default) reads the plain output, which is a valid
+    /// answer too.
+    fn log_with(
+        &self,
+        session: &SessionRef,
+        since: u64,
+        follow: bool,
+        filter: &LogFilter,
+    ) -> Result<LogStream> {
+        let _ = filter;
+        self.log(session, since, follow)
+    }
+    /// `host` rejected [`Self::log_with`]'s flags before (see
+    /// [`Self::set_log_filter_unsupported`]): read it with [`Self::log`].
+    fn log_filter_unsupported(&self, host: &str) -> bool {
+        let _ = host;
+        false
+    }
+    /// Remembers that `host`'s babysit rejected [`Self::log_with`]'s flags,
+    /// for as long as this transport (and its clones) lives.
+    fn set_log_filter_unsupported(&self, host: &str) {
+        let _ = host;
+    }
     /// The session's current rendered terminal screen.
     fn screenshot(&self, session: &SessionRef) -> impl Future<Output = Result<Screen>> + Send;
     /// The bytes of the file at `path` on the session's host (`babysit
@@ -531,6 +600,15 @@ trait DynTransport: Send + Sync + 'static {
     fn dyn_status<'a>(&'a self, session: &'a SessionRef) -> BoxFuture<'a, SessionStatus>;
     fn dyn_attach(&self, session: &SessionRef, since: u64) -> Result<Attachment>;
     fn dyn_log(&self, session: &SessionRef, since: u64, follow: bool) -> Result<LogStream>;
+    fn dyn_log_with(
+        &self,
+        session: &SessionRef,
+        since: u64,
+        follow: bool,
+        filter: &LogFilter,
+    ) -> Result<LogStream>;
+    fn dyn_log_filter_unsupported(&self, host: &str) -> bool;
+    fn dyn_set_log_filter_unsupported(&self, host: &str);
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream>;
     fn dyn_write_file<'a>(
         &'a self,
@@ -566,6 +644,21 @@ impl<T: Transport> DynTransport for T {
     }
     fn dyn_log(&self, session: &SessionRef, since: u64, follow: bool) -> Result<LogStream> {
         self.log(session, since, follow)
+    }
+    fn dyn_log_with(
+        &self,
+        session: &SessionRef,
+        since: u64,
+        follow: bool,
+        filter: &LogFilter,
+    ) -> Result<LogStream> {
+        self.log_with(session, since, follow, filter)
+    }
+    fn dyn_log_filter_unsupported(&self, host: &str) -> bool {
+        self.log_filter_unsupported(host)
+    }
+    fn dyn_set_log_filter_unsupported(&self, host: &str) {
+        self.set_log_filter_unsupported(host)
     }
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.read_file(session, path)
@@ -641,6 +734,21 @@ impl Transport for SharedTransport {
     fn log(&self, session: &SessionRef, since: u64, follow: bool) -> Result<LogStream> {
         self.0.dyn_log(session, since, follow)
     }
+    fn log_with(
+        &self,
+        session: &SessionRef,
+        since: u64,
+        follow: bool,
+        filter: &LogFilter,
+    ) -> Result<LogStream> {
+        self.0.dyn_log_with(session, since, follow, filter)
+    }
+    fn log_filter_unsupported(&self, host: &str) -> bool {
+        self.0.dyn_log_filter_unsupported(host)
+    }
+    fn set_log_filter_unsupported(&self, host: &str) {
+        self.0.dyn_set_log_filter_unsupported(host)
+    }
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.0.dyn_read_file(session, path)
     }
@@ -698,6 +806,27 @@ impl Transport for SharedTransport {
 pub struct CliTransport {
     program: String,
     attached: Registry,
+    /// Hosts whose babysit rejected [`Transport::log_with`]'s flags.
+    filterless: FilterlessHosts,
+}
+
+/// The hosts of a transport (and its clones) whose babysit rejected
+/// [`Transport::log_with`]'s flags (older than 0.30.0).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FilterlessHosts(Arc<Mutex<std::collections::HashSet<String>>>);
+
+impl FilterlessHosts {
+    /// `host` rejected the flags.
+    pub(crate) fn contains(&self, host: &str) -> bool {
+        self.0.lock().is_ok_and(|h| h.contains(host))
+    }
+
+    /// Remembers that `host` rejected the flags.
+    pub(crate) fn insert(&self, host: &str) {
+        if let Ok(mut h) = self.0.lock() {
+            h.insert(host.to_owned());
+        }
+    }
 }
 
 /// The live stream processes of a [`CliTransport`] and its clones.
@@ -887,6 +1016,7 @@ impl CliTransport {
         Self {
             program: std::env::var(Self::ENV_OVERRIDE).unwrap_or_else(|_| "babysit".to_owned()),
             attached: Arc::default(),
+            filterless: FilterlessHosts::default(),
         }
     }
 
@@ -894,6 +1024,7 @@ impl CliTransport {
         Self {
             program: program.into(),
             attached: Arc::default(),
+            filterless: FilterlessHosts::default(),
         }
     }
 
@@ -1125,8 +1256,18 @@ impl Transport for CliTransport {
     }
 
     fn log(&self, session: &SessionRef, since: u64, follow: bool) -> Result<LogStream> {
+        self.log_with(session, since, follow, &LogFilter::default())
+    }
+
+    fn log_with(
+        &self,
+        session: &SessionRef,
+        since: u64,
+        follow: bool,
+        filter: &LogFilter,
+    ) -> Result<LogStream> {
         let mut c = self.command(&session.host);
-        c.args(args::log(session, since, follow))
+        c.args(args::log_with(session, since, follow, filter))
             // No stdin pipe at all: this connection cannot write to the
             // session.
             .stdin(Stdio::null());
@@ -1135,6 +1276,14 @@ impl Transport for CliTransport {
             reader,
             guard: Box::new(guard),
         })
+    }
+
+    fn log_filter_unsupported(&self, host: &str) -> bool {
+        self.filterless.contains(host)
+    }
+
+    fn set_log_filter_unsupported(&self, host: &str) {
+        self.filterless.insert(host);
     }
 
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
@@ -1322,6 +1471,52 @@ mod tests {
         assert_eq!(
             run_cwd(&spec("ts://h", Some("/srv")), home()),
             Some("/srv".into())
+        );
+    }
+
+    /// A log filter adds `--until` and one `--skip-json` per rule after
+    /// the plain arguments, and nothing when empty.
+    #[test]
+    fn log_filters_add_their_flags() {
+        let s = SessionRef::new("h", "id");
+        assert_eq!(
+            args::log_with(&s, 5, false, &LogFilter::default()),
+            args::log(&s, 5, false)
+        );
+        assert_eq!(
+            args::log(&s, 5, false),
+            ["log", "-s", "id", "--raw", "--since", "5"]
+        );
+        let filter = LogFilter {
+            until: Some(9),
+            skip: &["type=a", "type=b,command=c"],
+        };
+        assert!(!filter.is_empty());
+        assert_eq!(
+            args::log_with(&s, 5, true, &filter),
+            [
+                "log",
+                "-s",
+                "id",
+                "--raw",
+                "--follow",
+                "--since",
+                "5",
+                "--until",
+                "9",
+                "--skip-json",
+                "type=a",
+                "--skip-json",
+                "type=b,command=c"
+            ]
+        );
+        let skip_only = LogFilter {
+            until: None,
+            skip: &["type=a"],
+        };
+        assert_eq!(
+            args::log_with(&s, 0, false, &skip_only)[4..],
+            ["--since", "0", "--skip-json", "type=a"]
         );
     }
 
