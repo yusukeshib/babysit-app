@@ -128,8 +128,9 @@ skipped.
 - **Transcript**: the fonts above. The user's messages are on an accent-tinted band.
   Thinking is dim italic. A tool call is a one-line header (tool name,
   summary, links, status) that expands to its arguments and result on a
-  click. The tool name stands out by weight (`code_strong`, semibold),
-  not by a color: it is not a link. The summary is plain text. The links a tool result carries
+  click. The tool name stands out by a color, system purple, at the
+  normal weight (`code`): not blue or the accent, which mean a link, as it
+  is not one. The summary is plain text. The links a tool result carries
   (`details.links`, such as a babysit session's id) are accent text
   after the summary, separated by a quiet ` · `. They show collapsed or
   open, and a click on a link
@@ -330,7 +331,7 @@ app comes back to the foreground. SF Pro and SF Mono as on the Mac.
 | `headline` | a host's section header | 11 semibold | Footnote, semibold (13) |
 | `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Caption 1 (12) |
 | `code`, `diff` | commands, results, diffs | 12 mono | Footnote, SF Mono (13) |
-| `code_strong` | tool names | 12 mono semibold | Footnote, SF Mono, bold (13) |
+| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Footnote, SF Mono, bold (13) |
 
 Transcript text is one step below Body on purpose: a transcript is dense
 and long, as a document is, while the list and the controls stay at
