@@ -11,19 +11,57 @@ use gpui_kit::*;
 
 /// The system UI font (SF Pro).
 pub const UI_FONT: &str = ".SystemUIFont";
-/// Monospaced text: SF Mono, registered from the system font files by
-/// [`load_fonts`] (macOS does not list it as a family).
+/// The family of monospaced text: SF Mono, registered by [`load_fonts`]
+/// (macOS does not list it as a family).
 #[cfg(not(target_os = "ios"))]
-pub const MONO_FONT: &str = ".SF NS Mono";
+pub fn mono_font() -> &'static str {
+    MONO_FAMILY.get().copied().unwrap_or(SYSTEM_MONO_FAMILY)
+}
 /// Monospaced text on iOS: Noto Sans Mono, embedded (see [`load_fonts`]).
 #[cfg(target_os = "ios")]
-pub const MONO_FONT: &str = "Noto Sans Mono";
+pub fn mono_font() -> &'static str {
+    "Noto Sans Mono"
+}
 
-/// Registers SF Mono with the text system (once per process).
+/// The family [`load_fonts`] registered.
+#[cfg(not(target_os = "ios"))]
+static MONO_FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The system's SF Mono (`/System/Library/Fonts/SFNSMono.ttf`). It is a
+/// variable font, and GPUI loads only its default (regular) instance from
+/// it, so every weight renders regular.
+#[cfg(not(target_os = "ios"))]
+const SYSTEM_MONO_FAMILY: &str = ".SF NS Mono";
+
+/// The static SF Mono faces Terminal ships, one file per weight, so a
+/// semibold role (`code_strong`) gets a real semibold.
+#[cfg(not(target_os = "ios"))]
+const TERMINAL_MONO_FAMILY: &str = "SF Mono";
+
+/// Registers SF Mono with the text system (once per process): Terminal's
+/// static faces when they are there, else the system's variable font.
 #[cfg(not(target_os = "ios"))]
 pub fn load_fonts(cx: &App) {
-    static LOADED: std::sync::Once = std::sync::Once::new();
-    LOADED.call_once(|| {
+    const TERMINAL_FONTS: &str =
+        "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts";
+    MONO_FAMILY.get_or_init(|| {
+        // All four faces or none: a family without its semibold would
+        // render `code_strong` regular again.
+        let terminal: Option<Vec<std::borrow::Cow<'static, [u8]>>> =
+            ["Regular", "RegularItalic", "Semibold", "SemiboldItalic"]
+                .iter()
+                .map(|w| {
+                    std::fs::read(format!("{TERMINAL_FONTS}/SF-Mono-{w}.otf"))
+                        .ok()
+                        .map(std::borrow::Cow::Owned)
+                })
+                .collect();
+        if let Some(fonts) = terminal {
+            match cx.text_system().add_fonts(fonts) {
+                Ok(()) => return TERMINAL_MONO_FAMILY,
+                Err(e) => eprintln!("babysit-app: cannot load Terminal's SF Mono: {e:#}"),
+            }
+        }
         let fonts: Vec<std::borrow::Cow<'static, [u8]>> = [
             "/System/Library/Fonts/SFNSMono.ttf",
             "/System/Library/Fonts/SFNSMonoItalic.ttf",
@@ -35,6 +73,7 @@ pub fn load_fonts(cx: &App) {
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("babysit-app: cannot load SF Mono: {e:#}");
         }
+        SYSTEM_MONO_FAMILY
     });
 }
 
@@ -393,6 +432,7 @@ impl Palette {
             | TextStyle::Title
             | TextStyle::Body
             | TextStyle::Code
+            | TextStyle::CodeStrong
             | TextStyle::Diff => self.label,
             TextStyle::Headline
             | TextStyle::Secondary
@@ -425,6 +465,8 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
             | TextStyle::CodeTertiary
             | TextStyle::CodeError
             | TextStyle::Diff => (t.footnote, FontWeight::NORMAL, true),
+            // The embedded Noto Sans Mono has Regular and Bold only.
+            TextStyle::CodeStrong => (t.footnote, FontWeight::BOLD, true),
         };
     }
     #[allow(unreachable_code)]
@@ -443,6 +485,7 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
         | TextStyle::CodeTertiary
         | TextStyle::CodeError
         | TextStyle::Diff => (12., FontWeight::NORMAL, true),
+        TextStyle::CodeStrong => (12., FontWeight::SEMIBOLD, true),
     }
 }
 
@@ -641,7 +684,7 @@ pub fn apply_appearance(accent: Accent, window: &mut Window, cx: &mut App) {
     Theme::sync_scrollbar_appearance(cx);
     Theme::update(cx, |t| {
         t.font_family = UI_FONT.into();
-        t.mono_font_family = MONO_FONT.into();
+        t.mono_font_family = mono_font().into();
         t.radius = px(RADIUS);
         t.primary = p.accent;
         t.primary_hover = p.accent.opacity(0.9);
