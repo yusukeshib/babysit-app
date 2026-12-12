@@ -184,7 +184,9 @@ pub enum Action {
     /// more (`babysit hosts`); saved in the state file. Trimmed; where the
     /// transport has no `local` (iOS), only tailnet hosts, and a bare
     /// `<name>` means `ts://<name>`. A host followed already is left as
-    /// it is.
+    /// it is. The host is kept only once it answers (its session list is
+    /// read first, under `$.deck.busy`); else the action fails with an
+    /// error notice and nothing is saved.
     AddHost {
         host: String,
     },

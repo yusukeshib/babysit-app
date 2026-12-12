@@ -16,12 +16,14 @@ use futures::channel::mpsc;
 use futures::future::{Either, select};
 use futures::{FutureExt as _, StreamExt as _};
 
-use super::{Engine, StateFile};
+use serde_json::json;
+
+use super::{Engine, Reply, StateFile};
 use crate::filter::{Filter, SavedSession, SavedState};
 use crate::pi::reducer::NoticeLevel;
 use crate::sessions::{self, Direction, POLL_INTERVAL};
 use crate::tags::{self, TagColor, Tags};
-use crate::transport::{SessionInfo, SessionRef, SharedTransport, Transport as _};
+use crate::transport::{SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _};
 use crate::watch::{HostEvent, HostSessions, watch_host};
 
 /// How long changes of the session list are gathered before they are
@@ -419,20 +421,51 @@ impl Engine {
         self.save_state();
     }
 
-    /// Follows `host` besides the fixed hosts (see [`Action::AddHost`]).
+    /// Follows `host` besides the fixed hosts (see [`Action::AddHost`]),
+    /// once it answers: its session list is read first, and a host that
+    /// does not answer (a typo, Tailscale down, no babysit there) is not
+    /// kept, as nothing in the app removes a host.
     ///
     /// [`Action::AddHost`]: super::Action::AddHost
-    pub(super) fn add_host(&mut self, host: &str) -> Result<(), String> {
+    pub(super) fn add_host(&mut self, host: &str, reply: Reply) {
         let host = match normalize_host(host, &self.list.base_hosts) {
             Ok(h) => h,
-            Err(e) => return self.fail(format!("add_host: {e}")),
+            Err(e) => return self.fail_reply(reply, format!("add_host: {e}")),
         };
         if self.list.fixed_hosts().contains(&host) {
-            return Ok(());
+            return self.done(reply, Ok(json!({})));
         }
-        self.list.configured_hosts.push(host);
-        self.fixed_hosts_changed();
-        Ok(())
+        let Some(transport) = self.transport.clone() else {
+            return self.fail_reply(reply, "cannot add hosts here (no transport)");
+        };
+        if let Some(busy) = &self.busy {
+            let text = format!("busy: {busy}");
+            return self.fail_reply(reply, text);
+        }
+        self.busy = Some(format!("connecting to {host}…"));
+        self.notice = None;
+        self.mark();
+        self.spawn_task(|weak| async move {
+            let r = transport.list(&host, SessionScope::All).await;
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            e.busy = None;
+            let result = match r {
+                Ok(_) => {
+                    if !e.list.fixed_hosts().contains(&host) {
+                        e.list.configured_hosts.push(host);
+                        e.fixed_hosts_changed();
+                    }
+                    Ok(json!({}))
+                }
+                Err(err) => e
+                    .fail(format!("cannot reach {host}: {err:#}"))
+                    .map(|()| json!({})),
+            };
+            e.mark();
+            e.done(reply, result);
+        })
+        .detach();
     }
 
     /// Saves the added hosts and tells the list watcher.

@@ -352,7 +352,7 @@ impl Engine {
                 self.toggle_host(host);
                 Ok(())
             }
-            Action::AddHost { host } => self.add_host(&host),
+            Action::AddHost { host } => return self.add_host(&host, reply),
             Action::Reconnect => {
                 self.reconnect();
                 Ok(())

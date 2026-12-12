@@ -66,7 +66,7 @@ CI (`.github/workflows/ios.yml`, macOS) runs clippy for `aarch64-apple-ios` and 
 
 The simulator uses this Mac's network, so the Mac's Tailscale reaches the
 hosts. At first the app has no host: enter one in the list, as
-`ts://<name>` or `<name>`. One host is enough: the others it knows are
+`ts://<name>` or `<name>`; it is kept only if it answers. One host is enough: the others it knows are
 found through it. The app has no other way to add or remove hosts. On an iPhone the list and a session take turns (the back
 button or the edge swipe returns to the list). The iOS app is a limited
 edition: it has no Rename, Stop, color tags or interrupt. Back in the foreground, the

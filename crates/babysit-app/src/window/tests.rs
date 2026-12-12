@@ -3540,8 +3540,8 @@ fn a_compact_window_pushes_and_pops_sessions(cx: &mut TestAppContext) {
     assert_eq!(sliding(cx, &view), None, "wide back");
 }
 
-/// `add_host`: an empty host is refused with a notice, another is
-/// followed.
+/// `add_host`: an empty host is refused with a notice, and so is one that
+/// does not answer (the fake's `list` fails), which is not followed.
 #[gpui_kit::test]
 fn add_host(cx: &mut TestAppContext) {
     let fake = Fake::new();
@@ -3556,11 +3556,19 @@ fn add_host(cx: &mut TestAppContext) {
         json!({"name": "add_host", "value": "devbox"}),
         None,
     );
-    settle(cx, &view, "the host", |v, _| {
-        v.data()["hosts"]
-            .as_array()
-            .is_some_and(|h| h.contains(&json!("devbox")))
+    settle(cx, &view, "the unreachable host refused", |v, _| {
+        let d = v.data();
+        d["deck"]["busy"].is_null()
+            && d["deck"]["notice"]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("cannot reach devbox"))
     });
+    assert!(
+        !data(cx, &view)["hosts"]
+            .as_array()
+            .is_some_and(|h| h.contains(&json!("devbox"))),
+        "not followed"
+    );
 }
 
 /// A double click on a session row opens the session once and does not

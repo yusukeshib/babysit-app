@@ -4333,7 +4333,8 @@ fn read_only_stats_come_from_the_latest_answer_read() {
 
 /// A transport like `TailnetTransport`: no `local`; `babysit hosts` names
 /// the tailnet hosts it is asked, and `ts://a` also names `ts://b`; each
-/// host lists one running session, `<name>-s`.
+/// host lists one running session, `<name>-s`, except `ts://nope`, which
+/// does not answer.
 #[derive(Clone, Default)]
 struct NoLocal {
     /// The hosts each `babysit hosts` call was given.
@@ -4361,6 +4362,9 @@ impl Transport for NoLocal {
         host: &str,
         _: crate::transport::SessionScope,
     ) -> Result<Vec<SessionInfo>> {
+        if host == "ts://nope" {
+            anyhow::bail!("no route to host");
+        }
         let id = format!("{}-s", host.trim_start_matches("ts://"));
         Ok(vec![SessionInfo::from_value(
             json!({"id": id, "host": host,
@@ -4398,8 +4402,9 @@ fn session_ids(d: &Value) -> Vec<String> {
 }
 
 /// Without `local`, the host set is the hosts the user added and what
-/// they report: empty at first, followed as soon as one is added, saved,
-/// and followed from the start of the next run.
+/// they report: empty at first, followed as soon as one that answers is
+/// added (one that does not is refused and not saved), saved, and followed
+/// from the start of the next run.
 #[test]
 fn without_local_the_added_hosts_make_the_host_set() {
     let path = scratch_state("added-hosts");
@@ -4422,6 +4427,21 @@ fn without_local_the_added_hosts_make_the_host_set() {
             .unwrap_err();
         assert!(e.starts_with("add_host:"), "{bad:?}: {e}");
     }
+    // A host that does not answer is refused, and nothing is kept.
+    let e = deck
+        .act(json!({"name": "add_host", "host": "nope"}))
+        .unwrap_err();
+    assert!(e.contains("cannot reach ts://nope"), "{e}");
+    let d = deck.data();
+    assert_eq!(d["hosts"], json!([]));
+    assert_eq!(d["deck"]["busy"], Value::Null);
+    assert!(
+        !path.exists()
+            || serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap()
+                ["hosts"]
+                .is_null(),
+        "the host was saved"
+    );
     // A bare name is a tailnet host.
     deck.act(json!({"name": "add_host", "host": " a "}))
         .unwrap();

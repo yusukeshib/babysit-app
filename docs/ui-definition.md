@@ -391,7 +391,8 @@ refused.
   `open_adjacent_session`, `new_session`,
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
   `reset_filter`, `toggle_host`, `add_host` (a host followed besides the transport's own, saved in
-  `state.json`),
+  `state.json` once it answers; one that does not is refused with an error
+  notice),
   `reconnect` (connect again at once, without waiting for the retry),
   `set_tag`, `set_view`, `load_earlier`, and
   the window-only `go_back` / `go_forward` (the window's history, see
