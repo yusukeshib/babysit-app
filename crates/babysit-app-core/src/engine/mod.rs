@@ -357,7 +357,6 @@ impl Engine {
                 self.reconnect();
                 Ok(())
             }
-            Action::RemoveHost { host } => self.remove_host(&host),
             Action::SetTag { host, id, color } => self.set_tag(&host, &id, color),
             Action::SetFilter { field, value } => self.change_filter(|f| f.set(field, &value)),
             Action::ToggleFilter { field, value } => {

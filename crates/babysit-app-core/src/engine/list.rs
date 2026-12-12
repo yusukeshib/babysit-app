@@ -435,19 +435,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Stops following a host added with [`Self::add_host`].
-    pub(super) fn remove_host(&mut self, host: &str) -> Result<(), String> {
-        let host = host.trim();
-        let Some(i) = self.list.configured_hosts.iter().position(|h| h == host) else {
-            return self.fail(format!("remove_host: `{host}` was not added"));
-        };
-        let host = self.list.configured_hosts.remove(i);
-        // Until `babysit hosts` answers again (it may still list it).
-        self.list.hosts.retain(|h| *h != host);
-        self.fixed_hosts_changed();
-        Ok(())
-    }
-
     /// Saves the added hosts and tells the list watcher.
     fn fixed_hosts_changed(&mut self) {
         self.save_state();

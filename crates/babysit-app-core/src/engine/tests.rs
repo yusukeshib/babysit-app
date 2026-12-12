@@ -4399,8 +4399,7 @@ fn session_ids(d: &Value) -> Vec<String> {
 
 /// Without `local`, the host set is the hosts the user added and what
 /// they report: empty at first, followed as soon as one is added, saved,
-/// followed from the start of the next run, and gone with its rows (and
-/// the hosts found through it) once removed.
+/// and followed from the start of the next run.
 #[test]
 fn without_local_the_added_hosts_make_the_host_set() {
     let path = scratch_state("added-hosts");
@@ -4415,7 +4414,6 @@ fn without_local_the_added_hosts_make_the_host_set() {
     let deck = spawn();
     let d = deck.wait_data("the empty list", |d| d["deck"]["list_loaded"] == true);
     assert_eq!(d["hosts"], json!([]));
-    assert_eq!(d["deck"]["configured_hosts"], json!([]));
     assert!(sessions(&d).is_empty());
 
     for bad in ["", "  ", "ssh://x", "ts://", "ts://a b"] {
@@ -4427,13 +4425,9 @@ fn without_local_the_added_hosts_make_the_host_set() {
     // A bare name is a tailnet host.
     deck.act(json!({"name": "add_host", "host": " a "}))
         .unwrap();
-    let d = deck.wait_data("the added host and the host it reports", |d| {
+    deck.wait_data("the added host and the host it reports", |d| {
         d["hosts"] == json!(["ts://a", "ts://b"]) && session_ids(d) == ["a-s", "b-s"]
     });
-    assert_eq!(
-        d["deck"]["configured_hosts"],
-        json!([{"host": "ts://a", "label": "a"}])
-    );
     assert!(
         t.asked.lock().unwrap().iter().any(|k| k == &["ts://a"]),
         "`babysit hosts` asks the added host"
@@ -4449,22 +4443,10 @@ fn without_local_the_added_hosts_make_the_host_set() {
     deck.wait_data("the saved host, followed from the start", |d| {
         d["hosts"] == json!(["ts://a", "ts://b"]) && session_ids(d) == ["a-s", "b-s"]
     });
-    deck.act(json!({"name": "remove_host", "host": "ts://a"}))
-        .unwrap();
-    let d = deck.wait_data("no host", |d| {
-        d["hosts"] == json!([]) && sessions(d).is_empty()
-    });
-    assert_eq!(d["deck"]["configured_hosts"], json!([]));
-    let e = deck
-        .act(json!({"name": "remove_host", "host": "ts://a"}))
-        .unwrap_err();
-    assert!(e.contains("was not added"), "{e}");
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved.get("hosts"), None);
 }
 
 /// With `local` (the Mac), an added host is taken as it is written (an SSH
-/// host, say) and follows `local`; removing it leaves the rest.
+/// host, say) and follows `local`.
 #[test]
 fn with_local_an_added_host_follows_local() {
     let fake = Fake::new();
@@ -4474,10 +4456,6 @@ fn with_local_an_added_host_follows_local() {
     let mut hosts = vec!["local".to_owned(), "devbox".to_owned()];
     hosts.extend(fake.hosts.lock().unwrap().iter().cloned());
     deck.wait_data("the added host", |d| d["hosts"] == json!(hosts));
-    deck.act(json!({"name": "remove_host", "host": "devbox"}))
-        .unwrap();
-    let hosts = json!(fake.host_options());
-    deck.wait_data("the hosts without it", |d| d["hosts"] == hosts);
 }
 
 #[test]

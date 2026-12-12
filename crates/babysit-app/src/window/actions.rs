@@ -39,9 +39,6 @@ pub(super) enum Then {
     ReapplyWidgets,
     /// A list's `on_reach_start` action was answered.
     ReachedStart(String),
-    /// `add_host` was answered: the Hosts sheet closes once it took the
-    /// host (an invalid one keeps it open, with the engine's notice).
-    HostAdded,
 }
 
 impl WindowView {
@@ -192,12 +189,6 @@ impl WindowView {
                     s.set_cursor_position(end, window, cx);
                 });
             }
-            (Then::HostAdded, Ok(_)) => {
-                if std::mem::take(&mut self.hosts_sheet) {
-                    self.sheet_closed(window, cx);
-                    cx.notify();
-                }
-            }
             (Then::ReapplyWidgets, Ok(r)) => {
                 let rev = r["rev"].as_u64().unwrap_or(0);
                 if self.rev >= rev {
@@ -266,7 +257,6 @@ impl WindowView {
                 self.sheet_closed(window, cx);
                 Then::Nothing
             }
-            Action::AddHost { .. } => Then::HostAdded,
             // A session opened from within the one shown (a child's row),
             // not from the list in the drawer: a push.
             Action::OpenSession { .. } => {
@@ -319,20 +309,6 @@ impl WindowView {
             LocalAction::GoForward => self.go(Step::Forward, cx),
             LocalAction::ShowList => self.open_drawer(cx),
             LocalAction::HideList => self.close_drawer(cx),
-            LocalAction::BeginHosts => {
-                self.new_session = None;
-                self.rename_target = None;
-                self.hosts_sheet = true;
-                self.compose();
-                self.shown_sheets.clear();
-                self.focus_shown_sheets(window, cx);
-                cx.notify();
-            }
-            LocalAction::CancelHosts => {
-                self.hosts_sheet = false;
-                self.sheet_closed(window, cx);
-                cx.notify();
-            }
         }
     }
 

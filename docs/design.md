@@ -390,8 +390,10 @@ the same on both. The UI definition names the differing ones by role
   moves: the history and the engine are as without it.
 - **List (the drawer on iPhone)**: a bar with the close button (the list
   symbol, where the list button is; only while a session is shown) and
-  `+` (tint) at the right, then a Large Title "Sessions"; `+` opens a
-  menu: New Session… and Hosts…. One section per host: its name as a section
+  `+` (tint) at the right, then a Large Title "Sessions"; `+` opens the
+  New Session sheet. While there is no host, a short explanation and a
+  one-line field (`ts://name`) with an Add button take the first one; the
+  others are found through it. One section per host: its name as a section
   header (Footnote, semibold, secondary) with the collapse chevron; no
   button on the header. Rows: the kind icon (20, secondary), the title
   (Body) and the attention dot at the trailing edge. A tap opens
