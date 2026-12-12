@@ -228,8 +228,23 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   replaces them (`Update::Preview`): only shown, never written to, kept
   or cached, without an `earlier` row; the header still says connecting,
   the composer stays disabled, and the state, status line and dialogs
-  are the real transcript's. A preview read after the snapshot is
-  dropped, and so is one that cannot be read. An answer to `get_messages` without messages does not sync:
+  are the real transcript's. Nobody answers in the preview: its dialogs
+  still pending there end as `closed` when it is built (as a session's
+  end closes them), so they show without answer controls (an answer
+  would be checked against the real transcript, whose notices do not
+  show meanwhile); those pi waits for come with the snapshot and the
+  scan (below). The preview is read only filtered: a host whose babysit
+  cannot leave out what a transcript does not show (older than 0.30.0,
+  known or rejecting the flags) gets none, since its plain last 256 KiB
+  can be megabytes of `get_messages` responses competing with the
+  snapshot. A preview read after the snapshot is dropped, and so is one
+  that cannot be read. It belongs to the first sync of a first open:
+  whenever the driver says it syncs again (`Connecting`, after a
+  reconnect or a resync) the engine drops a preview it shows and the
+  driver one it still reads, and when the driver ends before the
+  snapshot (the session exited, or the driver failed: every end the
+  open session sees is reported as one of those) the engine drops it,
+  so the transcript's notices show. An answer to `get_messages` without messages does not sync:
   it is asked again, and after three such answers the driver fails. Every
   later attach starts with `get_state` as a probe (a resumed transcript
   with `get_state` and `get_session_stats`). A watchdog guards every

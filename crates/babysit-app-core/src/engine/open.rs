@@ -172,7 +172,9 @@ pub(super) enum Body {
         /// ([`Update::Preview`]), whose items `$.current.items` shows
         /// meanwhile. Only shown: never written to, kept or cached, and
         /// without an `earlier` row; everything else (state, stats,
-        /// dialogs) is the transcript's. Dropped whenever `synced` changes.
+        /// dialogs) is the transcript's, and its pending dialogs show as
+        /// closed (nobody answers in it). Dropped whenever `synced` changes
+        /// and when the driver ends (exited, or failed).
         preview: Option<Box<Transcript>>,
     },
     /// A read-only transcript replayed from the session's output, with
@@ -813,12 +815,21 @@ impl Engine {
                         (*synced, *dialogs_reported) = (false, false);
                         *preview = None;
                     }
+                    // The driver ended (every end the open session sees
+                    // says so): no snapshot will supersede the preview,
+                    // and the transcript shows its notices.
+                    Update::State(ConnState::Exited(_) | ConnState::Error(_)) => {
+                        *preview = None;
+                    }
                     // Shown until the snapshot comes, which supersedes it.
+                    // Nobody answers in it: its pending dialogs show as
+                    // closed (those pi waits for come with the snapshot).
                     Update::Preview { frames, from } if !*synced => {
                         let mut t = replay_from(*from);
                         for f in frames {
                             apply_frame(&mut t, &f.bytes, f.start);
                         }
+                        t.close_pending_dialogs();
                         *preview = Some(Box::new(t));
                     }
                     _ => {}

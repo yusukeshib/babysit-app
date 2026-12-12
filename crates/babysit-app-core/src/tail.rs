@@ -488,6 +488,47 @@ pub(crate) async fn read_earlier<T: Transport>(
     until: u64,
     skip: &'static [&'static str],
 ) -> Result<Earlier> {
+    let earlier = read_earlier_as(transport, session, from, until, skip, Unfiltered::Plain).await?;
+    Ok(earlier.expect("read plain when babysit cannot filter"))
+}
+
+/// [`read_earlier`] only when the host's babysit filters (0.30.0):
+/// `Ok(None)`, without reading, when it is known not to
+/// ([`Transport::log_filter_unsupported`]), and when it rejects the filter
+/// (the host is remembered, see [`finish_log`]): the same is not read
+/// plain. For a read that is worth it only filtered (a deck session's
+/// preview, whose plain output can hold megabytes of `get_messages`
+/// responses that would compete with the snapshot).
+pub(crate) async fn read_earlier_filtered<T: Transport>(
+    transport: &T,
+    session: &SessionRef,
+    from: u64,
+    until: u64,
+    skip: &'static [&'static str],
+) -> Result<Option<Earlier>> {
+    read_earlier_as(transport, session, from, until, skip, Unfiltered::Skip).await
+}
+
+/// What [`read_earlier_as`] does when the host's babysit cannot filter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unfiltered {
+    /// Reads the plain output.
+    Plain,
+    /// Reads nothing (`None`).
+    Skip,
+}
+
+async fn read_earlier_as<T: Transport>(
+    transport: &T,
+    session: &SessionRef,
+    from: u64,
+    until: u64,
+    skip: &'static [&'static str],
+    unfiltered: Unfiltered,
+) -> Result<Option<Earlier>> {
+    if unfiltered == Unfiltered::Skip && transport.log_filter_unsupported(&session.host) {
+        return Ok(None);
+    }
     let start = TailStart {
         start: from,
         since: from.saturating_sub(1),
@@ -514,7 +555,7 @@ pub(crate) async fn read_earlier<T: Transport>(
             reader.committed()
         };
         if next_line >= until {
-            return Ok(done(out, &reader));
+            return Ok(Some(done(out, &reader)));
         }
         match log.stream.reader.read(&mut buf).await {
             Ok(0) => {
@@ -522,7 +563,10 @@ pub(crate) async fn read_earlier<T: Transport>(
                     .await
                     .context("reading earlier output")?
                 {
-                    return Ok(done(out, &reader));
+                    return Ok(Some(done(out, &reader)));
+                }
+                if unfiltered == Unfiltered::Skip {
+                    return Ok(None);
                 }
                 // Rejected before any output: the same, plain.
                 log = open_log(
@@ -538,7 +582,7 @@ pub(crate) async fn read_earlier<T: Transport>(
                 delivered = true;
                 for frame in reader.push(&buf[..n]) {
                     if frame.start >= until {
-                        return Ok(done(out, &reader));
+                        return Ok(Some(done(out, &reader)));
                     }
                     out.push(frame);
                 }
@@ -1698,6 +1742,41 @@ mod tests {
             futures::executor::block_on(read_earlier(&logs, &s, 0, 100, TRANSCRIPT_SKIP)).is_err()
         );
         assert!(!logs.log_filter_unsupported("local"));
+    }
+
+    /// A read that is worth it only filtered gives up when babysit rejects
+    /// the filter (the host is remembered, nothing is read plain), and
+    /// reads nothing once the host is known not to filter. Filtered, it
+    /// reads what `read_earlier` does.
+    #[test]
+    fn a_filtered_only_read_gives_up_without_filters() {
+        let lines = [typed("a"), typed("agent_end"), typed("b")];
+        let s = SessionRef::new("local", "s");
+        let read = |logs: &Logs| {
+            futures::executor::block_on(read_earlier_filtered(logs, &s, 0, 100, TRANSCRIPT_SKIP))
+                .unwrap()
+        };
+        let filter = LogFilter {
+            until: Some(100),
+            skip: TRANSCRIPT_SKIP,
+        };
+
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = lines.concat().into_bytes();
+        let earlier = read(&logs).expect("filtered");
+        let plain =
+            futures::executor::block_on(read_earlier(&logs, &s, 0, 100, TRANSCRIPT_SKIP)).unwrap();
+        assert_eq!(earlier, plain);
+        assert_eq!(earlier.frames.len(), 2);
+
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = lines.concat().into_bytes();
+        logs.old.store(true, Ordering::SeqCst);
+        assert_eq!(read(&logs), None);
+        assert_eq!(logs.filters(), [Some(filter)], "no plain retry");
+        assert!(logs.log_filter_unsupported("local"));
+        assert_eq!(read(&logs), None);
+        assert_eq!(logs.filters(), [Some(filter)], "nothing read");
     }
 
     /// A followed transcript asks for the filter and reads markers: their

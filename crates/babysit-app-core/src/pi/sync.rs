@@ -3,9 +3,10 @@
 //! 1. `status` gives the output size O.
 //! 2. Attach from O; every byte read advances the offset. Alongside, the
 //!    last [`crate::tail::TRANSCRIPT_STEP_BYTES`] before O are read as a
-//!    read-only transcript reads them ([`crate::tail::TRANSCRIPT_SKIP`]):
-//!    the engine shows them until the snapshot comes ([`Update::Preview`],
-//!    sent only while not synced).
+//!    read-only transcript reads them ([`crate::tail::TRANSCRIPT_SKIP`],
+//!    only when the host's babysit can leave those lines out): the engine
+//!    shows them until the snapshot comes ([`Update::Preview`], sent only
+//!    while not synced).
 //! 3. Send `get_state` and `get_messages`. Lines read before a
 //!    `get_messages` response are dropped (the snapshot already contains
 //!    them); the transcript is rebuilt from its messages; every later line is
@@ -79,6 +80,7 @@ use crate::pi::reducer::{DialogScan, NoticeLevel, Transcript, apply, dialog_mark
 use crate::pi::rpc::{Kind, Line, command};
 use crate::tail::{
     Earlier, TRANSCRIPT_SKIP, TRANSCRIPT_STEP_BYTES, finish_log, open_log, read_earlier,
+    read_earlier_filtered,
 };
 use crate::transport::{LogFilter, SessionRef, SessionState, SessionStatus, Transport};
 
@@ -146,7 +148,12 @@ pub enum Update {
     /// [`crate::tail::TRANSCRIPT_SKIP`]; reading from byte `from`, 0 for
     /// the output's start), read alongside it (step 2): the engine shows
     /// them, replayed as a read-only transcript, until the snapshot comes.
-    /// Sent only before the transcript is synced; it changes no
+    /// Sent only before the transcript is synced, only when the host's
+    /// babysit leaves those lines out (0.30.0; plain, the window can hold
+    /// megabytes of `get_messages` responses), and never after the driver
+    /// sent [`ConnState::Connecting`] again: that drops the preview (the
+    /// engine drops one it shows, the driver one it still reads), so a
+    /// preview belongs to the first sync of a first open. It changes no
     /// transcript ([`Update::apply_to`] ignores it).
     Preview {
         frames: Vec<Frame>,
@@ -1170,8 +1177,12 @@ async fn scan_window<T: Transport>(
 /// Reads the last [`TRANSCRIPT_STEP_BYTES`] of the output before `open_at`
 /// as a read-only transcript would ([`TRANSCRIPT_SKIP`]), for the engine to
 /// show until the snapshot comes ([`Update::Preview`]): the lines and where
-/// reading started. `None` when there is no output before `open_at`, or it
-/// could not be read (the snapshot still comes).
+/// reading started. `None` when there is no output before `open_at`, the
+/// host's babysit cannot leave out what a transcript does not show (older
+/// than 0.30.0: read plain, the window can hold megabytes of `get_messages`
+/// responses, which would compete with the snapshot and make the open
+/// slower; see [`read_earlier_filtered`]), or it could not be read (the
+/// snapshot still comes).
 async fn preview_window<T: Transport>(
     transport: &T,
     session: &SessionRef,
@@ -1181,8 +1192,8 @@ async fn preview_window<T: Transport>(
         return None;
     }
     let from = open_at.saturating_sub(TRANSCRIPT_STEP_BYTES);
-    match read_earlier(transport, session, from, open_at, TRANSCRIPT_SKIP).await {
-        Ok(earlier) => Some((earlier, from)),
+    match read_earlier_filtered(transport, session, from, open_at, TRANSCRIPT_SKIP).await {
+        Ok(earlier) => earlier.map(|e| (e, from)),
         Err(e) => {
             eprintln!("babysit-app: reading the output for a preview: {e:#}");
             None
@@ -1428,6 +1439,10 @@ async fn drive<T: Transport>(
                             link.set_live();
                             send(Update::State(ConnState::Live));
                         } else if back {
+                            // The engine drops a preview it shows: so
+                            // does the driver, whatever it still reads
+                            // (see `Update::Preview`).
+                            preview = None;
                             send(Update::State(ConnState::Connecting));
                         }
                     }
@@ -1570,7 +1585,8 @@ async fn drive<T: Transport>(
             framer = Framer::new(at);
             scan = Some(scan_window(transport, &session, at).boxed_local());
             // The transcript shown stays until the new snapshot: no preview
-            // (one still being read belongs to the first open).
+            // (one still being read belongs to the first open, and the
+            // engine drops one it shows on `Connecting`).
             preview = None;
             resuming = false;
             link.set_connecting();
@@ -2030,6 +2046,13 @@ mod tests {
         hold_logs: Arc<AtomicBool>,
         /// The held streams' output, and what they output then.
         held: Arc<Mutex<Vec<Held>>>,
+        /// A babysit older than 0.30.0: `log_with` fails with a usage
+        /// error, before any output.
+        old: Arc<AtomicBool>,
+        /// [`Transport::set_log_filter_unsupported`]'s hosts.
+        filterless: Arc<Mutex<Vec<String>>>,
+        /// The `log_with` streams opened.
+        filtered_logs: Arc<AtomicUsize>,
     }
 
     /// A held `log` stream of [`Pipe`]: its output, and what it outputs
@@ -2149,11 +2172,24 @@ mod tests {
             _: bool,
             filter: &LogFilter,
         ) -> Result<LogStream> {
+            self.filtered_logs.fetch_add(1, Ordering::SeqCst);
+            if self.old.load(Ordering::SeqCst) {
+                return Ok(LogStream {
+                    reader: Box::pin(futures::io::Cursor::new(Vec::new())),
+                    guard: Box::new(crate::tail::testing::Rejected),
+                });
+            }
             if self.filters.load(Ordering::SeqCst) {
                 self.read(since, filter)
             } else {
                 self.read(since, &LogFilter::default())
             }
+        }
+        fn log_filter_unsupported(&self, host: &str) -> bool {
+            self.filterless.lock().unwrap().iter().any(|h| h == host)
+        }
+        fn set_log_filter_unsupported(&self, host: &str) {
+            self.filterless.lock().unwrap().push(host.to_owned());
         }
         async fn screenshot(&self, _: &SessionRef) -> Result<crate::screen::Screen> {
             anyhow::bail!("no screen")
@@ -2887,7 +2923,8 @@ mod tests {
             Update::Preview { frames, from } => Some((frames.len(), *from)),
             _ => None,
         });
-        // Without filters (an older babysit) nothing is left out.
+        // A transport whose `log_with` does not filter (the trait's
+        // default) leaves nothing out.
         assert_eq!(preview, Some((lines.len(), o - TRANSCRIPT_STEP_BYTES)));
 
         // The read ends after the snapshot came: no preview.
@@ -2910,5 +2947,41 @@ mod tests {
         let h = Harness::start_on(pipe, output.len() as u64, start);
         assert_eq!(h.pipe.logs.load(Ordering::SeqCst), 0);
         assert_eq!(h.count(|u| matches!(u, Update::Preview { .. })), 0);
+    }
+
+    /// The preview is read only filtered: a host whose babysit rejects the
+    /// filter (older than 0.30.0) or is known to gets none, and its plain
+    /// output is not read for it (megabytes of `get_messages` responses
+    /// would compete with the snapshot). The dialog scan still reads it
+    /// plain, and the session syncs.
+    #[test]
+    fn a_host_without_filters_gets_no_preview() {
+        let output = jsonl(&[
+            json!({"type": "agent_start"}),
+            json!({"type": "message_end", "message": {"role": "user", "content": "hi"}}),
+        ]);
+        for known in [false, true] {
+            let pipe = Pipe::default();
+            *pipe.output.lock().unwrap() = Some(output.clone());
+            pipe.old.store(true, Ordering::SeqCst);
+            if known {
+                pipe.set_log_filter_unsupported("local");
+            }
+            let mut h = Harness::start_on(pipe, output.len() as u64, Start::default());
+            h.sync();
+            assert_eq!(h.count(|u| matches!(u, Update::Preview { .. })), 0);
+            assert!(h.pipe.log_filter_unsupported("local"));
+            // The scan's one plain read (the output is one chunk); the
+            // preview read nothing plain.
+            assert_eq!(h.pipe.logs.load(Ordering::SeqCst), 1, "known: {known}");
+            let rejected = h.pipe.filtered_logs.load(Ordering::SeqCst);
+            if known {
+                assert_eq!(rejected, 0);
+            } else {
+                assert!((1..=2).contains(&rejected), "{rejected}");
+            }
+            assert_eq!(h.count(|u| matches!(u, Update::Reset { .. })), 1);
+            assert_eq!(h.count(|u| matches!(u, Update::Dialogs(_))), 1);
+        }
     }
 }
