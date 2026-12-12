@@ -36,4 +36,5 @@ pub mod tags;
 pub mod tail;
 pub mod transport;
 pub mod ui;
+pub mod upload;
 pub mod watch;

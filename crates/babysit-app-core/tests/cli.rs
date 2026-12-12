@@ -32,6 +32,17 @@ const SCRIPTS: &[(&str, &str)] = &[
         "echo \"error: unrecognized subcommand 'events'\" >&2\necho >&2\necho 'Usage: babysit [OPTIONS] <COMMAND>' >&2\nexit 2",
     ),
     ("works.sh", "echo whole"),
+    // `babysit --host local put -s s -- NAME`: stdin into put.in, then
+    // the path, as babysit prints it.
+    (
+        "put.sh",
+        "d=$(dirname \"$0\")\necho \"$@\" > \"$d/put.args\"\ncat > \"$d/put.in\"\necho \"/home/u/.babysit/uploads/$5/$7\"",
+    ),
+    // Reads stdin to its end, then says it got all of it.
+    (
+        "put-ends.sh",
+        "d=$(dirname \"$0\")\ncat > /dev/null\ntouch \"$d/put-ended\"\necho /x",
+    ),
     (
         "chatty.sh",
         "i=0\nwhile [ $i -lt 4000 ]; do echo \"warning: line $i of noise for the pipe\" >&2; i=$((i+1)); done\necho done\nexit 1",
@@ -192,6 +203,84 @@ fn a_chatty_stderr_does_not_stall_the_stream() {
     let failed = e.downcast_ref::<ProcessFailed>().unwrap();
     assert!(failed.stderr.len() <= 4096, "{}", failed.stderr.len());
     assert!(failed.stderr.ends_with("line 3999 of noise for the pipe"));
+}
+
+/// `write_file` sends the bytes as babysit's stdin and returns the path
+/// it printed.
+#[test]
+fn write_file_sends_the_bytes_and_returns_the_printed_path() {
+    let path = script("put.sh");
+    let dir = path.parent().unwrap().to_owned();
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(300_000).collect();
+    let written = within(
+        20,
+        cli(&path).write_file(
+            &session(),
+            "a b.bin",
+            Box::pin(futures::io::Cursor::new(bytes.clone())),
+        ),
+    )
+    .unwrap();
+    assert_eq!(written, "/home/u/.babysit/uploads/s/a b.bin");
+    assert_eq!(std::fs::read(dir.join("put.in")).unwrap(), bytes);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("put.args")).unwrap(),
+        "--host local put -s s -- a b.bin\n"
+    );
+
+    // An older babysit rejects the command line.
+    let e = within(
+        10,
+        cli(&script("usage.sh")).write_file(
+            &session(),
+            "a.txt",
+            Box::pin(futures::io::Cursor::new(vec![0u8; 200_000])),
+        ),
+    )
+    .unwrap_err();
+    let failed = e.downcast_ref::<ProcessFailed>().expect("a ProcessFailed");
+    assert_eq!(failed.command, "babysit put");
+    assert!(failed.is_usage_error(), "{failed}");
+}
+
+/// Reads `first`, then fails.
+struct FailingReader(Option<Vec<u8>>);
+
+impl futures::io::AsyncRead for FailingReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Ready(match self.0.take() {
+            Some(first) => {
+                buf[..first.len()].copy_from_slice(&first);
+                Ok(first.len())
+            }
+            None => Err(std::io::Error::other("disk gone")),
+        })
+    }
+}
+
+/// A file that fails to read stops babysit before its stdin ends: it never
+/// takes what it got for the whole file.
+#[test]
+fn write_file_whose_input_fails_stops_babysit_before_the_end() {
+    let path = script("put-ends.sh");
+    let ended = path.parent().unwrap().join("put-ended");
+    let _ = std::fs::remove_file(&ended);
+    let e = within(
+        10,
+        cli(&path).write_file(
+            &session(),
+            "a.txt",
+            Box::pin(FailingReader(Some(b"part".to_vec()))),
+        ),
+    )
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("disk gone"), "{e:#}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!ended.exists(), "babysit saw the end of its stdin");
 }
 
 fn babysit_available() -> bool {

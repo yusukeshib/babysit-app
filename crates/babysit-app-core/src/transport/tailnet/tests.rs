@@ -286,6 +286,96 @@ fn a_stream_whose_connection_is_lost_finishes_with_an_error() {
 }
 
 #[test]
+fn write_file_sends_the_bytes_as_stdin_and_returns_the_printed_path() {
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
+    let (tx, rx) = std_mpsc::channel();
+    let t = serve(move |c| {
+        assert_eq!(c.args(), ["put", "-s", "s1", "--", "-a b.bin"]);
+        let mut got = Vec::new();
+        loop {
+            match c.frame().expect("stdin") {
+                (STDIN, payload) => got.extend(payload),
+                (STDIN_EOF, _) => break,
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+        tx.send(got).unwrap();
+        c.send(STDOUT, b"/home/u/.babysit/uploads/s1/-a b 2.bin\n");
+        c.exit(0);
+    });
+    let path = async_io::block_on(t.write_file(
+        &session(),
+        "-a b.bin",
+        Box::pin(futures::io::Cursor::new(bytes.clone())),
+    ))
+    .unwrap();
+    assert_eq!(path, "/home/u/.babysit/uploads/s1/-a b 2.bin");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), bytes);
+}
+
+#[test]
+fn write_file_on_an_older_babysit_is_a_usage_error() {
+    let t = serve(|c| {
+        c.send(
+            STDERR,
+            b"error: unrecognized subcommand 'put'\n\nUsage: babysit",
+        );
+        c.exit(2);
+    });
+    let e = async_io::block_on(t.write_file(
+        &session(),
+        "a.txt",
+        Box::pin(futures::io::Cursor::new(b"x".to_vec())),
+    ))
+    .unwrap_err();
+    let failed = e.downcast_ref::<ProcessFailed>().expect("ProcessFailed");
+    assert_eq!(failed.command, "babysit put");
+    assert!(failed.is_usage_error(), "{failed:?}");
+}
+
+/// Reads `first`, then fails.
+struct FailingReader(Option<Vec<u8>>);
+
+impl AsyncRead for FailingReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Ready(match self.0.take() {
+            Some(first) => {
+                buf[..first.len()].copy_from_slice(&first);
+                Ok(first.len())
+            }
+            None => Err(std::io::Error::other("disk gone")),
+        })
+    }
+}
+
+#[test]
+fn write_file_whose_input_fails_never_ends_the_remote_stdin() {
+    let (tx, rx) = std_mpsc::channel();
+    let t = serve(move |c| {
+        let mut frames = Vec::new();
+        while let Some(f) = c.frame() {
+            frames.push(f);
+        }
+        tx.send(frames).unwrap();
+    });
+    let e = async_io::block_on(t.write_file(
+        &session(),
+        "a.txt",
+        Box::pin(FailingReader(Some(b"part".to_vec()))),
+    ))
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("disk gone"), "{e:#}");
+    // The connection closed without STDIN_EOF (the part may or may not
+    // have gone out first).
+    let frames = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(frames.iter().all(|(kind, _)| *kind == STDIN), "{frames:?}");
+}
+
+#[test]
 fn events_keep_stdin_open() {
     let (tx, rx) = std_mpsc::channel();
     let t = serve(move |c| {

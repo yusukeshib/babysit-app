@@ -32,14 +32,19 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     a tailnet host does not outlive it. A stream (`attach`, `log`,
     `events`) reports at its end whether it failed
     (`StreamGuard::finish`): for the CLI, whether its process failed, with
-    the end of its stderr.
+    the end of its stderr. `write_file` (`babysit put`) feeds a file to
+    babysit's stdin, which takes its end for the end of the file: a file
+    that fails to read stops babysit (its group, or the tailnet
+    connection) before its stdin closes, so a cut file never passes for a
+    whole one.
     `TailnetTransport` (for iOS, where no process can be started) speaks
     babysit's exec protocol to `babysit serve` on tailnet hosts
     (`ts://<name>`, TCP port 7447) over the operating system's Tailscale:
     a JSON header line with the arguments, then length-prefixed frames for
     stdin, stdout, stderr (zstd-compressed when asked), the exit code and
-    pings (every 3 s; it gives up after 10 s of silence). Short calls run
-    on the caller's executor; `attach`, `log` and `events` run their
+    pings (every 3 s; it gives up after 10 s of silence). Short calls and
+    uploads (`write_file`, without the short calls' time limit) run on the
+    caller's executor; `attach`, `log` and `events` run their
     connection on a thread of their own, streamed through pipes, and end
     when their guard is dropped. It cannot list hosts by itself:
     `Transport::hosts` gets the hosts known so far and asks the first that
@@ -150,7 +155,8 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   or dragged out of the window through `drag_out`, AppKit's drag with
   file promises), `keys`
   (key bindings and menus), `focus` (the composer's focus), `editing`
-  (readline keys, dropped files), `update_offer` (`$.view.update`),
+  (readline keys, dropped files, uploaded first through
+  `babysit_app_core::upload` for a session on another host), `update_offer` (`$.view.update`),
   `history` (the sessions shown, `$.view.history`; pure) and
   `layout` (queries over the definition's layout). `interpret.rs` turns definition nodes into GPUI elements.
 

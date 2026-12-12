@@ -34,8 +34,9 @@ use serde_json::Value;
 use zstd::stream::raw::{Decoder, InBuffer, Operation, OutBuffer};
 
 use super::{
-    Attachment, CALL_TIMEOUT, LogStream, ProcessFailed, RunSpec, SessionInfo, SessionRef,
-    SessionStatus, StreamGuard, Transport, args, parse_host_list, parse_status,
+    Attachment, BoxReader, CALL_TIMEOUT, LogStream, ProcessFailed, RunSpec, SessionInfo,
+    SessionRef, SessionStatus, StreamGuard, Transport, args, parse_host_list, parse_put,
+    parse_status,
 };
 use crate::screen::{Screen, parse_screenshot};
 
@@ -571,26 +572,29 @@ where
         }
     };
 
-    // Relays the stdin source, then its end.
+    // Relays the stdin source, then its end. A source that fails to read
+    // fails the request without the end: the remote command (`babysit
+    // put`, say) must not take what it got so far for all of it.
     let stdin_pump = {
         let mut tx = out_tx.clone();
         async move {
             let Some(src) = stdin_src.as_mut() else {
-                return futures::future::pending::<()>().await;
+                return futures::future::pending::<anyhow::Error>().await;
             };
             let mut buf = vec![0u8; STDIN_CHUNK];
             loop {
                 match src.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
+                    Err(e) => return anyhow!(e).context("reading the input"),
                     Ok(n) => {
                         if tx.send((STDIN, buf[..n].to_vec())).await.is_err() {
-                            return futures::future::pending::<()>().await;
+                            return futures::future::pending::<anyhow::Error>().await;
                         }
                     }
                 }
             }
             let _ = tx.send((STDIN_EOF, Vec::new())).await;
-            futures::future::pending::<()>().await
+            futures::future::pending::<anyhow::Error>().await
         }
     };
 
@@ -620,7 +624,7 @@ where
             w.context("writing to the remote babysit")?;
             bail!("connection to the remote babysit was lost")
         }
-        () = stdin_pump => unreachable!("the stdin pump never ends"),
+        e = stdin_pump => return Err(e),
         e = keepalive => return Err(e),
         _ = cancelled => return Ok(None),
     };
@@ -676,6 +680,42 @@ impl Transport for TailnetTransport {
             reader: Box::pin(s.reader),
             guard: Box::new(s.guard),
         })
+    }
+
+    /// `babysit put` with `data` as its stdin, on the caller's task. No
+    /// [`CALL_TIMEOUT`]: an upload takes as long as its size needs; a
+    /// silent host ends it after [`KEEPALIVE_TIMEOUT`].
+    async fn write_file(
+        &self,
+        session: &SessionRef,
+        name: &str,
+        data: BoxReader,
+    ) -> Result<String> {
+        let host = &session.host;
+        let stream = self.connect(host).await?;
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        // `_cancel` lives as long as this call: never cancelled.
+        let (_cancel, cancelled) = oneshot::channel::<()>();
+        let code = exec(
+            stream,
+            &args::put(session, name),
+            Stdin::Piped(data),
+            &mut stdout,
+            &mut stderr,
+            cancelled,
+        )
+        .await
+        .map_err(|e| e.context(format!("babysit put on {host}")))?
+        .ok_or_else(|| anyhow!("cancelled"))?;
+        if code != 0 {
+            return Err(ProcessFailed {
+                command: "babysit put".to_owned(),
+                code: Some(code),
+                stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+            }
+            .into());
+        }
+        parse_put(&stdout)
     }
 
     fn events(&self, host: &str) -> Result<LogStream> {

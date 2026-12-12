@@ -35,7 +35,11 @@ struct Log {
     kills: Vec<SessionRef>,
     titles: Vec<(SessionRef, Option<String>)>,
     writes: Vec<Value>,
+    /// `write_file` calls: the session, the name and the bytes.
+    uploads: Vec<Upload>,
 }
+
+type Upload = (SessionRef, String, Vec<u8>);
 
 /// A transport without processes. A deck session's attachment answers
 /// `get_messages` when told to ([`Fake::sync`]); the open session (deck or
@@ -217,6 +221,32 @@ impl Transport for Fake {
     }
     async fn screenshot(&self, _: &SessionRef) -> Result<Screen> {
         anyhow::bail!("no screen")
+    }
+    /// Records the upload and answers with its path in the uploads
+    /// directory; a file named `old.txt` meets an older babysit.
+    async fn write_file(
+        &self,
+        session: &SessionRef,
+        name: &str,
+        mut data: babysit_app_core::transport::BoxReader,
+    ) -> Result<String> {
+        use futures::AsyncReadExt as _;
+        let mut bytes = Vec::new();
+        data.read_to_end(&mut bytes).await?;
+        if name == "old.txt" {
+            return Err(babysit_app_core::transport::ProcessFailed {
+                command: "babysit put".into(),
+                code: Some(2),
+                stderr: "error: unrecognized subcommand 'put'\n\nUsage: babysit".into(),
+            }
+            .into());
+        }
+        self.log
+            .lock()
+            .unwrap()
+            .uploads
+            .push((session.clone(), name.to_owned(), bytes));
+        Ok(format!("/home/u/.babysit/uploads/{}/{name}", session.id))
     }
     fn events(&self, host: &str) -> Result<LogStream> {
         let (tx, rx) = mpsc::unbounded();
@@ -1840,6 +1870,120 @@ fn dropped_files_go_into_the_composer(cx: &mut TestAppContext) {
     cx.simulate_event(FileDropEvent::Submit { position: at });
     cx.run_until_parked();
     assert_eq!(input_text(cx, &view, "input"), text);
+    // Local paths of a local session: nothing is uploaded.
+    assert!(fake.log(|l| l.uploads.is_empty()));
+}
+
+/// Drops `paths` onto the transcript (the `main` column).
+fn drop_files(cx: &mut VisualTestContext, paths: &[std::path::PathBuf]) {
+    use gpui_kit::{ExternalPaths, FileDropEvent};
+    let at = point(px(700.), px(200.));
+    cx.simulate_event(FileDropEvent::Entered {
+        position: at,
+        paths: ExternalPaths(paths.iter().cloned().collect()),
+    });
+    cx.simulate_event(FileDropEvent::Pending { position: at });
+    cx.simulate_event(FileDropEvent::Submit { position: at });
+    cx.run_until_parked();
+}
+
+fn notice(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> Option<(bool, String)> {
+    view.read_with(cx, |v, _| {
+        v.local_notice
+            .as_ref()
+            .map(|n| (n.is_error(), n.text().to_owned()))
+    })
+}
+
+#[gpui_kit::test]
+fn files_dropped_for_another_host_are_uploaded_there(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!(
+        "babysit-app-drop-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    std::fs::write(dir.join("shot 1.png"), [0u8, 1, 2, 255]).unwrap();
+    std::fs::write(dir.join("b.txt"), b"bee").unwrap();
+    std::fs::write(dir.join("old.txt"), b"old").unwrap();
+
+    let fake = Fake::new();
+    fake.rows.lock().unwrap().push(
+        SessionInfo::from_value(json!({"id": "r1", "host": "ts://h1", "namespace": "pi-rpc",
+            "state": "running", "started_at": "2020-01-01T00:00:00Z",
+            "cmd": ["pi", "--mode", "rpc"]}))
+        .unwrap(),
+    );
+    let (view, cx) = open_window(cx, &fake, None);
+    action(
+        cx,
+        &view,
+        json!({"name": "open_session", "host": "ts://h1", "session": "r1"}),
+        None,
+    );
+    settle(cx, &view, "connecting", |_, _| {
+        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_messages"))
+    });
+    fake.sync();
+    settle(cx, &view, "live", |v, _| {
+        v.data()["session"]["connected"] == true
+    });
+    redraw(cx, &view);
+    set_input(cx, &view, "input", "look at");
+
+    // The files go to the session's host and their paths there into the
+    // composer, where they were dropped; the folder is not uploaded.
+    drop_files(
+        cx,
+        &[
+            dir.join("shot 1.png"),
+            dir.join("folder"),
+            dir.join("b.txt"),
+        ],
+    );
+    settle(cx, &view, "the uploaded paths", |v, cx| {
+        v.inputs["input"].read(cx).value().contains("b.txt")
+    });
+    assert_eq!(
+        input_text(cx, &view, "input"),
+        "'/home/u/.babysit/uploads/r1/shot 1.png' /home/u/.babysit/uploads/r1/b.txt look at"
+    );
+    let r1 = SessionRef::new("ts://h1", "r1");
+    assert_eq!(
+        fake.log(|l| l.uploads.clone()),
+        [
+            (r1.clone(), "shot 1.png".to_owned(), vec![0u8, 1, 2, 255]),
+            (r1, "b.txt".to_owned(), b"bee".to_vec()),
+        ]
+    );
+    assert_eq!(
+        notice(cx, &view),
+        Some((
+            true,
+            "Couldn't upload folder: it is a folder; only files can be uploaded".to_owned()
+        ))
+    );
+
+    // A host whose babysit is too old: nothing is inserted.
+    let before = input_text(cx, &view, "input");
+    drop_files(cx, &[dir.join("old.txt")]);
+    settle(cx, &view, "the failure", |v, _| {
+        v.local_notice
+            .as_ref()
+            .is_some_and(|n| n.text().contains("old.txt") && n.is_error())
+    });
+    assert_eq!(
+        notice(cx, &view),
+        Some((
+            true,
+            "Couldn't upload old.txt: the babysit on ts://h1 cannot receive files: it needs \
+             babysit 0.27.0 or later"
+                .to_owned()
+        ))
+    );
+    assert_eq!(input_text(cx, &view, "input"), before);
+    assert_eq!(fake.log(|l| l.uploads.len()), 2);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[gpui_kit::test]

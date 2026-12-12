@@ -139,7 +139,10 @@ refused.
   separated by spaces and single-quoted for a shell where needed, and the
   textarea gets focus; the container is tinted while files are dragged
   over it. Nothing is inserted while the textarea is hidden or disabled.
-  `ui check` reports an id that is not a textarea of `layout`, and
+  While the open session is on another host, the files are uploaded to
+  that host first (babysit 0.27.0, `babysit put`) and their paths there
+  are inserted once uploaded; progress and failures show in
+  `$.view.notice`, and folders are not uploaded. `ui check` reports an id that is not a textarea of `layout`, and
   `drop_files` inside a template. The default definition drops onto its
   `main` column, into the composer.
 - **Touch screens and narrow windows**: `$.view.touch` is true in the

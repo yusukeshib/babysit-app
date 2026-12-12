@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::future::{Either, select};
-use futures::io::{AsyncRead, AsyncWrite};
+use futures::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use serde_json::Value;
 
 use crate::screen::{Screen, parse_screenshot};
@@ -62,6 +62,13 @@ pub(crate) mod args {
     /// working directory. `--` keeps a path that starts with `-` a path.
     pub fn cat(s: &SessionRef, path: &str) -> Vec<String> {
         owned(&["cat", "-s", &s.id, "--", path])
+    }
+
+    /// `babysit put` (0.27.0): stdin into a new file named `name` in the
+    /// session's uploads directory on its host. `--` keeps a name that
+    /// starts with `-` a name.
+    pub fn put(s: &SessionRef, name: &str) -> Vec<String> {
+        owned(&["put", "-s", &s.id, "--", name])
     }
 
     pub fn list() -> Vec<String> {
@@ -423,6 +430,24 @@ pub trait Transport: Send + Sync + 'static {
         let _ = path;
         bail!("no files on {}", session.host)
     }
+    /// Writes what `data` reads to a new file named `name` (a plain file
+    /// name) for the session on its host (`babysit put`, babysit 0.27.0)
+    /// and returns the absolute path written there:
+    /// `~/.babysit/uploads/<session id>/<name>`, or `<name> 2.<ext>` and so
+    /// on when that is taken. Failing to read `data` fails the upload: it
+    /// never passes for a complete, shorter file. The host's babysit
+    /// failing is a [`ProcessFailed`]; an older babysit fails with a usage
+    /// error.
+    fn write_file(
+        &self,
+        session: &SessionRef,
+        name: &str,
+        data: BoxReader,
+    ) -> impl Future<Output = Result<String>> + Send {
+        let host = session.host.clone();
+        let _ = (name, data);
+        async move { bail!("no files on {host}") }
+    }
     /// `babysit events` of `host`: `hello`, a snapshot of its sessions, then
     /// their changes, as JSON lines (see [`crate::watch`]). A transport
     /// without events fails here, and a host whose babysit rejects the
@@ -476,6 +501,12 @@ trait DynTransport: Send + Sync + 'static {
     fn dyn_attach(&self, session: &SessionRef, since: u64) -> Result<Attachment>;
     fn dyn_log(&self, session: &SessionRef, since: u64, follow: bool) -> Result<LogStream>;
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream>;
+    fn dyn_write_file<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        name: &'a str,
+        data: BoxReader,
+    ) -> BoxFuture<'a, String>;
     fn dyn_events(&self, host: &str) -> Result<LogStream>;
     fn dyn_screenshot<'a>(&'a self, session: &'a SessionRef) -> BoxFuture<'a, Screen>;
     fn dyn_list<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Vec<SessionInfo>>;
@@ -503,6 +534,14 @@ impl<T: Transport> DynTransport for T {
     }
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.read_file(session, path)
+    }
+    fn dyn_write_file<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        name: &'a str,
+        data: BoxReader,
+    ) -> BoxFuture<'a, String> {
+        Box::pin(self.write_file(session, name, data))
     }
     fn dyn_events(&self, host: &str) -> Result<LogStream> {
         self.events(host)
@@ -565,6 +604,14 @@ impl Transport for SharedTransport {
     }
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.0.dyn_read_file(session, path)
+    }
+    async fn write_file(
+        &self,
+        session: &SessionRef,
+        name: &str,
+        data: BoxReader,
+    ) -> Result<String> {
+        self.0.dyn_write_file(session, name, data).await
     }
     fn events(&self, host: &str) -> Result<LogStream> {
         self.0.dyn_events(host)
@@ -977,6 +1024,29 @@ fn spawn_clean(cmd: &mut async_process::Command) -> std::io::Result<async_proces
     }
 }
 
+/// Stops the process group of the babysit process it holds when dropped
+/// ([`stop_group`]), unless emptied first.
+struct GroupGuard(Option<u32>);
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            stop_group(pid);
+        }
+    }
+}
+
+/// The path `babysit put` printed: one line.
+pub(crate) fn parse_put(stdout: &[u8]) -> Result<String> {
+    let text =
+        std::str::from_utf8(stdout).context("babysit put printed a path that is not UTF-8")?;
+    let path = text.strip_suffix('\n').unwrap_or(text);
+    if path.is_empty() || path.contains('\n') {
+        bail!("babysit put printed no path: {text:?}");
+    }
+    Ok(path.to_owned())
+}
+
 /// Parses `babysit status --json`.
 pub fn parse_status(json: &[u8]) -> Result<SessionStatus> {
     let v: Value = serde_json::from_slice(json).context("status JSON")?;
@@ -1036,6 +1106,79 @@ impl Transport for CliTransport {
             reader,
             guard: Box::new(guard),
         })
+    }
+
+    async fn write_file(
+        &self,
+        session: &SessionRef,
+        name: &str,
+        mut data: BoxReader,
+    ) -> Result<String> {
+        let mut c = self.command(&session.host);
+        c.args(args::put(session, name))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child =
+            spawn_clean(&mut c).with_context(|| format!("spawning {} put", self.program))?;
+        let pid = child.id();
+        // babysit takes the end of its stdin for the end of the file: if
+        // this upload is dropped or cannot read `data`, babysit is stopped
+        // with its group before its stdin closes.
+        let mut group = GroupGuard(Some(pid));
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let feed = async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = match data.read(&mut buf).await {
+                    Ok(n) => n,
+                    Err(e) => {
+                        stop_group(pid);
+                        return Err(anyhow!(e).context("reading the file"));
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                // babysit exited early (it rejected the command line, say):
+                // its exit status says why.
+                if stdin.write_all(&buf[..n]).await.is_err() {
+                    return Ok(());
+                }
+            }
+            let _ = stdin.flush().await;
+            drop(stdin);
+            anyhow::Ok(())
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (fed, _, _) = futures::join!(
+            feed,
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err)
+        );
+        fed?;
+        let status = child.status();
+        let timeout = async_io::Timer::after(EXIT_WAIT);
+        futures::pin_mut!(status);
+        let status = match select(status, timeout).await {
+            Either::Left((s, _)) => s.context("waiting for babysit put")?,
+            // It closed its output but does not exit: its output says
+            // whether it wrote the file.
+            Either::Right(_) => return parse_put(&out),
+        };
+        group.0 = None;
+        if !status.success() {
+            let tail = err.len().saturating_sub(STDERR_TAIL);
+            return Err(ProcessFailed {
+                command: "babysit put".to_owned(),
+                code: status.code(),
+                stderr: String::from_utf8_lossy(&err[tail..]).trim().to_owned(),
+            }
+            .into());
+        }
+        parse_put(&out)
     }
 
     fn events(&self, host: &str) -> Result<LogStream> {

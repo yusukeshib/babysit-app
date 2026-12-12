@@ -264,7 +264,19 @@ skipped.
   single-quoted for a shell when they contain spaces or shell characters,
   as pi's terminal interface receives them. Images are inserted the same
   way. The pane is tinted with the accent color while files are dragged
-  over it.
+  over it. For a session on another host the local paths would mean
+  nothing there, so the files are uploaded to that host first (`babysit
+  put`, babysit 0.27.0 or later, into
+  `~/.babysit/uploads/<session id>/`, numbered `name 2.ext` when the name
+  is taken), one after the other in the background, with "Uploading
+  NAME…" as the window's notice; then their paths on that host are
+  inserted the same way, where they were dropped (at the cursor if the
+  text changed meanwhile), and the notice says "Uploaded NAME to HOST".
+  A folder is not uploaded, and a failed upload is not inserted: each
+  is an error notice ("Couldn't upload NAME: …"; an older babysit:
+  "the babysit on HOST cannot receive files: it needs babysit 0.27.0 or
+  later"), and the other files are still inserted. Nothing is inserted
+  once that session is no longer open (the notice lists the paths).
 
 ## Color
 
