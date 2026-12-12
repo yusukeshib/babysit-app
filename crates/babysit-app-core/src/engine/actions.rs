@@ -142,8 +142,9 @@ impl Engine {
         .detach();
     }
 
-    /// Starts `pi --mode rpc` on `host`, then opens it.
-    pub(super) fn new_session(&mut self, host: String, cwd: Option<String>, reply: Reply) {
+    /// Starts `pi --mode rpc` on `host` (in the home folder there), then
+    /// opens it.
+    pub(super) fn new_session(&mut self, host: String, reply: Reply) {
         let Some(transport) = self.transport.clone() else {
             return self.fail_reply(reply, "cannot start sessions here (no transport)");
         };
@@ -151,7 +152,7 @@ impl Engine {
             let text = format!("busy: {busy}");
             return self.fail_reply(reply, text);
         }
-        let spec = sessions::new_session_spec(&host, cwd.as_deref());
+        let spec = sessions::new_session_spec(&host);
         self.busy = Some(format!("starting pi on {host}…"));
         self.notice = None;
         self.mark();

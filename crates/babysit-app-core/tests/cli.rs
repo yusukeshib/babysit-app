@@ -354,7 +354,6 @@ fn events_stay_open_and_log_ends_at_the_end() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         namespace: "babysit-app-test".into(),
-        cwd: None,
         command: vec!["sh".into(), "-c".into(), "echo ready; sleep 60".into()],
     }))
     .expect("start a session");

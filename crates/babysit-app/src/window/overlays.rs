@@ -9,18 +9,28 @@ use babysit_app_core::ui::path::{self, Scope};
 use gpui_kit::*;
 use serde_json::Value;
 
+use babysit_app_core::engine::Action;
+
 use super::WindowView;
+use super::actions::Then;
 use super::layout::{collect, sheet_focus, shown_sheets};
 use crate::menu::{self, ContextMenuState, MenuCommand};
 
 impl WindowView {
-    /// Opens the new-session sheet for `host` (`$.view.new_session`).
+    /// Opens the new-session sheet for `host` (`$.view.new_session`) on a
+    /// touch screen, where the host is to be chosen. On the Mac the host is
+    /// known (`host`: the one given, else the open session's; else this
+    /// Mac) and a session starts at once, in its home folder: no sheet.
     pub(super) fn begin_new_session(
         &mut self,
         host: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.touch {
+            let host = host.unwrap_or_else(|| "local".to_owned());
+            return self.send_action(Action::NewSession { host }, Then::Nothing, cx);
+        }
         self.rename_target = None;
         self.new_session = Some(host);
         self.compose();

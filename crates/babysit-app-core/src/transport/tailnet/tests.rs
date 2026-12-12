@@ -448,8 +448,6 @@ fn run_and_title_send_the_cli_arguments() {
                     "--json",
                     "--namespace",
                     "pi-rpc",
-                    "--cwd",
-                    "/srv",
                     "--",
                     "pi",
                     "--mode",
@@ -467,7 +465,6 @@ fn run_and_title_send_the_cli_arguments() {
     let spec = RunSpec {
         host: HOST.into(),
         namespace: "pi-rpc".into(),
-        cwd: Some("/srv".into()),
         command: vec!["pi".into(), "--mode".into(), "rpc".into()],
     };
     let started = async_io::block_on(t.run(&spec)).unwrap();

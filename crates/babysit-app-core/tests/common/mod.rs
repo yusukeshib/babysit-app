@@ -268,7 +268,6 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
         &h,
         Action::NewSession {
             host: "local".into(),
-            cwd: None,
         },
     );
     let _ = act(

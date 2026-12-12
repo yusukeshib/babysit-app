@@ -344,7 +344,7 @@ impl Engine {
             Action::RenameSession { host, id, title } => {
                 return self.rename_session(SessionRef::new(host, id), title, reply);
             }
-            Action::NewSession { host, cwd } => return self.new_session(host, cwd, reply),
+            Action::NewSession { host } => return self.new_session(host, reply),
             Action::StopSession { host, id } => {
                 return self.stop_session(SessionRef::new(host, id), reply);
             }

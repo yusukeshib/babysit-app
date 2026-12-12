@@ -838,14 +838,13 @@ fn new_session_runs_pi_and_opens_it() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     let r = deck
-        .act(json!({"name": "new_session", "host": "ts://h2", "cwd": " /srv/work "}))
+        .act(json!({"name": "new_session", "host": "ts://h2"}))
         .unwrap();
     assert_eq!(r["session"], json!({"host": "ts://h2", "id": "new1"}));
     let runs = fake.log(|l| l.runs.clone());
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].host, "ts://h2");
     assert_eq!(runs[0].namespace, "pi-rpc");
-    assert_eq!(runs[0].cwd.as_deref(), Some("/srv/work"));
     assert_eq!(runs[0].command, ["pi", "--mode", "rpc"]);
     assert_eq!(
         deck.driver_session(),
@@ -863,12 +862,11 @@ fn new_session_runs_pi_and_opens_it() {
             .any(|r| r["id"] == "new1" && r["selected"] == true)
     });
 
-    // Without a cwd: the host's default directory.
+    // Another host.
     deck.act(json!({"name": "new_session", "host": "local"}))
         .unwrap();
     let runs = fake.log(|l| l.runs.clone());
     assert_eq!(runs[1].host, "local");
-    assert_eq!(runs[1].cwd, None);
     assert_eq!(
         deck.driver_session(),
         Some(SessionRef::new("local", "new2"))

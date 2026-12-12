@@ -100,11 +100,10 @@ pub enum Action {
     /// list shows it. Nothing happens when it is no longer listed or another
     /// session is opened first.
     RestoreSession,
-    /// Start `pi --mode rpc` on `host` (in `cwd`), then open it.
+    /// Start `pi --mode rpc` on `host`, in the home folder there, then
+    /// open it. There is no choice of folder.
     NewSession {
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<String>,
     },
     /// Kill a session. A session that is not a deck session needs a second,
     /// confirming call with no other action than [`Action::LoadEarlier`]
@@ -422,14 +421,6 @@ mod tests {
                 json!({"name": "new_session", "host": "local"}),
                 Action::NewSession {
                     host: "local".into(),
-                    cwd: None,
-                },
-            ),
-            (
-                json!({"name": "new_session", "host": "local", "cwd": "/srv"}),
-                Action::NewSession {
-                    host: "local".into(),
-                    cwd: Some("/srv".into()),
                 },
             ),
             (

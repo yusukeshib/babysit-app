@@ -186,7 +186,7 @@ refused.
   `shortcuts`: `{"key": "cmd-n", "action": "begin_new_session", "when":
   "<condition>"}`. A sheet is modal, as on macOS: while one is shown,
   only the buttons and textareas of the topmost sheet take keys, and
-  `shortcuts` and File > New Session… do nothing; while a menu or the
+  `shortcuts` and File > New Session do nothing; while a menu or the
   image preview is open, no definition key does. A textarea's `keys`
   (entries of the same form) run while it has focus and is enabled and no menu, preview or sheet is
   open; they go first, and may also be `escape` or `alt` with a named key
@@ -211,7 +211,7 @@ refused.
   composer Esc (`abort` while `$.session.can_abort`) and ⌥↑ (`dequeue`),
   and in `shortcuts` ⌘[ / ⌘← (`go_back`), ⌘] / ⌘→ (`go_forward`) and
   ⌘↑ / ⌘↓ (`open_adjacent_session`, `previous` / `next`); File > New
-  Session… runs the key bound to `begin_new_session` and shows it (the
+  Session runs the key bound to `begin_new_session` and shows it (the
   definition's keys are bound before the menus are set, from launch on).
 - **Selectable text**: `text`, `markdown` and `raw_json` can be selected
   and copied (⌘C), except inside a `pressable`. A collapsible's header
@@ -286,7 +286,7 @@ refused.
   shown, its `focus` textarea (default: its first textarea) gets keyboard
   focus, with its text set to its `value` (empty without one) and
   selected, so typing replaces it: the Rename sheet's field has `"value":
-  "{{ $.view.rename.title }}"`, the New Session sheet's none. Esc or a
+  "{{ $.view.rename.title }}"`. Esc or a
   click outside runs its `dismiss`. A sheet without a textarea takes the
   keys from the composer while it is shown. `ui check` reports a `focus`
   that names no textarea of the sheet.
@@ -396,10 +396,11 @@ refused.
   `reconnect` (connect again at once, without waiting for the retry),
   `set_tag`, `set_view`, `load_earlier`, and
   the window-only `go_back` / `go_forward` (the window's history, see
-  History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
-  Session sheet; `$.view.new_session.host` is the `host` given, else the
+  History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (on a touch screen the New
+  Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to
-  choose from, `{host, label}`) and `begin_rename` / `cancel_rename` (the Rename sheet,
+  choose from, `{host, label}`. On the Mac there is no sheet: it runs
+  `new_session` at once on that host, else `local`) and `begin_rename` / `cancel_rename` (the Rename sheet,
   `title`: the session's title, by default the item's), `apply_update`
   (install the update in `$.view.update` and restart; see Updates in
   [development.md](development.md)) and `dismiss_update` (close the result of Check for Updates…

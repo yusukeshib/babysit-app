@@ -260,17 +260,12 @@ pub fn pi_command() -> Vec<String> {
     vec!["pi".into(), "--mode".into(), "rpc".into()]
 }
 
-/// `babysit --host HOST run -d --no-tty --namespace pi-rpc --json [--cwd DIR] -- pi --mode rpc`.
-/// An empty (or all-whitespace) `cwd` means the home folder (on `local`,
-/// the transport passes it as `--cwd`).
-pub fn new_session_spec(host: &str, cwd: Option<&str>) -> RunSpec {
+/// `babysit --host HOST run -d --no-tty --namespace pi-rpc --json -- pi --mode rpc`,
+/// in the home folder of `host` (see [`crate::transport::RunSpec`]).
+pub fn new_session_spec(host: &str) -> RunSpec {
     RunSpec {
         host: host.to_owned(),
         namespace: NAMESPACE.to_owned(),
-        cwd: cwd
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned),
         command: pi_command(),
     }
 }
@@ -1168,13 +1163,10 @@ mod tests {
 
     #[test]
     fn new_session_spec_runs_pi_in_rpc_mode() {
-        let s = new_session_spec("ts://h", Some("  /work  "));
+        let s = new_session_spec("ts://h");
         assert_eq!(s.host, "ts://h");
         assert_eq!(s.namespace, "pi-rpc");
-        assert_eq!(s.cwd.as_deref(), Some("/work"));
         assert_eq!(s.command, ["pi", "--mode", "rpc"]);
-        assert_eq!(new_session_spec("local", Some(" ")).cwd, None);
-        assert_eq!(new_session_spec("local", None).cwd, None);
     }
 }
 

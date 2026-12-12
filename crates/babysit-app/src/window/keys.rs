@@ -16,7 +16,7 @@ actions!(
     [
         /// Quit the app (⌘Q).
         Quit,
-        /// File > New Session… without a key in the definition: runs
+        /// File > New Session without a key in the definition: runs
         /// `begin_new_session`.
         NewSessionSheet,
         /// babysit > Restart to Update (0.1.N)…: runs `apply_update`.
@@ -94,7 +94,7 @@ pub(super) fn bind_definition_keys(definition: &Definition, cx: &mut App) {
 }
 
 /// The key of `begin_new_session` (without a host) in `definition`, if it
-/// binds one: File > New Session… runs that key, and shows it.
+/// binds one: File > New Session runs that key, and shows it.
 pub(super) fn new_session_key(definition: &Definition) -> Option<String> {
     let new_session =
         |a: &ActionProp| matches!(a.spec(), Some(ActionSpec::BeginNewSession { host: None }));
@@ -152,7 +152,7 @@ pub(super) fn set_app_menu_state(state: AppMenuState, definition: &Definition, c
     set_menus(definition, cx);
 }
 
-/// The app's menus. File > New Session… runs the definition's key for
+/// The app's menus. File > New Session runs the definition's key for
 /// `begin_new_session` (and shows it) when it binds one. Binds the
 /// definition's keys first: macOS reads an item's key from the keymap when
 /// the menus are set.
@@ -166,8 +166,8 @@ pub(super) fn set_app_menu_state(state: AppMenuState, definition: &Definition, c
 pub fn set_menus(definition: &Definition, cx: &mut App) {
     bind_definition_keys(definition, cx);
     let new_session = match new_session_key(definition) {
-        Some(key) => MenuItem::action("New Session…", DefinitionKey { key }),
-        None => MenuItem::action("New Session…", NewSessionSheet),
+        Some(key) => MenuItem::action("New Session", DefinitionKey { key }),
+        None => MenuItem::action("New Session", NewSessionSheet),
     };
     let state = cx.try_global::<AppMenuState>().cloned().unwrap_or_default();
     let mut app_items = vec![
