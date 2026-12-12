@@ -19,7 +19,8 @@ use babysit_app_core::pi::rpc::{DialogAnswer, command};
 use babysit_app_core::pi::sync::{Command, ConnState, Update, run_session};
 use babysit_app_core::screen::Screen;
 use babysit_app_core::transport::{
-    Attachment, CliTransport, LogStream, RunSpec, SessionInfo, SessionRef, SessionStatus, Transport,
+    Attachment, CliTransport, LogStream, RunSpec, SessionInfo, SessionRef, SessionScope,
+    SessionStatus, Transport,
 };
 use futures::channel::mpsc;
 use futures::future::{Either, select};
@@ -97,8 +98,8 @@ impl Transport for CuttingTransport {
     async fn screenshot(&self, s: &SessionRef) -> Result<Screen> {
         self.inner.screenshot(s).await
     }
-    async fn list(&self, host: &str) -> Result<Vec<SessionInfo>> {
-        self.inner.list(host).await
+    async fn list(&self, host: &str, scope: SessionScope) -> Result<Vec<SessionInfo>> {
+        self.inner.list(host, scope).await
     }
     async fn hosts(&self, known: &[String]) -> Result<Vec<String>> {
         self.inner.hosts(known).await

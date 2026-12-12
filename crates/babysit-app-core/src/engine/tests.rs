@@ -333,7 +333,7 @@ impl Transport for Fake {
             exit_code: None,
         })
     }
-    fn events(&self, host: &str) -> Result<LogStream> {
+    fn events(&self, host: &str, _: crate::transport::SessionScope) -> Result<LogStream> {
         if !self.events_eof.load(Ordering::SeqCst) {
             anyhow::bail!("no session events on {host}");
         }
@@ -417,7 +417,11 @@ impl Transport for Fake {
                 "cells":[{"char":"o","col":0,"row":0},{"char":"k","col":1,"row":0}]}"#,
         )
     }
-    async fn list(&self, host: &str) -> Result<Vec<SessionInfo>> {
+    async fn list(
+        &self,
+        host: &str,
+        _: crate::transport::SessionScope,
+    ) -> Result<Vec<SessionInfo>> {
         self.log.lock().unwrap().lists += 1;
         Ok(self
             .rows
@@ -3027,7 +3031,7 @@ impl Transport for Events {
     async fn screenshot(&self, _: &SessionRef) -> Result<Screen> {
         anyhow::bail!("not here")
     }
-    fn events(&self, host: &str) -> Result<LogStream> {
+    fn events(&self, host: &str, _: crate::transport::SessionScope) -> Result<LogStream> {
         use futures::{StreamExt as _, TryStreamExt as _};
         let (tx, rx) = futures::channel::mpsc::unbounded::<Vec<u8>>();
         self.streams.lock().unwrap().insert(host.to_owned(), tx);
@@ -3036,7 +3040,7 @@ impl Transport for Events {
             guard: Box::new(()),
         })
     }
-    async fn list(&self, _: &str) -> Result<Vec<SessionInfo>> {
+    async fn list(&self, _: &str, _: crate::transport::SessionScope) -> Result<Vec<SessionInfo>> {
         self.lists.fetch_add(1, Ordering::SeqCst);
         anyhow::bail!("events instead")
     }
@@ -4352,7 +4356,11 @@ impl Transport for NoLocal {
         }
         Ok(out)
     }
-    async fn list(&self, host: &str) -> Result<Vec<SessionInfo>> {
+    async fn list(
+        &self,
+        host: &str,
+        _: crate::transport::SessionScope,
+    ) -> Result<Vec<SessionInfo>> {
         let id = format!("{}-s", host.trim_start_matches("ts://"));
         Ok(vec![SessionInfo::from_value(
             json!({"id": id, "host": host,

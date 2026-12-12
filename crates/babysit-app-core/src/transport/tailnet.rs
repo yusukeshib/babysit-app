@@ -35,8 +35,8 @@ use zstd::stream::raw::{Decoder, InBuffer, Operation, OutBuffer};
 
 use super::{
     Attachment, BoxReader, CALL_TIMEOUT, LogStream, ProcessFailed, RunSpec, SessionInfo,
-    SessionRef, SessionStatus, StreamGuard, Transport, args, parse_host_list, parse_put,
-    parse_status,
+    SessionRef, SessionScope, SessionStatus, StreamGuard, Transport, args, parse_host_list,
+    parse_put, parse_status,
 };
 use crate::screen::{Screen, parse_screenshot};
 
@@ -169,11 +169,15 @@ impl TailnetTransport {
             .await?
             .ok_or_else(|| anyhow!("cancelled"))?;
             if code != 0 {
-                bail!(
-                    "babysit {} on {host} failed (exit {code}): {}",
-                    args.first().map(String::as_str).unwrap_or_default(),
-                    String::from_utf8_lossy(&stderr).trim()
-                );
+                return Err(ProcessFailed {
+                    command: format!(
+                        "babysit {} on {host}",
+                        args.first().map(String::as_str).unwrap_or_default()
+                    ),
+                    code: Some(code),
+                    stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+                }
+                .into());
             }
             Ok(stdout)
         };
@@ -718,9 +722,9 @@ impl Transport for TailnetTransport {
         parse_put(&stdout)
     }
 
-    fn events(&self, host: &str) -> Result<LogStream> {
+    fn events(&self, host: &str, scope: SessionScope) -> Result<LogStream> {
         // `babysit events` ends when its stdin closes: keep it open.
-        let s = self.stream(host, args::events(), StreamStdin::Open)?;
+        let s = self.stream(host, args::events(scope), StreamStdin::Open)?;
         Ok(LogStream {
             reader: Box::pin(s.reader),
             guard: Box::new(s.guard),
@@ -735,8 +739,8 @@ impl Transport for TailnetTransport {
         )
     }
 
-    async fn list(&self, host: &str) -> Result<Vec<SessionInfo>> {
-        parse_host_list(&self.output(host, args::list()).await?, host)
+    async fn list(&self, host: &str, scope: SessionScope) -> Result<Vec<SessionInfo>> {
+        parse_host_list(&self.output(host, args::list(scope)).await?, host)
     }
 
     /// None: no babysit runs on this machine; the user configures hosts.

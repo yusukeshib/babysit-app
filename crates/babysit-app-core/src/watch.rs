@@ -5,9 +5,14 @@
 //! `babysit events` prints `hello`, a `snapshot` of the host's sessions,
 //! then `changed` (a whole session row) and `removed` (an id) as the
 //! registry changes. [`HostSessions`] applies those lines; [`watch_host`]
-//! follows one host and reconnects when its stream ends. A host whose
-//! babysit rejects the `events` command line (an older babysit) has its
-//! list polled instead, and `events` tried again from time to time.
+//! follows one host and reconnects when its stream ends.
+//!
+//! Only recent sessions are asked for ([`SessionScope::Recent`]: unfinished
+//! ones and those changed within a day), not a host's whole history. A
+//! babysit older than 0.28.0 rejects that command line and is asked for
+//! every session instead. A host whose babysit rejects the `events`
+//! command line even so (an older babysit) has its list polled instead,
+//! and `events` tried again from time to time.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,7 +23,7 @@ use futures::channel::mpsc::UnboundedSender;
 use serde_json::Value;
 
 use crate::framing::Framer;
-use crate::transport::{ProcessFailed, SessionInfo, Transport};
+use crate::transport::{ProcessFailed, SessionInfo, SessionScope, Transport};
 
 /// How often a host without `babysit events` has its list polled. (Short in
 /// tests.)
@@ -165,6 +170,12 @@ impl HostSessions {
     }
 }
 
+/// Whether `e` is babysit rejecting the command line ([`ProcessFailed`]).
+fn is_usage_error(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ProcessFailed>()
+        .is_some_and(ProcessFailed::is_usage_error)
+}
+
 /// How one `babysit events` stream of a host ended.
 enum StreamEnd {
     /// The receiver went away.
@@ -180,9 +191,11 @@ enum StreamEnd {
 /// reconnecting after a pause whenever the stream ends (backing off while
 /// it ends before `hello`). A stream that fails before `hello` is a host
 /// that is down or unreachable, unless babysit there rejected the command
-/// line (or the transport has no events): such a host has no `events`, and
-/// its list is polled every [`LIST_POLL_INTERVAL`], with `events` tried
-/// again every [`EVENTS_RETRY`].
+/// line (or the transport has no events). Such a host is asked for every
+/// session at once if it was asked for recent ones (a babysit older than
+/// 0.28.0); if it rejects that too, it has no `events`, and its list is
+/// polled every [`LIST_POLL_INTERVAL`], with `events` tried again every
+/// [`EVENTS_RETRY`].
 pub async fn watch_host<T: Transport>(
     transport: &T,
     host: String,
@@ -190,12 +203,18 @@ pub async fn watch_host<T: Transport>(
 ) {
     let send = |e: HostEvent| events.unbounded_send((host.clone(), e)).is_ok();
     let mut delay = RETRY;
+    // Each falls back to every session once the host rejects `--recent`.
+    let mut events_scope = SessionScope::Recent;
+    let mut list_scope = SessionScope::Recent;
     loop {
-        match follow_events(transport, &host, &send).await {
+        match follow_events(transport, &host, events_scope, &send).await {
             StreamEnd::Closed => return,
             StreamEnd::Ended { hello, why } => {
                 if hello {
                     delay = RETRY;
+                    // babysit ends its streams when it is upgraded: the
+                    // new one may take `--recent`.
+                    events_scope = SessionScope::Recent;
                 }
                 if !send(HostEvent::Disconnected(why)) {
                     return;
@@ -205,10 +224,15 @@ pub async fn watch_host<T: Transport>(
                     delay = (delay * 2).min(MAX_RETRY);
                 }
             }
+            StreamEnd::Unsupported if events_scope == SessionScope::Recent => {
+                events_scope = SessionScope::All;
+            }
             StreamEnd::Unsupported => {
-                if !poll_host(transport, &host, &send).await {
+                if !poll_host(transport, &host, &mut list_scope, &send).await {
                     return;
                 }
+                // The babysit there may have been upgraded meanwhile.
+                events_scope = SessionScope::Recent;
             }
         }
     }
@@ -219,10 +243,11 @@ pub async fn watch_host<T: Transport>(
 async fn follow_events<T: Transport>(
     transport: &T,
     host: &str,
+    scope: SessionScope,
     send: &impl Fn(HostEvent) -> bool,
 ) -> StreamEnd {
     // A transport without events says so here.
-    let mut stream = match transport.events(host) {
+    let mut stream = match transport.events(host, scope) {
         Ok(stream) => stream,
         Err(_) => return StreamEnd::Unsupported,
     };
@@ -250,13 +275,7 @@ async fn follow_events<T: Transport>(
     };
     match stream.guard.finish().await {
         Ok(()) => StreamEnd::Ended { hello, why },
-        Err(e)
-            if !hello
-                && e.downcast_ref::<ProcessFailed>()
-                    .is_some_and(ProcessFailed::is_usage_error) =>
-        {
-            StreamEnd::Unsupported
-        }
+        Err(e) if !hello && is_usage_error(&e) => StreamEnd::Unsupported,
         Err(e) => StreamEnd::Ended {
             hello,
             why: format!("{why}: {e:#}"),
@@ -264,21 +283,27 @@ async fn follow_events<T: Transport>(
     }
 }
 
-/// Polls `babysit list` of `host`, at once and then every
-/// [`LIST_POLL_INTERVAL`] (backing off while it fails), for
-/// [`EVENTS_RETRY`]; false when the receiver went away.
+/// Polls `babysit list` of `host` for the sessions in `scope`, at once and
+/// then every [`LIST_POLL_INTERVAL`] (backing off while it fails), for
+/// [`EVENTS_RETRY`]; false when the receiver went away. A host that rejects
+/// recent sessions is asked for every session from then on.
 async fn poll_host<T: Transport>(
     transport: &T,
     host: &str,
+    scope: &mut SessionScope,
     send: &impl Fn(HostEvent) -> bool,
 ) -> bool {
     let until = Instant::now() + EVENTS_RETRY;
     let mut delay = LIST_POLL_INTERVAL;
     loop {
-        let event = match transport.list(host).await {
+        let event = match transport.list(host, *scope).await {
             Ok(rows) => {
                 delay = LIST_POLL_INTERVAL;
                 HostEvent::Snapshot(rows)
+            }
+            Err(e) if *scope == SessionScope::Recent && is_usage_error(&e) => {
+                *scope = SessionScope::All;
+                continue;
             }
             Err(e) => {
                 delay = (delay * 2).min(MAX_RETRY);
@@ -373,25 +398,70 @@ mod tests {
         Fails(ProcessFailed),
         /// Says `hello` and a snapshot, then stays open.
         Works,
+        /// Says `hello` and a snapshot, then ends.
+        Ends,
+    }
+
+    /// What an older babysit says to `--recent`.
+    fn rejects_recent(command: &str) -> ProcessFailed {
+        ProcessFailed {
+            command: command.into(),
+            code: Some(2),
+            stderr: "error: unexpected argument '--recent' found\n\nUsage: babysit list [OPTIONS]"
+                .into(),
+        }
     }
 
     /// A host whose `events` streams do what `streams` says, in order (the
-    /// last one again and again).
+    /// last one again and again). Without `recent` (a babysit older than
+    /// 0.28.0) it rejects [`SessionScope::Recent`] before anything else.
     struct Host {
+        recent: bool,
         streams: Mutex<VecDeque<Stream>>,
+        /// Calls that were not rejected for `--recent`.
         events: AtomicUsize,
         lists: AtomicUsize,
+        /// Calls rejected for `--recent`.
+        rejected: AtomicUsize,
+        /// The scope of every call that was not rejected for `--recent`.
+        scopes: Mutex<Vec<(&'static str, SessionScope)>>,
     }
 
     impl Host {
         fn new(streams: impl IntoIterator<Item = Stream>) -> Self {
             Self {
+                recent: true,
                 streams: Mutex::new(streams.into_iter().collect()),
                 events: AtomicUsize::new(0),
                 lists: AtomicUsize::new(0),
+                rejected: AtomicUsize::new(0),
+                scopes: Mutex::new(Vec::new()),
             }
         }
+
+        /// A babysit older than 0.28.0.
+        fn without_recent(mut self) -> Self {
+            self.recent = false;
+            self
+        }
+
+        /// Whether a call in `scope` is rejected for `--recent`; records it.
+        fn rejects(&self, call: &'static str, scope: SessionScope) -> bool {
+            if scope == SessionScope::Recent && !self.recent {
+                self.rejected.fetch_add(1, Ordering::SeqCst);
+                return true;
+            }
+            self.scopes.lock().unwrap().push((call, scope));
+            false
+        }
+
+        fn scopes(&self) -> Vec<(&'static str, SessionScope)> {
+            self.scopes.lock().unwrap().clone()
+        }
     }
+
+    const SNAPSHOT: &[u8] =
+        b"{\"type\":\"hello\",\"protocol\":1}\n{\"type\":\"snapshot\",\"sessions\":[]}\n";
 
     struct Fails(ProcessFailed);
 
@@ -436,7 +506,13 @@ mod tests {
         async fn screenshot(&self, _: &SessionRef) -> Result<crate::screen::Screen> {
             anyhow::bail!("not here")
         }
-        fn events(&self, _: &str) -> Result<LogStream> {
+        fn events(&self, _: &str, scope: SessionScope) -> Result<LogStream> {
+            if self.rejects("events", scope) {
+                return Ok(LogStream {
+                    reader: Box::pin(futures::io::Cursor::new(Vec::new())),
+                    guard: Box::new(Fails(rejects_recent("babysit events"))),
+                });
+            }
             self.events.fetch_add(1, Ordering::SeqCst);
             let stream = {
                 let mut s = self.streams.lock().unwrap();
@@ -452,15 +528,19 @@ mod tests {
                     guard: Box::new(Fails(f)),
                 },
                 Stream::Works => LogStream {
-                    reader: Box::pin(Open(
-                        b"{\"type\":\"hello\",\"protocol\":1}\n{\"type\":\"snapshot\",\"sessions\":[]}\n"
-                            .to_vec(),
-                    )),
+                    reader: Box::pin(Open(SNAPSHOT.to_vec())),
+                    guard: Box::new(()),
+                },
+                Stream::Ends => LogStream {
+                    reader: Box::pin(futures::io::Cursor::new(SNAPSHOT.to_vec())),
                     guard: Box::new(()),
                 },
             })
         }
-        async fn list(&self, _: &str) -> Result<Vec<SessionInfo>> {
+        async fn list(&self, _: &str, scope: SessionScope) -> Result<Vec<SessionInfo>> {
+            if self.rejects("list", scope) {
+                return Err(rejects_recent("babysit").into());
+            }
             self.lists.fetch_add(1, Ordering::SeqCst);
             Ok(Vec::new())
         }
@@ -521,9 +601,10 @@ mod tests {
 
     /// A babysit without `events` (a usage error) has its list polled, and
     /// `events` tried again later: once it says `hello`, polling stops.
+    /// Being older than 0.28.0, it is asked for every session.
     #[test]
     fn a_polled_host_goes_back_to_events() {
-        let host = Host::new([
+        let host = Host::without_recent(Host::new([
             Stream::Fails(ProcessFailed {
                 command: "babysit events".into(),
                 code: Some(2),
@@ -532,7 +613,7 @@ mod tests {
                         .into(),
             }),
             Stream::Works,
-        ]);
+        ]));
         // Once `events` works again, for twice the retry interval.
         let mut back: Option<(Instant, usize)> = None;
         watch_until(&host, |h| {
@@ -547,5 +628,45 @@ mod tests {
         assert!(lists >= 2, "polled: {lists}");
         assert_eq!(host.lists.load(Ordering::SeqCst), lists, "polling stopped");
         assert_eq!(host.events.load(Ordering::SeqCst), 2);
+        assert!(
+            host.scopes().iter().all(|(_, s)| *s == SessionScope::All),
+            "{:?}",
+            host.scopes()
+        );
+        // `events --recent` before each `events`, and `list --recent` once:
+        // the list falls back for good.
+        assert_eq!(host.rejected.load(Ordering::SeqCst), 3);
+    }
+
+    /// A current babysit is asked for recent sessions only.
+    #[test]
+    fn a_host_is_asked_for_recent_sessions() {
+        let host = Host::new([Stream::Works]);
+        let seen = watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 1);
+        assert!(seen.iter().any(|e| matches!(e, HostEvent::Snapshot(_))));
+        assert_eq!(host.scopes(), [("events", SessionScope::Recent)]);
+        assert_eq!(host.rejected.load(Ordering::SeqCst), 0);
+    }
+
+    /// A babysit with `events` but older than 0.28.0 rejects `--recent`:
+    /// it streams every session at once, without polling. Its streams are
+    /// asked for recent sessions again after one ends (it may have been
+    /// upgraded).
+    #[test]
+    fn an_older_host_streams_every_session() {
+        let host = Host::without_recent(Host::new([Stream::Ends, Stream::Works]));
+        let seen = watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 2);
+        assert_eq!(
+            seen.iter()
+                .filter(|e| matches!(e, HostEvent::Snapshot(_)))
+                .count(),
+            2
+        );
+        assert_eq!(
+            host.scopes(),
+            [("events", SessionScope::All), ("events", SessionScope::All)]
+        );
+        assert_eq!(host.rejected.load(Ordering::SeqCst), 2);
+        assert_eq!(host.lists.load(Ordering::SeqCst), 0);
     }
 }

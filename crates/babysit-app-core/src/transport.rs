@@ -27,10 +27,21 @@ pub use tailnet::TailnetTransport;
 /// The `babysit` arguments (after `--host <host>`) of each operation, the
 /// same for every transport.
 pub(crate) mod args {
-    use super::{RunSpec, SessionRef};
+    use super::{RunSpec, SessionRef, SessionScope};
+
+    /// The `--recent` window of [`SessionScope::Recent`].
+    pub const RECENT: &str = "6h";
 
     fn owned(args: &[&str]) -> Vec<String> {
         args.iter().map(|&a| a.to_owned()).collect()
+    }
+
+    /// `args` restricted to `scope`.
+    fn scoped(mut args: Vec<String>, scope: SessionScope) -> Vec<String> {
+        if scope == SessionScope::Recent {
+            args.extend(owned(&["--recent", RECENT]));
+        }
+        args
     }
 
     pub fn status(s: &SessionRef) -> Vec<String> {
@@ -50,8 +61,8 @@ pub(crate) mod args {
         a
     }
 
-    pub fn events() -> Vec<String> {
-        owned(&["events", "--interval", "1s"])
+    pub fn events(scope: SessionScope) -> Vec<String> {
+        scoped(owned(&["events", "--interval", "1s"]), scope)
     }
 
     pub fn screenshot(s: &SessionRef) -> Vec<String> {
@@ -71,8 +82,8 @@ pub(crate) mod args {
         owned(&["put", "-s", &s.id, "--", name])
     }
 
-    pub fn list() -> Vec<String> {
-        owned(&["list", "--json"])
+    pub fn list(scope: SessionScope) -> Vec<String> {
+        scoped(owned(&["list", "--json"]), scope)
     }
 
     pub fn hosts() -> Vec<String> {
@@ -114,6 +125,18 @@ pub(crate) mod args {
         }
         a
     }
+}
+
+/// Which sessions of a host [`Transport::events`] and [`Transport::list`]
+/// ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionScope {
+    /// Sessions that have not finished, and those whose state changed
+    /// within [`args::RECENT`] (`--recent`, babysit 0.28.0). An older
+    /// babysit rejects it with a usage error ([`ProcessFailed`]).
+    Recent,
+    /// Every session.
+    All,
 }
 
 /// A session on a host. `host` is `local`, an SSH destination or `ts://name`.
@@ -448,17 +471,25 @@ pub trait Transport: Send + Sync + 'static {
         let _ = (name, data);
         async move { bail!("no files on {host}") }
     }
-    /// `babysit events` of `host`: `hello`, a snapshot of its sessions, then
-    /// their changes, as JSON lines (see [`crate::watch`]). A transport
-    /// without events fails here, and a host whose babysit rejects the
-    /// command line fails with a usage error ([`ProcessFailed`]) from
-    /// [`StreamGuard::finish`]: its list is polled with [`Self::list`]
-    /// instead. Any other end is a disconnect.
-    fn events(&self, host: &str) -> Result<LogStream> {
+    /// `babysit events` of `host`, for the sessions in `scope`: `hello`, a
+    /// snapshot of its sessions, then their changes, as JSON lines (see
+    /// [`crate::watch`]). A transport without events fails here, and a host
+    /// whose babysit rejects the command line fails with a usage error
+    /// ([`ProcessFailed`]) from [`StreamGuard::finish`]: it is asked for
+    /// every session, or has its list polled with [`Self::list`] instead.
+    /// Any other end is a disconnect.
+    fn events(&self, host: &str, scope: SessionScope) -> Result<LogStream> {
+        let _ = scope;
         bail!("no session events on {host}")
     }
-    /// Every session of `host`, any namespace (rows have `host` set).
-    fn list(&self, host: &str) -> impl Future<Output = Result<Vec<SessionInfo>>> + Send;
+    /// The sessions of `host` in `scope`, any namespace (rows have `host`
+    /// set). A babysit that rejects the command line fails with a usage
+    /// error ([`ProcessFailed`]).
+    fn list(
+        &self,
+        host: &str,
+        scope: SessionScope,
+    ) -> impl Future<Output = Result<Vec<SessionInfo>>> + Send;
     /// The hosts this transport always reaches, before and whatever
     /// [`Self::hosts`] says: `local` for one that runs babysit on this
     /// machine, none for one that cannot (such as `TailnetTransport`,
@@ -507,9 +538,13 @@ trait DynTransport: Send + Sync + 'static {
         name: &'a str,
         data: BoxReader,
     ) -> BoxFuture<'a, String>;
-    fn dyn_events(&self, host: &str) -> Result<LogStream>;
+    fn dyn_events(&self, host: &str, scope: SessionScope) -> Result<LogStream>;
     fn dyn_screenshot<'a>(&'a self, session: &'a SessionRef) -> BoxFuture<'a, Screen>;
-    fn dyn_list<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Vec<SessionInfo>>;
+    fn dyn_list<'a>(
+        &'a self,
+        host: &'a str,
+        scope: SessionScope,
+    ) -> BoxFuture<'a, Vec<SessionInfo>>;
     fn dyn_base_hosts(&self) -> Vec<String>;
     fn dyn_hosts<'a>(&'a self, known: &'a [String]) -> BoxFuture<'a, Vec<String>>;
     fn dyn_self_host(&self) -> BoxFuture<'_, Option<String>>;
@@ -543,8 +578,8 @@ impl<T: Transport> DynTransport for T {
     ) -> BoxFuture<'a, String> {
         Box::pin(self.write_file(session, name, data))
     }
-    fn dyn_events(&self, host: &str) -> Result<LogStream> {
-        self.events(host)
+    fn dyn_events(&self, host: &str, scope: SessionScope) -> Result<LogStream> {
+        self.events(host, scope)
     }
     fn dyn_screenshot<'a>(&'a self, session: &'a SessionRef) -> BoxFuture<'a, Screen> {
         Box::pin(self.screenshot(session))
@@ -552,8 +587,12 @@ impl<T: Transport> DynTransport for T {
     fn dyn_base_hosts(&self) -> Vec<String> {
         self.base_hosts()
     }
-    fn dyn_list<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Vec<SessionInfo>> {
-        Box::pin(self.list(host))
+    fn dyn_list<'a>(
+        &'a self,
+        host: &'a str,
+        scope: SessionScope,
+    ) -> BoxFuture<'a, Vec<SessionInfo>> {
+        Box::pin(self.list(host, scope))
     }
     fn dyn_hosts<'a>(&'a self, known: &'a [String]) -> BoxFuture<'a, Vec<String>> {
         Box::pin(self.hosts(known))
@@ -613,14 +652,14 @@ impl Transport for SharedTransport {
     ) -> Result<String> {
         self.0.dyn_write_file(session, name, data).await
     }
-    fn events(&self, host: &str) -> Result<LogStream> {
-        self.0.dyn_events(host)
+    fn events(&self, host: &str, scope: SessionScope) -> Result<LogStream> {
+        self.0.dyn_events(host, scope)
     }
     async fn screenshot(&self, session: &SessionRef) -> Result<Screen> {
         self.0.dyn_screenshot(session).await
     }
-    async fn list(&self, host: &str) -> Result<Vec<SessionInfo>> {
-        self.0.dyn_list(host).await
+    async fn list(&self, host: &str, scope: SessionScope) -> Result<Vec<SessionInfo>> {
+        self.0.dyn_list(host, scope).await
     }
     fn base_hosts(&self) -> Vec<String> {
         self.0.dyn_base_hosts()
@@ -985,12 +1024,12 @@ impl CliTransport {
             }
         };
         if !out.status.success() {
-            bail!(
-                "{} failed ({}): {}",
-                self.program,
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
+            return Err(ProcessFailed {
+                command: self.program.clone(),
+                code: out.status.code(),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            }
+            .into());
         }
         Ok(out.stdout)
     }
@@ -1181,11 +1220,11 @@ impl Transport for CliTransport {
         parse_put(&out)
     }
 
-    fn events(&self, host: &str) -> Result<LogStream> {
+    fn events(&self, host: &str, scope: SessionScope) -> Result<LogStream> {
         let mut c = self.command(host);
         // `babysit events` ends when its stdin closes: keep a pipe open
         // (nothing is ever written to it).
-        c.args(args::events()).stdin(Stdio::piped());
+        c.args(args::events(scope)).stdin(Stdio::piped());
         let (reader, stdin, mut guard) = self.spawn_stream(&mut c, "events")?;
         guard._stdin = stdin;
         Ok(LogStream {
@@ -1200,9 +1239,9 @@ impl Transport for CliTransport {
         parse_screenshot(&self.output(c).await?)
     }
 
-    async fn list(&self, host: &str) -> Result<Vec<SessionInfo>> {
+    async fn list(&self, host: &str, scope: SessionScope) -> Result<Vec<SessionInfo>> {
         let mut c = self.command(host);
-        c.args(args::list());
+        c.args(args::list(scope));
         parse_host_list(&self.output(c).await?, host)
     }
 

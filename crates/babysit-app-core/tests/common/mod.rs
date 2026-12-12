@@ -104,7 +104,11 @@ impl Transport for Fake {
                 "cells":[{"char":"o","col":0,"row":0},{"char":"k","col":1,"row":0}]}"#,
         )
     }
-    async fn list(&self, host: &str) -> Result<Vec<SessionInfo>> {
+    async fn list(
+        &self,
+        host: &str,
+        _: babysit_app_core::transport::SessionScope,
+    ) -> Result<Vec<SessionInfo>> {
         Ok(self
             .rows
             .iter()

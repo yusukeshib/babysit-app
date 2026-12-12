@@ -120,7 +120,7 @@ fn session() -> SessionRef {
 #[test]
 fn short_calls_send_the_cli_arguments_and_decode_compressed_output() {
     let t = serve(|c| {
-        assert_eq!(c.args(), ["list", "--json"]);
+        assert_eq!(c.args(), ["list", "--json", "--recent", "6h"]);
         assert_eq!(c.header["version"], 1);
         assert_eq!(c.header["compress"], json!(["zstd"]));
         // The stdin is closed at once.
@@ -136,7 +136,7 @@ fn short_calls_send_the_cli_arguments_and_decode_compressed_output() {
         c.send(STDOUT_ZSTD, &z.compress(rest));
         c.exit(0);
     });
-    let rows = async_io::block_on(t.list(HOST)).unwrap();
+    let rows = async_io::block_on(t.list(HOST, SessionScope::Recent)).unwrap();
     let ids: Vec<_> = rows
         .iter()
         .map(|r| (r.host.as_str(), r.id.as_str()))
@@ -153,8 +153,38 @@ fn a_failing_command_reports_its_stderr() {
     });
     let e = async_io::block_on(t.kill(&session())).unwrap_err();
     let text = format!("{e:#}");
-    assert!(text.contains("exit 1"), "{text}");
+    assert!(text.contains("exit status 1"), "{text}");
     assert!(text.contains("no such session s1"), "{text}");
+}
+
+/// A babysit older than 0.28.0 rejects `list --recent` with a usage error,
+/// which the caller can tell from other failures; `list` of every session
+/// sends no `--recent`.
+#[test]
+fn a_rejected_command_line_is_a_usage_error() {
+    let t = serve(|c| {
+        assert_eq!(c.args(), ["list", "--json", "--recent", "6h"]);
+        c.send(
+            STDERR,
+            b"error: unexpected argument '--recent' found\n\nUsage: babysit list [OPTIONS]\n",
+        );
+        c.exit(2);
+    });
+    let e = async_io::block_on(t.list(HOST, SessionScope::Recent)).unwrap_err();
+    let failed = e.downcast_ref::<ProcessFailed>().expect("ProcessFailed");
+    assert_eq!(failed.command, format!("babysit list on {HOST}"));
+    assert!(failed.is_usage_error(), "{failed:?}");
+
+    let t = serve(|c| {
+        assert_eq!(c.args(), ["list", "--json"]);
+        c.send(STDOUT, b"[]");
+        c.exit(0);
+    });
+    assert!(
+        async_io::block_on(t.list(HOST, SessionScope::All))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -167,7 +197,7 @@ fn a_refusal_is_an_error() {
 #[test]
 fn a_lost_connection_is_an_error() {
     let t = serve(|_| {});
-    assert!(async_io::block_on(t.list(HOST)).is_err());
+    assert!(async_io::block_on(t.list(HOST, SessionScope::All)).is_err());
 }
 
 #[test]
@@ -185,7 +215,7 @@ fn a_silent_server_times_out_and_is_pinged() {
         }
         tx.send(pings).unwrap();
     });
-    let e = async_io::block_on(t.list(HOST)).unwrap_err();
+    let e = async_io::block_on(t.list(HOST, SessionScope::All)).unwrap_err();
     assert!(format!("{e:#}").contains("stopped responding"), "{e:#}");
     assert!(rx.recv().unwrap() >= 2);
 }
@@ -258,7 +288,7 @@ fn a_stream_whose_command_fails_finishes_with_its_stderr() {
         );
         c.exit(2);
     });
-    let mut s = t.events(HOST).unwrap();
+    let mut s = t.events(HOST, SessionScope::All).unwrap();
     let mut out = Vec::new();
     async_io::block_on(s.reader.read_to_end(&mut out)).unwrap();
     assert!(out.is_empty());
@@ -379,7 +409,7 @@ fn write_file_whose_input_fails_never_ends_the_remote_stdin() {
 fn events_keep_stdin_open() {
     let (tx, rx) = std_mpsc::channel();
     let t = serve(move |c| {
-        assert_eq!(c.args(), ["events", "--interval", "1s"]);
+        assert_eq!(c.args(), ["events", "--interval", "1s", "--recent", "6h"]);
         c.send(STDOUT, b"{\"event\":\"hello\"}\n");
         // For a while, only pings come (no STDIN_EOF).
         let until = std::time::Instant::now() + Duration::from_millis(300);
@@ -393,7 +423,7 @@ fn events_keep_stdin_open() {
         }
         tx.send(kinds).unwrap();
     });
-    let mut s = t.events(HOST).unwrap();
+    let mut s = t.events(HOST, SessionScope::Recent).unwrap();
     let mut buf = vec![0u8; 18];
     async_io::block_on(s.reader.read_exact(&mut buf)).unwrap();
     assert_eq!(buf, b"{\"event\":\"hello\"}\n");
@@ -482,8 +512,8 @@ fn hosts_without_tailnet_hosts_known_is_empty() {
 #[test]
 fn other_hosts_are_refused() {
     let t = TailnetTransport::new();
-    assert!(t.events("local").is_err());
+    assert!(t.events("local", SessionScope::Recent).is_err());
     assert!(t.log(&SessionRef::new("me@box", "s1"), 0, false).is_err());
-    let e = async_io::block_on(t.list("local")).unwrap_err();
+    let e = async_io::block_on(t.list("local", SessionScope::Recent)).unwrap_err();
     assert!(format!("{e:#}").contains("only tailnet hosts"), "{e:#}");
 }

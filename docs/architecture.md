@@ -181,8 +181,13 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
     anything the app wrote would be read by pi as if its owner sent it.
     To instruct it, ask its owner.
   - `process`: anything else. Read-only Log and Screen views.
-- **The list** follows one `babysit events` stream per host (`hello`, a
-  snapshot, then changes). The list watcher is the one owner of the host
+- **The list** follows one `babysit events --recent 6h` stream per host
+  (`hello`, a snapshot, then changes), so only sessions that have not
+  finished or changed within six hours cross the network, not a host's whole
+  history. A babysit older than 0.28.0 rejects `--recent` (clap's usage
+  error) and is asked for every session instead; a stream that ends after
+  `hello` (babysit ends its streams when it is upgraded) asks for recent
+  sessions again. The list watcher is the one owner of the host
   set. The fixed hosts start at once: the transport's own
   (`Transport::base_hosts`: `local` for the CLI, none for the tailnet
   transport), then the hosts the user added (`add_host` / `remove_host`,
@@ -196,9 +201,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   `$.hosts` follows. Each host's first snapshot is shown at once; later
   changes are applied every 0.5 s. The list counts as loaded
   (`$.deck.list_loaded`) once every known host has reported its snapshot
-  or an error. A host whose babysit rejects the `events` command line (an
-  older babysit: clap's usage error) has its list polled every 5 s
-  instead, and `events` tried again every 60 s; any other end of a stream
+  or an error. A host whose babysit rejects the `events` command line
+  even without `--recent` (an older babysit) has its list polled every 5 s
+  instead (`list --json --recent 6h`, or every session once that is
+  rejected), and `events` tried again every 60 s; any other end of a stream
   is a disconnect, retried with backoff. `babysit events` ends when its stdin closes,
   so the app keeps that pipe open. Rows are shared (`Arc`) between the
   host watchers and the engine, not copied. Each row's `status` from
@@ -386,7 +392,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 - An engine inside the app separates the state built from babysit streams
   from the view, so the window holds only view state.
 - `babysit events` instead of polling: polling all hosts moved about 5 MB
-  every 5 s.
+  every 5 s. `--recent` (babysit 0.28.0) keeps the snapshot to recent
+  sessions; every session of a host is 2-5 MB.
 
 ## babysit:// links
 
