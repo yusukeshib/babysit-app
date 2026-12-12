@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use babysit_app_core::transport::{TailnetTransport, Transport as _};
+use babysit_app_core::transport::{SessionScope, TailnetTransport, Transport as _};
 use futures::io::AsyncReadExt as _;
 
 #[test]
@@ -19,12 +19,12 @@ fn reads_hosts_list_events_status_and_log() {
         assert!(hosts.contains(&host), "{hosts:?}");
         eprintln!("hosts: {hosts:?}");
 
-        let rows = t.list(&host).await.unwrap();
+        let rows = t.list(&host, SessionScope::All).await.unwrap();
         eprintln!("{} sessions on {host}", rows.len());
         assert!(rows.iter().all(|r| r.host == host));
 
         // The event stream starts with `hello`.
-        let mut events = t.events(&host).unwrap();
+        let mut events = t.events(&host, SessionScope::All).unwrap();
         let mut first = Vec::new();
         let mut byte = [0u8; 1];
         while first.last() != Some(&b'\n') {

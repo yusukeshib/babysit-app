@@ -115,7 +115,11 @@ mod tests {
                 .push((session.clone(), name.to_owned(), bytes));
             Ok(format!("/home/u/.babysit/uploads/{}/{name}", session.id))
         }
-        async fn list(&self, _: &str) -> Result<Vec<SessionInfo>> {
+        async fn list(
+            &self,
+            _: &str,
+            _: crate::transport::SessionScope,
+        ) -> Result<Vec<SessionInfo>> {
             bail!("none")
         }
         async fn hosts(&self, _: &[String]) -> Result<Vec<String>> {

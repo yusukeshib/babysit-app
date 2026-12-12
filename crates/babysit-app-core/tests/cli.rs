@@ -11,7 +11,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use babysit_app_core::transport::{CliTransport, ProcessFailed, RunSpec, SessionRef, Transport};
+use babysit_app_core::transport::{
+    CliTransport, ProcessFailed, RunSpec, SessionRef, SessionScope, Transport,
+};
 use futures::AsyncReadExt as _;
 use futures::future::{Either, select};
 use futures::pin_mut;
@@ -42,6 +44,13 @@ const SCRIPTS: &[(&str, &str)] = &[
     (
         "put-ends.sh",
         "d=$(dirname \"$0\")\ncat > /dev/null\ntouch \"$d/put-ended\"\necho /x",
+    ),
+    // A list row whose id is the command line.
+    ("list-args.sh", "printf '[{\"id\":\"%s\"}]\\n' \"$*\""),
+    // A babysit older than 0.28.0: no `--recent`.
+    (
+        "old-list.sh",
+        "for a in \"$@\"; do\n  if [ \"$a\" = --recent ]; then\n    echo \"error: unexpected argument '--recent' found\" >&2\n    echo >&2\n    echo 'Usage: babysit list [OPTIONS]' >&2\n    exit 2\n  fi\ndone\necho '[]'",
     ),
     (
         "chatty.sh",
@@ -179,7 +188,7 @@ fn a_failed_stream_process_is_reported() {
 
     // clap's usage error: babysit lacks the subcommand.
     let path = script("usage.sh");
-    let mut events = cli(&path).events("local").unwrap();
+    let mut events = cli(&path).events("local", SessionScope::Recent).unwrap();
     within(10, events.reader.read_to_end(&mut Vec::new())).unwrap();
     let e = within(10, events.guard.finish()).unwrap_err();
     assert!(e.downcast_ref::<ProcessFailed>().unwrap().is_usage_error());
@@ -188,6 +197,37 @@ fn a_failed_stream_process_is_reported() {
     let mut log = cli(&path).log(&session(), 0, false).unwrap();
     within(10, log.reader.read_to_end(&mut Vec::new())).unwrap();
     within(10, log.guard.finish()).unwrap();
+}
+
+/// `list` asks for recent sessions, or for every session; a babysit that
+/// rejects `--recent` fails with a usage error the caller can tell apart.
+#[test]
+fn list_asks_for_its_scope_and_reports_a_rejected_command_line() {
+    let path = script("list-args.sh");
+    let args = |scope| {
+        let rows = within(10, cli(&path).list("local", scope)).unwrap();
+        rows[0].id.clone()
+    };
+    assert!(
+        args(SessionScope::Recent).ends_with("list --json --recent 1d"),
+        "{}",
+        args(SessionScope::Recent)
+    );
+    assert!(
+        args(SessionScope::All).ends_with("list --json"),
+        "{}",
+        args(SessionScope::All)
+    );
+
+    let path = script("old-list.sh");
+    let e = within(10, cli(&path).list("local", SessionScope::Recent)).unwrap_err();
+    let failed = e.downcast_ref::<ProcessFailed>().expect("a ProcessFailed");
+    assert!(failed.is_usage_error(), "{failed}");
+    assert!(
+        within(10, cli(&path).list("local", SessionScope::All))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// A process that writes much to stderr does not stall its stream: stderr
@@ -319,7 +359,8 @@ fn events_stay_open_and_log_ends_at_the_end() {
     }))
     .expect("start a session");
     let result = std::panic::catch_unwind(|| {
-        let mut events = cli.events("local").unwrap();
+        // Every session: CI's babysit may predate `--recent`.
+        let mut events = cli.events("local", SessionScope::All).unwrap();
         let pid = cli.stream_pids()[0] as i32;
         let mut seen = String::new();
         within(20, async {

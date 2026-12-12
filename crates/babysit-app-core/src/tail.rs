@@ -861,7 +861,11 @@ mod tests {
         async fn screenshot(&self, _: &SessionRef) -> Result<crate::screen::Screen> {
             anyhow::bail!("no screen")
         }
-        async fn list(&self, _: &str) -> Result<Vec<SessionInfo>> {
+        async fn list(
+            &self,
+            _: &str,
+            _: crate::transport::SessionScope,
+        ) -> Result<Vec<SessionInfo>> {
             Ok(Vec::new())
         }
         async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
@@ -1159,7 +1163,11 @@ mod tests {
         async fn screenshot(&self, _: &SessionRef) -> Result<crate::screen::Screen> {
             anyhow::bail!("not here")
         }
-        async fn list(&self, _: &str) -> Result<Vec<SessionInfo>> {
+        async fn list(
+            &self,
+            _: &str,
+            _: crate::transport::SessionScope,
+        ) -> Result<Vec<SessionInfo>> {
             Ok(Vec::new())
         }
         async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {

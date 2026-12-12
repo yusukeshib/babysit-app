@@ -248,7 +248,11 @@ impl Transport for Fake {
             .push((session.clone(), name.to_owned(), bytes));
         Ok(format!("/home/u/.babysit/uploads/{}/{name}", session.id))
     }
-    fn events(&self, host: &str) -> Result<LogStream> {
+    fn events(
+        &self,
+        host: &str,
+        _: babysit_app_core::transport::SessionScope,
+    ) -> Result<LogStream> {
         let (tx, rx) = mpsc::unbounded();
         tx.unbounded_send(b"{\"type\":\"hello\",\"protocol\":1}\n".to_vec())
             .unwrap();
@@ -262,7 +266,11 @@ impl Transport for Fake {
             guard: Box::new(()),
         })
     }
-    async fn list(&self, _: &str) -> Result<Vec<SessionInfo>> {
+    async fn list(
+        &self,
+        _: &str,
+        _: babysit_app_core::transport::SessionScope,
+    ) -> Result<Vec<SessionInfo>> {
         anyhow::bail!("events instead")
     }
     /// `ts://h1` and the remote hosts of the rows.
