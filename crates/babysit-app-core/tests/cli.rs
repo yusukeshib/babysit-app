@@ -209,7 +209,7 @@ fn list_asks_for_its_scope_and_reports_a_rejected_command_line() {
         rows[0].id.clone()
     };
     assert!(
-        args(SessionScope::Recent).ends_with("list --json --recent 1d"),
+        args(SessionScope::Recent).ends_with("list --json --recent 6h"),
         "{}",
         args(SessionScope::Recent)
     );

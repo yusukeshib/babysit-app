@@ -181,9 +181,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
     anything the app wrote would be read by pi as if its owner sent it.
     To instruct it, ask its owner.
   - `process`: anything else. Read-only Log and Screen views.
-- **The list** follows one `babysit events --recent 1d` stream per host
+- **The list** follows one `babysit events --recent 6h` stream per host
   (`hello`, a snapshot, then changes), so only sessions that have not
-  finished or changed within a day cross the network, not a host's whole
+  finished or changed within six hours cross the network, not a host's whole
   history. A babysit older than 0.28.0 rejects `--recent` (clap's usage
   error) and is asked for every session instead; a stream that ends after
   `hello` (babysit ends its streams when it is upgraded) asks for recent
@@ -203,7 +203,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (`$.deck.list_loaded`) once every known host has reported its snapshot
   or an error. A host whose babysit rejects the `events` command line
   even without `--recent` (an older babysit) has its list polled every 5 s
-  instead (`list --json --recent 1d`, or every session once that is
+  instead (`list --json --recent 6h`, or every session once that is
   rejected), and `events` tried again every 60 s; any other end of a stream
   is a disconnect, retried with backoff. `babysit events` ends when its stdin closes,
   so the app keeps that pipe open. Rows are shared (`Arc`) between the

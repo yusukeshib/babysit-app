@@ -120,7 +120,7 @@ fn session() -> SessionRef {
 #[test]
 fn short_calls_send_the_cli_arguments_and_decode_compressed_output() {
     let t = serve(|c| {
-        assert_eq!(c.args(), ["list", "--json", "--recent", "1d"]);
+        assert_eq!(c.args(), ["list", "--json", "--recent", "6h"]);
         assert_eq!(c.header["version"], 1);
         assert_eq!(c.header["compress"], json!(["zstd"]));
         // The stdin is closed at once.
@@ -163,7 +163,7 @@ fn a_failing_command_reports_its_stderr() {
 #[test]
 fn a_rejected_command_line_is_a_usage_error() {
     let t = serve(|c| {
-        assert_eq!(c.args(), ["list", "--json", "--recent", "1d"]);
+        assert_eq!(c.args(), ["list", "--json", "--recent", "6h"]);
         c.send(
             STDERR,
             b"error: unexpected argument '--recent' found\n\nUsage: babysit list [OPTIONS]\n",
@@ -409,7 +409,7 @@ fn write_file_whose_input_fails_never_ends_the_remote_stdin() {
 fn events_keep_stdin_open() {
     let (tx, rx) = std_mpsc::channel();
     let t = serve(move |c| {
-        assert_eq!(c.args(), ["events", "--interval", "1s", "--recent", "1d"]);
+        assert_eq!(c.args(), ["events", "--interval", "1s", "--recent", "6h"]);
         c.send(STDOUT, b"{\"event\":\"hello\"}\n");
         // For a while, only pings come (no STDIN_EOF).
         let until = std::time::Instant::now() + Duration::from_millis(300);

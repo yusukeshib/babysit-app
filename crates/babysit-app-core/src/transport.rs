@@ -30,7 +30,7 @@ pub(crate) mod args {
     use super::{RunSpec, SessionRef, SessionScope};
 
     /// The `--recent` window of [`SessionScope::Recent`].
-    pub const RECENT: &str = "1d";
+    pub const RECENT: &str = "6h";
 
     fn owned(args: &[&str]) -> Vec<String> {
         args.iter().map(|&a| a.to_owned()).collect()
