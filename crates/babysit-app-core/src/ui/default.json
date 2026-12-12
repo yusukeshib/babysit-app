@@ -507,7 +507,43 @@
                 ]
               },
               { "id": "extension-widgets-above", "type": "text", "text": "{{ $.current.extension.widgets_above_text }}", "style": "code_tertiary", "visible": "$.current.extension.widgets_above_text" },
-              { "id": "not-connected-text", "type": "text", "text": "Not connected ({{ $.session.status_text }}). Messages cannot be sent.", "style": "secondary", "visible": "$.session.disconnected" },
+              {
+                "id": "outbox",
+                "type": "column",
+                "gap": 6,
+                "visible": "$.session.outbox",
+                "children": [
+                  {
+                    "id": "outbox-entry",
+                    "type": "for_each",
+                    "items": "$.session.outbox",
+                    "children": [
+                      {
+                        "id": "outbox-row",
+                        "type": "row",
+                        "gap": 8,
+                        "align": "center",
+                        "children": [
+                          {
+                            "id": "outbox-texts",
+                            "type": "column",
+                            "gap": 2,
+                            "grow": true,
+                            "children": [
+                              { "id": "outbox-text", "type": "text", "text": "{{ item.text }}", "style": "secondary", "truncate": true },
+                              { "id": "outbox-state", "type": "text", "text": "{{ item.state_text }}", "style": "caption", "truncate": true, "visible": "!item.failed" },
+                              { "id": "outbox-error", "type": "text", "text": "{{ item.state_text }}", "style": "error", "visible": "item.failed" }
+                            ]
+                          },
+                          { "id": "outbox-retry", "type": "button", "label": "Retry", "visible": "item.can_retry", "action": "retry_outbox" },
+                          { "id": "outbox-cancel", "type": "button", "label": "Cancel", "visible": "item.can_cancel", "action": "cancel_outbox" }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              { "id": "not-connected-text", "type": "text", "text": "Not connected ({{ $.session.status_text }}). Messages will be sent once connected.", "style": "secondary", "visible": "$.session.disconnected" },
               {
                 "id": "composer-slot",
                 "type": "column",
@@ -527,7 +563,7 @@
                         "max_rows": 8,
                         "grow": true,
                         "autofocus": true,
-                        "disabled": "!$.session.connected",
+                        "disabled": "!$.session.can_send",
                         "keys": [
                           { "key": "escape", "action": "abort", "when": "$.session.can_abort" },
                           { "key": "alt-up", "action": "dequeue" }
@@ -543,7 +579,7 @@
                             "type": "row",
                             "visible": "$.input.input",
                             "children": [
-                              { "id": "touch-send", "type": "button", "icon": "arrow_up", "variant": "round", "tooltip": "Send", "action": { "name": "send_prompt", "input": "input" }, "disabled": "!$.session.connected" }
+                              { "id": "touch-send", "type": "button", "icon": "arrow_up", "variant": "round", "tooltip": "Send", "action": { "name": "send_prompt", "input": "input" }, "disabled": "!$.session.can_send" }
                             ]
                           }
                         ]
@@ -1058,7 +1094,7 @@
                             "type": "button",
                             "label": "{{ item.value }}",
                             "action": { "name": "answer_dialog", "value": "{{ item.value }}" },
-                            "disabled": "!$.session.connected"
+                            "disabled": "!$.session.can_send"
                           }
                         ]
                       }
@@ -1071,7 +1107,7 @@
                     "value": "{{ item.prefill }}",
                     "max_rows": 12,
                     "visible": "item.is_text",
-                    "disabled": "!$.session.connected",
+                    "disabled": "!$.session.can_send",
                     "submit": { "name": "answer_dialog", "value": "{{ $.input.ext-text }}" }
                   },
                   {
@@ -1088,7 +1124,7 @@
                         "variant": "default",
                         "visible": "item.is_text",
                         "action": { "name": "answer_dialog", "value": "{{ $.input.ext-text }}" },
-                        "disabled": "!$.session.connected"
+                        "disabled": "!$.session.can_send"
                       },
                       {
                         "id": "ext-confirm",
@@ -1097,7 +1133,7 @@
                         "variant": "default",
                         "visible": "item.is_confirm",
                         "action": { "name": "answer_dialog", "confirmed": true },
-                        "disabled": "!$.session.connected"
+                        "disabled": "!$.session.can_send"
                       },
                       {
                         "id": "ext-deny",
@@ -1105,7 +1141,7 @@
                         "label": "Deny",
                         "visible": "item.is_confirm",
                         "action": { "name": "answer_dialog", "confirmed": false },
-                        "disabled": "!$.session.connected"
+                        "disabled": "!$.session.can_send"
                       }
                     ]
                   },
@@ -1119,7 +1155,7 @@
                         "type": "button",
                         "label": "Cancel",
                         "action": { "name": "answer_dialog", "cancelled": true },
-                        "disabled": "!$.session.connected"
+                        "disabled": "!$.session.can_send"
                       }
                     ]
                   }

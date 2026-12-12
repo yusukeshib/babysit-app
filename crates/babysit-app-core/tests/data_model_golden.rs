@@ -21,7 +21,8 @@
 //! its own before it), tool kinds for pi's built-in tools only and the
 //! `description` a tool call states (its summary, without a preview) and
 //! how old a disconnected transcript and list are
-//! (`$.session.stale_text`, `$.deck.list_stale_text`).
+//! (`$.session.stale_text`, `$.deck.list_stale_text`), and the outbox
+//! (`$.session.can_send`, `$.session.outbox`).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

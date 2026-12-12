@@ -107,7 +107,8 @@ pub(crate) mod args {
         owned(&["tailnet", "status", "--json"])
     }
 
-    /// `babysit run`, detached, with `--cwd cwd` when given.
+    /// `babysit run`, detached, with `--id` when the spec names one and
+    /// `--cwd cwd` when given.
     pub fn run(spec: &RunSpec, cwd: Option<&str>) -> Vec<String> {
         let mut a = owned(&[
             "run",
@@ -117,6 +118,9 @@ pub(crate) mod args {
             "--namespace",
             &spec.namespace,
         ]);
+        if let Some(id) = &spec.id {
+            a.extend(owned(&["--id", id]));
+        }
         if let Some(cwd) = cwd {
             a.extend(owned(&["--cwd", cwd]));
         }
@@ -127,6 +131,13 @@ pub(crate) mod args {
 
     pub fn kill(s: &SessionRef) -> Vec<String> {
         owned(&["kill", "-s", &s.id])
+    }
+
+    /// `babysit send --key` (see [`super::Transport::send_keyed`]): `text`
+    /// and the newline babysit appends, at most once per `key`. `--` keeps
+    /// a text that starts with `-` a text.
+    pub fn send_keyed(s: &SessionRef, key: &str, text: &str) -> Vec<String> {
+        owned(&["send", "-s", &s.id, "--key", key, "--json", "--", text])
     }
 
     /// `babysit title`: sets `title`, or clears it with `None`.
@@ -363,8 +374,84 @@ pub fn parse_tailnet_self(json: &[u8]) -> Result<Option<String>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSpec {
     pub host: String,
+    /// The session id to give it (`run --id`); `None`: babysit makes one.
+    /// A client that names it can repeat a `run` whose answer it lost
+    /// without starting a second session (babysit refuses an id that
+    /// exists).
+    pub id: Option<String>,
     pub namespace: String,
     pub command: Vec<String>,
+}
+
+/// What `babysit send --key --json` decided (see `docs/concepts.md`,
+/// "Idempotent send", of babysit). A send whose outcome babysit could not
+/// tell (no JSON: the connection broke, the call timed out) is an error
+/// of [`Transport::send_keyed`] instead, and so is a babysit CLI that
+/// predates `--key` (a usage error, [`ProcessFailed::is_usage_error`]);
+/// neither wrote anything twice, so the same key may be sent again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyedSend {
+    /// The text and its newline were written; `duplicate`: by an earlier
+    /// send with this key. `offset`: the output size before they were.
+    Sent { offset: u64, duplicate: bool },
+    /// The key recorded a failure after part of the text may have been
+    /// written (`written: "maybe"`): repeats of the key fail the same way.
+    Maybe { error: String },
+    /// Nothing was written and the key recorded nothing (`written:
+    /// "none"`): the same key may be sent again.
+    Unwritten { error: String },
+    /// The session's worker predates `send --key` (`unsupported: "key"`):
+    /// nothing was written.
+    Unsupported { error: String },
+}
+
+/// Reads what `babysit send --key --json` printed (`stdout`) and how it
+/// exited (`code`, `None` for a signal; `stderr`): the one JSON object
+/// babysit prints for every outcome it decides, else an error (a
+/// [`ProcessFailed`] when it exited with a failure).
+pub(crate) fn parse_keyed_send(
+    command: &str,
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &str,
+) -> Result<KeyedSend> {
+    let object = serde_json::from_slice::<Value>(stdout)
+        .ok()
+        .filter(Value::is_object);
+    let Some(v) = object else {
+        if code == Some(0) {
+            bail!(
+                "{command} printed no outcome: {:?}",
+                String::from_utf8_lossy(stdout)
+            );
+        }
+        return Err(ProcessFailed {
+            command: command.to_owned(),
+            code,
+            stderr: stderr.trim().to_owned(),
+        }
+        .into());
+    };
+    let error = || {
+        v.get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("failed")
+            .to_owned()
+    };
+    if v.get("sent").is_some() {
+        return Ok(KeyedSend::Sent {
+            offset: v.get("offset").and_then(Value::as_u64).unwrap_or(0),
+            duplicate: v.get("duplicate").and_then(Value::as_bool) == Some(true),
+        });
+    }
+    if v.get("unsupported").and_then(Value::as_str) == Some("key") {
+        return Ok(KeyedSend::Unsupported { error: error() });
+    }
+    match v.get("written").and_then(Value::as_str) {
+        Some("maybe") => Ok(KeyedSend::Maybe { error: error() }),
+        Some("none") => Ok(KeyedSend::Unwritten { error: error() }),
+        _ => bail!("{command} printed an outcome it does not explain: {v}"),
+    }
 }
 
 pub type BoxReader = Pin<Box<dyn AsyncRead + Send>>;
@@ -579,6 +666,23 @@ pub trait Transport: Send + Sync + 'static {
     }
     fn run(&self, spec: &RunSpec) -> impl Future<Output = Result<SessionRef>> + Send;
     fn kill(&self, session: &SessionRef) -> impl Future<Output = Result<()>> + Send;
+    /// Writes `text` and a newline to the session's stdin at most once per
+    /// `key` (`babysit send --key --json`): a repeat of the key writes
+    /// nothing and reports the first send's outcome. An error when babysit
+    /// could not tell the outcome (no answer; the same key may be sent
+    /// again) or its CLI predates `--key` (a usage error, see
+    /// [`is_usage_error`]). A transport without keyed sends (the default)
+    /// answers [`KeyedSend::Unsupported`].
+    fn send_keyed(
+        &self,
+        session: &SessionRef,
+        key: &str,
+        text: &str,
+    ) -> impl Future<Output = Result<KeyedSend>> + Send {
+        let error = format!("no keyed send on {}", session.host);
+        let _ = (key, text);
+        async move { Ok(KeyedSend::Unsupported { error }) }
+    }
     /// Sets the session's title (`babysit title`), or removes it with
     /// `None`. Transports without titles fail, and so does a babysit older
     /// than 0.22.0.
@@ -628,6 +732,12 @@ trait DynTransport: Send + Sync + 'static {
     fn dyn_self_host(&self) -> BoxFuture<'_, Option<String>>;
     fn dyn_run<'a>(&'a self, spec: &'a RunSpec) -> BoxFuture<'a, SessionRef>;
     fn dyn_kill<'a>(&'a self, session: &'a SessionRef) -> BoxFuture<'a, ()>;
+    fn dyn_send_keyed<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        key: &'a str,
+        text: &'a str,
+    ) -> BoxFuture<'a, KeyedSend>;
     fn dyn_set_title<'a>(
         &'a self,
         session: &'a SessionRef,
@@ -698,6 +808,14 @@ impl<T: Transport> DynTransport for T {
     }
     fn dyn_kill<'a>(&'a self, session: &'a SessionRef) -> BoxFuture<'a, ()> {
         Box::pin(self.kill(session))
+    }
+    fn dyn_send_keyed<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        key: &'a str,
+        text: &'a str,
+    ) -> BoxFuture<'a, KeyedSend> {
+        Box::pin(self.send_keyed(session, key, text))
     }
     fn dyn_set_title<'a>(
         &'a self,
@@ -783,6 +901,9 @@ impl Transport for SharedTransport {
     }
     async fn kill(&self, session: &SessionRef) -> Result<()> {
         self.0.dyn_kill(session).await
+    }
+    async fn send_keyed(&self, session: &SessionRef, key: &str, text: &str) -> Result<KeyedSend> {
+        self.0.dyn_send_keyed(session, key, text).await
     }
     async fn set_title(&self, session: &SessionRef, title: Option<&str>) -> Result<()> {
         self.0.dyn_set_title(session, title).await
@@ -1127,7 +1248,24 @@ impl CliTransport {
         Ok((reader, stdin, guard))
     }
 
-    async fn output(&self, mut cmd: async_process::Command) -> Result<Vec<u8>> {
+    /// Runs a short call and returns its stdout, failing with its stderr
+    /// when it exits with a failure (see [`Self::output_status`]).
+    async fn output(&self, cmd: async_process::Command) -> Result<Vec<u8>> {
+        let out = self.output_status(cmd).await?;
+        if !out.status.success() {
+            return Err(ProcessFailed {
+                command: self.program.clone(),
+                code: out.status.code(),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            }
+            .into());
+        }
+        Ok(out.stdout)
+    }
+
+    /// Runs a short call to its end, killed after [`CALL_TIMEOUT`], and
+    /// returns how it exited and what it printed.
+    async fn output_status(&self, mut cmd: async_process::Command) -> Result<std::process::Output> {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1154,15 +1292,7 @@ impl CliTransport {
                 )
             }
         };
-        if !out.status.success() {
-            return Err(ProcessFailed {
-                command: self.program.clone(),
-                code: out.status.code(),
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            }
-            .into());
-        }
-        Ok(out.stdout)
+        Ok(out)
     }
 }
 
@@ -1425,6 +1555,19 @@ impl Transport for CliTransport {
         self.output(c).await.map(|_| ())
     }
 
+    async fn send_keyed(&self, session: &SessionRef, key: &str, text: &str) -> Result<KeyedSend> {
+        let mut c = self.command(&session.host);
+        c.args(args::send_keyed(session, key, text));
+        // Every failure babysit decides exits 1 with its outcome on stdout.
+        let out = self.output_status(c).await?;
+        parse_keyed_send(
+            "babysit send",
+            out.status.code(),
+            &out.stdout,
+            &String::from_utf8_lossy(&out.stderr),
+        )
+    }
+
     async fn set_title(&self, session: &SessionRef, title: Option<&str>) -> Result<()> {
         let mut c = self.command(&session.host);
         c.args(args::title(session, title));
@@ -1456,6 +1599,97 @@ mod tests {
         assert_eq!(run_cwd("local", Some("".into())), None);
         assert_eq!(run_cwd("ts://h", home()), None);
         assert_eq!(run_cwd("user@h", home()), None);
+    }
+
+    /// `run` names the session's id when the spec does; `send --key` ends
+    /// its options before the text.
+    #[test]
+    fn run_ids_and_keyed_sends_have_their_flags() {
+        let mut spec = RunSpec {
+            host: "ts://h".into(),
+            id: Some("0a1b2c3d".into()),
+            namespace: "pi-rpc".into(),
+            command: vec!["pi".into()],
+        };
+        let run = args::run(&spec, None);
+        assert_eq!(
+            run,
+            [
+                "run",
+                "-d",
+                "--no-tty",
+                "--json",
+                "--namespace",
+                "pi-rpc",
+                "--id",
+                "0a1b2c3d",
+                "--",
+                "pi"
+            ]
+        );
+        spec.id = None;
+        assert!(!args::run(&spec, None).contains(&"--id".to_owned()));
+        assert_eq!(
+            args::send_keyed(&SessionRef::new("h", "s"), "k", "-x"),
+            ["send", "-s", "s", "--key", "k", "--json", "--", "-x"]
+        );
+    }
+
+    /// Every outcome babysit prints for `send --key --json`; no JSON is an
+    /// error (a usage error stays one).
+    #[test]
+    fn parses_keyed_send_outcomes() {
+        let parse = |code, out: &str, err: &str| {
+            parse_keyed_send("babysit send", code, out.as_bytes(), err)
+        };
+        assert_eq!(
+            parse(
+                Some(0),
+                r#"{"sent": 5, "offset": 12, "duplicate": false}"#,
+                ""
+            )
+            .unwrap(),
+            KeyedSend::Sent {
+                offset: 12,
+                duplicate: false
+            }
+        );
+        assert_eq!(
+            parse(
+                Some(1),
+                r#"{"error": "t", "written": "maybe", "duplicate": true}"#,
+                ""
+            )
+            .unwrap(),
+            KeyedSend::Maybe { error: "t".into() }
+        );
+        assert_eq!(
+            parse(Some(1), r#"{"error": "closed", "written": "none"}"#, "").unwrap(),
+            KeyedSend::Unwritten {
+                error: "closed".into()
+            }
+        );
+        assert_eq!(
+            parse(
+                Some(1),
+                r#"{"error": "old", "written": "none", "unsupported": "key"}"#,
+                ""
+            )
+            .unwrap(),
+            KeyedSend::Unsupported {
+                error: "old".into()
+            }
+        );
+        let usage = parse(
+            Some(2),
+            "",
+            "error: unexpected argument '--key'\n\nUsage: babysit",
+        );
+        assert!(is_usage_error(&usage.unwrap_err()));
+        let lost = parse(Some(1), "", "babysit: connection to the worker lost").unwrap_err();
+        assert!(!is_usage_error(&lost));
+        assert!(parse(Some(255), "", "").is_err());
+        assert!(parse(Some(0), "", "").is_err());
     }
 
     /// A log filter adds `--until` and one `--skip-json` per rule after

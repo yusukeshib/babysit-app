@@ -59,7 +59,11 @@
 //!
 //! Commands ([`Command`]) are written only while attached; their reply says
 //! whether the write succeeded. A command that arrives while not attached is
-//! refused, never queued for a later attachment.
+//! refused, never queued for a later attachment. (The engine's outbox sends
+//! prompts and dialog answers with `babysit send --key` instead, without an
+//! attachment; it falls back to these commands where babysit has no keyed
+//! send. The responses to what it sends come through here: see
+//! [`SyncState::expect_response`].)
 //!
 //! [`SyncState`] is the pure part; [`run_session`] drives it over a
 //! [`Transport`].
@@ -461,6 +465,13 @@ impl SyncState {
             .and_then(|n| n.parse::<u64>().ok())
             .is_some_and(|n| n >= 1 && n < self.next_id);
         generated || self.given.contains(id)
+    }
+
+    /// A command with id `id` reaches the session another way (the
+    /// engine's outbox sends it with `babysit send --key`): its response is
+    /// ours, and applied as such, until it comes.
+    pub fn expect_response(&mut self, id: &str) {
+        self.given.insert(id.to_owned());
     }
 
     /// Assigns an id unless the command has one, records it as ours and
@@ -1862,6 +1873,17 @@ mod tests {
         ));
         assert!(s.given.is_empty());
         assert_eq!(s.on_line(answer("mine-clear-queue-1")), None);
+        // So is one sent another way (the outbox), also before the sync.
+        let mut s = SyncState::with_prefix("c");
+        s.expect_response("out-1");
+        assert!(matches!(
+            s.on_line(line(response("out-1", "prompt", json!({})))),
+            Some(Update::Line(_))
+        ));
+        assert_eq!(
+            s.on_line(line(response("out-1", "prompt", json!({})))),
+            None
+        );
     }
 
     /// An answer to our `get_messages` without messages does not sync: the

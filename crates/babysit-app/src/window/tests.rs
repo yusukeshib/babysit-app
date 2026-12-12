@@ -437,35 +437,30 @@ fn composer_clears_only_what_was_sent(cx: &mut TestAppContext) {
     settle(cx, &view, "connecting", |_, _| {
         fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_messages"))
     });
-    // Not connected: Enter does nothing and the text stays.
+    // Not connected: Enter queues it in the outbox and clears the text.
+    // (This fake's babysit has no keyed send: it waits for the attachment.)
     set_input(cx, &view, "input", "hello");
     cx.update(|window, cx| view.update(cx, |v, cx| v.submit("input", window, cx)));
-    // The button's action runs even so: refused, the text stays.
+    settle(cx, &view, "the cleared input", |v, cx| {
+        v.inputs["input"].read(cx).value().is_empty()
+    });
+    settle(cx, &view, "the queued entry", |v, _| {
+        v.data()["session"]["outbox"][0]["text"] == "hello"
+    });
+    redraw(cx, &view);
+    assert!(fake.log(|l| !l.writes.iter().any(|w| w["type"] == "prompt")));
+    // An empty composer sends nothing.
     action(
         cx,
         &view,
         json!({"name": "send_prompt", "input": "input"}),
         None,
     );
-    // The refusal is shown (an ordered answer, not a pause).
-    settle(cx, &view, "the refusal", |v, _| {
-        v.data()["current"]["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["text"] == "not connected (connecting…): prompt not sent")
-    });
-    assert_eq!(input_text(cx, &view, "input"), "hello");
-    assert!(fake.log(|l| !l.writes.iter().any(|w| w["type"] == "prompt")));
 
-    // Live: Enter sends and clears.
+    // Live: written once.
     fake.sync();
-    settle(cx, &view, "live", |v, _| {
-        v.data()["session"]["connected"] == true
-    });
-    cx.update(|window, cx| view.update(cx, |v, cx| v.submit("input", window, cx)));
-    settle(cx, &view, "the cleared input", |v, cx| {
-        v.inputs["input"].read(cx).value().is_empty()
+    settle(cx, &view, "the prompt", |_, _| {
+        fake.log(|l| l.writes.iter().any(|w| w["type"] == "prompt"))
     });
     let prompts: Vec<Value> = fake.log(|l| {
         l.writes
@@ -1797,6 +1792,10 @@ fn readline_keys_in_the_composer(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     settle(cx, &view, "the cleared composer", |v, cx| {
         v.inputs["input"].read(cx).value().is_empty()
+    });
+    // Written by the outbox once it took it.
+    settle(cx, &view, "the prompt", |_, _| {
+        fake.log(|l| l.writes.iter().any(|w| w["type"] == "prompt"))
     });
     let prompts: Vec<Value> = fake.log(|l| {
         l.writes
@@ -3218,6 +3217,7 @@ fn a_prompt_is_sent_once_and_text_typed_after_it_stays(cx: &mut TestAppContext) 
     );
     settle(cx, &view, "the answer", answered);
     assert_eq!(input_text(cx, &view, "input"), "");
+    settle(cx, &view, "the prompt", |_, _| !prompts().is_empty());
     assert_eq!(prompts(), ["hello"]);
 
     // The next message typed while the prompt is written stays.
@@ -3231,6 +3231,7 @@ fn a_prompt_is_sent_once_and_text_typed_after_it_stays(cx: &mut TestAppContext) 
     set_input(cx, &view, "input", "something else");
     settle(cx, &view, "the answer", answered);
     assert_eq!(input_text(cx, &view, "input"), "something else");
+    settle(cx, &view, "the prompts", |_, _| prompts().len() == 3);
     assert_eq!(prompts(), ["hello", "steer left", "and then right"]);
 }
 

@@ -89,6 +89,62 @@ struct Fake {
     answer_sync: Arc<AtomicBool>,
     /// `babysit list` fails on every host (the network is down).
     fail_lists: Arc<AtomicBool>,
+    /// `babysit send --key`: how the next calls go, and what it recorded.
+    keyed: Arc<Mutex<Keyed>>,
+    /// The answers of this many next `babysit run` calls are lost.
+    lose_runs: Arc<AtomicUsize>,
+}
+
+/// How a `babysit send --key` call of the [`Fake`] goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendHow {
+    /// Writes the text (as babysit does: once per key) and says so.
+    Write,
+    /// Writes the text, but the answer is lost (no outcome).
+    LoseAnswer,
+    /// Fails before writing anything, without an outcome (the network).
+    NoAnswer,
+    /// `written: "none"`: nothing written, not recorded.
+    Unwritten,
+    /// Writes the text whole, but times out with `written: "maybe"`
+    /// (recorded: repeats of the key fail the same way).
+    Maybe,
+    /// The session's worker predates `--key`.
+    Unsupported,
+    /// The CLI predates `--key` (a usage error).
+    UsageError,
+}
+
+/// The [`Fake`]'s `babysit send --key`.
+#[derive(Default)]
+struct Keyed {
+    /// How the next calls go (then [`SendHow::Write`]).
+    script: std::collections::VecDeque<SendHow>,
+    /// Every call: session, key and text.
+    calls: Vec<(SessionRef, String, String)>,
+    /// The outcome each key recorded (babysit's dedupe).
+    recorded: std::collections::HashMap<String, crate::transport::KeyedSend>,
+    /// Held calls wait until this is false (a call that is out).
+    hold: bool,
+}
+
+impl Fake {
+    /// The next `babysit send --key` calls go as `sends` say.
+    fn script(&self, sends: &[SendHow]) {
+        self.keyed.lock().unwrap().script.extend(sends);
+    }
+    /// The keys and texts sent with `babysit send --key`.
+    fn keyed_calls(&self) -> Vec<(String, String)> {
+        let k = self.keyed.lock().unwrap();
+        k.calls
+            .iter()
+            .map(|(_, key, text)| (key.clone(), text.clone()))
+            .collect()
+    }
+    /// Holds (or releases) the `babysit send --key` calls that are out.
+    fn hold_sends(&self, hold: bool) {
+        self.keyed.lock().unwrap().hold = hold;
+    }
 }
 
 impl Fake {
@@ -127,6 +183,8 @@ impl Fake {
             hold_reads: Arc::default(),
             answer_sync: Arc::default(),
             fail_lists: Arc::default(),
+            keyed: Arc::default(),
+            lose_runs: Arc::default(),
         }
     }
     /// Adds (or replaces) a row.
@@ -444,16 +502,118 @@ impl Transport for Fake {
     async fn self_host(&self) -> Result<Option<String>> {
         Ok(self.this_host.lock().unwrap().clone())
     }
+    /// Starts the session with the spec's id (`new<n>` without one), as
+    /// babysit does: an id that exists is refused. `lose_runs` loses the
+    /// answers of the next calls (the first of them starts it).
     async fn run(&self, spec: &RunSpec) -> Result<SessionRef> {
         self.log.lock().unwrap().runs.push(spec.clone());
-        let id = format!("new{}", self.log(|l| l.runs.len()));
+        let id = spec
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("new{}", self.log(|l| l.runs.len())));
+        let exists = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.host == spec.host && r.id == id);
+        if exists {
+            return Err(crate::transport::ProcessFailed {
+                command: "babysit".into(),
+                code: Some(1),
+                stderr: format!("error: session `{id}` already exists; pick another --id"),
+            }
+            .into());
+        }
         let row = json!({"id": id, "host": spec.host, "namespace": spec.namespace,
             "state": "running", "started_at": "2030-01-01T00:00:00Z", "cmd": spec.command});
         self.rows
             .lock()
             .unwrap()
             .push(SessionInfo::from_value(row).unwrap());
+        let lose = self.lose_runs.load(Ordering::SeqCst);
+        if lose > 0 {
+            self.lose_runs.store(lose - 1, Ordering::SeqCst);
+            anyhow::bail!("babysit run timed out after 15s");
+        }
         Ok(SessionRef::new(spec.host.clone(), id))
+    }
+    /// As babysit's `send --key` (see [`SendHow`]): a key that recorded an
+    /// outcome reports it again as a duplicate, writing nothing. Written
+    /// commands are recorded as the attachment's are.
+    async fn send_keyed(
+        &self,
+        session: &SessionRef,
+        key: &str,
+        text: &str,
+    ) -> Result<crate::transport::KeyedSend> {
+        use crate::transport::KeyedSend;
+        while self.keyed.lock().unwrap().hold {
+            async_io::Timer::after(Duration::from_millis(2)).await;
+        }
+        let how = {
+            let mut k = self.keyed.lock().unwrap();
+            k.calls
+                .push((session.clone(), key.to_owned(), text.to_owned()));
+            if let Some(o) = k.recorded.get(key) {
+                return Ok(match o.clone() {
+                    KeyedSend::Sent { offset, .. } => KeyedSend::Sent {
+                        offset,
+                        duplicate: true,
+                    },
+                    other => other,
+                });
+            }
+            k.script.pop_front().unwrap_or(SendHow::Write)
+        };
+        let write = || {
+            if !text.is_empty() {
+                let v: Value = serde_json::from_str(text).unwrap();
+                self.log.lock().unwrap().writes.push((session.clone(), v));
+            }
+        };
+        let record = |o: KeyedSend| {
+            self.keyed
+                .lock()
+                .unwrap()
+                .recorded
+                .insert(key.to_owned(), o.clone());
+            o
+        };
+        let sent = KeyedSend::Sent {
+            offset: 0,
+            duplicate: false,
+        };
+        match how {
+            SendHow::Write => {
+                write();
+                Ok(record(sent))
+            }
+            SendHow::LoseAnswer => {
+                write();
+                record(sent);
+                anyhow::bail!("babysit send: connection lost")
+            }
+            SendHow::NoAnswer => anyhow::bail!("babysit send: unreachable"),
+            SendHow::Unwritten => Ok(KeyedSend::Unwritten {
+                error: "input closed".into(),
+            }),
+            SendHow::Maybe => {
+                write();
+                Ok(record(KeyedSend::Maybe {
+                    error: "timed out".into(),
+                }))
+            }
+            SendHow::Unsupported => Ok(KeyedSend::Unsupported {
+                error: "worker too old".into(),
+            }),
+            SendHow::UsageError => Err(crate::transport::ProcessFailed {
+                command: "babysit send".into(),
+                code: Some(2),
+                stderr: "error: unexpected argument '--key'\n\nUsage: babysit send".into(),
+            }
+            .into()),
+        }
     }
     async fn kill(&self, session: &SessionRef) -> Result<()> {
         self.log.lock().unwrap().kills.push(session.clone());
@@ -846,18 +1006,20 @@ fn new_session_runs_pi_and_opens_it() {
     let r = deck
         .act(json!({"name": "new_session", "host": "ts://h2"}))
         .unwrap();
-    assert_eq!(r["session"], json!({"host": "ts://h2", "id": "new1"}));
     let runs = fake.log(|l| l.runs.clone());
     assert_eq!(runs.len(), 1);
+    // An id of the app's own.
+    let new1 = runs[0].id.clone().expect("run --id");
+    assert_eq!(r["session"], json!({"host": "ts://h2", "id": new1}));
     assert_eq!(runs[0].host, "ts://h2");
     assert_eq!(runs[0].namespace, "pi-rpc");
     assert_eq!(runs[0].command, ["pi", "--mode", "rpc"]);
     assert_eq!(
         deck.driver_session(),
-        Some(SessionRef::new("ts://h2", "new1"))
+        Some(SessionRef::new("ts://h2", new1.as_str()))
     );
     let d = deck.data();
-    assert_eq!(d["session"]["id"], "new1");
+    assert_eq!(d["session"]["id"], new1.as_str());
     assert_eq!(d["session"]["kind"], "deck");
     assert_eq!(d["deck"]["busy"], Value::Null);
     assert_eq!(d["deck"]["notice"]["level"], "info");
@@ -865,7 +1027,7 @@ fn new_session_runs_pi_and_opens_it() {
     deck.wait_data("the new row", |d| {
         sessions(d)
             .iter()
-            .any(|r| r["id"] == "new1" && r["selected"] == true)
+            .any(|r| r["id"] == new1.as_str() && r["selected"] == true)
     });
 
     // Another host.
@@ -873,11 +1035,42 @@ fn new_session_runs_pi_and_opens_it() {
         .unwrap();
     let runs = fake.log(|l| l.runs.clone());
     assert_eq!(runs[1].host, "local");
+    assert_ne!(runs[1].id, runs[0].id);
     assert_eq!(
         deck.driver_session(),
-        Some(SessionRef::new("local", "new2"))
+        Some(SessionRef::new("local", runs[1].id.clone().unwrap()))
     );
     deck.wait("one attachment", |f| f.open() == 1);
+}
+
+/// A `run` whose answer was lost is repeated with the same id: babysit
+/// refuses the id it started, which counts as started (its row is in
+/// pi-rpc), so one session starts and opens.
+#[test]
+fn new_session_repeats_a_lost_run_with_its_id() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    fake.lose_runs.store(1, Ordering::SeqCst);
+    let r = deck
+        .act(json!({"name": "new_session", "host": "local"}))
+        .unwrap();
+    let runs = fake.log(|l| l.runs.clone());
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].id, runs[1].id);
+    let id = runs[0].id.clone().unwrap();
+    assert_eq!(r["session"], json!({"host": "local", "id": id}));
+    let started = fake
+        .rows
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.id == id)
+        .count();
+    assert_eq!(started, 1);
+    assert_eq!(
+        deck.driver_session(),
+        Some(SessionRef::new("local", id.as_str()))
+    );
 }
 
 #[test]
@@ -1524,6 +1717,10 @@ fn a_dialog_takes_one_answer_at_a_time() {
     assert!(first.is_ok(), "{first:?}");
     let e = second.unwrap_err();
     assert!(e.contains("is being answered already"), "{e}");
+    // Queued in the outbox: sent right after.
+    deck.wait_data("the answer", |d| {
+        dialog_item(d, "q")["response"] == "answered: a"
+    });
     let writes = writes_of(&fake, "extension_ui_response");
     assert_eq!(
         writes,
@@ -1532,16 +1729,26 @@ fn a_dialog_takes_one_answer_at_a_time() {
     assert_eq!(dialog_item(&deck.data(), "q")["response"], "answered: a");
     assert!(deck.h.with(|e| e.answering.is_empty()));
 
-    // A failed write clears the mark too.
+    // A failed send clears the mark too, and so does a cancel.
     deck.inject(vec![dialog_request("r", "confirm", json!({}))]);
-    fake.fail_writes.store(true, Ordering::SeqCst);
-    let e = deck
-        .act(json!({"name": "answer_dialog", "host": "local", "id": "s1",
-            "request_id": "r", "answer": {"confirmed": true}}))
-        .unwrap_err();
-    assert!(e.contains("not sent"), "{e}");
+    fake.script(&[SendHow::Maybe]);
+    deck.act(json!({"name": "answer_dialog", "host": "local", "id": "s1",
+        "request_id": "r", "answer": {"confirmed": true}}))
+        .unwrap();
+    let d = deck.wait_data("the failed answer", |d| {
+        d["session"]["outbox"][0]["failed"] == true
+    });
+    assert_eq!(d["session"]["outbox"][0]["kind"], "answer");
+    assert_eq!(d["session"]["outbox"][0]["text"], "answer: confirm");
     assert!(deck.h.with(|e| e.answering.is_empty()));
-    assert_eq!(dialog_item(&deck.data(), "r")["pending"], true);
+    assert_eq!(dialog_item(&d, "r")["pending"], true);
+    let key = d["session"]["outbox"][0]["key"].clone();
+    let r = deck
+        .act(json!({"name": "cancel_outbox", "host": "local", "id": "s1", "key": key}))
+        .unwrap();
+    // No text for the composer: it was a dialog's answer.
+    assert_eq!(r["text"], Value::Null);
+    assert_eq!(deck.data()["session"]["outbox"], json!([]));
 }
 
 /// The output before a session's offset is read backwards for dialogs:
@@ -1707,29 +1914,23 @@ fn interrupt_clears_the_queue_then_aborts() {
     assert_eq!(writes_of(&fake, "abort").len(), 2);
 }
 
+/// Prompts go through the outbox whether or not the session is connected
+/// (`babysit send --key`, no attachment needed); live-only commands
+/// (Interrupt) only while connected. A written prompt shows as sent until
+/// pi's response accepts it.
 #[test]
-fn prompts_are_sent_only_while_connected() {
+fn prompts_go_through_the_outbox_connected_or_not() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
-    // Connecting: the fake attachment never answers get_messages.
+    // Connecting: the fake attachment never answers get_messages. The
+    // composer works anyway, and says the messages wait.
     let d = deck.data();
     assert_eq!(d["session"]["status"], "connecting");
     assert_eq!(d["session"]["connected"], false);
-    assert!(disabled(&d, "input"), "input enabled while connecting");
-    let e = deck
-        .act(json!({"name": "send_prompt", "text": "hello"}))
-        .unwrap_err();
-    assert_eq!(e, "not connected (connecting…): prompt not sent");
-    assert!(writes_of(&fake, "prompt").is_empty());
-
-    // Synced: enabled, and sent.
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
-    let d = deck.data();
-    assert_eq!(d["session"]["connected"], true);
-    assert!(!disabled(&d, "input"), "input disabled while live");
-    // Abort is shown only while there is a run to abort.
-    assert_eq!(d["session"]["can_abort"], false);
+    assert_eq!(d["session"]["can_send"], true);
+    assert!(!disabled(&d, "input"), "input disabled while connecting");
+    assert!(shown(&d, "not-connected-text"));
     // An empty prompt is not sent.
     assert!(
         deck.act(json!({"name": "send_prompt", "text": " \n"}))
@@ -1737,14 +1938,39 @@ fn prompts_are_sent_only_while_connected() {
     );
     deck.act(json!({"name": "send_prompt", "text": "hello"}))
         .unwrap();
-    // The reply came once it was written.
+    deck.wait("the prompt", |f| writes_of(f, "prompt").len() == 1);
     let prompts = writes_of(&fake, "prompt");
-    assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["message"], "hello");
-    // Ids have a prefix of this client's own.
+    // Always a steer: pi uses it only while it streams.
+    assert_eq!(prompts[0]["streamingBehavior"], "steer");
+    // The id is the key, with a prefix of this client's own.
     let id = prompts[0]["id"].as_str().unwrap();
-    // (after get_state, get_messages and get_session_stats)
-    assert!(id.starts_with("babysit-app-") && id.ends_with("-4"), "{id}");
+    assert!(
+        id.starts_with("babysit-app-") && id.contains("-out-"),
+        "{id}"
+    );
+    assert_eq!(fake.keyed_calls()[0].0, id);
+    // Sent, until pi accepts it.
+    let d = deck.wait_data("the sent entry", |d| {
+        d["session"]["outbox"][0]["sent"] == true
+    });
+    let item = &d["session"]["outbox"][0];
+    assert_eq!(item["text"], "hello");
+    assert_eq!(item["can_cancel"], false);
+    assert!(shown(&d, "outbox-state"));
+    deck.inject(vec![
+        Update::Reset { messages: vec![] },
+        line(json!({"type": "response", "id": id, "command": "prompt", "success": true})),
+    ]);
+    assert_eq!(deck.data()["session"]["outbox"], json!([]));
+
+    // Synced: enabled, and the hint is gone.
+    let d = deck.data();
+    assert_eq!(d["session"]["connected"], true);
+    assert!(!disabled(&d, "input"), "input disabled while live");
+    assert!(!shown(&d, "not-connected-text"));
+    // Abort is shown only while there is a run to abort.
+    assert_eq!(d["session"]["can_abort"], false);
     // The first prompt names the untitled session, and the label follows.
     deck.wait("the title", |f| !f.log(|l| l.titles.is_empty()));
     assert_eq!(
@@ -1765,7 +1991,7 @@ fn prompts_are_sent_only_while_connected() {
     // Only the first prompt names it.
     assert_eq!(fake.log(|l| l.titles.len()), 1);
 
-    // Reconnecting: disabled again, with the offset in the status.
+    // Reconnecting: still enabled, with the offset in the status.
     deck.inject(vec![Update::State(ConnState::Reconnecting {
         offset: 4242,
     })]);
@@ -1773,27 +1999,14 @@ fn prompts_are_sent_only_while_connected() {
     assert_eq!(d["session"]["status"], "reconnecting");
     assert_eq!(d["session"]["reconnect_offset"], 4242);
     assert_eq!(d["session"]["status_text"], "reconnecting from offset 4242");
-    assert!(disabled(&d, "input"), "input enabled while reconnecting");
-    // It still runs: the composer stays (disabled).
+    assert!(!disabled(&d, "input"), "input disabled while reconnecting");
     assert_composer(&d, true);
-    // Refused at once, with the reason in the transcript; never queued.
-    let e = deck
-        .act(json!({"name": "send_prompt", "text": "later"}))
-        .unwrap_err();
-    assert_eq!(
-        e,
-        "not connected (reconnecting from offset 4242): prompt not sent"
-    );
-    assert!(
-        deck.data()["current"]["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["text"] == e.as_str())
-    );
+    // A prompt goes anyway; Interrupt is refused (live only).
+    deck.act(json!({"name": "send_prompt", "text": "later"}))
+        .unwrap();
+    deck.wait("the third prompt", |f| writes_of(f, "prompt").len() == 3);
     let e = deck.act(json!({"name": "abort"})).unwrap_err();
     assert!(e.starts_with("not connected"), "{e}");
-    assert_eq!(writes_of(&fake, "prompt").len(), 2);
     assert!(writes_of(&fake, "abort").is_empty());
 
     // Live again, then the session exits.
@@ -1823,7 +2036,9 @@ fn prompts_are_sent_only_while_connected() {
         let e = deck.act(a.clone()).unwrap_err();
         assert!(e.starts_with("not connected (session killed"), "{a}: {e}");
     }
-    assert_eq!(writes_of(&fake, "prompt").len(), 2);
+    assert_eq!(writes_of(&fake, "prompt").len(), 3);
+    // The written prompts pi did not answer leave with the session.
+    assert_eq!(d["session"]["outbox"], json!([]));
     assert!(writes_of(&fake, "abort").is_empty());
     assert!(writes_of(&fake, "clear_queue").is_empty());
 
@@ -1834,7 +2049,10 @@ fn prompts_are_sent_only_while_connected() {
     let d = deck.data();
     assert_eq!(d["session"]["status"], "error");
     assert_eq!(d["session"]["error"], "attach failed: boom");
-    assert!(disabled(&d, "input"));
+    // Prompts still go through the outbox (no attachment needed); live-only
+    // commands do not.
+    assert_eq!(d["session"]["connected"], false);
+    assert_eq!(d["session"]["can_abort"], false);
 }
 
 #[test]
@@ -3338,8 +3556,9 @@ fn session_actions_must_name_the_open_session() {
     assert_eq!(writes_of(&fake, "abort").len(), 1);
 }
 
-/// A prompt is answered once written: a failed write is an error (the
-/// window keeps the text) with a transcript notice, and the driver attaches
+/// A session whose worker predates `send --key` has its outbox entries
+/// written over the attachment: a failed write fails the entry (never
+/// written again on its own; it can be retried), and the driver attaches
 /// again, sending the sync commands again while it is not synced.
 #[test]
 fn failed_writes_are_reported_and_sync_is_sent_again() {
@@ -3347,12 +3566,19 @@ fn failed_writes_are_reported_and_sync_is_sent_again() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![Update::Reset { messages: vec![] }]);
+    fake.script(&[SendHow::Unsupported]);
     fake.fail_writes.store(true, Ordering::SeqCst);
-    let e = deck
-        .act(json!({"name": "send_prompt", "text": "lost?"}))
-        .unwrap_err();
-    assert!(e.starts_with("prompt not sent"), "{e}");
-    assert!(has_text(&deck.data(), &e));
+    deck.act(json!({"name": "send_prompt", "text": "lost?"}))
+        .unwrap();
+    let d = deck.wait_data("the failed entry", |d| {
+        d["session"]["outbox"][0]["failed"] == true
+    });
+    let item = &d["session"]["outbox"][0];
+    assert!(
+        item["state_text"].as_str().unwrap().starts_with("not sent"),
+        "{item}"
+    );
+    assert_eq!(item["can_retry"], true);
     assert!(writes_of(&fake, "prompt").is_empty());
     // No title from a prompt that was not written.
     assert!(fake.log(|l| l.titles.is_empty()));
@@ -3361,6 +3587,8 @@ fn failed_writes_are_reported_and_sync_is_sent_again() {
     deck.wait("the sync commands again", |f| {
         writes_of(f, "get_messages").len() == 2
     });
+    assert!(writes_of(&fake, "prompt").is_empty());
+    assert_eq!(fake.keyed_calls().len(), 1);
 }
 
 /// `ui render --live`: an engine that only observes opens a running deck
@@ -3454,7 +3682,8 @@ fn new_session_cancels_a_pending_open() {
         assert!(deck.h.with(|e| e.pending_open.is_some()));
         deck.act(json!({"name": "new_session", "host": "local"}))
             .unwrap();
-        let new = SessionRef::new("local", "new1");
+        let id = fake.log(|l| l.runs[0].id.clone().unwrap());
+        let new = SessionRef::new("local", id);
         assert_eq!(deck.driver_session(), Some(new.clone()));
         if row_arrives {
             fake.put_row(row_json("late", "pi-rpc", PI, "running", "running"));
@@ -4909,4 +5138,414 @@ fn a_deck_preview_goes_when_the_driver_ends() {
         assert!(!items.contains("previewed"), "{items}");
         assert!(items.contains(notice), "{items}");
     }
+}
+
+// -- The outbox --------------------------------------------------------
+
+/// The open session's outbox entries (`$.session.outbox`).
+fn outbox(d: &Value) -> Vec<Value> {
+    d["session"]["outbox"].as_array().unwrap().clone()
+}
+
+/// The messages of the prompts written to sessions, in order.
+fn prompt_texts(fake: &Fake) -> Vec<String> {
+    writes_of(fake, "prompt")
+        .iter()
+        .map(|p| p["message"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+impl Deck {
+    /// Runs `name` (`cancel_outbox`, `retry_outbox`) on entry `key` of the
+    /// open session.
+    fn act_on_entry(&self, name: &str, key: &Value) -> Result<Value, String> {
+        let d = self.data();
+        self.act(json!({"name": name, "host": d["session"]["host"],
+            "id": d["session"]["id"], "key": key}))
+    }
+}
+
+/// Queued while the host cannot be reached (calls without an answer, and
+/// `written: "none"`), the prompt is sent again with the same key until it
+/// goes, and written exactly once; a lost answer is repeated with the same
+/// key too, which babysit does not write again. Sent while the session is
+/// not even connected.
+#[test]
+fn outbox_entries_are_written_exactly_once() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    fake.script(&[
+        SendHow::NoAnswer,
+        SendHow::Unwritten,
+        SendHow::NoAnswer,
+        SendHow::LoseAnswer,
+    ]);
+    deck.act(json!({"name": "send_prompt", "text": "one"}))
+        .unwrap();
+    let d = deck.wait_data("the written entry", |d| {
+        outbox(d).first().is_some_and(|e| e["sent"] == true)
+    });
+    assert_eq!(d["session"]["status"], "connecting");
+    let calls = fake.keyed_calls();
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    assert!(calls.iter().all(|c| c == &calls[0]), "{calls:?}");
+    assert_eq!(prompt_texts(&fake), ["one"]);
+}
+
+/// Entries of a session go in order, one at a time: the second waits until
+/// the first is written.
+#[test]
+fn outbox_entries_keep_their_order() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Unwritten, SendHow::Unwritten, SendHow::Unwritten]);
+    deck.act(json!({"name": "send_prompt", "text": "first"}))
+        .unwrap();
+    deck.act(json!({"name": "send_prompt", "text": "second"}))
+        .unwrap();
+    let d = deck.wait_data("both written", |d| {
+        outbox(d).len() == 2 && outbox(d).iter().all(|e| e["sent"] == true)
+    });
+    assert_eq!(outbox(&d)[0]["text"], "first");
+    assert_eq!(prompt_texts(&fake), ["first", "second"]);
+    let keys: Vec<String> = fake.keyed_calls().into_iter().map(|c| c.0).collect();
+    assert_eq!(keys.len(), 5);
+    assert!(keys[..4].iter().all(|k| *k == keys[0]));
+    assert_ne!(keys[4], keys[0]);
+}
+
+/// Cancel: a queued entry at once, its text back for the composer; one
+/// being sent only when that send writes nothing (and it is not tried
+/// again), otherwise it is sent and the cancel says it could not be.
+#[test]
+fn outbox_entries_are_cancelled() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+
+    // Queued (nothing written yet, waiting to try again).
+    fake.script(&[SendHow::Unwritten; 50]);
+    deck.act(json!({"name": "send_prompt", "text": "queued"}))
+        .unwrap();
+    let d = deck.wait_data("a retry", |d| {
+        outbox(d)
+            .first()
+            .is_some_and(|e| e["state_text"].as_str().unwrap().contains("last try"))
+    });
+    let key = outbox(&d)[0]["key"].clone();
+    assert_eq!(outbox(&d)[0]["can_cancel"], true);
+    let r = deck.act_on_entry("cancel_outbox", &key).unwrap();
+    assert_eq!(r["text"], "queued");
+    assert_eq!(outbox(&deck.data()), Vec::<Value>::new());
+    fake.keyed.lock().unwrap().script.clear();
+    let calls = fake.keyed_calls().len();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(fake.keyed_calls().len(), calls, "sent after its cancel");
+    assert!(prompt_texts(&fake).is_empty());
+
+    // Sending, and the send writes nothing: cancelled, not tried again.
+    fake.hold_sends(true);
+    fake.script(&[SendHow::Unwritten]);
+    deck.act(json!({"name": "send_prompt", "text": "racing"}))
+        .unwrap();
+    let d = deck.wait_data("sending", |d| {
+        outbox(d).first().is_some_and(|e| e["sending"] == true)
+    });
+    let key = outbox(&d)[0]["key"].clone();
+    let reply = {
+        let d = deck.data();
+        let action: Action = serde_json::from_value(json!({"name": "cancel_outbox",
+            "host": d["session"]["host"], "id": d["session"]["id"], "key": key}))
+        .unwrap();
+        deck.h.action(action)
+    };
+    let d = deck.wait_data("the cancel request", |d| {
+        outbox(d).first().is_some_and(|e| e["can_cancel"] == false)
+    });
+    assert_eq!(outbox(&d)[0]["state_text"], "sending… (cancel requested)");
+    fake.hold_sends(false);
+    let r = futures::executor::block_on(reply).unwrap();
+    assert_eq!(r["text"], "racing");
+    assert_eq!(outbox(&deck.data()), Vec::<Value>::new());
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(prompt_texts(&fake).is_empty());
+
+    // Sending, and the send writes it: it was sent.
+    fake.hold_sends(true);
+    deck.act(json!({"name": "send_prompt", "text": "too late"}))
+        .unwrap();
+    let d = deck.wait_data("sending", |d| {
+        outbox(d).first().is_some_and(|e| e["sending"] == true)
+    });
+    let key = outbox(&d)[0]["key"].clone();
+    let reply = {
+        let d = deck.data();
+        let action: Action = serde_json::from_value(json!({"name": "cancel_outbox",
+            "host": d["session"]["host"], "id": d["session"]["id"], "key": key}))
+        .unwrap();
+        deck.h.action(action)
+    };
+    deck.wait_data("the cancel request", |d| {
+        outbox(d).first().is_some_and(|e| e["can_cancel"] == false)
+    });
+    fake.hold_sends(false);
+    let e = futures::executor::block_on(reply).unwrap_err();
+    assert!(e.contains("could not be cancelled"), "{e}");
+    let d = deck.data();
+    assert_eq!(
+        outbox(&d)[0]["state_text"],
+        "sent: it could not be cancelled"
+    );
+    assert_eq!(prompt_texts(&fake), ["too late"]);
+    // Written: no longer cancelled.
+    let e = deck.act_on_entry("cancel_outbox", &key).unwrap_err();
+    assert!(e.contains("can no longer be cancelled"), "{e}");
+}
+
+/// A send that may have been partly written fails and holds the entries
+/// after it; retried, a lone newline ends the line first (a key of its
+/// own), then it goes with a new key and command id. pi's response to the
+/// old id would still have accepted it.
+#[test]
+fn a_partly_written_entry_is_retried_after_a_newline() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Maybe]);
+    deck.act(json!({"name": "send_prompt", "text": "torn"}))
+        .unwrap();
+    deck.act(json!({"name": "send_prompt", "text": "after"}))
+        .unwrap();
+    let d = deck.wait_data("the failed entry", |d| {
+        outbox(d).first().is_some_and(|e| e["failed"] == true)
+    });
+    let failed = outbox(&d)[0].clone();
+    assert!(
+        failed["state_text"]
+            .as_str()
+            .unwrap()
+            .starts_with("may have been partly sent"),
+        "{failed}"
+    );
+    assert_eq!(failed["can_retry"], true);
+    assert_eq!(outbox(&d)[1]["queued"], true);
+    std::thread::sleep(Duration::from_millis(100));
+    // Held behind it.
+    assert_eq!(fake.keyed_calls().len(), 1);
+    let old_key = failed["key"].clone();
+    deck.act_on_entry("retry_outbox", &old_key).unwrap();
+    let d = deck.wait_data("both written", |d| {
+        outbox(d).len() == 2 && outbox(d).iter().all(|e| e["sent"] == true)
+    });
+    let calls = fake.keyed_calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    // The newline (babysit adds it to the empty text), then the retry.
+    assert_eq!(calls[1].1, "");
+    assert_ne!(calls[1].0, old_key.as_str().unwrap());
+    let new_key = outbox(&d)[0]["key"].as_str().unwrap().to_owned();
+    assert_eq!(calls[2].0, new_key);
+    assert_ne!(new_key, old_key.as_str().unwrap());
+    let retried: Value = serde_json::from_str(&calls[2].1).unwrap();
+    assert_eq!(retried["id"], new_key.as_str());
+    assert_eq!(prompt_texts(&fake), ["torn", "torn", "after"]);
+
+    // pi's response to a partly written entry accepts it.
+    fake.script(&[SendHow::Maybe]);
+    deck.act(json!({"name": "send_prompt", "text": "whole after all"}))
+        .unwrap();
+    let d = deck.wait_data("the failed entry", |d| {
+        outbox(d).iter().any(|e| e["failed"] == true)
+    });
+    let key = outbox(&d).iter().find(|e| e["failed"] == true).unwrap()["key"].clone();
+    deck.inject(vec![line(
+        json!({"type": "response", "id": key, "command": "prompt", "success": true}),
+    )]);
+    assert!(outbox(&deck.data()).iter().all(|e| e["key"] != key));
+}
+
+/// pi refusing a written prompt fails it with pi's error, its text kept.
+#[test]
+fn a_prompt_pi_refuses_fails() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.act(json!({"name": "send_prompt", "text": "compact?"}))
+        .unwrap();
+    let d = deck.wait_data("sent", |d| {
+        outbox(d).first().is_some_and(|e| e["sent"] == true)
+    });
+    let key = outbox(&d)[0]["key"].clone();
+    deck.inject(vec![line(
+        json!({"type": "response", "id": key, "command": "prompt",
+        "success": false, "error": "compaction in progress"}),
+    )]);
+    let e = outbox(&deck.data())[0].clone();
+    assert_eq!(e["failed"], true);
+    assert_eq!(e["state_text"], "pi refused it: compaction in progress");
+    assert_eq!(e["text"], "compact?");
+}
+
+/// A host whose babysit has no keyed send (the worker, or the CLI): the
+/// session's entries wait for its attachment to be live and are written
+/// there, once.
+#[test]
+fn without_keyed_sends_entries_wait_for_the_attachment() {
+    for how in [SendHow::Unsupported, SendHow::UsageError] {
+        let fake = Fake::new();
+        let deck = Deck::new(&fake);
+        deck.open("local", "s1");
+        fake.script(&[how]);
+        deck.act(json!({"name": "send_prompt", "text": "old host"}))
+            .unwrap();
+        let d = deck.wait_data("waiting", |d| {
+            outbox(d)
+                .first()
+                .is_some_and(|e| e["state_text"] == "waiting for the connection")
+        });
+        assert_eq!(d["session"]["status"], "connecting");
+        assert!(prompt_texts(&fake).is_empty());
+        deck.inject(vec![Update::Reset { messages: vec![] }]);
+        deck.wait("the write", |f| prompt_texts(f) == ["old host"]);
+        deck.wait_data("sent", |d| {
+            outbox(d).first().is_some_and(|e| e["sent"] == true)
+        });
+        // One keyed call only; the attachment wrote it.
+        assert_eq!(fake.keyed_calls().len(), 1, "{how:?}");
+    }
+}
+
+/// An entry whose session ended fails (its text kept, no retry), and the
+/// written ones leave.
+#[test]
+fn entries_of_a_session_that_ended_fail() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Unwritten; 1000]);
+    deck.act(json!({"name": "send_prompt", "text": "too late"}))
+        .unwrap();
+    deck.wait_data("queued", |d| !outbox(d).is_empty());
+    fake.put_row(row_json("s1", "pi-rpc", PI, "exited", "exited"));
+    let d = deck.wait_data("failed", |d| {
+        outbox(d).first().is_some_and(|e| e["failed"] == true)
+    });
+    let e = &outbox(&d)[0];
+    assert!(
+        e["state_text"]
+            .as_str()
+            .unwrap()
+            .starts_with("not sent: the session ended"),
+        "{e}"
+    );
+    assert_eq!(e["can_retry"], false);
+    assert_eq!(e["text"], "too late");
+    assert!(prompt_texts(&fake).is_empty());
+}
+
+/// A prompt too long for one argument takes the live path (only while
+/// connected), and no live-path prompt overtakes unsent entries.
+#[test]
+fn long_prompts_take_the_live_path() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let long = "x".repeat(super::outbox::MAX_COMMAND + 1);
+    let e = deck
+        .act(json!({"name": "send_prompt", "text": long}))
+        .unwrap_err();
+    assert!(e.starts_with("not connected"), "{e}");
+    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.act(json!({"name": "send_prompt", "text": long}))
+        .unwrap();
+    assert_eq!(prompt_texts(&fake), std::slice::from_ref(&long));
+    assert!(fake.keyed_calls().is_empty());
+
+    // Behind an unsent entry: refused.
+    fake.script(&[SendHow::Unwritten; 1000]);
+    deck.act(json!({"name": "send_prompt", "text": "short"}))
+        .unwrap();
+    deck.wait_data("queued", |d| !outbox(d).is_empty());
+    let e = deck
+        .act(json!({"name": "send_prompt", "text": long}))
+        .unwrap_err();
+    assert_eq!(e, "earlier messages are still being sent: prompt not sent");
+    let e = deck
+        .act(json!({"name": "send_rpc", "rpc": {"type": "prompt", "message": "hi"}}))
+        .unwrap_err();
+    assert!(e.starts_with("earlier messages"), "{e}");
+    assert_eq!(prompt_texts(&fake).len(), 1);
+}
+
+/// A dialog answered through the outbox while the session is not
+/// connected is sent, and shows how it was answered; one whose dialog no
+/// longer waits when it would be sent fails.
+#[test]
+fn dialog_answers_go_through_the_outbox() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.inject(vec![
+        Update::Reset { messages: vec![] },
+        dialog_request("q", "confirm", json!({})),
+        Update::State(ConnState::Reconnecting { offset: 1 }),
+    ]);
+    let d = deck.data();
+    assert_eq!(d["session"]["can_send"], true);
+    deck.act(json!({"name": "answer_dialog", "host": "local", "id": "s1",
+        "request_id": "q", "answer": {"confirmed": true}}))
+        .unwrap();
+    deck.wait_data("answered", |d| {
+        dialog_item(d, "q")["response"] == "confirmed: true"
+    });
+    assert_eq!(
+        writes_of(&fake, "extension_ui_response"),
+        [json!({"type": "extension_ui_response", "id": "q", "confirmed": true})]
+    );
+    // Written answers leave at once: pi does not answer them.
+    assert_eq!(outbox(&deck.data()), Vec::<Value>::new());
+
+    // The dialog closes (its run settles) before the answer goes.
+    deck.inject(vec![
+        line(json!({"type": "agent_start"})),
+        dialog_request("r", "confirm", json!({})),
+    ]);
+    fake.hold_sends(true);
+    fake.script(&[SendHow::Unwritten]);
+    deck.act(json!({"name": "answer_dialog", "host": "local", "id": "s1",
+        "request_id": "r", "answer": {"confirmed": false}}))
+        .unwrap();
+    deck.wait_data("sending", |d| {
+        outbox(d).first().is_some_and(|e| e["sending"] == true)
+    });
+    deck.inject(vec![line(json!({"type": "agent_settled"}))]);
+    fake.hold_sends(false);
+    let d = deck.wait_data("failed", |d| {
+        outbox(d).first().is_some_and(|e| e["failed"] == true)
+    });
+    assert_eq!(
+        outbox(&d)[0]["state_text"],
+        "not sent: dialog r no longer waits"
+    );
+    assert_eq!(writes_of(&fake, "extension_ui_response").len(), 1);
+}
+
+/// Entries go on being sent when another session is opened; a written
+/// prompt of a session that is not open leaves (its response is not seen).
+#[test]
+fn delivery_goes_on_in_other_sessions() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Unwritten, SendHow::Unwritten, SendHow::Unwritten]);
+    deck.act(json!({"name": "send_prompt", "text": "for s1"}))
+        .unwrap();
+    deck.open("local", "s2");
+    deck.wait("the write", |f| prompt_texts(f) == ["for s1"]);
+    assert_eq!(
+        fake.keyed.lock().unwrap().calls[0].0,
+        SessionRef::new("local", "s1")
+    );
+    assert!(deck.h.with(|e| e.outbox.entries.is_empty()));
 }

@@ -11,12 +11,72 @@
 
 use std::time::{Duration, Instant};
 
+use anyhow::Result;
 use serde_json::json;
 
 use super::{Engine, Reply};
 use crate::pi::reducer::NoticeLevel;
 use crate::sessions::{self, SessionKind};
-use crate::transport::{SessionRef, Transport as _};
+use crate::transport::{
+    ProcessFailed, RunSpec, SessionRef, SessionScope, SharedTransport, Transport as _,
+};
+use crate::wake::Wake;
+
+/// How often [`run_once`] repeats a `run` whose answer was lost, after
+/// the first try.
+const RUN_RETRIES: u32 = 3;
+/// The first pause before [`run_once`] repeats a `run`, doubling (short in
+/// tests).
+const RUN_RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(1)
+};
+
+/// Starts `spec` (which names its id) with `babysit run`, repeating it
+/// while its answer is lost (the call failed in transport or timed out;
+/// babysit may have started it): up to [`RUN_RETRIES`] times, after pauses
+/// the wake cuts short. A repeat that babysit refuses because the id
+/// exists started it, when that session is in the spec's namespace (ids
+/// are the app's own, so it is the one started before). babysit refusing
+/// anything else fails at once.
+async fn run_once(transport: &SharedTransport, spec: &RunSpec, wake: &Wake) -> Result<SessionRef> {
+    let mut delay = RUN_RETRY;
+    let mut repeated = false;
+    let mut tries = 0;
+    loop {
+        let error = match transport.run(spec).await {
+            Ok(s) => return Ok(s),
+            Err(e) => e,
+        };
+        // babysit answered (its exit status), unless the connection to
+        // the host failed (ssh's and serve's 255) or it was killed.
+        let decided = error
+            .downcast_ref::<ProcessFailed>()
+            .is_some_and(|f| f.code.is_some_and(|c| c != 255));
+        if decided {
+            let exists = format!("{error:#}").contains("already exists");
+            if repeated
+                && exists
+                && let Some(id) = &spec.id
+                && let Ok(rows) = transport.list(&spec.host, SessionScope::Recent).await
+                && rows
+                    .iter()
+                    .any(|r| r.id == *id && r.namespace.as_deref() == Some(&spec.namespace))
+            {
+                return Ok(SessionRef::new(spec.host.clone(), id.clone()));
+            }
+            return Err(error);
+        }
+        if spec.id.is_none() || tries >= RUN_RETRIES {
+            return Err(error);
+        }
+        tries += 1;
+        repeated = true;
+        wake.sleep(delay).await;
+        delay *= 2;
+    }
+}
 
 /// A confirming Stop sooner than this after the first one is the second
 /// click of a double-click on the same place, and is ignored. (Short in
@@ -143,7 +203,9 @@ impl Engine {
     }
 
     /// Starts `pi --mode rpc` on `host` (in the home folder there), then
-    /// opens it.
+    /// opens it. The session gets an id of the app's own (`run --id`), so
+    /// a `run` whose answer was lost is repeated with it (see
+    /// [`run_once`]): it never starts two sessions.
     pub(super) fn new_session(&mut self, host: String, reply: Reply) {
         let Some(transport) = self.transport.clone() else {
             return self.fail_reply(reply, "cannot start sessions here (no transport)");
@@ -156,8 +218,9 @@ impl Engine {
         self.busy = Some(format!("starting pi on {host}…"));
         self.notice = None;
         self.mark();
+        let wake = self.wake.clone();
         self.spawn_task(|weak| async move {
-            let r = transport.run(&spec).await;
+            let r = run_once(&transport, &spec, &wake).await;
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
             e.busy = None;

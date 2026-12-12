@@ -19,8 +19,8 @@ use babysit_app_core::pi::rpc::{DialogAnswer, command};
 use babysit_app_core::pi::sync::{Command, ConnState, Update, run_session};
 use babysit_app_core::screen::Screen;
 use babysit_app_core::transport::{
-    Attachment, CliTransport, LogFilter, LogStream, RunSpec, SessionInfo, SessionRef, SessionScope,
-    SessionStatus, Transport,
+    Attachment, CliTransport, KeyedSend, LogFilter, LogStream, RunSpec, SessionInfo, SessionRef,
+    SessionScope, SessionStatus, Transport,
 };
 use futures::channel::mpsc;
 use futures::future::{Either, select};
@@ -334,6 +334,7 @@ fn dialogs_asked_before_attaching_are_answered() {
     let cli = CliTransport::new();
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
+        id: None,
         namespace: "babysit-app-test".into(),
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
@@ -462,6 +463,7 @@ fn dialogs_asked_before_large_snapshots_are_found() {
     let cli = CliTransport::new();
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
+        id: None,
         namespace: "babysit-app-test".into(),
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
@@ -550,6 +552,7 @@ fn open_sync_and_resume_by_offset() {
     let cli = CliTransport::new();
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
+        id: None,
         namespace: "babysit-app-test".into(),
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
@@ -687,6 +690,7 @@ fn earlier_output_is_filtered_when_babysit_can() {
     let cli = CliTransport::new();
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
+        id: None,
         namespace: "babysit-app-test".into(),
         command: vec!["sh".into(), "-c".into(), format!("printf '%s\\n' {script}")],
     }))
@@ -738,5 +742,103 @@ fn earlier_output_is_filtered_when_babysit_can() {
         ))
         .expect("earlier output");
         assert_eq!(texts(&frames), [lines[2]]);
+    }
+}
+
+/// The outbox's send against babysit: a prompt sent twice with one key
+/// (`send --key`) is written once and answered once by (fake) pi; the
+/// repeat reports a duplicate. A lone newline (what ends a torn line) is
+/// a line pi reads as a bad command. Skipped when this babysit has no
+/// `--key` (a usage error).
+#[test]
+fn keyed_sends_are_written_once() {
+    if !babysit_available() {
+        assert!(
+            std::env::var_os("BABYSIT_APP_REQUIRE_BABYSIT").is_none(),
+            "babysit is required but not found"
+        );
+        eprintln!("skipping: babysit not found");
+        return;
+    }
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_pi.py");
+    let cli = CliTransport::new();
+    let session = futures::executor::block_on(cli.run(&RunSpec {
+        host: "local".into(),
+        id: None,
+        namespace: "babysit-app-test".into(),
+        command: vec!["python3".into(), "-u".into(), script.into()],
+    }))
+    .expect("start fake pi");
+    let result = std::panic::catch_unwind(|| {
+        futures::executor::block_on(async {
+            let key = format!("babysit-app-test-{}", std::process::id());
+            let mut prompt = command::prompt("hello", None);
+            prompt["id"] = serde_json::json!(key);
+            let line = serde_json::to_string(&prompt).unwrap();
+            let first = match cli.send_keyed(&session, &key, &line).await {
+                Err(e) if format!("{e:#}").contains("Usage:") => {
+                    eprintln!("skipping: this babysit has no send --key");
+                    return;
+                }
+                r => r.expect("send --key"),
+            };
+            assert!(
+                matches!(
+                    first,
+                    KeyedSend::Sent {
+                        duplicate: false,
+                        ..
+                    }
+                ),
+                "{first:?}"
+            );
+            let again = cli.send_keyed(&session, &key, &line).await.unwrap();
+            assert!(
+                matches!(
+                    again,
+                    KeyedSend::Sent {
+                        duplicate: true,
+                        ..
+                    }
+                ),
+                "{again:?}"
+            );
+            let closer = format!("{key}-close");
+            let closed = cli.send_keyed(&session, &closer, "").await.unwrap();
+            assert!(matches!(closed, KeyedSend::Sent { .. }), "{closed:?}");
+            // Fake pi answers the prompt once, and the empty line as a bad
+            // command.
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let mut log = cli.log(&session, 0, false).unwrap();
+                let mut out = Vec::new();
+                futures::io::AsyncReadExt::read_to_end(&mut log.reader, &mut out)
+                    .await
+                    .unwrap();
+                let records: Vec<serde_json::Value> = out
+                    .split(|b| *b == b'\n')
+                    .filter_map(|l| serde_json::from_slice(l).ok())
+                    .collect();
+                let answers = records
+                    .iter()
+                    .filter(|r| r["type"] == "response" && r["id"] == key.as_str())
+                    .count();
+                let parse = records
+                    .iter()
+                    .filter(|r| r["type"] == "response" && r["command"] == "parse")
+                    .count();
+                if answers >= 1 && parse >= 1 {
+                    assert_eq!(answers, 1);
+                    assert_eq!(parse, 1);
+                    break;
+                }
+                assert!(Instant::now() < end, "no answers: {answers}, {parse}");
+                async_io::Timer::after(Duration::from_millis(50)).await;
+            }
+        })
+    });
+    futures::executor::block_on(cli.kill(&session)).expect("kill fake pi");
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
     }
 }
