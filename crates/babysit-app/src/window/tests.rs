@@ -3540,37 +3540,35 @@ fn a_compact_window_pushes_and_pops_sessions(cx: &mut TestAppContext) {
     assert_eq!(sliding(cx, &view), None, "wide back");
 }
 
-/// The Hosts sheet: `add_host` closes it once the engine took the host
-/// (an empty one keeps it open), and the host is followed.
+/// `add_host`: an empty host is refused with a notice, and so is one that
+/// does not answer (the fake's `list` fails), which is not followed.
 #[gpui_kit::test]
-fn hosts_sheet(cx: &mut TestAppContext) {
+fn add_host(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
-    action(cx, &view, json!("begin_hosts"), None);
-    assert_eq!(data(cx, &view)["view"]["hosts_sheet"], true);
     action(cx, &view, json!({"name": "add_host", "value": " "}), None);
     settle(cx, &view, "the refusal", |v, _| {
         v.data()["deck"]["notice"]["error"] == true
     });
-    assert_eq!(data(cx, &view)["view"]["hosts_sheet"], true, "still open");
     action(
         cx,
         &view,
         json!({"name": "add_host", "value": "devbox"}),
         None,
     );
-    settle(cx, &view, "the sheet closed", |v, _| {
-        v.data()["view"]["hosts_sheet"] == false
+    settle(cx, &view, "the unreachable host refused", |v, _| {
+        let d = v.data();
+        d["deck"]["busy"].is_null()
+            && d["deck"]["notice"]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("cannot reach devbox"))
     });
-    settle(cx, &view, "the host", |v, _| {
-        v.data()["deck"]["configured_hosts"] == json!([{"host": "devbox", "label": "devbox"}])
-            && v.data()["hosts"]
-                .as_array()
-                .is_some_and(|h| h.contains(&json!("devbox")))
-    });
-    action(cx, &view, json!("begin_hosts"), None);
-    action(cx, &view, json!("cancel_hosts"), None);
-    assert_eq!(data(cx, &view)["view"]["hosts_sheet"], false);
+    assert!(
+        !data(cx, &view)["hosts"]
+            .as_array()
+            .is_some_and(|h| h.contains(&json!("devbox"))),
+        "not followed"
+    );
 }
 
 /// A double click on a session row opens the session once and does not

@@ -40,16 +40,7 @@
                 "children": [
                   { "id": "sidebar-close-slot", "type": "row", "visible": "$.view.compact", "children": [{ "id": "sidebar-close", "type": "button", "icon": "sidebar", "variant": "tinted", "action": "hide_list", "visible": "$.session.open" }] },
                   { "id": "sidebar-touch-spacer", "type": "row", "grow": true },
-                  {
-                    "id": "sidebar-add",
-                    "type": "menu_button",
-                    "icon": "plus",
-                    "tooltip": "Add",
-                    "items": [
-                      { "label": "New Session…", "action": "begin_new_session" },
-                      { "label": "Hosts…", "action": "begin_hosts" }
-                    ]
-                  }
+                  { "id": "sidebar-add", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "New Session", "action": "begin_new_session" }
                 ]
               },
               {
@@ -70,8 +61,17 @@
             "gap": 10,
             "visible": "!$.hosts",
             "children": [
-              { "id": "no-hosts-text", "type": "text", "text": "Add a babysit host on your tailnet to see its sessions. The other hosts it knows are found through it.", "style": "secondary" },
-              { "id": "no-hosts-add", "type": "button", "label": "Add Host…", "variant": "default", "action": "begin_hosts" }
+              { "id": "no-hosts-text", "type": "text", "text": "Add a babysit host on your tailnet to see its sessions, as ts://<name> or <name>, reached through the Tailscale app. The other hosts it knows are found through it.", "style": "secondary" },
+              {
+                "id": "no-hosts-form",
+                "type": "row",
+                "gap": 8,
+                "align": "center",
+                "children": [
+                  { "id": "no-hosts-host", "type": "textarea", "placeholder": "ts://name", "max_rows": 1, "grow": true, "submit": { "name": "add_host", "value": "{{ $.input.no-hosts-host }}" } },
+                  { "id": "no-hosts-add", "type": "button", "label": "Add", "variant": "default", "action": { "name": "add_host", "value": "{{ $.input.no-hosts-host }}" } }
+                ]
+              }
             ]
           },
           {
@@ -651,67 +651,6 @@
             "children": [
               { "id": "update-check-toast-failed-text", "type": "text", "text": "Could not check for updates", "style": "title", "truncate": true },
               { "id": "update-check-toast-error", "type": "text", "text": "{{ $.view.update_check.error }}", "style": "caption", "tint": "red", "truncate": true }
-            ]
-          }
-        ]
-      },
-      {
-        "id": "hosts-sheet",
-        "type": "sheet",
-        "visible": "$.view.hosts_sheet",
-        "dismiss": "cancel_hosts",
-        "focus": "hosts-new",
-        "children": [
-          {
-            "id": "hosts-touch-bar",
-            "type": "row",
-            "height": 44,
-            "align": "center",
-            "visible": "$.view.touch",
-            "children": [
-              { "id": "hosts-touch-leading", "type": "row", "width": 88, "children": [{ "id": "hosts-touch-cancel", "type": "button", "label": "Done", "variant": "tinted", "action": "cancel_hosts" }] },
-              { "id": "hosts-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "hosts-touch-heading", "type": "text", "text": "Hosts", "style": "title", "truncate": true }] },
-              { "id": "hosts-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "hosts-touch-confirm", "type": "button", "label": "Add", "variant": "tinted", "action": { "name": "add_host", "value": "{{ $.input.hosts-new }}" } }] }
-            ]
-          },
-          { "id": "hosts-heading", "type": "text", "text": "Hosts", "style": "title", "visible": "!$.view.touch" },
-          { "id": "hosts-help", "type": "text", "text": "A babysit host on your tailnet, as ts://<name> or <name>, reached through the Tailscale app. The other hosts it knows are found through it.", "style": "secondary" },
-          { "id": "hosts-new", "type": "textarea", "placeholder": "ts://name", "max_rows": 1, "submit": { "name": "add_host", "value": "{{ $.input.hosts-new }}" } },
-          {
-            "id": "hosts-buttons",
-            "type": "row",
-            "gap": 8,
-            "align": "center",
-            "children": [
-              {
-                "id": "hosts-remove-menu",
-                "type": "row",
-                "grow": true,
-                "children": [
-                  {
-                    "id": "hosts-remove",
-                    "type": "menu_button",
-                    "icon": "ellipsis",
-                    "tooltip": "Remove a Host",
-                    "visible": "$.deck.configured_hosts",
-                    "items": [
-                      { "header": "Remove" },
-                      { "label": "{{ item.label }}", "for_each": "$.deck.configured_hosts", "action": { "name": "remove_host", "value": "{{ item.host }}" } }
-                    ]
-                  }
-                ]
-              },
-              {
-                "id": "hosts-mac-buttons",
-                "type": "row",
-                "gap": 8,
-                "align": "center",
-                "visible": "!$.view.touch",
-                "children": [
-                  { "id": "hosts-cancel", "type": "button", "label": "Done", "variant": "bordered", "action": "cancel_hosts" },
-                  { "id": "hosts-add", "type": "button", "label": "Add", "variant": "default", "action": { "name": "add_host", "value": "{{ $.input.hosts-new }}" } }
-                ]
-              }
             ]
           }
         ]

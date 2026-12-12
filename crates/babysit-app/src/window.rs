@@ -144,8 +144,6 @@ pub struct WindowView {
     drawer: Drawer,
     /// In a compact window, the push or pop expected or sliding.
     stack: Stack,
-    /// The Hosts sheet is open.
-    hosts_sheet: bool,
     /// The sheets shown at the last check (see `focus_shown_sheets`).
     shown_sheets: Vec<String>,
     /// A verified update of the app bundle, offered in `$.view.update`.
@@ -269,7 +267,6 @@ impl WindowView {
             compact: false,
             drawer: Drawer::default(),
             stack: Stack::default(),
-            hosts_sheet: false,
             shown_sheets: Vec::new(),
             update: None,
             update_check: None,
@@ -571,7 +568,6 @@ impl WindowView {
             compact: self.compact,
             // A compact window shows the list only in its drawer.
             hide_list: self.compact,
-            hosts_sheet: self.hosts_sheet,
         };
         Rc::make_mut(&mut self.data)["view"] =
             serde_json::to_value(view).expect("`$.view` serializes");

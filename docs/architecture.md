@@ -190,13 +190,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   sessions again. The list watcher is the one owner of the host
   set. The fixed hosts start at once: the transport's own
   (`Transport::base_hosts`: `local` for the CLI, none for the tailnet
-  transport), then the hosts the user added (`add_host` / `remove_host`,
+  transport), then the hosts the user added (`add_host`,
   saved in `state.json`; without `local`, only `ts://<name>`). The other
   hosts follow once `babysit hosts` answers (re-read every 60 s, every 5 s
   while it fails, and at once when the fixed hosts change; an answer to a
-  call made before that change is dropped). After a host is removed, the
-  next call asks only the remaining fixed hosts, so hosts found through it
-  go unless they still report them. Hosts that
+  call made before that change is dropped). Hosts that
   appear get a watcher; hosts that go take their watcher and rows along;
   `$.hosts` follows. Each host's first snapshot is shown at once; later
   changes are applied every 0.5 s. The list counts as loaded

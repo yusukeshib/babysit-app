@@ -184,18 +184,15 @@ pub enum Action {
     /// more (`babysit hosts`); saved in the state file. Trimmed; where the
     /// transport has no `local` (iOS), only tailnet hosts, and a bare
     /// `<name>` means `ts://<name>`. A host followed already is left as
-    /// it is.
+    /// it is. The host is kept only once it answers (its session list is
+    /// read first, under `$.deck.busy`); else the action fails with an
+    /// error notice and nothing is saved.
     AddHost {
         host: String,
     },
     /// Connect again at once: restart every host's list watcher (its
     /// events stream and backoff) and the open session's connection.
     Reconnect,
-    /// Stop following a host added with [`Action::AddHost`]. Its rows go,
-    /// unless `babysit hosts` of another host still lists it.
-    RemoveHost {
-        host: String,
-    },
     /// Set a session's color tag to `color` (red, orange, yellow, green,
     /// blue, purple, gray), replacing another; its current color clears it.
     /// Persisted by the app.
@@ -243,7 +240,6 @@ impl Action {
             | Action::ResetFilter
             | Action::ToggleHost { .. }
             | Action::AddHost { .. }
-            | Action::RemoveHost { .. }
             | Action::Reconnect
             | Action::SetTag { .. }
             | Action::SetView { .. }

@@ -141,8 +141,6 @@ pub struct ViewData {
     /// in its drawer, `show_list` / `hide_list`). False elsewhere, so a
     /// definition read without `$.view` shows both.
     pub hide_list: bool,
-    /// The Hosts sheet is open (`begin_hosts`, `cancel_hosts`).
-    pub hosts_sheet: bool,
 }
 
 /// `$.view.history`: the sessions this window showed, as a browser's

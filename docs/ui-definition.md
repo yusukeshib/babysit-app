@@ -157,8 +157,9 @@ refused.
   the condition holds (and cannot be resized then): the default
   definition's sidebar fills a compact window. For touch, it adds a
   header "⋯" menu with what a row's context menu has, a back button in
-  compact windows, and a Hosts sheet (`$.view.hosts_sheet`); without
-  `local` it shows "Add Host…" while `$.hosts` is empty. The window keeps
+  compact windows, and, without `local`, a field to enter the first host
+  (`add_host`) while `$.hosts` is empty; the other hosts are found
+  through it, and there is no other way to add or remove hosts. The window keeps
   its content clear of the status bar, the notch, the home indicator and
   the keyboard on its own.
 - **Hidden and overlaid containers**: a `row` or `column` can have
@@ -389,14 +390,13 @@ refused.
   `send_prompt`, `abort`, `dequeue`, `send_rpc`, `answer_dialog`, `open_session`,
   `open_adjacent_session`, `new_session`,
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
-  `reset_filter`, `toggle_host`, `add_host` / `remove_host` (the hosts
-  followed besides the transport's own, `$.deck.configured_hosts`),
+  `reset_filter`, `toggle_host`, `add_host` (a host followed besides the transport's own, saved in
+  `state.json` once it answers; one that does not is refused with an error
+  notice),
   `reconnect` (connect again at once, without waiting for the retry),
   `set_tag`, `set_view`, `load_earlier`, and
   the window-only `go_back` / `go_forward` (the window's history, see
-  History), `show_list` / `hide_list` (see Touch screens), `begin_hosts` /
-  `cancel_hosts` (the Hosts sheet; `add_host` closes it once the host is
-  taken), `begin_new_session` / `cancel_new_session` (the New
+  History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
   Session sheet; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to
   choose from, `{host, label}`) and `begin_rename` / `cancel_rename` (the Rename sheet,

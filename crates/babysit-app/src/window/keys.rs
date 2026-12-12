@@ -296,10 +296,7 @@ impl WindowView {
             self.close_context_menu(cx);
         } else if self.preview.is_some() {
             self.close_preview(window, cx);
-        } else if self.new_session.take().is_some()
-            | self.rename_target.take().is_some()
-            | std::mem::take(&mut self.hosts_sheet)
-        {
+        } else if self.new_session.take().is_some() | self.rename_target.take().is_some() {
             self.sheet_closed(window, cx);
             cx.notify();
         } else if let Some(dismiss) = sheet_dismiss(&self.definition.layout, Scope::new(&self.data))

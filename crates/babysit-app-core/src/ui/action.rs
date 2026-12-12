@@ -213,11 +213,6 @@ pub enum ActionSpec {
     /// Close the session list drawer (back to the session shown; nothing
     /// while none is).
     HideList {},
-    /// Open the Hosts sheet (`$.view.hosts_sheet`): the hosts added with
-    /// `add_host`, in `$.deck.configured_hosts`.
-    BeginHosts {},
-    /// Close the Hosts sheet.
-    CancelHosts {},
     /// Connect again at once: every host's session list and the open
     /// session, without waiting for their retry (the iOS app does this
     /// when it comes back to the foreground).
@@ -352,14 +347,6 @@ pub enum ActionSpec {
     AddHost {
         /// The host.
         value: Text,
-    },
-    /// Stop following host `value` (default: the template item, a host as
-    /// in `$.deck.configured_hosts`, or its `host`), one added with
-    /// `add_host`. Persisted.
-    RemoveHost {
-        /// The host.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        value: Option<Text>,
     },
     /// Set a session's color tag (`session`/`host`, the template item, or
     /// the open one) to `value` (red, orange, yellow, green, blue, purple,
@@ -785,8 +772,6 @@ impl ActionSpec {
             ActionSpec::GoForward { .. } => "go_forward",
             ActionSpec::ShowList { .. } => "show_list",
             ActionSpec::HideList { .. } => "hide_list",
-            ActionSpec::BeginHosts { .. } => "begin_hosts",
-            ActionSpec::CancelHosts { .. } => "cancel_hosts",
             ActionSpec::Reconnect { .. } => "reconnect",
             ActionSpec::NewSession { .. } => "new_session",
             ActionSpec::BeginNewSession { .. } => "begin_new_session",
@@ -803,7 +788,6 @@ impl ActionSpec {
             ActionSpec::ResetFilter { .. } => "reset_filter",
             ActionSpec::ToggleHost { .. } => "toggle_host",
             ActionSpec::AddHost { .. } => "add_host",
-            ActionSpec::RemoveHost { .. } => "remove_host",
             ActionSpec::SetTag { .. } => "set_tag",
             ActionSpec::SetView { .. } => "set_view",
             ActionSpec::ApplyUpdate { .. } => "apply_update",
@@ -969,10 +953,6 @@ pub enum LocalAction {
     ShowList,
     /// Close the session list drawer.
     HideList,
-    /// Open the Hosts sheet.
-    BeginHosts,
-    /// Close the Hosts sheet.
-    CancelHosts,
 }
 
 /// What a resolved action does.
@@ -1127,8 +1107,6 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::GoForward {} => Local(LocalAction::GoForward),
         ActionSpec::ShowList {} => Local(LocalAction::ShowList),
         ActionSpec::HideList {} => Local(LocalAction::HideList),
-        ActionSpec::BeginHosts {} => Local(LocalAction::BeginHosts),
-        ActionSpec::CancelHosts {} => Local(LocalAction::CancelHosts),
         ActionSpec::Reconnect {} => Engine(Action::Reconnect),
         ActionSpec::NewSession { host, cwd } => Engine(Action::NewSession {
             host: host.text(scope).ok_or("new_session: choose a host")?,
@@ -1210,16 +1188,6 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         }),
         ActionSpec::AddHost { value } => Engine(Action::AddHost {
             host: value.raw(scope),
-        }),
-        ActionSpec::RemoveHost { value } => Engine(Action::RemoveHost {
-            host: text(value)
-                .or_else(|| {
-                    scope
-                        .item
-                        .and_then(|i| i.as_str().or_else(|| i.get("host")?.as_str()))
-                        .map(str::to_owned)
-                })
-                .ok_or("remove_host: no host (needs `value` or a host item)")?,
         }),
         ActionSpec::SetTag {
             host,
@@ -1307,8 +1275,6 @@ mod tests {
                 "go_forward",
                 "show_list",
                 "hide_list",
-                "begin_hosts",
-                "cancel_hosts",
                 "reconnect",
                 "new_session",
                 "begin_new_session",
@@ -1325,7 +1291,6 @@ mod tests {
                 "reset_filter",
                 "toggle_host",
                 "add_host",
-                "remove_host",
                 "set_tag",
                 "set_view",
                 "apply_update",

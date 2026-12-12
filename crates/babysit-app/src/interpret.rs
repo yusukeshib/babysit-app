@@ -1827,13 +1827,20 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 let field = Textarea::new(state).disabled(disabled);
                 let mut d = match p.variant.unwrap_or(TextareaVariant::Field) {
                     // Controls use the UI font, also in a `mono` container.
-                    // iOS: a borderless field on a fill, rounded.
+                    // iOS: a borderless field on a fill, rounded, in Body
+                    // (the kit's large field is 1 rem, smaller than Body).
                     TextareaVariant::Field if env.touch => div()
                         .font_family(UI_FONT)
                         .rounded(px(10.))
                         .bg(pal.control)
                         .px(px(4.))
-                        .child(field.appearance(false).bordered(false).large()),
+                        .child(
+                            field
+                                .appearance(false)
+                                .bordered(false)
+                                .large()
+                                .text_size(px(control_text_size(env.scale))),
+                        ),
                     TextareaVariant::Field => div().font_family(UI_FONT).child(field.small()),
                     TextareaVariant::Search => div()
                         .flex()
@@ -1846,7 +1853,11 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         .child(icon_el(Symbol::Search, pal.secondary, 13.))
                         .child(div().flex_1().min_w_0().child({
                             let f = field.appearance(false).bordered(false);
-                            if env.touch { f.large() } else { f.small() }
+                            if env.touch {
+                                f.large().text_size(px(control_text_size(env.scale)))
+                            } else {
+                                f.small()
+                            }
                         })),
                 };
                 if p.grow {
