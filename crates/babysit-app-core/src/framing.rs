@@ -13,6 +13,42 @@
 //! A framer made with [`Framer::with_max_line`] keeps at most that many bytes
 //! of a line (the rest is counted and dropped), so terminal output that
 //! redraws with `\r` and never ends a line cannot grow memory without bound.
+//!
+//! A framer made with [`Framer::with_markers`] reads the output of a
+//! filtered `babysit log` ([`crate::transport::LogFilter`]): a line that is
+//! exactly a skip marker ([`skip_marker`]) stands for a line of the original
+//! output that babysit left out. Its frame and the framer's offsets are
+//! those of the original line, so offsets stay those of the session's
+//! output.
+
+/// What a skip marker line starts with: an APC string (`ESC _`).
+const MARKER_HEAD: &[u8] = b"\x1b_babysit-skip:";
+/// What a skip marker line ends with (before its LF): the string
+/// terminator `ESC \`.
+const MARKER_TAIL: &[u8] = b"\x1b\\";
+
+/// The marker line (without its LF) a filtered `babysit log` sends in
+/// place of a line it skipped that was `len` bytes long, its LF included.
+pub fn skip_marker(len: u64) -> Vec<u8> {
+    let mut m = MARKER_HEAD.to_vec();
+    m.extend_from_slice(len.to_string().as_bytes());
+    m.extend_from_slice(MARKER_TAIL);
+    m
+}
+
+/// The length of the original line a marker line (without its LF) stands
+/// for; `None` when the line is not exactly a marker.
+pub fn parse_skip_marker(line: &[u8]) -> Option<u64> {
+    let digits = line.strip_prefix(MARKER_HEAD)?.strip_suffix(MARKER_TAIL)?;
+    if digits.is_empty() || digits.len() > 20 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(digits)
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|&n| n >= 1)
+}
 
 /// One complete line from the stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +57,12 @@ pub struct Frame {
     pub start: u64,
     /// Stream offset just after the terminating LF.
     pub end: u64,
-    /// Line content without the LF and without a trailing CR.
+    /// Line content without the LF and without a trailing CR. For a skip
+    /// marker, the marker's text.
     pub bytes: Vec<u8>,
+    /// The line is a skip marker: `start..end` is the original line that
+    /// babysit left out (see [`Framer::with_markers`]).
+    pub marker: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +74,8 @@ pub struct Framer {
     /// Bytes of the incomplete line dropped after `buf` (over `max_line`).
     dropped: u64,
     max_line: Option<usize>,
+    /// Skip markers stand for the lines they replace.
+    markers: bool,
 }
 
 impl Framer {
@@ -45,6 +87,19 @@ impl Framer {
             buf_start: offset,
             dropped: 0,
             max_line: None,
+            markers: false,
+        }
+    }
+
+    /// Like [`Framer::new`], for the output of a filtered `babysit log`: a
+    /// complete line that is exactly a skip marker ([`skip_marker`]) is a
+    /// frame from its start to its start plus the length it gives (its
+    /// `bytes` the marker text, [`Frame::marker`] set), and the offsets go
+    /// on from there, so they stay those of the original output.
+    pub fn with_markers(offset: u64) -> Self {
+        Self {
+            markers: true,
+            ..Self::new(offset)
         }
     }
 
@@ -59,8 +114,32 @@ impl Framer {
 
     /// Total stream offset after every byte pushed so far, including a
     /// buffered partial line. Resume reading the stream from here.
+    ///
+    /// With markers, a partial line that starts with ESC may be a marker,
+    /// whose bytes are not those of the output: it is not counted (the
+    /// offset is where it starts), so a stream resumed here never starts
+    /// inside a marker. Call [`Self::resync`] before pushing the resumed
+    /// stream.
     pub fn offset(&self) -> u64 {
+        if self.holds_marker_start() {
+            return self.buf_start;
+        }
         self.buf_start + self.buf.len() as u64 + self.dropped
+    }
+
+    /// With markers, the partial line may be a marker (it starts with ESC).
+    fn holds_marker_start(&self) -> bool {
+        self.markers && self.buf.first() == Some(&0x1b)
+    }
+
+    /// Drops a partial line [`Self::offset`] does not count (one that may
+    /// be a marker): a stream resumed at [`Self::offset`] reads it again
+    /// from its start.
+    pub fn resync(&mut self) {
+        if self.holds_marker_start() {
+            self.buf.clear();
+            self.dropped = 0;
+        }
     }
 
     /// Stream offset of the first byte of the incomplete line: every line
@@ -91,16 +170,25 @@ impl Framer {
         let mut rest = chunk;
         while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
             self.keep(&rest[..pos]);
-            // After the LF.
-            let end = self.offset() + 1;
             let mut bytes = std::mem::take(&mut self.buf);
-            if self.dropped == 0 && bytes.last() == Some(&b'\r') {
+            let marker = if self.markers && self.dropped == 0 {
+                parse_skip_marker(&bytes)
+            } else {
+                None
+            };
+            let end = match marker {
+                Some(len) => self.buf_start.saturating_add(len),
+                // After the LF.
+                None => self.buf_start + bytes.len() as u64 + self.dropped + 1,
+            };
+            if marker.is_none() && self.dropped == 0 && bytes.last() == Some(&b'\r') {
                 bytes.pop();
             }
             frames.push(Frame {
                 start: self.buf_start,
                 end,
                 bytes,
+                marker: marker.is_some(),
             });
             self.buf_start = end;
             self.dropped = 0;
@@ -173,6 +261,105 @@ mod tests {
         assert_eq!((out[1].start, out[1].end), (22, 26));
         assert_eq!(f.offset(), 26);
         assert!(f.pending().is_empty());
+    }
+
+    /// The marker line for a skipped line of `len` bytes as a filtered
+    /// `babysit log` sends it, LF included.
+    fn marker_line(len: u64) -> Vec<u8> {
+        let mut m = skip_marker(len);
+        m.push(b'\n');
+        m
+    }
+
+    #[test]
+    fn markers_parse_only_whole() {
+        assert_eq!(skip_marker(42), b"\x1b_babysit-skip:42\x1b\\");
+        assert_eq!(parse_skip_marker(&skip_marker(42)), Some(42));
+        assert_eq!(parse_skip_marker(&skip_marker(1)), Some(1));
+        assert_eq!(parse_skip_marker(&skip_marker(0)), None);
+        assert_eq!(parse_skip_marker(b"\x1b_babysit-skip:\x1b\\"), None);
+        assert_eq!(parse_skip_marker(b"\x1b_babysit-skip:4x\x1b\\"), None);
+        assert_eq!(parse_skip_marker(b"\x1b_babysit-skip:4\x1b\\ "), None);
+        assert_eq!(parse_skip_marker(b" \x1b_babysit-skip:4\x1b\\"), None);
+        assert_eq!(
+            parse_skip_marker(b"\x1b_babysit-skip:99999999999999999999999\x1b\\"),
+            None
+        );
+    }
+
+    /// A marker is a frame over the line it stands for, and the offsets
+    /// after it are those of the original output, however the bytes come.
+    #[test]
+    fn markers_stand_for_the_lines_they_replace() {
+        // Original: "a\n" (2), a skipped 1000-byte line, "b\r\n" (3), a
+        // skipped 7-byte line, then a partial "cd".
+        let mut input = b"a\n".to_vec();
+        input.extend(marker_line(1000));
+        input.extend(b"b\r\n");
+        input.extend(marker_line(7));
+        input.extend(b"cd");
+        for chunk in [1, 2, 3, 5, 7, input.len()] {
+            let mut f = Framer::with_markers(10);
+            let mut out = Vec::new();
+            for c in input.chunks(chunk) {
+                out.extend(f.push(c));
+            }
+            let spans: Vec<(u64, u64, bool)> =
+                out.iter().map(|f| (f.start, f.end, f.marker)).collect();
+            assert_eq!(
+                spans,
+                [
+                    (10, 12, false),
+                    (12, 1012, true),
+                    (1012, 1015, false),
+                    (1015, 1022, true)
+                ],
+                "chunks of {chunk}"
+            );
+            assert_eq!(out[0].bytes, b"a");
+            assert_eq!(out[1].bytes, skip_marker(1000));
+            assert_eq!(out[2].bytes, b"b");
+            assert_eq!(f.committed(), 1022);
+            assert_eq!(f.offset(), 1024, "chunks of {chunk}");
+            assert_eq!(f.pending(), b"cd");
+        }
+
+        // Without markers, a marker is a line like any other.
+        let mut f = Framer::new(0);
+        let out = f.push(&marker_line(1000));
+        assert!(!out[0].marker);
+        assert_eq!(f.offset(), marker_line(1000).len() as u64);
+    }
+
+    /// A partial line that may be a marker is not counted, so a stream
+    /// resumed at the offset starts at the line's start; resync drops it.
+    #[test]
+    fn a_partial_marker_is_read_again() {
+        let mut f = Framer::with_markers(0);
+        let marker = marker_line(500);
+        assert_eq!(f.push(b"x\n").len(), 1);
+        assert!(f.push(&marker[..5]).is_empty());
+        assert_eq!(f.offset(), 2, "inside a marker");
+        assert_eq!(f.committed(), 2);
+        f.resync();
+        assert!(f.pending().is_empty());
+        // The resumed stream from offset 2 sends the marker whole.
+        let out = f.push(&marker);
+        assert_eq!((out[0].start, out[0].end, out[0].marker), (2, 502, true));
+        assert_eq!(f.offset(), 502);
+
+        // A partial line that does not start with ESC counts and stays.
+        assert!(f.push(b"{\"a\"").is_empty());
+        assert_eq!(f.offset(), 506);
+        f.resync();
+        assert_eq!(f.pending(), b"{\"a\"");
+        assert_eq!(f.offset(), 506);
+
+        // A line that starts with ESC but is no marker is a line.
+        let mut f = Framer::with_markers(0);
+        let out = f.push(b"\x1b[1mbold\n");
+        assert!(!out[0].marker);
+        assert_eq!(f.offset(), 9);
     }
 
     #[test]

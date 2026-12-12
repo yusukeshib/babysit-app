@@ -4581,3 +4581,183 @@ fn children_are_the_running_sessions_started_from_the_open_one() {
     assert_eq!(keys, [json!("local/other")]);
     assert_eq!(deck.data()["children_summary"], "1 process running");
 }
+
+/// Until a deck session's snapshot comes, `$.current.items` shows the
+/// preview of the output before the attach (replayed as a read-only
+/// transcript, without an `earlier` row); the snapshot replaces it, and a
+/// preview that arrives after it is ignored. The preview is only shown:
+/// the transcript (its dialogs, what is kept for switching back) does not
+/// get its lines, and the session still says connecting.
+#[test]
+fn a_deck_session_previews_its_output_until_the_snapshot() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let frame = |v: Value, start: u64| {
+        let bytes = v.to_string().into_bytes();
+        crate::framing::Frame {
+            start,
+            end: start + bytes.len() as u64 + 1,
+            bytes,
+            marker: false,
+        }
+    };
+    let preview = Update::Preview {
+        frames: vec![
+            frame(
+                json!({"type": "message_end", "message": {"role": "user",
+                    "content": [{"type": "text", "text": "from the preview"}]}}),
+                100,
+            ),
+            frame(
+                json!({"type": "extension_ui_request", "id": "d1", "method": "confirm",
+                    "title": "?"}),
+                200,
+            ),
+        ],
+        from: 50,
+    };
+    deck.inject(vec![preview.clone()]);
+    let d = deck.wait_data("the preview", |d| {
+        d["current"]["items"]
+            .to_string()
+            .contains("from the preview")
+    });
+    let items = d["current"]["items"].as_array().unwrap();
+    assert!(items.iter().any(|i| i["kind"] == "user"), "{items:#?}");
+    assert!(!items.iter().any(|i| i["kind"] == "earlier"), "{items:#?}");
+    // Nobody answers in the preview: its dialog shows closed, without
+    // answer controls.
+    let dialog = items
+        .iter()
+        .find(|i| i["kind"] == "extension_ui")
+        .expect("the dialog");
+    assert_eq!(dialog["pending"], false, "{dialog:#}");
+    assert_eq!(dialog["response"], "closed", "{dialog:#}");
+    assert_eq!(d["session"]["status"], "connecting");
+    assert_eq!(d["session"]["connected"], false);
+    assert_eq!(d["session"]["needs_attention"], false);
+    let transcript_items = deck.h.with(|e| {
+        let open = e.open.as_ref().unwrap();
+        assert!(open.transcript.pending_dialogs().is_empty());
+        open.transcript.items.len()
+    });
+    assert_eq!(transcript_items, 0, "the transcript gets nothing");
+
+    // The snapshot replaces it.
+    deck.inject(vec![
+        Update::Reset {
+            messages: vec![json!({"role": "user", "content": "from the snapshot"})],
+        },
+        Update::Dialogs(DialogScan::default()),
+    ]);
+    let d = deck.wait_data("the snapshot", |d| {
+        d["current"]["items"]
+            .to_string()
+            .contains("from the snapshot")
+    });
+    assert!(
+        !d["current"]["items"]
+            .to_string()
+            .contains("from the preview")
+    );
+    assert_eq!(d["session"]["needs_attention"], false);
+
+    // Late: ignored.
+    deck.inject(vec![preview]);
+    let d = deck.data();
+    assert!(
+        !d["current"]["items"]
+            .to_string()
+            .contains("from the preview")
+    );
+    assert!(
+        d["current"]["items"]
+            .to_string()
+            .contains("from the snapshot")
+    );
+
+    // The transcript kept for switching back is the snapshot's.
+    deck.open("local", "s2");
+    let s1 = SessionRef::new("local", "s1");
+    let kept = deck.h.with(move |e| {
+        e.cache
+            .take(&s1)
+            .map(|c| serde_json::to_string(&c.transcript.to_value()).unwrap())
+    });
+    let kept = kept.expect("kept");
+    assert!(kept.contains("from the snapshot"));
+    assert!(!kept.contains("from the preview"));
+}
+
+/// A deck session's preview goes when its driver starts syncing again
+/// (connecting): it belonged to the attach before.
+#[test]
+fn a_deck_preview_goes_when_syncing_starts_again() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let bytes = json!({"type": "message_end", "message": {"role": "user",
+        "content": [{"type": "text", "text": "previewed"}]}})
+    .to_string()
+    .into_bytes();
+    let preview = Update::Preview {
+        frames: vec![crate::framing::Frame {
+            start: 0,
+            end: bytes.len() as u64 + 1,
+            bytes,
+            marker: false,
+        }],
+        from: 0,
+    };
+    deck.inject(vec![preview]);
+    deck.wait_data("the preview", |d| {
+        d["current"]["items"].to_string().contains("previewed")
+    });
+    deck.inject(vec![Update::State(ConnState::Connecting)]);
+    let d = deck.data();
+    assert!(!d["current"]["items"].to_string().contains("previewed"));
+}
+
+/// A deck session that exits, or whose driver fails, before its snapshot
+/// comes drops its preview: no snapshot will replace it, and the
+/// transcript's notices (how it ended) show.
+#[test]
+fn a_deck_preview_goes_when_the_driver_ends() {
+    let ends = [
+        (
+            ConnState::Exited(SessionStatus {
+                state: SessionState::Stopped("exited".into()),
+                output_bytes: 0,
+                exit_code: Some(0),
+            }),
+            "session exited",
+        ),
+        (ConnState::Error("attach failed".into()), "attach failed"),
+    ];
+    for (end, notice) in ends {
+        let fake = Fake::new();
+        let deck = Deck::new(&fake);
+        deck.open("local", "s1");
+        let bytes = json!({"type": "message_end", "message": {"role": "user",
+            "content": [{"type": "text", "text": "previewed"}]}})
+        .to_string()
+        .into_bytes();
+        deck.inject(vec![Update::Preview {
+            frames: vec![crate::framing::Frame {
+                start: 0,
+                end: bytes.len() as u64 + 1,
+                bytes,
+                marker: false,
+            }],
+            from: 0,
+        }]);
+        deck.wait_data("the preview", |d| {
+            d["current"]["items"].to_string().contains("previewed")
+        });
+        deck.inject(vec![Update::State(end)]);
+        let items = deck.data()["current"]["items"].to_string();
+        assert!(!items.contains("previewed"), "{items}");
+        assert!(items.contains(notice), "{items}");
+    }
+}

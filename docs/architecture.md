@@ -221,7 +221,30 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 - **Opening a deck session that runs**: `status` gives the output size O,
   `attach --since O` streams from there, then `get_state` and
   `get_messages` give the snapshot (sent again on every attach until it
-  arrives). An answer to `get_messages` without messages does not sync:
+  arrives). The snapshot holds the whole conversation (megabytes with
+  images) and nothing shows before it arrives, so a first open also reads
+  the last 256 KiB before O alongside the attach, as a read-only
+  transcript does (below), and shows its items until the snapshot
+  replaces them (`Update::Preview`): only shown, never written to, kept
+  or cached, without an `earlier` row; the header still says connecting,
+  the composer stays disabled, and the state, status line and dialogs
+  are the real transcript's. Nobody answers in the preview: its dialogs
+  still pending there end as `closed` when it is built (as a session's
+  end closes them), so they show without answer controls (an answer
+  would be checked against the real transcript, whose notices do not
+  show meanwhile); those pi waits for come with the snapshot and the
+  scan (below). The preview is read only filtered: a host whose babysit
+  cannot leave out what a transcript does not show (older than 0.30.0,
+  known or rejecting the flags) gets none, since its plain last 256 KiB
+  can be megabytes of `get_messages` responses competing with the
+  snapshot. A preview read after the snapshot is dropped, and so is one
+  that cannot be read. It belongs to the first sync of a first open:
+  whenever the driver says it syncs again (`Connecting`, after a
+  reconnect or a resync) the engine drops a preview it shows and the
+  driver one it still reads, and when the driver ends before the
+  snapshot (the session exited, or the driver failed: every end the
+  open session sees is reported as one of those) the engine drops it,
+  so the transcript's notices show. An answer to `get_messages` without messages does not sync:
   it is asked again, and after three such answers the driver fails. Every
   later attach starts with `get_state` as a probe (a resumed transcript
   with `get_state` and `get_session_stats`). A watchdog guards every
@@ -249,7 +272,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   snapshot has no dialogs, so while the deck driver attaches it also
   reads the output before O (`babysit log`, read-only) backwards in
   growing chunks until it holds 128 KiB of lines other than command
-  responses (at most 16 MiB in all): every client's open adds a
+  responses (at most 16 MiB of output covered in all; babysit leaves out
+  responses, `agent_end` and `turn_end` when it can, see below): every
+  client's open adds a
   `get_messages` response, one line holding the whole conversation
   (megabytes), after any dialog asked before. What those lines, the lines
   dropped before the snapshot and the lines after it until then say about
@@ -298,8 +323,20 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   subagents open in about a second. Scrolling to the top reads the
   previous 256 KiB (without `--follow`, so it ends even when no line
   starts after what is shown, and stops reading at the first line that
-  starts after it, or once a long line it skips runs past it) and keeps
-  the position; the transcript is
+  starts after it, or once a long line it skips runs past it; babysit
+  0.30.0 stops there itself with `--until`) and keeps
+  the position. Transcripts are read with `--skip-json` (babysit
+  0.30.0) for the records the reducer ignores (`agent_end`, `turn_end`
+  and `get_messages` responses, about half of a pi session's output; a
+  failed `get_messages` adds only a notice, which a replay does without):
+  babysit sends a marker line (`ESC _ babysit-skip:N ESC \`) in place of
+  each, N the bytes of the line it stands for, so offsets stay those of
+  the output (`Framer::with_markers`). A resumed stream never starts
+  inside a marker: a partial line that starts with ESC is not counted
+  and is read again. A babysit older than 0.30.0 rejects these flags
+  (clap's usage error, before any output): the same is read again
+  without them at once, and the host is read plain from then on (per
+  transport). A process's Log view is never filtered. The transcript is
   rebuilt from what it was built from: the raw lines read so far, which
   the engine keeps as bytes (not parsed), and the notices and the
   session's end; its dialogs keep the expiry they had (when the app saw

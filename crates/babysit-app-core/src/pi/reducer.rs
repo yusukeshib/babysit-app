@@ -464,6 +464,14 @@ impl Transcript {
         self.close_dialogs(|_| true);
     }
 
+    /// The transcript is only shown, never answered in (a deck session's
+    /// preview until its snapshot comes): its pending dialogs end as
+    /// `closed`, so they show without answer controls. Whether pi waits
+    /// for them is the synced transcript's to say.
+    pub fn close_pending_dialogs(&mut self) {
+        self.close_dialogs(|_| true);
+    }
+
     /// The pending dialogs `which` selects end as `closed` (pi no longer
     /// waits for them).
     fn close_dialogs(&mut self, which: impl Fn(bool) -> bool) {

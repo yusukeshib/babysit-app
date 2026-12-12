@@ -1,7 +1,12 @@
 //! Opening a deck session without lost or duplicated events.
 //!
 //! 1. `status` gives the output size O.
-//! 2. Attach from O; every byte read advances the offset.
+//! 2. Attach from O; every byte read advances the offset. Alongside, the
+//!    last [`crate::tail::TRANSCRIPT_STEP_BYTES`] before O are read as a
+//!    read-only transcript reads them ([`crate::tail::TRANSCRIPT_SKIP`],
+//!    only when the host's babysit can leave those lines out): the engine
+//!    shows them until the snapshot comes ([`Update::Preview`], sent only
+//!    while not synced).
 //! 3. Send `get_state` and `get_messages`. Lines read before a
 //!    `get_messages` response are dropped (the snapshot already contains
 //!    them); the transcript is rebuilt from its messages; every later line is
@@ -70,11 +75,14 @@ use futures::future::{FutureExt as _, LocalBoxFuture};
 use futures::{AsyncReadExt as _, AsyncWriteExt, StreamExt, pin_mut};
 use serde_json::Value;
 
-use crate::framing::Framer;
+use crate::framing::{Frame, Framer};
 use crate::pi::reducer::{DialogScan, NoticeLevel, Transcript, apply, dialog_mark, scan_dialogs};
 use crate::pi::rpc::{Kind, Line, command};
-use crate::tail::read_earlier;
-use crate::transport::{SessionRef, SessionState, SessionStatus, Transport};
+use crate::tail::{
+    Earlier, TRANSCRIPT_SKIP, TRANSCRIPT_STEP_BYTES, finish_log, open_log, read_earlier,
+    read_earlier_filtered,
+};
+use crate::transport::{LogFilter, SessionRef, SessionState, SessionStatus, Transport};
 
 /// The connection to the open session, as reported by the driver.
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +143,22 @@ pub enum Update {
     /// [`Start::resume`]), and the attachment works: it continues with the
     /// lines from its offset. The connection is live from here on.
     Resumed,
+    /// The output's lines before the attach of a first open (the last
+    /// [`crate::tail::TRANSCRIPT_STEP_BYTES`], leaving out
+    /// [`crate::tail::TRANSCRIPT_SKIP`]; reading from byte `from`, 0 for
+    /// the output's start), read alongside it (step 2): the engine shows
+    /// them, replayed as a read-only transcript, until the snapshot comes.
+    /// Sent only before the transcript is synced, only when the host's
+    /// babysit leaves those lines out (0.30.0; plain, the window can hold
+    /// megabytes of `get_messages` responses), and never after the driver
+    /// sent [`ConnState::Connecting`] again: that drops the preview (the
+    /// engine drops one it shows, the driver one it still reads), so a
+    /// preview belongs to the first sync of a first open. It changes no
+    /// transcript ([`Update::apply_to`] ignores it).
+    Preview {
+        frames: Vec<Frame>,
+        from: u64,
+    },
 }
 
 impl Update {
@@ -172,7 +196,7 @@ impl Update {
             Update::Tail { start, .. } => t.set_source(gap_source(*start)),
             // Where reading starts is shown by the view (an `earlier` row),
             // not as a transcript notice.
-            Update::Offset(_) | Update::LogLine(_) | Update::Resumed => {}
+            Update::Offset(_) | Update::LogLine(_) | Update::Resumed | Update::Preview { .. } => {}
         }
     }
 }
@@ -655,12 +679,19 @@ pub const DIALOG_SCAN_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const DIALOG_SCAN_CHUNK: u64 = 64 * 1024;
 const DIALOG_SCAN_MAX_CHUNK: u64 = 4 * 1024 * 1024;
 
+/// The lines the dialog scan leaves out ([`crate::transport::LogFilter::skip`]):
+/// command responses, which it ignores (a `get_messages` response holds
+/// the whole conversation), and `agent_end` and `turn_end`, which say
+/// nothing about dialogs (`agent_settled` ends a run).
+pub const DIALOG_SCAN_SKIP: &[&str] = &["type=response", "type=agent_end", "type=turn_end"];
+
 /// The [`dialog_mark`]s of the output before `until` (step 4), in order:
-/// read backwards in chunks, each [`crate::tail::fetch_earlier`] reading the whole lines
-/// that start in it, until [`DIALOG_SCAN_BYTES`] of lines other than
-/// command responses (`type: "response"`) were read, about
-/// [`DIALOG_SCAN_MAX_BYTES`] in all were (counting every byte read), or the
-/// output's start.
+/// read backwards in chunks, each reading the whole lines that start in it
+/// but those [`DIALOG_SCAN_SKIP`] leaves out (when the host's babysit
+/// can), until [`DIALOG_SCAN_BYTES`] of lines other than command responses
+/// (`type: "response"`) were read, about [`DIALOG_SCAN_MAX_BYTES`] of
+/// output in all was covered (counting the lines left out), or the output's
+/// start.
 pub async fn scan_before<T: Transport>(
     transport: &T,
     session: &SessionRef,
@@ -674,10 +705,10 @@ pub async fn scan_before<T: Transport>(
     let mut step = DIALOG_SCAN_CHUNK;
     while until > 0 && counted < DIALOG_SCAN_BYTES && read < DIALOG_SCAN_MAX_BYTES {
         let from = until.saturating_sub(step);
-        let (frames, bytes_read) = read_earlier(transport, session, from, until).await?;
-        read += bytes_read;
+        let earlier = read_earlier(transport, session, from, until, DIALOG_SCAN_SKIP).await?;
+        read += earlier.read;
         let mut marks = Vec::new();
-        for f in &frames {
+        for f in &earlier.frames {
             // A response is told from its first keys, without parsing it.
             if response_id(&f.bytes).is_some() {
                 continue;
@@ -691,7 +722,7 @@ pub async fn scan_before<T: Transport>(
         chunks.push(marks);
         // A chunk inside one long line has no line of its own: the next
         // one reads that line whole.
-        until = frames.first().map_or(from, |f| f.start);
+        until = earlier.first_line.unwrap_or(from);
         step = (step * 2).min(DIALOG_SCAN_MAX_CHUNK);
     }
     Ok(chunks.into_iter().rev().flatten().collect())
@@ -1048,9 +1079,10 @@ pub(crate) async fn pause(
 }
 
 /// Reads the session's output from `since` to its current end without
-/// following (`babysit log`, read-only), handing each chunk to `each`;
-/// false from `each` stops reading (the view went away) and is returned.
-/// Fails when the output could not be read whole.
+/// following (`babysit log`, read-only, leaving out what `filter` says
+/// when the host's babysit can: see [`crate::tail::open_log`]), handing
+/// each chunk to `each`; false from `each` stops reading (the view went
+/// away) and is returned. Fails when the output could not be read whole.
 ///
 /// A session that ended may have output that its stream had not delivered
 /// yet: the news of the end (the list row, or `status`) comes on another
@@ -1059,16 +1091,23 @@ pub(crate) async fn read_rest<T: Transport>(
     transport: &T,
     session: &SessionRef,
     since: u64,
+    filter: &LogFilter,
     mut each: impl FnMut(&[u8]) -> bool,
 ) -> Result<bool> {
-    let mut log = transport
-        .log(session, since, false)
-        .context("babysit log failed")?;
+    let mut log = open_log(transport, session, since, false, filter)?;
     let mut buf = vec![0u8; 64 * 1024];
+    let mut delivered = false;
     loop {
-        match log.reader.read(&mut buf).await {
-            Ok(0) => break,
+        match log.stream.reader.read(&mut buf).await {
+            Ok(0) => {
+                if finish_log(transport, session, &mut log, delivered).await? {
+                    return Ok(true);
+                }
+                // Rejected before any output: the same, plain.
+                log = open_log(transport, session, since, false, &LogFilter::default())?;
+            }
             Ok(n) => {
+                delivered = true;
                 if !each(&buf[..n]) {
                     return Ok(false);
                 }
@@ -1076,8 +1115,6 @@ pub(crate) async fn read_rest<T: Transport>(
             Err(e) => return Err(e).context("reading the output"),
         }
     }
-    log.guard.finish().await?;
-    Ok(true)
 }
 
 /// The session ended with status `s`, after `offset` bytes of its output
@@ -1112,6 +1149,9 @@ enum Event {
     /// The output before O was read (step 4): its dialog marks; `None`: it
     /// could not be.
     Scanned(Option<Vec<Line>>),
+    /// The last output before O was read for the preview (step 2): its
+    /// lines and where reading started; `None`: it could not be.
+    Previewed(Option<(Earlier, u64)>),
 }
 
 /// Answers to our `get_messages` without a snapshot after which the driver
@@ -1129,6 +1169,33 @@ async fn scan_window<T: Transport>(
         Ok(marks) => Some(marks),
         Err(e) => {
             eprintln!("babysit-app: reading the output before attaching: {e:#}");
+            None
+        }
+    }
+}
+
+/// Reads the last [`TRANSCRIPT_STEP_BYTES`] of the output before `open_at`
+/// as a read-only transcript would ([`TRANSCRIPT_SKIP`]), for the engine to
+/// show until the snapshot comes ([`Update::Preview`]): the lines and where
+/// reading started. `None` when there is no output before `open_at`, the
+/// host's babysit cannot leave out what a transcript does not show (older
+/// than 0.30.0: read plain, the window can hold megabytes of `get_messages`
+/// responses, which would compete with the snapshot and make the open
+/// slower; see [`read_earlier_filtered`]), or it could not be read (the
+/// snapshot still comes).
+async fn preview_window<T: Transport>(
+    transport: &T,
+    session: &SessionRef,
+    open_at: u64,
+) -> Option<(Earlier, u64)> {
+    if open_at == 0 {
+        return None;
+    }
+    let from = open_at.saturating_sub(TRANSCRIPT_STEP_BYTES);
+    match read_earlier_filtered(transport, session, from, open_at, TRANSCRIPT_SKIP).await {
+        Ok(earlier) => earlier.map(|e| (e, from)),
+        Err(e) => {
+            eprintln!("babysit-app: reading the output for a preview: {e:#}");
             None
         }
     }
@@ -1195,10 +1262,16 @@ async fn end_deck<T: Transport>(
     sync: &RefCell<SyncState>,
     send: &impl Fn(Update),
 ) {
-    let rest = read_rest(transport, session, framer.offset(), |bytes| {
-        apply_output(&mut sync.borrow_mut(), framer, bytes, send);
-        true
-    })
+    let rest = read_rest(
+        transport,
+        session,
+        framer.offset(),
+        &LogFilter::default(),
+        |bytes| {
+            apply_output(&mut sync.borrow_mut(), framer, bytes, send);
+            true
+        },
+    )
     .await;
     if let Err(e) = rest {
         send(rest_unread(&e));
@@ -1263,6 +1336,11 @@ async fn drive<T: Transport>(
     let mut scan = resume
         .is_none()
         .then(|| scan_window(transport, &session, framer.offset()).boxed_local());
+    // Read alongside the attach on a first open (polled likewise): shown
+    // until the snapshot comes.
+    let mut preview = resume
+        .is_none()
+        .then(|| preview_window(transport, &session, framer.offset()).boxed_local());
     // Resuming until an attachment proves to work.
     let mut resuming = resume.is_some();
     // Checks a resumed transcript's offset alongside its first attachment.
@@ -1327,6 +1405,12 @@ async fn drive<T: Transport>(
                     scan = None;
                     return Poll::Ready(Event::Scanned(frames));
                 }
+                if let Some(p) = &mut preview
+                    && let Poll::Ready(read) = p.as_mut().poll(cx)
+                {
+                    preview = None;
+                    return Poll::Ready(Event::Previewed(read));
+                }
                 if let Poll::Ready(r) = att.reader.as_mut().poll_read(cx, &mut buf) {
                     return Poll::Ready(Event::Read(r));
                 }
@@ -1355,6 +1439,10 @@ async fn drive<T: Transport>(
                             link.set_live();
                             send(Update::State(ConnState::Live));
                         } else if back {
+                            // The engine drops a preview it shows: so
+                            // does the driver, whatever it still reads
+                            // (see `Update::Preview`).
+                            preview = None;
                             send(Update::State(ConnState::Connecting));
                         }
                     }
@@ -1414,6 +1502,17 @@ async fn drive<T: Transport>(
                 Event::Scanned(marks) => {
                     if let Some(u) = sync.borrow_mut().window_read(marks) {
                         send(u);
+                    }
+                }
+                Event::Previewed(read) => {
+                    // Late: the snapshot shows already.
+                    if let Some((earlier, from)) = read
+                        && !sync.borrow().is_synced()
+                    {
+                        send(Update::Preview {
+                            frames: earlier.frames,
+                            from,
+                        });
                     }
                 }
                 Event::Checked(r) => {
@@ -1485,6 +1584,10 @@ async fn drive<T: Transport>(
             sync.borrow_mut().resync();
             framer = Framer::new(at);
             scan = Some(scan_window(transport, &session, at).boxed_local());
+            // The transcript shown stays until the new snapshot: no preview
+            // (one still being read belongs to the first open, and the
+            // engine drops one it shows on `Connecting`).
+            preview = None;
             resuming = false;
             link.set_connecting();
             send(Update::State(ConnState::Connecting));
@@ -1935,6 +2038,48 @@ mod tests {
         stopped: Arc<AtomicBool>,
         /// New attachments end at once, as when the host is unreachable.
         dead_attaches: Arc<AtomicBool>,
+        /// `log_with` leaves out lines as babysit 0.30.0 does (else it
+        /// reads the plain output).
+        filters: Arc<AtomicBool>,
+        /// `log` streams wait for [`Harness::release_logs`] before they
+        /// output anything.
+        hold_logs: Arc<AtomicBool>,
+        /// The held streams' output, and what they output then.
+        held: Arc<Mutex<Vec<Held>>>,
+        /// A babysit older than 0.30.0: `log_with` fails with a usage
+        /// error, before any output.
+        old: Arc<AtomicBool>,
+        /// [`Transport::set_log_filter_unsupported`]'s hosts.
+        filterless: Arc<Mutex<Vec<String>>>,
+        /// The `log_with` streams opened.
+        filtered_logs: Arc<AtomicUsize>,
+    }
+
+    /// A held `log` stream of [`Pipe`]: its output, and what it outputs
+    /// once released.
+    type Held = (UnboundedSender<Vec<u8>>, Vec<u8>);
+
+    impl Pipe {
+        /// A `babysit log` from `since` with `filter`.
+        fn read(&self, since: u64, filter: &LogFilter) -> Result<LogStream> {
+            self.logs.fetch_add(1, Ordering::SeqCst);
+            let Some(output) = self.output.lock().unwrap().clone() else {
+                anyhow::bail!("no log")
+            };
+            let rest = crate::tail::testing::filtered_log(&output, since as usize, filter);
+            if self.hold_logs.load(Ordering::SeqCst) {
+                let (tx, rx) = futures::channel::mpsc::unbounded::<Vec<u8>>();
+                self.held.lock().unwrap().push((tx, rest));
+                return Ok(LogStream {
+                    reader: Box::pin(rx.map(Ok::<_, std::io::Error>).into_async_read()),
+                    guard: Box::new(()),
+                });
+            }
+            Ok(LogStream {
+                reader: Box::pin(futures::io::Cursor::new(rest)),
+                guard: Box::new(()),
+            })
+        }
     }
 
     struct Writes {
@@ -2018,15 +2163,33 @@ mod tests {
             })
         }
         fn log(&self, _: &SessionRef, since: u64, _: bool) -> Result<LogStream> {
-            self.logs.fetch_add(1, Ordering::SeqCst);
-            let Some(output) = self.output.lock().unwrap().clone() else {
-                anyhow::bail!("no log")
-            };
-            let rest = output[(since as usize).min(output.len())..].to_vec();
-            Ok(LogStream {
-                reader: Box::pin(futures::io::Cursor::new(rest)),
-                guard: Box::new(()),
-            })
+            self.read(since, &LogFilter::default())
+        }
+        fn log_with(
+            &self,
+            _: &SessionRef,
+            since: u64,
+            _: bool,
+            filter: &LogFilter,
+        ) -> Result<LogStream> {
+            self.filtered_logs.fetch_add(1, Ordering::SeqCst);
+            if self.old.load(Ordering::SeqCst) {
+                return Ok(LogStream {
+                    reader: Box::pin(futures::io::Cursor::new(Vec::new())),
+                    guard: Box::new(crate::tail::testing::Rejected),
+                });
+            }
+            if self.filters.load(Ordering::SeqCst) {
+                self.read(since, filter)
+            } else {
+                self.read(since, &LogFilter::default())
+            }
+        }
+        fn log_filter_unsupported(&self, host: &str) -> bool {
+            self.filterless.lock().unwrap().iter().any(|h| h == host)
+        }
+        fn set_log_filter_unsupported(&self, host: &str) {
+            self.filterless.lock().unwrap().push(host.to_owned());
         }
         async fn screenshot(&self, _: &SessionRef) -> Result<crate::screen::Screen> {
             anyhow::bail!("no screen")
@@ -2183,6 +2346,14 @@ mod tests {
             self.output(0, answer);
             self.pipe.output_bytes.store(at, Ordering::SeqCst);
             at
+        }
+
+        /// The held `log` streams output what they read, and end.
+        fn release_logs(&mut self) {
+            for (tx, bytes) in std::mem::take(&mut *self.pipe.held.lock().unwrap()) {
+                tx.unbounded_send(bytes).unwrap();
+            }
+            self.run();
         }
 
         /// Attachment `i` ends.
@@ -2629,5 +2800,188 @@ mod tests {
         assert_eq!(id(r#"{"id":"a\"6","type":"response"}"#), None);
         assert_eq!(id("fake-pi: ready"), None);
         assert_eq!(id(r#"{"id":"a-7","#), None);
+    }
+
+    // -- Filtered output (babysit 0.30.0) ---------------------------------
+
+    /// `records` as output lines.
+    fn jsonl(records: &[Value]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for r in records {
+            out.extend(r.to_string().into_bytes());
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// A `get_messages` response about `size` bytes long.
+    fn big_snapshot(size: usize) -> Value {
+        json!({"id": "other-1", "type": "response", "command": "get_messages",
+            "success": true, "data": {"messages": [{"text": "x".repeat(size)}]}})
+    }
+
+    /// The dialog scan asks babysit to leave out responses, `agent_end` and
+    /// `turn_end`: it finds what it finds reading every line, also when a
+    /// chunk holds only lines left out.
+    #[test]
+    fn the_dialog_scan_reads_filtered_output() {
+        let request = |id: &str| json!({"type": "extension_ui_request", "id": id, "method": "confirm", "title": "?"});
+        let output = jsonl(&[
+            request("a"),
+            json!({"type": "agent_start"}),
+            big_snapshot(300_000),
+            request("b"),
+            json!({"type": "turn_end"}),
+            json!({"type": "agent_end"}),
+            json!({"type": "agent_settled", "aborted": false}),
+            big_snapshot(200_000),
+            big_snapshot(100_000),
+            request("c"),
+        ]);
+        let session = SessionRef::new("local", "s");
+        let scan = |filters: bool| {
+            let pipe = Pipe::default();
+            *pipe.output.lock().unwrap() = Some(output.clone());
+            pipe.filters.store(filters, Ordering::SeqCst);
+            let marks =
+                futures::executor::block_on(scan_before(&pipe, &session, output.len() as u64))
+                    .unwrap();
+            (marks, pipe.logs.load(Ordering::SeqCst))
+        };
+        let (plain, _) = scan(false);
+        let (filtered, reads) = scan(true);
+        assert_eq!(filtered, plain);
+        let ids: Vec<String> = filtered
+            .iter()
+            .filter_map(|l| match l {
+                Line::Json(r) if matches!(r.kind, Kind::ExtensionUiRequest(_)) => {
+                    r.raw["id"].as_str().map(str::to_owned)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(reads >= 2, "{reads}");
+    }
+
+    /// A first open reads the last output before O alongside the attach
+    /// and sends it as a preview, without the lines a transcript leaves
+    /// out, before the snapshot. A preview read once the snapshot came is
+    /// not sent; a resumed transcript reads none.
+    #[test]
+    fn a_first_open_previews_the_output_before_the_snapshot() {
+        let lines = [
+            json!({"type": "agent_start"}),
+            json!({"type": "turn_end"}),
+            json!({"type": "message_end", "message": {"role": "user", "content": "hi"}}),
+            json!({"type": "agent_end"}),
+        ];
+        let output = jsonl(&lines);
+        let o = output.len() as u64;
+        let pipe = Pipe::default();
+        *pipe.output.lock().unwrap() = Some(output.clone());
+        pipe.filters.store(true, Ordering::SeqCst);
+        let mut h = Harness::start_on(pipe, o, Start::default());
+        let previews: Vec<(Vec<String>, u64)> = h
+            .seen
+            .iter()
+            .filter_map(|u| match u {
+                Update::Preview { frames, from } => Some((
+                    frames
+                        .iter()
+                        .map(|f| String::from_utf8(f.bytes.clone()).unwrap())
+                        .collect(),
+                    *from,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            previews,
+            [(vec![lines[0].to_string(), lines[2].to_string()], 0)]
+        );
+        h.sync();
+        let preview = h
+            .seen
+            .iter()
+            .position(|u| matches!(u, Update::Preview { .. }));
+        let reset = h
+            .seen
+            .iter()
+            .position(|u| matches!(u, Update::Reset { .. }));
+        assert!(preview < reset && reset.is_some(), "{:?}", h.seen);
+
+        // Longer output: the last step, from its first whole line.
+        let mut long = vec![b'x'; TRANSCRIPT_STEP_BYTES as usize];
+        long.push(b'\n');
+        long.extend(&output);
+        let o = long.len() as u64;
+        let pipe = Pipe::default();
+        *pipe.output.lock().unwrap() = Some(long);
+        let h = Harness::start_on(pipe, o, Start::default());
+        let preview = h.seen.iter().find_map(|u| match u {
+            Update::Preview { frames, from } => Some((frames.len(), *from)),
+            _ => None,
+        });
+        // A transport whose `log_with` does not filter (the trait's
+        // default) leaves nothing out.
+        assert_eq!(preview, Some((lines.len(), o - TRANSCRIPT_STEP_BYTES)));
+
+        // The read ends after the snapshot came: no preview.
+        let pipe = Pipe::default();
+        *pipe.output.lock().unwrap() = Some(output.clone());
+        pipe.hold_logs.store(true, Ordering::SeqCst);
+        let mut h = Harness::start_on(pipe, output.len() as u64, Start::default());
+        h.sync();
+        h.release_logs();
+        assert!(h.seen.iter().any(|u| matches!(u, Update::Dialogs(_))));
+        assert_eq!(h.count(|u| matches!(u, Update::Preview { .. })), 0);
+
+        // Resumed: nothing is read before the offset.
+        let pipe = Pipe::default();
+        *pipe.output.lock().unwrap() = Some(output.clone());
+        let start = Start {
+            sync: Rc::default(),
+            resume: Some(output.len() as u64),
+        };
+        let h = Harness::start_on(pipe, output.len() as u64, start);
+        assert_eq!(h.pipe.logs.load(Ordering::SeqCst), 0);
+        assert_eq!(h.count(|u| matches!(u, Update::Preview { .. })), 0);
+    }
+
+    /// The preview is read only filtered: a host whose babysit rejects the
+    /// filter (older than 0.30.0) or is known to gets none, and its plain
+    /// output is not read for it (megabytes of `get_messages` responses
+    /// would compete with the snapshot). The dialog scan still reads it
+    /// plain, and the session syncs.
+    #[test]
+    fn a_host_without_filters_gets_no_preview() {
+        let output = jsonl(&[
+            json!({"type": "agent_start"}),
+            json!({"type": "message_end", "message": {"role": "user", "content": "hi"}}),
+        ]);
+        for known in [false, true] {
+            let pipe = Pipe::default();
+            *pipe.output.lock().unwrap() = Some(output.clone());
+            pipe.old.store(true, Ordering::SeqCst);
+            if known {
+                pipe.set_log_filter_unsupported("local");
+            }
+            let mut h = Harness::start_on(pipe, output.len() as u64, Start::default());
+            h.sync();
+            assert_eq!(h.count(|u| matches!(u, Update::Preview { .. })), 0);
+            assert!(h.pipe.log_filter_unsupported("local"));
+            // The scan's one plain read (the output is one chunk); the
+            // preview read nothing plain.
+            assert_eq!(h.pipe.logs.load(Ordering::SeqCst), 1, "known: {known}");
+            let rejected = h.pipe.filtered_logs.load(Ordering::SeqCst);
+            if known {
+                assert_eq!(rejected, 0);
+            } else {
+                assert!((1..=2).contains(&rejected), "{rejected}");
+            }
+            assert_eq!(h.count(|u| matches!(u, Update::Reset { .. })), 1);
+            assert_eq!(h.count(|u| matches!(u, Update::Dialogs(_))), 1);
+        }
     }
 }

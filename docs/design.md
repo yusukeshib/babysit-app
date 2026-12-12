@@ -171,9 +171,13 @@ skipped.
   session the app started has the same note once it has ended (exited,
   killed or dead): "This session has ended.", with its transcript still
   readable. A session that runs keeps its composer, disabled with the
-  reason while it connects or reconnects. What differs on purpose: a
+  reason while it connects or reconnects; on a first open it shows the
+  end of the output (as a read-only transcript would) until pi's snapshot
+  replaces it. What differs on purpose: a
   read-only transcript is read from the end of the output (its earlier
-  part loads on scrolling up), and while its last 256 KiB are replayed
+  part loads on scrolling up, 256 KiB at a time, leaving out the records
+  it does not show when the host's babysit can), and while its last
+  256 KiB are replayed
   the view shows `loading history… N%` instead of a transcript scrolling
   by; a dialog's answer controls write, so a read-only session shows what
   the dialog offers and who answers instead (below).
