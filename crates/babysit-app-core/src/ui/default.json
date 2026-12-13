@@ -658,7 +658,7 @@
                     "grow": true,
                     "children": [
                       { "id": "toast-title", "type": "text", "text": "{{ item.title }}", "style": "title", "visible": "!$.view.touch" },
-                      { "id": "touch-toast-title", "type": "text", "text": "{{ item.title }}", "style": "headline", "visible": "$.view.touch" },
+                      { "id": "touch-toast-title", "type": "text", "text": "{{ item.title }}", "style": "body", "visible": "$.view.touch" },
                       { "id": "toast-error", "type": "text", "text": "{{ item.error_detail }}", "style": "caption", "tint": "red", "visible": "item.error_detail" },
                       { "id": "toast-detail", "type": "text", "text": "{{ item.secondary_detail }}", "style": "caption", "visible": "item.secondary_detail" },
                       {

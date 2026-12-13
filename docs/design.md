@@ -149,7 +149,8 @@ skipped.
   stay until closed. They show the same in a compact window and on iOS,
   except that a toast narrower than its text wraps it inside the window
   (16 pt from each edge) and becomes a rounded rectangle, and on iOS its
-  text is Subheadline semibold rather than Headline.
+  text is Subheadline at the regular weight (as an iOS banner's body),
+  not Headline semibold: a long error reads as text, not a bold block.
   At the bottom, a Filter
   field and a menu that opens upward (kinds, Running Only, hosts, Reset).
   The list shows "Loading sessions…" (tertiary) until every host has
