@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -29,6 +30,7 @@ use crate::style::{
     Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, UI_FONT, control_text_size, mono_font,
     text_metrics, touch,
 };
+use crate::syntax;
 use crate::window::{Download, OptionSelect, WindowView};
 
 /// A list state and the items it was last synced to.
@@ -341,6 +343,9 @@ fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
     if let Some(w) = props.width.filter(|_| !fill) {
         d = d.w(px(w)).flex_none().min_h_0();
     }
+    if let Some(w) = props.min_width {
+        d = d.min_w(px(w));
+    }
     if let Some(h) = props.height {
         d = d.h(px(h)).flex_none();
     }
@@ -629,9 +634,11 @@ fn raw_json(
 }
 
 /// A `text` node with a `file` (Mac): `d` (the text's styled box) as
-/// plain text that is not selectable, downloadable (see [`downloadable`]).
-/// With `grow`, an outer box takes the remaining room and only the text is
-/// the file, as with a link.
+/// text that is not selectable and shows it can be pressed: underlined
+/// with the pointing hand under the pointer. A click downloads the file
+/// and opens it; it is also downloadable from its context menu and by
+/// dragging (see [`downloadable`]). With `grow`, an outer box takes the
+/// remaining room and only the text is the file, as with a link.
 fn file_text(
     id: SharedString,
     text: String,
@@ -640,10 +647,25 @@ fn file_text(
     grow: bool,
     view: WeakEntity<WindowView>,
 ) -> AnyElement {
+    let of: DownloadOf = Rc::new(move |v: &WindowView| v.session_file(&file));
+    let (click_view, click_of) = (view.clone(), of.clone());
     let el = downloadable(
-        d.id(id).min_w_0().child(text),
+        d.id(id)
+            .min_w_0()
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child(text)
+            .on_click(move |_, _, cx| {
+                // The click is the file's alone.
+                cx.stop_propagation();
+                let _ = click_view.update(cx, |v, cx| {
+                    if let Some(d) = click_of(v) {
+                        v.open_download(d, cx);
+                    }
+                });
+            }),
         view,
-        Rc::new(move |v: &WindowView| v.session_file(&file)),
+        of,
     )
     .test_support();
     if grow {
@@ -939,6 +961,7 @@ fn untemplated(item: &Value, env: &Env, cx: &App) -> AnyElement {
         false,
         None,
         None,
+        None,
         env,
         cx,
     );
@@ -985,6 +1008,65 @@ fn text_run(id: SharedString, text: String, env: &Env) -> AnyElement {
     }
 }
 
+/// [`text_run`] with `styles` (byte ranges of `text`, in order and
+/// without overlap).
+fn highlighted_run(
+    id: SharedString,
+    text: String,
+    styles: Vec<(Range<usize>, HighlightStyle)>,
+    env: &Env,
+) -> AnyElement {
+    if env.selectable {
+        SelectableText::new(id, text)
+            .highlights(styles)
+            .into_any_element()
+    } else {
+        StyledText::new(text)
+            .with_highlights(styles)
+            .into_any_element()
+    }
+}
+
+/// Text `colors` and `backgrounds` (each by byte ranges, in order and
+/// without overlap among themselves) as one list of styles for
+/// [`highlighted_run`]: cut where either changes.
+fn merge_styles(
+    colors: &[(Range<usize>, Hsla)],
+    backgrounds: &[(Range<usize>, Hsla)],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts: Vec<usize> = colors
+        .iter()
+        .chain(backgrounds)
+        .flat_map(|(r, _)| [r.start, r.end])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let at = |v: &[(Range<usize>, Hsla)], i: usize| {
+        v.iter().find(|(r, _)| r.contains(&i)).map(|(_, c)| *c)
+    };
+    cuts.windows(2)
+        .filter_map(|w| {
+            let (color, background) = (at(colors, w[0]), at(backgrounds, w[0]));
+            (color.is_some() || background.is_some()).then(|| {
+                let style = HighlightStyle {
+                    color,
+                    background_color: background,
+                    ..Default::default()
+                };
+                (w[0]..w[1], style)
+            })
+        })
+        .collect()
+}
+
+/// The colors of `roles` (see [`crate::syntax`]).
+fn syntax_colors(roles: &[(Range<usize>, syntax::Role)], p: &Palette) -> Vec<(Range<usize>, Hsla)> {
+    roles
+        .iter()
+        .map(|(r, role)| (r.clone(), p.syntax(*role)))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn text_with(
     id: SharedString,
@@ -996,6 +1078,7 @@ fn text_with(
     grow: bool,
     url: Option<String>,
     file: Option<String>,
+    language: Option<String>,
     env: &Env,
     cx: &App,
 ) -> AnyElement {
@@ -1007,23 +1090,52 @@ fn text_with(
         .font_weight(weight)
         .text_color(env.text_color(style, tint, cx));
     if style == TextStyle::Diff {
-        // One element per line: added lines green, removed lines red.
+        // One element per line, as GitHub shows a diff: a removed line on
+        // a faint red band with a red `-`, an added one on green with a
+        // green `+`, the words that changed between a removed line and
+        // the added one paired with it on a stronger band; context lines
+        // plain. The code takes Xcode's colors in a language syntect knows.
         let p = Palette::global(cx);
+        let roles = language.as_deref().and_then(|l| syntax::diff(l, &text));
+        let words = syntax::word_changes(&text);
         let lines = text.lines().enumerate().map(|(i, l)| {
             let color = if l.starts_with('+') {
-                p.green
+                Some(p.green)
             } else if l.starts_with('-') {
-                p.red
+                Some(p.red)
             } else {
-                p.secondary
+                None
             };
             // An empty line still takes a line's height.
             let line = if l.is_empty() { " " } else { l };
-            div().text_color(color).child(text_run(
-                format!("{id}-{i}").into(),
-                line.to_owned(),
-                env,
-            ))
+            let line_id: SharedString = format!("{id}-{i}").into();
+            let mut colors = Vec::new();
+            if let Some(c) = color {
+                colors.push((0..1, c));
+            }
+            if let Some(r) = roles.as_ref().and_then(|r| r.get(i)) {
+                colors.extend(syntax_colors(r, p));
+            }
+            let emphasis = match (color, words.get(i)) {
+                (Some(c), Some(w)) => w.iter().map(|r| (r.clone(), c.opacity(0.3))).collect(),
+                _ => Vec::new(),
+            };
+            let band = color.map_or(transparent_black(), |c| c.opacity(0.12));
+            div()
+                .px(px(4.))
+                .rounded(px(2.))
+                .bg(band)
+                .text_color(if color.is_some() {
+                    p.label
+                } else {
+                    p.secondary
+                })
+                .child(highlighted_run(
+                    line_id,
+                    line.to_owned(),
+                    merge_styles(&colors, &emphasis),
+                    env,
+                ))
         });
         return d
             .font_family(mono_font())
@@ -1060,6 +1172,32 @@ fn text_with(
     }
     if grow {
         d = d.flex_1().min_w_0();
+    }
+    // Code of a file: in Xcode's colors when syntect knows its language.
+    let roles = language
+        .as_deref()
+        .filter(|_| mono)
+        .and_then(|l| syntax::code(l, &text));
+    if let Some(roles) = roles {
+        let p = Palette::global(cx);
+        let mut highlights = Vec::new();
+        let mut start = 0;
+        for (line, line_roles) in text.split('\n').zip(roles.iter()) {
+            highlights.extend(
+                syntax_colors(line_roles, p)
+                    .into_iter()
+                    .map(|(r, c)| (r.start + start..r.end + start, c)),
+            );
+            start += line.len() + 1;
+        }
+        return d
+            .child(highlighted_run(
+                id,
+                text,
+                merge_styles(&highlights, &[]),
+                env,
+            ))
+            .into_any_element();
     }
     d.child(text_run(id, text, env)).into_any_element()
 }
@@ -1841,7 +1979,9 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
         .pl(px(10.))
         .pr(px(if p.dismiss.is_some() { 8. } else { 16. }))
         .py(px(6.))
-        .rounded_full()
+        // A capsule on one line (its minimum height); wrapped onto more
+        // lines on a narrow screen, a rounded rectangle.
+        .rounded(px(18.))
         .bg(pal.toast)
         .border_1()
         .border_color(pal.toast_border)
@@ -1887,7 +2027,16 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
                 let _ = view.update(cx, |v, cx| v.set_toast_hovered(&key, *hovered, cx));
             });
         }
-        return keep_mouse_down(pill).test_support().into_any_element();
+        // A row as wide as the stack that centers the pill: the pill
+        // shrinks to it (its text wraps) on a screen narrower than its
+        // maximum width, rather than running off both edges.
+        return div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .child(keep_mouse_down(pill).test_support())
+            .into_any_element();
     }
     // A full-width strip that centers the pill; only the pill takes clicks.
     div()
@@ -2062,6 +2211,10 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .as_deref()
                 .map(|f| env.text(f))
                 .filter(|f| !f.trim().is_empty()),
+            p.language
+                .as_deref()
+                .map(|l| env.text(l))
+                .filter(|l| !l.trim().is_empty()),
             env,
             cx,
         ),

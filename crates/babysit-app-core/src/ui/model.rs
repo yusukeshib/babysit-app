@@ -206,6 +206,12 @@ pub struct ContainerProps {
     /// Fixed width in logical pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<Px>,
+    /// The least width in logical pixels: a container that grows (or
+    /// shrinks to make room for its siblings) never gets narrower. `0` lets
+    /// a container that does not grow shrink below its content (which is
+    /// then cut, e.g. truncated text) when its row has no room for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<Px>,
     /// A condition (`path` / `!path`). While it holds, the container takes
     /// the remaining space of its parent as `grow` does, instead of its
     /// `width` (and cannot be resized): e.g. a sidebar that fills a narrow
@@ -423,10 +429,19 @@ pub struct TextProps {
     /// app downloads the file when the text is dragged out of the window
     /// (to the Finder) or from its context menu (Download, to ~/Downloads).
     /// A relative path starts at the session's working directory. The text
-    /// is then not selectable; a click still reaches what is under it.
+    /// is then not selectable, underlined under the pointer, and a click
+    /// downloads the file and opens it with its default app.
     /// Empty: plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// The name of the file the text is code of, with `{{ path }}`
+    /// interpolation (e.g. `{{ item.file }}`): its language (from the
+    /// extension, or names such as `Makefile`) highlights the code in
+    /// Xcode's colors. For a `diff` text, the code after each line's
+    /// two-character marker (`- ` / `+ `). Empty, or a language not known:
+    /// no highlighting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

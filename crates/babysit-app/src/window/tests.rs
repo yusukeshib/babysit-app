@@ -779,7 +779,7 @@ fn tool_links_in_the_header_open_without_toggling(cx: &mut TestAppContext) {
 }
 
 /// A tool's file path: its context menu downloads the file from the open
-/// session, and a press dragged away becomes a drag out of the window
+/// session, a click downloads and opens it, and a press dragged away becomes a drag out of the window
 /// (none in tests: no AppKit view).
 #[cfg(target_os = "macos")]
 #[gpui_kit::test]
@@ -836,6 +836,15 @@ fn a_tool_file_path_downloads_from_its_context_menu(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(2.), px(2.)), Modifiers::default());
     redraw(cx, &view);
     view.read_with(cx, |v, _| assert!(v.context_menu.is_none(), "closed"));
+    // A click downloads it and opens it.
+    cx.simulate_click(at, Modifiers::default());
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| match v.opened.as_slice() {
+        [Download::File { session, path }] => {
+            assert_eq!((session.id.as_str(), path.as_str()), ("s1", "src/a.txt"));
+        }
+        _ => panic!("one file opened"),
+    });
     // A press, then a move past the slop: the drag starts (and the press
     // is used up).
     cx.simulate_event(MouseDownEvent {
@@ -4060,4 +4069,83 @@ fn a_tap_focuses_the_filter_on_a_phone(cx: &mut TestAppContext) {
         gpui_kit::Focusable::focus_handle(v.inputs["filter-query"].read(cx), cx).is_focused(window)
     });
     assert!(focused, "the tap focuses the Filter field");
+}
+
+/// On a phone-wide window a long toast stays inside the window: its text
+/// wraps instead of running off both edges.
+#[gpui_kit::test]
+fn a_long_toast_wraps_inside_a_narrow_window(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
+    view.update(cx, |v, _| v.touch = true);
+    let long = "reading earlier output failed: reading earlier output: babysit on \
+                ts://example-host: timed out connecting to 100.112.2.21:7443";
+    view.update(cx, |v, cx| {
+        v.show_local_notice(babysit_app_core::ui::data::ViewNotice::error(long), cx);
+    });
+    redraw(cx, &view);
+    let key = data(cx, &view)["view"]["toasts"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = toast_element(cx, &view, &key, "toast").unwrap();
+    let (bounds, width) = cx.update(|window, _| {
+        let b = gpui_kit::base::test_support::find(window, &[], &id.clone().into())
+            .unwrap_or_else(|| panic!("{id} is drawn"))
+            .bounds();
+        (b, window.viewport_size().width)
+    });
+    assert!(bounds.origin.x >= px(0.), "{bounds:?}");
+    assert!(bounds.origin.x + bounds.size.width <= width, "{bounds:?}");
+    assert!(bounds.size.height > px(40.), "wrapped: {bounds:?}");
+}
+
+/// The iOS navigation bar: a short title is centered on the bar; a long
+/// one also takes the room the (empty) trailing side leaves, instead of
+/// being cut to the width between two fixed sides.
+#[gpui_kit::test]
+fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
+    view.update(cx, |v, _| v.touch = true);
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    let titles = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            find(window, &[], &"nav-titles".into())
+                .expect("the titles are drawn")
+                .bounds()
+        })
+    };
+    let b = titles(cx);
+    let center = f32::from(b.origin.x) + f32::from(b.size.width) / 2.;
+    assert!((center - 195.).abs() < 1., "centered: {b:?}");
+    for r in fake
+        .rows
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .filter(|r| r.id == "s1")
+    {
+        let mut raw = r.raw.clone();
+        raw["title"] = json!("A long session title that cannot fit in the bar at all");
+        *r = SessionInfo::from_value(raw).unwrap();
+    }
+    fake.changed("local");
+    settle(cx, &view, "the long title", |v, _| {
+        v.data()["session"]["label"]
+            .as_str()
+            .is_some_and(|l| l.starts_with("A long"))
+    });
+    redraw(cx, &view);
+    let b = titles(cx);
+    assert!(f32::from(b.size.width) > 200., "wide: {b:?}");
+    assert!(f32::from(b.origin.x) >= 136., "after the buttons: {b:?}");
+    assert!(
+        f32::from(b.origin.x + b.size.width) <= 390.,
+        "inside: {b:?}"
+    );
 }

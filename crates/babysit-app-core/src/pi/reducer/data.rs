@@ -212,6 +212,10 @@ pub struct ToolItemData<'a> {
     preview_hint: String,
     /// `preview_text` is the end of the output: the hint goes above it.
     preview_tail: bool,
+    /// The file `preview_text` is the content of (a `write`'s), whose
+    /// language highlights it (a `text` node's `language`); empty when the
+    /// preview is a result.
+    preview_file: &'a str,
     /// `preview_hint` when it goes above / below the lines, else empty.
     preview_hint_above: String,
     preview_hint_below: String,
@@ -853,6 +857,7 @@ impl ToolItem {
             },
             preview_hint: preview.hint,
             preview_tail: preview.tail,
+            preview_file: if preview.of_file { file } else { "" },
             has_images,
         }
     }
@@ -1025,9 +1030,12 @@ pub fn tool_kind(name: &str) -> &'static str {
     }
 }
 
-/// An edit call's changes as a diff: `- ` old lines, `+ ` new lines, a
-/// blank line between edits. Empty for other calls. Reads `edits:
-/// [{oldText, newText}]` or top-level `oldText` / `newText`.
+/// An edit call's changes as a diff of lines: `- ` a line only the old
+/// text has, `+ ` one only the new text has, `  ` (two spaces) one both
+/// have (as context), a blank line between edits. In each run of changed
+/// lines the removed ones come before the added ones. Empty for other
+/// calls. Reads `edits: [{oldText, newText}]` or top-level `oldText` /
+/// `newText`.
 pub fn edit_diff(args: &Value) -> String {
     let pair = |e: &Value| {
         let old = e.get("oldText").or_else(|| e.get("old_string"))?.as_str()?;
@@ -1041,9 +1049,17 @@ pub fn edit_diff(args: &Value) -> String {
     edits
         .iter()
         .map(|(old, new)| {
-            old.lines()
-                .map(|l| format!("- {l}"))
-                .chain(new.lines().map(|l| format!("+ {l}")))
+            let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+            similar::TextDiff::from_slices(&old, &new)
+                .iter_all_changes()
+                .map(|c| {
+                    let mark = match c.tag() {
+                        similar::ChangeTag::Delete => "- ",
+                        similar::ChangeTag::Insert => "+ ",
+                        similar::ChangeTag::Equal => "  ",
+                    };
+                    format!("{mark}{}", c.value())
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         })

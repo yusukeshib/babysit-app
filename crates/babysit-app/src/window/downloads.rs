@@ -62,6 +62,19 @@ pub struct PendingDrag {
     download: Download,
 }
 
+/// Opens `path` with its default app (`open`, as a double click in the
+/// Finder does).
+fn open_file(path: &std::path::Path) -> anyhow::Result<()> {
+    if cfg!(not(target_os = "macos")) {
+        anyhow::bail!("opening files is not supported here");
+    }
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(path)
+        .status()?;
+    anyhow::ensure!(status.success(), "open exited with {status}");
+    Ok(())
+}
+
 /// ~/Downloads.
 fn downloads_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads"))
@@ -87,6 +100,24 @@ impl WindowView {
     /// Saves `d` to ~/Downloads (as `name 2.ext` when `name.ext` is
     /// there), saying in a toast how it went.
     pub fn download(&mut self, d: Download, cx: &mut Context<Self>) {
+        self.save_download(d, false, cx);
+    }
+
+    /// Saves `d` to ~/Downloads as [`Self::download`] does, then opens it
+    /// with its default app (a click on a file a tool names). The app
+    /// opening says it worked; only a failure is told.
+    pub fn open_download(&mut self, d: Download, cx: &mut Context<Self>) {
+        // Tests neither write to ~/Downloads nor open apps.
+        #[cfg(test)]
+        {
+            let _ = cx;
+            self.opened.push(d);
+        }
+        #[cfg(not(test))]
+        self.save_download(d, true, cx);
+    }
+
+    fn save_download(&mut self, d: Download, open: bool, cx: &mut Context<Self>) {
         let name = d.name();
         let dest = match downloads_dir()
             .ok_or_else(|| anyhow::anyhow!("HOME is not set"))
@@ -104,19 +135,36 @@ impl WindowView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or(name.clone());
+        // What tells how it went once saved: opened, the app says it.
+        let finish = move |dest: &std::path::Path| -> Option<ViewNotice> {
+            if !open {
+                return Some(ViewNotice::success(format!(
+                    "Downloaded {saved} to Downloads"
+                )));
+            }
+            match open_file(dest) {
+                Ok(()) => None,
+                Err(e) => Some(ViewNotice::error_with(
+                    format!("Couldn't open {saved}"),
+                    format!("{e:#}"),
+                )),
+            }
+        };
         match d {
             Download::Image(image) => {
                 let done = match download::write_bytes(&image.bytes, &dest) {
-                    Ok(()) => ViewNotice::success(format!("Downloaded {saved} to Downloads")),
+                    Ok(()) => finish(&dest),
                     Err(e) => {
                         let _ = std::fs::remove_file(&dest);
-                        ViewNotice::error_with(
+                        Some(ViewNotice::error_with(
                             format!("Couldn't download {name}"),
                             format!("{e:#}"),
-                        )
+                        ))
                     }
                 };
-                self.show_local_notice(done, cx);
+                if let Some(done) = done {
+                    self.show_local_notice(done, cx);
+                }
             }
             Download::File { session, path } => {
                 let Some(engine) = &self.engine else {
@@ -135,18 +183,25 @@ impl WindowView {
                         .await;
                     let _ = this.update(cx, |v, cx| {
                         let done = match result {
-                            Ok(_) => {
-                                ViewNotice::success(format!("Downloaded {saved} to Downloads"))
-                            }
+                            Ok(_) => finish(&dest),
                             Err(e) => {
                                 let _ = std::fs::remove_file(&dest);
-                                ViewNotice::error_with(
+                                Some(ViewNotice::error_with(
                                     format!("Couldn't download {name}"),
                                     format!("{e:#}"),
-                                )
+                                ))
                             }
                         };
-                        v.replace_local_notice(shown, done, cx);
+                        match done {
+                            Some(done) => {
+                                v.replace_local_notice(shown, done, cx);
+                            }
+                            None => {
+                                v.toasts.remove_local(shown);
+                                v.compose();
+                                cx.notify();
+                            }
+                        }
                     });
                 })
                 .detach();

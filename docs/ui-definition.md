@@ -272,6 +272,18 @@ refused.
   remaining room, but only the text is the link, so a click beside it
   reaches what is under it (a toggle target toggles). An empty `url`
   leaves it plain text.
+- **Code text**: a `text` node with a `language` (`{{ path }}`
+  interpolation, a file's name, e.g. `"language": "{{ item.file }}"`)
+  highlights its code in Xcode's colors when syntect knows the file's
+  language (from its extension, or names such as `Makefile`); a `diff`
+  text highlights the code after each line's `- ` / `+ ` / `  ` marker.
+  A `diff` text (`- ` removed, `+ ` added, `  ` context lines) shows
+  changed lines on a faint band of their color and, between a removed
+  line and the added line paired with it, the changed words on a
+  stronger one, with or without a `language`. Empty or unknown: no
+  highlighting. A tool item's `item.preview_file` is the file its
+  preview is the content of (a `write`'s), empty when the preview is a
+  result.
 - **File text** (Mac): a `text` node with a `file` (`{{ path }}`
   interpolation, e.g. `"file": "{{ item.file }}"`) names a file on the
   open session's host while the path is not empty. Its context menu has
@@ -280,9 +292,12 @@ refused.
   dragged out of the window (to the Finder, the Desktop, ...) is
   downloaded where it is dropped. A relative path starts at the session's
   working directory, `~` at the home directory there; the host needs
-  babysit 0.26.0 (`babysit cat`). The text is not selectable; a click
-  still reaches what is under it (a collapsible's toggle target toggles). With
-  `grow` only the text is the file. On iOS it is plain text. A tool item's
+  babysit 0.26.0 (`babysit cat`). The text is not selectable; it is
+  underlined with the pointing hand under the pointer, and a click
+  downloads the file to ~/Downloads as Download does and opens it with
+  its default app (only a failure is told in a toast). The click is the
+  file's alone (a collapsible's toggle target under it does not toggle).
+  With `grow` only the text is the file. On iOS it is plain text. A tool item's
   `item.file` is the `path` or `file_path` argument its summary shows, in
   full (empty when the summary is something else); the default tool
   template gives it to its summary.

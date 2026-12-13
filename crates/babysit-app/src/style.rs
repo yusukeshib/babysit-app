@@ -264,6 +264,28 @@ fn rgb_hsla(hex: u32) -> Hsla {
 }
 
 impl Palette {
+    /// The color of code of `role`: Xcode's default theme for the
+    /// appearance (Default (Light) / Default (Dark)).
+    pub fn syntax(&self, role: crate::syntax::Role) -> Hsla {
+        use crate::syntax::Role;
+        // Light text on a dark appearance.
+        let dark = self.label.l > 0.5;
+        rgb_hsla(match (role, dark) {
+            (Role::Keyword, false) => 0x9B2393,
+            (Role::Keyword, true) => 0xFC5FA3,
+            (Role::String, false) => 0xC41A16,
+            (Role::String, true) => 0xFC6A5D,
+            (Role::Comment, false) => 0x5D6C79,
+            (Role::Comment, true) => 0x6C7986,
+            (Role::Number, false) => 0x1C00CF,
+            (Role::Number, true) => 0xD0BF69,
+            (Role::Type, false) => 0x0B4F79,
+            (Role::Type, true) => 0x5DD8FF,
+            (Role::Function, false) => 0x326D74,
+            (Role::Function, true) => 0x67B7A4,
+        })
+    }
+
     pub fn new(dark: bool, accent: Accent) -> Self {
         let p = Self::mac(dark, accent);
         #[cfg(target_os = "ios")]

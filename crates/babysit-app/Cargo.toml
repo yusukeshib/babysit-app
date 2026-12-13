@@ -25,6 +25,12 @@ futures.workspace = true
 libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
+# Syntax highlighting of code in the transcript (src/syntax.rs): syntect
+# with bat's syntax collection, as GPUI Kit's `syntect` feature takes them.
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+# Word diffs of changed lines (src/syntax.rs).
+similar = "2.7"
 # GPUI Kit on official gpui =0.3.0, upstream main pinned by rev. Its macros
 # crate is replaced via [patch] in the workspace Cargo.toml (see docs/development.md). `test-support` provides the headless renderer
 # used by `babysit-app ui render`.

@@ -175,6 +175,9 @@ pub struct WindowView {
     /// A press on a downloadable item that may become a drag out of the
     /// window.
     pending_drag: Option<downloads::PendingDrag>,
+    /// What a click asked to download and open (tests do neither).
+    #[cfg(test)]
+    opened: Vec<Download>,
     /// The image shown in the preview sheet, while it is open.
     preview: Option<Preview>,
     /// A row's context menu, while it is open.
@@ -289,6 +292,8 @@ impl WindowView {
             widths: Rc::new(HashMap::new()),
             resizing: None,
             pending_drag: None,
+            #[cfg(test)]
+            opened: Vec::new(),
             preview: None,
             context_menu: None,
             kill_buffer: String::new(),
