@@ -16,6 +16,14 @@
 //! frame (the server drops silent peers as well). A host is dialed at the
 //! IPv4 address `babysit hosts --json` last reported for it, else by its
 //! MagicDNS name `babysit-<name>`.
+//!
+//! A dial that goes unanswered is not waited out alone ([`dial`]): another
+//! one starts alongside it every [`DIAL_INTERVAL`], and at once when the
+//! network path changes ([`TailnetTransport::network_changed`]), and the
+//! first to connect is used. A dial sent while the network does not work
+//! yet (an iPhone back in the foreground, before its Tailscale tunnel
+//! carries packets again) may never be answered; the next one is.
+//! Connections already made are left alone.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -79,8 +87,12 @@ pub const KEEPALIVE_TIMEOUT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(10)
 };
-/// How long connecting to a host may take.
+/// How long connecting to a host may take (since the last network change).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a dial may go unanswered before another starts alongside it.
+const DIAL_INTERVAL: Duration = Duration::from_secs(2);
+/// Connects that took this long are written to the diagnostics.
+const SLOW_CONNECT: Duration = Duration::from_secs(1);
 /// How much of the end of a command's stderr is kept for its error
 /// message (as the CLI transport keeps).
 const STDERR_TAIL: usize = 4096;
@@ -105,6 +117,9 @@ pub struct TailnetTransport {
     addrs: Arc<Mutex<HashMap<String, SocketAddr>>>,
     /// Hosts whose babysit rejected [`Transport::log_with`]'s flags.
     filterless: FilterlessHosts,
+    /// Notified when the network path changes: the dials waiting then start
+    /// another at once.
+    redial: Arc<event_listener::Event>,
 }
 
 impl TailnetTransport {
@@ -124,6 +139,13 @@ impl TailnetTransport {
         self.addrs.lock().ok().and_then(|a| a.get(host).copied())
     }
 
+    /// The network path changed (the system says so): every dial waiting
+    /// for an answer starts another at once, and may take
+    /// [`CONNECT_TIMEOUT`] from now. Connections already made stay.
+    pub fn network_changed(&self) {
+        self.redial.notify(usize::MAX);
+    }
+
     /// The `babysit-<name>` node of `host` (`ts://<name>`).
     fn node(host: &str) -> Result<String> {
         match host.strip_prefix(HOST_SCHEME) {
@@ -135,17 +157,47 @@ impl TailnetTransport {
     async fn connect(&self, host: &str) -> Result<TcpStream> {
         let node = Self::node(host)?;
         let known = self.address(host);
-        let connecting = async {
-            match known {
-                Some(addr) => TcpStream::connect(addr).await,
-                None => TcpStream::connect((node.as_str(), PORT)).await,
+        let target = known.map_or_else(|| format!("{node}:{PORT}"), |a| a.to_string());
+        let started = Instant::now();
+        let dialed = dial(
+            || {
+                let node = node.clone();
+                async move {
+                    match known {
+                        Some(addr) => TcpStream::connect(addr).await,
+                        None => TcpStream::connect((node.as_str(), PORT)).await,
+                    }
+                }
+            },
+            &self.redial,
+            DIAL_INTERVAL,
+            CONNECT_TIMEOUT,
+        )
+        .await;
+        let secs = started.elapsed().as_secs_f64();
+        let stream = match dialed {
+            Ok((stream, attempts)) => {
+                if attempts > 1 || started.elapsed() >= SLOW_CONNECT {
+                    crate::diag!("{host}: connected to {target} in {secs:.1} s ({attempts} dials)");
+                }
+                stream
+            }
+            Err(e) => {
+                let e = match e {
+                    DialError::Failed(e) => {
+                        anyhow!(e).context(format!("{host}: connecting to {target}"))
+                    }
+                    DialError::TimedOut { attempts, last } => {
+                        let last = last.map(|e| format!(" (last: {e})")).unwrap_or_default();
+                        anyhow!(
+                            "{host}: timed out connecting to {target} after {attempts} dials{last}"
+                        )
+                    }
+                };
+                crate::diag!("{e:#} ({secs:.1} s)");
+                return Err(e);
             }
         };
-        let target = known.map_or_else(|| format!("{node}:{PORT}"), |a| a.to_string());
-        let stream = with_timeout(connecting, CONNECT_TIMEOUT)
-            .await
-            .ok_or_else(|| anyhow!("{host}: timed out connecting to {target}"))?
-            .with_context(|| format!("{host}: connecting to {target}"))?;
         // Small frames (pings, prompts) go out at once.
         let _ = stream.set_nodelay(true);
         Ok(stream)
@@ -233,7 +285,13 @@ impl TailnetTransport {
                     let mut out_writer = out_writer;
                     let mut stderr = Vec::new();
                     let result = async {
-                        let stream = this.connect(&host).await?;
+                        // A guard dropped while dialing ends the dials.
+                        let mut cancelled = cancelled;
+                        let connecting = std::pin::pin!(this.connect(&host));
+                        let stream = match select(connecting, &mut cancelled).await {
+                            Either::Left((r, _)) => r?,
+                            Either::Right(_) => return Ok(None),
+                        };
                         exec(
                             stream,
                             &args,
@@ -259,7 +317,11 @@ impl TailnetTransport {
                             stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
                         }
                         .into()),
-                        Err(e) => Err(e.context(format!("{command} on {host}"))),
+                        Err(e) => {
+                            let e = e.context(format!("{command} on {host}"));
+                            crate::diag!("{e:#}");
+                            Err(e)
+                        }
                     };
                     let _ = outcome_tx.send(outcome);
                     // The reader sees the end once the writer is dropped
@@ -381,6 +443,90 @@ fn parse_host_rows(json: &[u8]) -> Result<Vec<HostRow>> {
             Some(HostRow { host, ipv4 })
         })
         .collect())
+}
+
+/// Why [`dial`] gave up.
+#[derive(Debug)]
+enum DialError {
+    /// A dial was refused: the host is there and its serve is not.
+    Failed(std::io::Error),
+    /// No dial connected in time: `attempts` were started, the last to fail
+    /// failed with `last`.
+    TimedOut {
+        attempts: u32,
+        last: Option<std::io::Error>,
+    },
+}
+
+/// Dials with `attempt` until one connects, and returns it with the
+/// number of dials started. While none has connected, another starts
+/// alongside the ones still waiting every `interval`, and at once when
+/// `redial` is notified (the network path changed), which also restarts
+/// the `limit`. A refused dial fails at once; other failures wait for the
+/// next dial.
+async fn dial<T, F, Fut>(
+    attempt: F,
+    redial: &event_listener::Event,
+    interval: Duration,
+    limit: Duration,
+) -> std::result::Result<(T, u32), DialError>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = std::io::Result<T>>,
+{
+    use futures::stream::FuturesUnordered;
+    use std::task::Poll;
+
+    enum Step<T> {
+        Connected(T),
+        Refused(std::io::Error),
+        Next,
+        Changed,
+        TimedOut,
+    }
+    let mut pending = FuturesUnordered::new();
+    let mut attempts = 0u32;
+    let mut last = None;
+    let mut deadline = async_io::Timer::after(limit);
+    // Listening before the first dial: a change while it starts counts.
+    let mut changed = redial.listen();
+    loop {
+        pending.push(attempt());
+        attempts += 1;
+        let mut next = async_io::Timer::after(interval);
+        let step = futures::future::poll_fn(|cx| {
+            while let Poll::Ready(Some(r)) = pending.poll_next_unpin(cx) {
+                match r {
+                    Ok(t) => return Poll::Ready(Step::Connected(t)),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                        return Poll::Ready(Step::Refused(e));
+                    }
+                    Err(e) => last = Some(e),
+                }
+            }
+            if changed.poll_unpin(cx).is_ready() {
+                return Poll::Ready(Step::Changed);
+            }
+            if next.poll_unpin(cx).is_ready() {
+                return Poll::Ready(Step::Next);
+            }
+            if deadline.poll_unpin(cx).is_ready() {
+                return Poll::Ready(Step::TimedOut);
+            }
+            Poll::Pending
+        })
+        .await;
+        match step {
+            Step::Connected(t) => return Ok((t, attempts)),
+            Step::Refused(e) => return Err(DialError::Failed(e)),
+            Step::Next => {}
+            Step::Changed => {
+                changed = redial.listen();
+                deadline = async_io::Timer::after(limit);
+            }
+            Step::TimedOut => return Err(DialError::TimedOut { attempts, last }),
+        }
+    }
 }
 
 /// Awaits `f` for at most `limit`; `None` when the time ran out first.

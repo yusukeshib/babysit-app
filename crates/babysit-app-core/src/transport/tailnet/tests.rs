@@ -571,3 +571,198 @@ fn other_hosts_are_refused() {
     let e = async_io::block_on(t.list("local", SessionScope::RECENT)).unwrap_err();
     assert!(format!("{e:#}").contains("only tailnet hosts"), "{e:#}");
 }
+
+/// How a fake dial of the [`dial`] tests ends.
+#[derive(Clone, Copy)]
+enum Fake {
+    /// Never answered.
+    Hang,
+    /// Connects after this long.
+    After(Duration),
+    /// Fails at once.
+    Fail(std::io::ErrorKind),
+}
+
+/// Runs [`dial`] over fake dials: the `n`th dial behaves as `plan(n)`, and
+/// connects to `n`. Returns the outcome and how long it took.
+fn fake_dial(
+    plan: impl Fn(u32) -> Fake,
+    redial: &event_listener::Event,
+    interval: Duration,
+    limit: Duration,
+) -> (std::result::Result<(u32, u32), DialError>, Duration) {
+    let started = Instant::now();
+    let next = std::cell::Cell::new(0u32);
+    let r = async_io::block_on(dial(
+        || {
+            let n = next.replace(next.get() + 1);
+            let fake = plan(n);
+            async move {
+                match fake {
+                    Fake::Hang => futures::future::pending().await,
+                    Fake::After(d) => {
+                        async_io::Timer::after(d).await;
+                        Ok(n)
+                    }
+                    Fake::Fail(kind) => Err(std::io::Error::from(kind)),
+                }
+            }
+        },
+        redial,
+        interval,
+        limit,
+    ));
+    (r, started.elapsed())
+}
+
+/// Notifies `redial` after `d`, from another thread.
+fn notify_after(redial: &Arc<event_listener::Event>, d: Duration) -> std::thread::JoinHandle<()> {
+    let redial = redial.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(d);
+        redial.notify(usize::MAX);
+    })
+}
+
+#[test]
+fn an_unanswered_dial_gets_another_alongside() {
+    let redial = event_listener::Event::new();
+    let (r, took) = fake_dial(
+        |n| {
+            if n == 0 {
+                Fake::Hang
+            } else {
+                Fake::After(Duration::ZERO)
+            }
+        },
+        &redial,
+        Duration::from_millis(50),
+        Duration::from_secs(5),
+    );
+    assert_eq!(r.unwrap(), (1, 2));
+    assert!(took >= Duration::from_millis(50), "{took:?}");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// A dial that answers late still counts after another started.
+#[test]
+fn a_slow_dial_is_not_dropped_for_the_next() {
+    let redial = event_listener::Event::new();
+    let (r, _) = fake_dial(
+        |n| {
+            if n == 0 {
+                Fake::After(Duration::from_millis(80))
+            } else {
+                Fake::Hang
+            }
+        },
+        &redial,
+        Duration::from_millis(50),
+        Duration::from_secs(5),
+    );
+    assert_eq!(r.unwrap(), (0, 2));
+}
+
+#[test]
+fn a_network_change_dials_again_at_once() {
+    let redial = Arc::new(event_listener::Event::new());
+    let notifier = notify_after(&redial, Duration::from_millis(50));
+    let (r, took) = fake_dial(
+        |n| {
+            if n == 0 {
+                Fake::Hang
+            } else {
+                Fake::After(Duration::ZERO)
+            }
+        },
+        &redial,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    notifier.join().unwrap();
+    assert_eq!(r.unwrap(), (1, 2));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+#[test]
+fn a_refused_dial_fails_at_once() {
+    let redial = event_listener::Event::new();
+    let (r, took) = fake_dial(
+        |_| Fake::Fail(std::io::ErrorKind::ConnectionRefused),
+        &redial,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert!(matches!(r, Err(DialError::Failed(_))), "{r:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+/// A failure other than a refusal (the network does not work yet) waits
+/// for the next dial.
+#[test]
+fn other_failures_wait_for_the_next_dial() {
+    let redial = event_listener::Event::new();
+    let (r, _) = fake_dial(
+        |n| {
+            if n == 0 {
+                Fake::Fail(std::io::ErrorKind::NetworkUnreachable)
+            } else {
+                Fake::After(Duration::ZERO)
+            }
+        },
+        &redial,
+        Duration::from_millis(30),
+        Duration::from_secs(5),
+    );
+    assert_eq!(r.unwrap(), (1, 2));
+}
+
+#[test]
+fn dials_give_up_after_the_limit_with_the_last_failure() {
+    let redial = event_listener::Event::new();
+    let (r, took) = fake_dial(
+        |n| {
+            if n == 0 {
+                Fake::Fail(std::io::ErrorKind::NetworkUnreachable)
+            } else {
+                Fake::Hang
+            }
+        },
+        &redial,
+        Duration::from_millis(30),
+        Duration::from_millis(150),
+    );
+    match r {
+        Err(DialError::TimedOut { attempts, last }) => {
+            assert!(attempts >= 3, "{attempts}");
+            assert_eq!(
+                last.map(|e| e.kind()),
+                Some(std::io::ErrorKind::NetworkUnreachable)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(took >= Duration::from_millis(150), "{took:?}");
+}
+
+/// A network change gives the dials their whole time again.
+#[test]
+fn a_network_change_restarts_the_limit() {
+    let redial = Arc::new(event_listener::Event::new());
+    let notifier = notify_after(&redial, Duration::from_millis(100));
+    let (r, took) = fake_dial(
+        |n| {
+            if n == 0 {
+                Fake::Hang
+            } else {
+                Fake::After(Duration::from_millis(150))
+            }
+        },
+        &redial,
+        Duration::from_secs(60),
+        Duration::from_millis(200),
+    );
+    notifier.join().unwrap();
+    assert_eq!(r.unwrap(), (1, 2));
+    assert!(took >= Duration::from_millis(200), "{took:?}");
+}

@@ -10,7 +10,10 @@
 //! directory holds a `ui.json`, read at start. Back in the foreground the
 //! app connects again at once (`reconnect`); when the network path changes
 //! ([`crate::ios_network`]) it tries at once what waits to be tried again
-//! (`network_changed`), dropping no connection. Going to the background,
+//! (`network_changed`), and the transport dials again whatever is still
+//! dialing ([`TailnetTransport::network_changed`]), dropping no connection.
+//! Lifecycle phases and network changes go to the diagnostics
+//! ([`babysit_app_core::diag`]). Going to the background,
 //! where iOS may end it without notice, it has the engine write its store
 //! (`flush`), which keeps the session list, the outbox and the dialogs'
 //! state in the app's container for the next start.
@@ -47,7 +50,8 @@ pub fn run() {
         style::load_fonts(cx);
         gpui_kit::init(cx);
         window::bind_keys(cx);
-        let transport = SharedTransport::new(TailnetTransport::new());
+        let tailnet = TailnetTransport::new();
+        let transport = SharedTransport::new(tailnet.clone());
         let first = store.definition.clone();
         let first_errors = store.errors.clone();
         let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
@@ -92,6 +96,7 @@ pub fn run() {
                 let view = view.clone();
                 cx.update(|cx| {
                     cx.on_app_lifecycle(move |phase, cx| {
+                        babysit_app_core::diag!("app {phase:?}");
                         // The app may be ended without notice from now.
                         if phase == AppLifecyclePhase::Background {
                             view.read(cx).flush_store();
@@ -122,6 +127,8 @@ pub fn run() {
                 let url = match msg {
                     Incoming::Url(url) => url,
                     Incoming::NetworkChanged => {
+                        babysit_app_core::diag!("network path changed");
+                        tailnet.network_changed();
                         let view = view.clone();
                         let told = cx.update_window(handle, move |_, _, cx| {
                             view.update(cx, |v, cx| v.network_changed(cx));

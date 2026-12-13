@@ -42,7 +42,12 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     (`ts://<name>`, TCP port 7447) over the operating system's Tailscale:
     a JSON header line with the arguments, then length-prefixed frames for
     stdin, stdout, stderr (zstd-compressed when asked), the exit code and
-    pings (every 3 s; it gives up after 10 s of silence). Short calls and
+    pings (every 3 s; it gives up after 10 s of silence). A dial left
+    unanswered gets another alongside it every 2 s, and at once when the
+    network path changes (`TailnetTransport::network_changed`, called by
+    the iOS window); the first to connect is used, a refused one fails at
+    once, and connecting gives up after 10 s (since the last change).
+    Short calls and
     uploads (`write_file`, without the short calls' time limit) run on the
     caller's executor; `attach`, `log` and `events` run their
     connection on a thread of their own, streamed through pipes, and end
@@ -684,7 +689,13 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   then: a poll's interval while the host answers, `babysit hosts`' 60 s
   after an answer and the watchdog keep their time, and no connection is
   dropped (unlike `reconnect`: the tailnet's TCP connections can outlive
-  a change of path).
+  a change of path). The tailnet transport is told of the change as well:
+  its dials still waiting for an answer start another at once.
+- **Diagnostics** (`diag`): lifecycle phases, network changes, connects
+  that were slow, needed more than one dial or failed, failed streams
+  and the open session's connection state are written as lines to
+  stderr and, on iOS, to the unified log, to tell where a reconnect
+  spends its time.
 - **How old what is shown is**: while the open session's connection does
   not work (reconnecting, connecting again, error) after it worked,
   `$.session.stale_text` says how old its transcript is (`updated just
