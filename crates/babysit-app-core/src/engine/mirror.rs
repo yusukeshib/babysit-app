@@ -156,8 +156,10 @@ impl Tag {
 /// read, and dropped. 2: the windows of app versions before it could say
 /// that the output started at 0 when it started later (babysit's
 /// `--last-kept` counted the unfinished last line, the app did not), and
-/// such a mirror kept saying so: earlier output never loaded.
-const FORMAT: u64 = 2;
+/// such a mirror kept saying so: earlier output never loaded. 3: the same
+/// for the CR of each line (lines ending with CR LF, as a pi session's
+/// do): babysit counted it, the app did not.
+const FORMAT: u64 = 3;
 
 /// Bytes around a record's payload: its tag, length (8) and checksum (4).
 const RECORD_OVERHEAD: usize = 1 + 8 + 4;

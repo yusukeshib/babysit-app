@@ -634,10 +634,12 @@ pub(crate) struct Earlier {
 }
 
 impl Earlier {
-    /// The bytes of the lines it returns (not those left out), LFs
-    /// included.
+    /// The bytes of output of the lines it returns (not those left out),
+    /// as babysit's `--last-kept` counts them: each line whole, its LF and
+    /// the CR before it included (a frame's bytes have neither; a pi
+    /// session's output, written to a PTY, ends every line with CR LF).
     pub(crate) fn kept(&self) -> u64 {
-        self.frames.iter().map(|f| f.bytes.len() as u64 + 1).sum()
+        self.frames.iter().map(|f| f.end - f.start).sum()
     }
 
     /// A `--last-kept` read of `step` bytes: when its lines hold them,
@@ -652,7 +654,8 @@ impl Earlier {
     /// line included (babysit sends it without its LF while the session
     /// writes it): counted short, a window read from the output's start
     /// would start at 0 although its marker stands for the output before
-    /// `S`, and earlier output could never be loaded.
+    /// `S`, and earlier output could never be loaded. So is each line's
+    /// CR before its LF (see [`Self::kept`]).
     fn started_at_last_kept(mut self, step: u64) -> Earlier {
         if self.kept() + self.unfinished < step {
             return self;
@@ -2640,6 +2643,39 @@ mod tests {
         assert!(w.kept() < step, "the complete lines alone hold less");
         assert!(w.kept() + w.unfinished >= step);
         assert!(w.from > 0, "the lines before it are earlier output");
+        assert_eq!(w.frames[0].start, w.from);
+        assert_eq!(w.first_line, Some(w.from));
+    }
+
+    /// Lines that end with CR LF (a pi session's output, written to a
+    /// PTY): babysit 0.34.0's `--last-kept` counts each CR among the lines
+    /// kept, and so does the window. Counted without them (a frame's
+    /// bytes have no CR), ten lines that hold the step by four bytes held
+    /// six bytes less than it, and the window read from the output's start
+    /// started at 0: earlier output could never be loaded.
+    #[test]
+    fn a_window_counts_the_cr_of_each_line_as_babysit_does() {
+        let step = 4096;
+        let line = |i: usize| {
+            format!(
+                "{{\"type\":\"message_end\",\"i\":{i},\"p\":\"{}\"}}\r\n",
+                "x".repeat(372)
+            )
+        };
+        assert_eq!(line(10).len(), 410, "ten lines hold the step by 4 bytes");
+        let mut output = Vec::new();
+        for i in 10..50 {
+            output.extend(line(i).bytes());
+        }
+        let o = output.len() as u64;
+        let s = SessionRef::new("local", "s");
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let w =
+            futures::executor::block_on(read_window(&logs, &s, o, step, TRANSCRIPT_SKIP)).unwrap();
+        assert_eq!(w.frames.len(), 10);
+        assert_eq!(w.kept(), 4100);
+        assert_eq!(w.from, o - 4100, "the lines before it are earlier output");
         assert_eq!(w.frames[0].start, w.from);
         assert_eq!(w.first_line, Some(w.from));
     }

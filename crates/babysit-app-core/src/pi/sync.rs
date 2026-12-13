@@ -695,7 +695,7 @@ pub async fn scan_before<T: Transport>(
             .sum::<u64>();
         let mut marks = Vec::new();
         for f in &earlier.frames {
-            let len = f.bytes.len() as u64 + 1;
+            let len = f.end - f.start;
             // A response is told from its first keys, without parsing it.
             if response_id(&f.bytes).is_some() {
                 counted += len.min(DIALOG_SCAN_SKIPPED_COUNT);
