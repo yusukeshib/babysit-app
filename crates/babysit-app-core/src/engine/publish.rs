@@ -81,6 +81,9 @@ struct SidebarInputs {
     stop_pending: Option<SessionRef>,
     /// The sessions that need attention (a dialog waits).
     attention: Vec<SessionRef>,
+    /// The hosts whose list cannot be read, with why (their host rows'
+    /// `offline` and `error`), which change without the list.
+    host_errors: std::collections::BTreeMap<String, String>,
 }
 
 /// What the published data model was built from (see [`Engine::changes`]).
@@ -232,6 +235,7 @@ impl Engine {
             selected: self.current_ref(),
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),
+            host_errors: self.list.host_errors.clone(),
         };
         let log = (self.log_revision(), self.replaying());
         let children = (self.list.list_rev, self.current_ref(), self.clock);
