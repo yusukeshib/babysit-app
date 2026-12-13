@@ -67,8 +67,10 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     `actions` (Stop, New, Rename, busy, notices), `outbox` (prompts and
     dialog answers on their way to deck sessions, see The outbox below),
     `data` (`$`) and `publish` (patches) and `stale` (how old a
-    disconnected transcript and list are), and `store` (what is kept on
-    disk between runs, see The store below). `$` is serialized from typed structs, and the
+    disconnected transcript and list are), `store` (what is kept on
+    disk between runs, see The store below) and `mirror` (the sources of
+    the transcripts of the sessions opened last, in the store, see
+    Mirrors below). `$` is serialized from typed structs, and the
     data model schema (`ui::data`) is made of the same types, so the two
     cannot differ. An action that fails says why in `$.deck.notice`; what
     happens in the open session (including a command it refused) is a
@@ -243,8 +245,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   stored row never decides what writes to a session or fails something:
   `open_session`, `restore_session` and links open such a session at once
   by its kind; a deck session its stored row says runs opens without a
-  driver (connecting, nothing attached or written; the composer takes
-  prompts into the outbox, which hold them), and any other (a deck
+  driver (connecting, nothing attached or written; it shows its mirror
+  when it has one, see Mirrors; the composer takes prompts into the
+  outbox, which hold them), and any other (a deck
   session it says ended, `pi_rpc`, a process) opens read-only, its driver
   not told that the session ended. The kept dialogs of a session, and
   its outbox entries, are not dropped or failed by a stored row. When the
@@ -415,8 +418,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   again, its dialogs are reported: the session list does not say whether
   other sessions wait.
 - **Switching back to a deck session**: the synced transcript of a deck
-  session switched away from is kept with its offset and command ids, for
-  the last 8 sessions (least recently used dropped), once the dialogs
+  session switched away from is kept in memory with its offset and command
+  ids, for the last 8 sessions (least recently used dropped), or, when the
+  engine keeps a store, the last 2 (its mirrors keep the rest, see
+  Mirrors), once the dialogs
   found before its snapshot were reported (left before, it is not kept,
   and the next open loads a snapshot and reads the output before it
   again). Reopened while its
@@ -428,7 +433,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   as on a first open. Its dialogs are in the kept transcript, so no
   output before the offset is read (those kept apart from it, see above,
   join them). Whenever a snapshot replaces a transcript, its pending
-  dialogs are kept apart first and restored with the reported ones.
+  dialogs are kept apart first and restored with the reported ones. A
+  deck session not kept in memory (also after a restart) resumes the same
+  way from the transcript its mirror rebuilds, with new command ids (the
+  answers to commands sent before it are another client's then; the
+  resume asks for the state and the stats again).
 - **Opening a read-only session** (`pi_rpc`, and deck sessions that no
   longer run, which are replayed the same way): `babysit log --raw` from
   the last 256 KiB (`--follow` while it runs), so even multi-megabyte
@@ -460,7 +469,13 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   output. After a disconnect the stream follows again from one byte before
   its offset (that byte is dropped), so a stream that works shows it at
   once, even without new output; outages are reported, and the first
-  `status` asked again, as for a deck session. A transcript that starts inside the output tells whether a run
+  `status` asked again, as for a deck session. A transcript rebuilt from
+  its mirror (see Mirrors) shows at once, and its replay reads on from the
+  end of its last line when the output is at most 1 MiB longer (shown as
+  it grows, without the progress); further behind, the last 256 KiB are
+  replayed as on a first open, while the mirror's transcript shows (with
+  how old it is) until that replay has caught up, and what it reads
+  replaces the mirror. A transcript that starts inside the output tells whether a run
   was active there from its first run boundary, as the dialog scan does:
   a dialog before a first `agent_settled` was that run's. Nothing is ever
   written to a read-only session.
@@ -497,8 +512,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   A deck transcript kept when switched away from keeps its time. What
   the store kept is as old as it was then: the list counts from the
   latest time a host's list was known to be followed (so at start it says
-  how old the stored rows are until a host's list is followed), and a
-  session opened from a stored row from its host's. Once any host's list
+  how old the stored rows are until a host's list is followed), a
+  session opened from a stored row from its host's, and a transcript
+  rebuilt from its mirror from when its own connection was last known to
+  work (kept with the mirror when it is written, and when the session is
+  left or the store is flushed). Once any host's list
   is followed the list's text goes, as for a host that disconnected while
   another is followed; a host that cannot be reached is named in the
   list's errors. The
@@ -550,7 +568,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   last known to be followed, and the last `babysit hosts` answer),
   `outbox.json` (the entries not written yet, and the sessions whose
   input may be torn), `dialogs.json` (the dialogs answered and those kept
-  waiting), `version` (the format: a store of another one is emptied and
+  waiting), `mirrors.json` and `mirrors/` (the transcripts' sources, see
+  Mirrors), `version` (the format: a store of another one is emptied and
   written anew, with a notice) and `lock` (one engine at a time: another
   process finds it taken, says so and keeps nothing, since two outboxes
   would overwrite each other and a prompt cancelled in one would be sent
@@ -567,6 +586,55 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   last complete file. A write that fails says so once and the engine goes
   on in memory, trying again with the next change. An engine that only
   observes (`ui render --live`) keeps no store, and the app gives it none.
+- **Mirrors** (`engine::mirror`): the store keeps the sources of the
+  transcripts of the sessions opened last, so a session opened again
+  (after a restart too, and before its host's list arrives) shows its
+  transcript at once, with how old it is, and reads on from where it
+  stopped. Never the transcript itself: it is rebuilt through the
+  reducer, so a newer app with another reducer reads an older app's
+  mirrors. A deck session's mirror holds the lines applied before its
+  snapshot (the answers to the driver's commands), the snapshot's
+  messages, every line applied after it (a JSON record serialized again,
+  which gives the same value, or a text line's text, never parsed again),
+  the dialogs added apart from the output (found before the snapshot,
+  kept from an earlier visit) and the offset the transcript covers after
+  them; it is written once those dialogs were added (as a transcript is
+  kept in memory only then), a snapshot loaded again starts it anew, and
+  a session that ends drops it (it opens as a replay). A read-only
+  transcript's mirror holds where its output starts and every line read
+  with its offsets; loading earlier output writes it anew. Both keep when
+  the app first saw each pending dialog (its expiry by the app's clock,
+  which the output does not have), and the dialogs the app answered show
+  answered (from `dialogs.json`). Notices (the connection's, the
+  commands') and a process's Log are left out. A mirror belongs to its
+  session's start (`started_at` of its row, kept in it): another start
+  drops it. One file per session (named by a hash of its host and id,
+  which its first record names) of records, each with its length and a
+  checksum: the beginning of a new mirror is written as a whole file
+  (through a file beside it, renamed over it), what follows is appended
+  within a second, as it comes, by the store's writer thread (the engine
+  thread only serializes). iOS can end the app in the middle of an
+  append: a record cut off or not written whole fails its length or
+  checksum and is dropped with everything after it, and a deck mirror is
+  read only up to its last offset, so a line is never taken as covered
+  when it is not; the next append cuts the file there first. An append
+  never follows a failed write of its file (it could join a new mirror's
+  records to an old one's), and a mirror whose write failed is dropped. A
+  mirror is read on the engine thread when its session opens (after what
+  was handed to the writer for it is on disk): one file, as large as the
+  transcript, whose parsing costs what applying its snapshot and lines
+  live did, which the driver does on that thread too. `mirrors.json`
+  lists them, least recently opened first, with when each session's
+  connection was last known to work: at most 20 sessions and 200 MB in
+  all, the least recently opened dropped first, never the open session's.
+  Mirrors grow only while their session is open; no session is followed
+  in the background, and nothing is written to a session for them. With
+  a store, only the last 2 deck transcripts switched away from are kept
+  in memory (switching back and forth between two sessions rebuilds
+  nothing): a transcript holds every message parsed, images too, and an
+  iPhone has little memory to spare, while its mirror rebuilds it at once.
+  Without a store (`ui render --live`, a second app process) nothing is
+  mirrored and 8 are kept in memory, as before.
 - **Links** (`babysit://open?host=…&session=…`, from a session's view or
   from the system) open the session they name, with `local` meaning the
   host of the session that shows the link. Any web page or document can
@@ -628,6 +696,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   again from babysit, and what it kept decides nothing about a session
   (whether it runs or ended) until this run's list confirms it. Only the
   outbox is the app's own, and babysit's keys make sending it again safe.
+- Mirrors keep what a transcript was built from, not the transcript: the
+  reducer changes with the app, and a transcript rebuilt through it
+  always looks as the running app builds it. They replace most of the
+  in-memory cache of transcripts, which an iPhone has little memory for.
 - `babysit events` instead of polling: polling all hosts moved about 5 MB
   every 5 s. `--recent` (babysit 0.28.0) keeps the snapshot to recent
   sessions; every session of a host is 2-5 MB.

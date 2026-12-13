@@ -2974,9 +2974,9 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
             }])
         });
         for f in late {
-            let (bytes, start) = (f.bytes.clone(), f.start);
+            let (bytes, start, end) = (f.bytes.clone(), f.start, f.end);
             step(&deck, &mut rx, &mut client, move |e| {
-                e.apply_updates(vec![Update::Frame { bytes, start }])
+                e.apply_updates(vec![Update::Frame { bytes, start, end }])
             });
         }
         let d = deck.data();
@@ -3008,6 +3008,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
             Update::Frame {
                 bytes: f.bytes.clone(),
                 start: f.start,
+                end: f.end,
             }
             .apply_to(&mut parsed);
         }
@@ -3192,9 +3193,9 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
         }])
     });
     for f in frames.iter().skip(frames.len() / 2).take(20) {
-        let (bytes, start) = (f.bytes.clone(), f.start);
+        let (bytes, start, end) = (f.bytes.clone(), f.start, f.end);
         step(&deck, &mut rx, &mut client, move |e| {
-            e.apply_updates(vec![Update::Frame { bytes, start }])
+            e.apply_updates(vec![Update::Frame { bytes, start, end }])
         });
     }
     assert_eq!(deck.data()["current"]["items"][0]["kind"], "earlier");
@@ -6014,6 +6015,482 @@ fn a_stored_session_the_list_no_longer_has_is_only_read() {
             .is_some_and(|o| !o.conn.control && !o.unconfirmed)
     }));
     assert!(!fake.log(|l| l.attaches.contains(&s9)));
+    drop(deck);
+    clean(&dir);
+}
+
+// -- Mirrors --------------------------------------------------------------------
+
+/// The mirror file of `host/id` in the store `dir`.
+fn mirror_file(dir: &std::path::Path, host: &str, id: &str) -> std::path::PathBuf {
+    dir.join(super::mirror::DIR)
+        .join(super::mirror::file_name(&SessionRef::new(host, id)))
+}
+
+/// The sessions `mirrors.json` names.
+fn mirrored(dir: &std::path::Path) -> Vec<String> {
+    read_json(&dir.join(super::mirror::INDEX_FILE))["mirrors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            format!(
+                "{}/{}",
+                m["host"].as_str().unwrap(),
+                m["id"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+/// A message's JSONL line, as pi writes it.
+fn message_line(role: &str, text: &str) -> Vec<u8> {
+    let mut l = json!({"type": "message_end", "message": {"role": role,
+        "content": [{"type": "text", "text": text}], "timestamp": 1}})
+    .to_string()
+    .into_bytes();
+    l.push(b'\n');
+    l
+}
+
+/// Output that only fills `n` bytes (what came before an offset).
+fn filler(n: usize) -> Vec<u8> {
+    let mut out = vec![b' '; n.saturating_sub(1)];
+    out.push(b'\n');
+    out
+}
+
+/// How many items of `d`'s transcript show `text`.
+fn items_with(d: &Value, text: &str) -> usize {
+    d["current"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i.to_string().contains(text))
+        .count()
+}
+
+/// What a deck transcript is built from: a state answered before the
+/// snapshot, the snapshot, the dialogs found before it (one kept), a run
+/// with a dialog (with a timeout) and a message, up to offset 500.
+fn deck_sources() -> Vec<Update> {
+    vec![
+        line(
+            json!({"type": "response", "id": "x-1", "command": "get_state", "success": true,
+            "data": {"isStreaming": false, "thinkingLevel": "high",
+                "model": {"id": "m1", "provider": "p"}}}),
+        ),
+        Update::Reset {
+            messages: vec![json!({"role": "user", "content": "hello", "timestamp": 1})],
+        },
+        scanned(vec![earlier_dialog("before", false)], &[], false),
+        line(json!({"type": "agent_start"})),
+        dialog_request("asked", "confirm", json!({"timeout": 600_000})),
+        line(
+            json!({"type": "message_end", "message": {"role": "assistant",
+            "content": [{"type": "text", "text": "first answer"}], "timestamp": 2}}),
+        ),
+        Update::Offset(500),
+    ]
+}
+
+/// A deck transcript's mirror shows it after a restart at once, as it was
+/// (`$.current` the same), with how old it is, and the driver resumes
+/// exactly where it ends: from its offset, without a snapshot; the lines
+/// after it show once.
+#[test]
+fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset() {
+    let dir = scratch_store("mirror-deck");
+    let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    deck.inject(deck_sources());
+    let live = deck.data();
+    assert_eq!(items_with(&live, "first answer"), 1);
+    assert_eq!(dialog_item(&live, "asked")["pending"], true);
+    stop(deck, &dir);
+    assert_eq!(mirrored(&dir), ["local/s1"]);
+
+    // The output is as long as the offset: nothing new yet.
+    fake.set_output(&s1, filler(500));
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    let attaches = fake.log(|l| l.attaches.len());
+    let snapshots = writes_of(&fake, "get_messages").len();
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["current"], live["current"]);
+    assert_eq!(d["session"]["reconnecting"], true);
+    assert_eq!(d["session"]["stale_text"], "updated just now");
+    deck.wait("the attach", |f| f.log(|l| l.attaches.len()) > attaches);
+    assert_eq!(fake.log(|l| *l.attach_since.last().unwrap()), 500);
+    deck.wait("the resume commands", |f| {
+        writes_of(f, "get_session_stats").len() > 1
+    });
+    assert_eq!(
+        writes_of(&fake, "get_messages").len(),
+        snapshots,
+        "no snapshot"
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(deck.data()["current"], live["current"]);
+    stop(deck, &dir);
+
+    // Again, with a message after the offset: it shows once.
+    let mut out = filler(500);
+    out.extend(message_line("assistant", "after the offset"));
+    fake.set_output(&s1, out);
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    let d = deck.wait_data("the line after the offset", |d| {
+        items_with(d, "after the offset") > 0
+    });
+    assert_eq!(items_with(&d, "after the offset"), 1);
+    assert_eq!(items_with(&d, "first answer"), 1);
+    let n = live["current"]["items"].as_array().unwrap().len();
+    // Only the message is new.
+    assert_eq!(d["current"]["items"].as_array().unwrap().len(), n + 1);
+    drop(deck);
+    clean(&dir);
+}
+
+/// A read-only transcript's mirror shows it after a restart as it was,
+/// and its replay reads on from the end of its last line: the lines after
+/// it show once.
+#[test]
+fn a_replay_mirror_shows_its_transcript_and_reads_on_from_its_end() {
+    let dir = scratch_store("mirror-replay");
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    let r1 = SessionRef::new("local", "r1");
+    let mut out = message_line("user", "question one");
+    out.extend(message_line("assistant", "answer one"));
+    fake.set_output(&r1, out.clone());
+    let end = out.len() as u64;
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    let live = deck.wait_data("the replay", |d| items_with(d, "answer one") == 1);
+    assert_eq!(live["session"]["kind"], "pi_rpc");
+    stop(deck, &dir);
+
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    let logs = fake.log(|l| l.logs.len());
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    assert_eq!(deck.data()["current"], live["current"]);
+    deck.wait("the log", |f| f.log(|l| l.logs.len()) > logs);
+    assert_eq!(
+        fake.log(|l| l.logs.last().unwrap().clone()),
+        (r1.clone(), end)
+    );
+    deck.wait_data("live", |d| d["session"]["live"] == true);
+    assert_eq!(deck.data()["current"], live["current"]);
+    stop(deck, &dir);
+
+    let mut more = out.clone();
+    more.extend(message_line("user", "question two"));
+    fake.set_output(&r1, more);
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    let d = deck.wait_data("the new line", |d| items_with(d, "question two") > 0);
+    assert_eq!(items_with(&d, "question two"), 1);
+    assert_eq!(items_with(&d, "question one"), 1);
+    assert_eq!(items_with(&d, "answer one"), 1);
+    drop(deck);
+    clean(&dir);
+}
+
+/// A mirror whose last record was cut off (the app ended while it was
+/// appended) is read up to the offset before it: the lines after that are
+/// read again, not taken as covered.
+#[test]
+fn a_mirror_cut_off_in_its_last_record_is_read_up_to_it() {
+    let dir = scratch_store("mirror-cut");
+    let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    deck.inject(deck_sources());
+    let first = deck.data();
+    deck.act(json!({"name": "flush"})).unwrap();
+    // The next line of the output, applied up to its end.
+    let next = message_line("assistant", "cut off");
+    let mut out = filler(500);
+    out.extend(&next);
+    deck.inject(vec![
+        Update::Line(Line::parse(&next[..next.len() - 1])),
+        Update::Offset(out.len() as u64),
+    ]);
+    assert_eq!(items_with(&deck.data(), "cut off"), 1);
+    stop(deck, &dir);
+    let path = mirror_file(&dir, "local", "s1");
+    let len = std::fs::metadata(&path).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(len - 3)
+        .unwrap();
+
+    // The line is read again (from the offset before it), and shows once:
+    // the mirror did not have it.
+    fake.set_output(&s1, out);
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    let attaches = fake.log(|l| l.attaches.len());
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    deck.wait("the attach", |f| f.log(|l| l.attaches.len()) > attaches);
+    assert_eq!(fake.log(|l| *l.attach_since.last().unwrap()), 500);
+    let d = deck.wait_data("the line again", |d| items_with(d, "cut off") > 0);
+    assert_eq!(items_with(&d, "cut off"), 1);
+    let items = d["current"]["items"].as_array().unwrap();
+    let before = first["current"]["items"].as_array().unwrap();
+    assert_eq!(&items[..before.len()], &before[..]);
+    drop(deck);
+    clean(&dir);
+}
+
+/// A mirror of another start of the session (its row's `started_at`) is
+/// another output's: dropped, and the session opens as without it.
+#[test]
+fn a_mirror_of_another_start_is_dropped() {
+    let dir = scratch_store("mirror-start");
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    deck.inject(deck_sources());
+    stop(deck, &dir);
+    assert!(mirror_file(&dir, "local", "s1").exists());
+
+    fake.put_row(json!({"id": "s1", "host": "local", "namespace": "pi-rpc",
+        "state": "running", "started_at": "2021-06-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    let d = deck.data();
+    assert_eq!(items_with(&d, "first answer"), 0);
+    assert_eq!(d["session"]["connecting"], true);
+    stop(deck, &dir);
+    assert!(!mirror_file(&dir, "local", "s1").exists());
+    assert!(mirrored(&dir).is_empty());
+    clean(&dir);
+}
+
+/// A resumed deck session whose output ran more than `MAX_CATCH_UP` past
+/// its mirror's offset loads a snapshot instead, showing the mirror's
+/// transcript until then; the new snapshot replaces the mirror.
+#[test]
+fn a_deck_mirror_too_far_behind_is_replaced_by_a_new_snapshot() {
+    let dir = scratch_store("mirror-gap");
+    let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    deck.inject(deck_sources());
+    stop(deck, &dir);
+
+    let far = 500 + crate::pi::sync::MAX_CATCH_UP as usize + 1000;
+    fake.set_output(&s1, filler(far));
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    deck.wait("the snapshot asked for", |f| {
+        !writes_of(f, "get_messages").is_empty()
+    });
+    // Still the mirror's transcript until the snapshot comes.
+    assert_eq!(items_with(&deck.data(), "first answer"), 1);
+    deck.inject(vec![
+        Update::Reset {
+            messages: vec![json!({"role": "user", "content": "a new snapshot", "timestamp": 9})],
+        },
+        scanned(vec![], &[], false),
+        Update::Offset(far as u64),
+    ]);
+    let d = deck.data();
+    assert_eq!(items_with(&d, "first answer"), 0);
+    assert_eq!(items_with(&d, "a new snapshot"), 1);
+    stop(deck, &dir);
+
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    let attaches = fake.log(|l| l.attaches.len());
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(items_with(&d, "first answer"), 0);
+    assert_eq!(items_with(&d, "a new snapshot"), 1);
+    deck.wait("the attach", |f| f.log(|l| l.attaches.len()) > attaches);
+    assert_eq!(fake.log(|l| *l.attach_since.last().unwrap()), far as u64);
+    drop(deck);
+    clean(&dir);
+}
+
+/// A deck session opened from its stored row before its host's list
+/// arrives (without a driver) shows its mirror, as old as its connection
+/// was last known to work; once the list arrives it resumes from the
+/// mirror's offset.
+#[test]
+fn a_deferred_deck_session_shows_its_mirror() {
+    let dir = scratch_store("mirror-deferred");
+    let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    deck.inject(deck_sources());
+    let live = deck.data();
+    stop(deck, &dir);
+    // As if last connected three minutes ago.
+    let path = dir.join(super::mirror::INDEX_FILE);
+    let mut index = read_json(&path);
+    index["mirrors"][0]["seen"] = json!(super::now_secs() - 3 * 60);
+    std::fs::write(&path, index.to_string()).unwrap();
+
+    fake.fail_lists.store(true, Ordering::SeqCst);
+    fake.set_output(&s1, filler(500));
+    let deck = with_store(&fake, &dir);
+    deck.act(json!({"name": "restore_session"})).unwrap();
+    let d = deck.data();
+    assert!(deck.driver_session().is_none());
+    assert_eq!(d["current"]["items"], live["current"]["items"]);
+    assert_eq!(d["session"]["stale_text"], "updated 3 min ago");
+    assert_eq!(d["session"]["can_send"], true);
+
+    let attaches = fake.log(|l| l.attaches.len());
+    fake.fail_lists.store(false, Ordering::SeqCst);
+    deck.wait("the attach", |f| f.log(|l| l.attaches.len()) > attaches);
+    assert_eq!(fake.log(|l| *l.attach_since.last().unwrap()), 500);
+    assert_eq!(deck.data()["current"]["items"], live["current"]["items"]);
+    drop(deck);
+    clean(&dir);
+}
+
+/// A replay more than `RESUME_MAX_BYTES` behind its mirror reads the end
+/// of the output as a first open does; what it reads replaces the mirror.
+#[test]
+fn a_replay_mirror_too_far_behind_is_replaced_by_the_end_of_the_output() {
+    let dir = scratch_store("mirror-replay-gap");
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    let r1 = SessionRef::new("local", "r1");
+    let mut out = message_line("user", "question one");
+    fake.set_output(&r1, out.clone());
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    deck.wait_data("the replay", |d| items_with(d, "question one") == 1);
+    stop(deck, &dir);
+
+    for i in 0..6 {
+        out.extend(message_line(
+            "assistant",
+            &format!("pad{i} {}", "p".repeat(200 * 1024)),
+        ));
+    }
+    out.extend(message_line("assistant", "the end"));
+    assert!(out.len() as u64 > crate::tail::RESUME_MAX_BYTES);
+    let len = out.len() as u64;
+    fake.set_output(&r1, out);
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    let d = deck.wait_data("the end of the output", |d| items_with(d, "the end") == 1);
+    assert_eq!(items_with(&d, "question one"), 0);
+    assert_eq!(d["current"]["items"][0]["kind"], "earlier");
+    let since = len - crate::tail::TRANSCRIPT_STEP_BYTES - 1;
+    assert_eq!(
+        fake.log(|l| l.logs.last().unwrap().clone()),
+        (r1.clone(), since)
+    );
+    stop(deck, &dir);
+
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(items_with(&d, "the end"), 1);
+    assert_eq!(items_with(&d, "question one"), 0);
+    deck.wait("the log", |f| f.log(|l| l.logs.last().unwrap().1 == len));
+    drop(deck);
+    clean(&dir);
+}
+
+/// With a store, only the last two deck transcripts switched away from
+/// stay in memory; one switched away from before them comes back from its
+/// mirror (written first if it is not yet), at once, and resumes from its
+/// offset. A replay opened again comes back from its mirror too.
+#[test]
+fn sessions_switched_away_from_come_back_from_their_mirrors() {
+    let dir = scratch_store("mirror-switch");
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "s3", "host": "local", "namespace": "pi-rpc",
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    let r1 = SessionRef::new("local", "r1");
+    let out = message_line("user", "replayed");
+    fake.set_output(&r1, out.clone());
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    let mut shown = Vec::new();
+    for id in ["s1", "s2", "s3"] {
+        fake.set_output(&SessionRef::new("local", id), filler(500));
+        deck.open("local", id);
+        deck.inject(deck_sources());
+        shown.push(deck.data()["current"].clone());
+    }
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    let replayed = deck.wait_data("the replay", |d| items_with(d, "replayed") == 1);
+    let kept = deck.h.with(|e| e.cache.sessions());
+    assert_eq!(
+        kept,
+        [
+            SessionRef::new("local", "s2"),
+            SessionRef::new("local", "s3")
+        ]
+    );
+    let attaches = fake.log(|l| l.attaches.len());
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    assert_eq!(deck.data()["current"], shown[0]);
+    deck.wait("the attach", |f| f.log(|l| l.attaches.len()) > attaches);
+    assert_eq!(fake.log(|l| *l.attach_since.last().unwrap()), 500);
+    // At once again: the replay's mirror.
+    let logs = fake.log(|l| l.logs.len());
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    assert_eq!(deck.data()["current"], replayed["current"]);
+    deck.wait("the log", |f| f.log(|l| l.logs.len()) > logs);
+    assert_eq!(
+        fake.log(|l| l.logs.last().unwrap().clone()),
+        (r1, out.len() as u64)
+    );
     drop(deck);
     clean(&dir);
 }

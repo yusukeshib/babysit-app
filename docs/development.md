@@ -21,10 +21,11 @@ filter, collapsed hosts, the sessions' color tags and the session opened last, w
 next start unless `--session` is given; `window.json` for the window's
 position and size, the sidebar's width and the text size (⌘+ / ⌘-); `ui.json` for a custom UI
 definition; `store/` for what the app keeps between runs: the session
-list, prompts not sent yet and the dialogs' state, see
-[architecture.md](architecture.md), The store). Deleting `store/` while the
-app is not running starts it afresh from the hosts, losing only prompts
-not sent yet. One app process uses `store/` at a time; another one started
+list, prompts not sent yet, the dialogs' state and the transcripts of
+the sessions opened last (at most 20 sessions and 200 MB, in
+`store/mirrors/`), see [architecture.md](architecture.md), The store and
+Mirrors). Deleting `store/` while the app is not running starts it afresh
+from the hosts, losing only prompts not sent yet. One app process uses `store/` at a time; another one started
 meanwhile keeps nothing and says so.
 
 To open the app like any Mac app (double-click, Dock, Spotlight), build and

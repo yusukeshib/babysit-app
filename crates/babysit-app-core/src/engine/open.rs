@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::cache::Cached;
+use super::mirror::{self, Mirrored, Recorder, Source};
 use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
 use crate::framing::Frame;
@@ -214,6 +215,16 @@ pub(super) struct Replay {
     /// when only the `earlier` row went): clients keep their scroll
     /// position with it.
     pub(super) prepended: i64,
+    /// Rebuilt from its mirror ([`super::mirror`]), the transcript ends
+    /// with the line that ends here, and its driver was asked to read on
+    /// from there: until reading starts ([`Update::Tail`]), which says
+    /// whether it does.
+    pub(super) resume: Option<u64>,
+    /// The transcript rebuilt from its mirror, when the driver could not
+    /// read on from it (too far behind) and replays the end of the output
+    /// instead: shown (with how old it is) until that replay has caught
+    /// up.
+    pub(super) stored: Option<Box<Transcript>>,
 }
 
 /// See [`Body::Process`].
@@ -311,14 +322,24 @@ impl OpenSession {
     }
 
     /// The transcript whose items `$.current.items` shows: a deck session's
-    /// preview while it has one ([`Body::Deck`]), else the transcript.
+    /// preview while it has one ([`Body::Deck`]), a replay's mirror while
+    /// it catches up without it ([`Replay::stored`]), else the transcript.
     pub(super) fn shown_transcript(&self) -> &Transcript {
         match &self.body {
             Body::Deck {
                 preview: Some(p), ..
             } => p,
+            Body::Replay(Replay {
+                stored: Some(t), ..
+            }) => t,
             _ => &self.transcript,
         }
+    }
+
+    /// A replay shows the transcript of its mirror while it catches up
+    /// without it ([`Replay::stored`]).
+    pub(super) fn shows_stored(&self) -> bool {
+        self.replay().is_some_and(|r| r.stored.is_some())
     }
 
     pub(super) fn replay(&self) -> Option<&Replay> {
@@ -582,7 +603,11 @@ impl Engine {
     ///
     /// A deck session switched away from keeps its transcript in the cache
     /// ([`super::cache`]); reopened, it shows that at once and resumes from
-    /// its offset, unless its row says it started again since.
+    /// its offset, unless its row says it started again since. Without one,
+    /// a transcript's mirror in the store ([`super::mirror`]: a deck
+    /// session's, a replay's) shows at once, and its driver reads on from
+    /// where it ends; so does a deck session opened from a stored row,
+    /// until its driver starts.
     ///
     /// A session whose row is a stored one (its host's list has not arrived
     /// in this run) opens as [`OpenSession::unconfirmed`] says.
@@ -648,48 +673,119 @@ impl Engine {
         };
         let mut conn = Connection::new(&session, kind, control);
         // What a stored row shows is as old as the host's stored list.
-        let stored_seen = || Seen::stored(self.list.host_seen.get(&session.host).copied());
+        let host_seen = Seen::stored(self.list.host_seen.get(&session.host).copied());
+        // A mirror or a kept transcript belongs to this start only.
+        let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
         if deferred {
-            let seen = stored_seen();
+            // Its mirror shows (as old as it is) until the driver starts.
+            let mirrored = self.load_mirror(&session, mirror::Kind::Deck, started_at.as_deref());
+            let (transcript, seen) = match mirrored {
+                Some((
+                    Mirrored {
+                        source: Source::Deck { transcript, offset },
+                        ..
+                    },
+                    seen,
+                )) => {
+                    conn.offset = offset;
+                    (transcript, seen)
+                }
+                _ => (Transcript::new(), host_seen),
+            };
+            self.mirror_opened(&session, None);
             self.open = Some(OpenSession {
                 session,
                 body: Body::new(&conn, None),
                 conn,
                 driver: None,
-                transcript: Transcript::new(),
+                transcript,
                 seen,
                 unconfirmed: true,
                 last_progress: None,
                 expiry: None,
             });
+            self.track_dialogs();
             self.outbox_opened();
             return self.mark();
         }
-        let unconfirmed_seen = stored.then(stored_seen);
+        let unconfirmed_seen = stored.then_some(host_seen);
         // Kept when switched away from: only a deck session that runs and
         // has not started again resumes (any other open drops the entry).
-        let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
         let cached = self
             .cache
             .take(&session)
             .filter(|c| control && c.started_at == started_at);
-        let (transcript, start, seen) = match cached {
-            Some(c) => {
-                // Shown as it was, reconnecting until attached.
+        // Without one, its mirror (of a transcript, not a process's Log).
+        let mirror_kind = match kind {
+            SessionKind::Process => None,
+            _ if control => Some(mirror::Kind::Deck),
+            _ => Some(mirror::Kind::Replay),
+        };
+        let mirrored = match (&cached, mirror_kind) {
+            (None, Some(k)) => self.load_mirror(&session, k, started_at.as_deref()),
+            _ => None,
+        };
+        let from_cache = cached.is_some();
+        // A replay rebuilt from its mirror, and where it reads on.
+        let mut replay = Replay::default();
+        // How long the mirror file is that the recorder appends to.
+        let mut mirror_len = None;
+        let (transcript, start, seen) = match (cached, mirrored) {
+            (Some(c), _) => {
+                // Shown as it was, reconnecting until attached. Its mirror
+                // (when it has one) was recorded up to its offset.
                 conn.offset = c.offset;
                 conn.state = ConnState::Reconnecting { offset: c.offset };
                 let start = Start {
                     sync: Rc::new(RefCell::new(c.sync)),
                     resume: Some(c.offset),
                 };
+                mirror_len = self.mirror_len(&session);
                 (c.transcript, start, c.seen)
             }
-            None => (
+            (None, Some((m, seen))) => {
+                mirror_len = Some(m.len);
+                match m.source {
+                    // As a kept transcript resumes, with new command ids.
+                    Source::Deck { transcript, offset } => {
+                        conn.offset = offset;
+                        conn.state = ConnState::Reconnecting { offset };
+                        let start = Start {
+                            sync: Rc::default(),
+                            resume: Some(offset),
+                        };
+                        (transcript, start, seen)
+                    }
+                    Source::Replay {
+                        transcript,
+                        history,
+                        from,
+                        end,
+                    } => {
+                        conn.offset = end;
+                        replay.history = history;
+                        replay.from = (from > 0).then_some(from);
+                        replay.resume = Some(end);
+                        (transcript, Start::default(), seen)
+                    }
+                }
+            }
+            (None, None) => (
                 Transcript::new(),
                 Start::default(),
                 unconfirmed_seen.unwrap_or_default(),
             ),
         };
+        let rec = mirror_kind.map(|k| match (k, mirror_len) {
+            // A kept transcript whose mirror is gone: until its next
+            // snapshot.
+            (mirror::Kind::Deck, None) if from_cache => {
+                Recorder::off(session.clone(), started_at.clone())
+            }
+            (k, len) => Recorder::new(session.clone(), started_at.clone(), k, len),
+        });
+        self.mirror_opened(&session, rec);
+        let resume_tail = replay.resume;
         let (up_tx, mut up_rx) = mpsc::unbounded();
         let target = session.clone();
         let done = Rc::new(Cell::new(false));
@@ -731,7 +827,8 @@ impl Engine {
                 TailMode::Transcript
             };
             let run = self.ex.spawn(async move {
-                if let Err(e) = run_tail(&transport, target, mode, end_rx, up_tx, wake).await {
+                let r = run_tail(&transport, target, mode, resume_tail, end_rx, up_tx, wake).await;
+                if let Err(e) = r {
                     eprintln!("babysit-app: read-only driver: {e:#}");
                 }
                 done_flag.set(true);
@@ -749,9 +846,13 @@ impl Engine {
                 e.borrow_mut().apply_updates(batch);
             }
         });
+        let mut body = Body::new(&conn, commands.map(|c| (c, &start)));
+        if let Body::Replay(r) = &mut body {
+            *r = replay;
+        }
         self.open = Some(OpenSession {
             session,
-            body: Body::new(&conn, commands.map(|c| (c, &start))),
+            body,
             conn,
             driver: Some(Driver {
                 end,
@@ -777,6 +878,8 @@ impl Engine {
     /// scans again (the dialogs pending in it are kept apart by
     /// `leave_open_session`).
     fn keep_open_transcript(&mut self) {
+        // Its mirror gets what was recorded, whether or not it is kept.
+        self.mirror_left();
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -867,14 +970,38 @@ impl Engine {
                     conn.state = ConnState::Live;
                     conn.catch_up = (*output_bytes > *start).then_some((*start, *output_bytes));
                     if let Body::Replay(r) = body {
-                        r.from = (*start > 0).then_some(*start);
-                        if *start > 0 {
-                            transcript.run_state_unknown();
+                        match r.resume.take() {
+                            // Reads on from the transcript rebuilt from
+                            // its mirror, shown as it grows.
+                            Some(at) if at == *start => conn.catch_up = None,
+                            resumed => {
+                                // Too far behind its mirror: the end of
+                                // the output replays into a new
+                                // transcript, and the mirror's shows
+                                // until it has caught up.
+                                if resumed.is_some() {
+                                    let old = std::mem::take(transcript);
+                                    r.history = History::default();
+                                    if conn.catch_up.is_some() {
+                                        r.stored = Some(Box::new(old));
+                                    }
+                                }
+                                r.from = (*start > 0).then_some(*start);
+                                if *start > 0 {
+                                    transcript.run_state_unknown();
+                                }
+                                if let Some(rec) = self.mirrors.rec.as_mut() {
+                                    rec.tail(*start);
+                                }
+                            }
                         }
                     }
                 }
-                (Update::Frame { bytes, start }, Body::Replay(r)) => {
-                    r.history.push_line(bytes, *start)
+                (Update::Frame { bytes, start, end }, Body::Replay(r)) => {
+                    r.history.push_line(bytes, *start, *end);
+                    if let Some(rec) = self.mirrors.rec.as_mut() {
+                        rec.frame(bytes, *start, *end);
+                    }
                 }
                 (Update::Notice { .. } | Update::State(_), Body::Replay(r)) => {
                     r.history.push_other(transcript.source(), u.clone());
@@ -961,6 +1088,9 @@ impl Engine {
                     if let Some(kept) = self.waiting.remove(&*session) {
                         transcript.add_open_dialogs(&kept);
                         mark_answered(transcript, &kept, &self.answered);
+                        if let Some(rec) = self.mirrors.rec.as_mut() {
+                            rec.dialogs(&kept);
+                        }
                         waiting_changed = true;
                     }
                     u.apply_to(transcript);
@@ -978,6 +1108,9 @@ impl Engine {
                     // Those the app answered already (e.g. before it
                     // opened another session).
                     mark_answered(transcript, &scan.open, &self.answered);
+                    if let Some(rec) = self.mirrors.rec.as_mut() {
+                        rec.dialogs(&scan.open);
+                    }
                 }
                 Update::State(ConnState::Exited(_)) => {
                     // Nothing waits in an ended session.
@@ -995,6 +1128,26 @@ impl Engine {
                 }
                 _ => u.apply_to(transcript),
             }
+            // The sources of a deck transcript (the dialogs above).
+            if let Some(rec) = self.mirrors.rec.as_mut() {
+                match u {
+                    Update::State(ConnState::Connecting) => rec.connecting(),
+                    Update::Reset { messages } => rec.reset(messages),
+                    Update::Line(line) => rec.line(line),
+                    _ => {}
+                }
+            }
+        }
+        // A deck session that ended opens as a replay: its mirror goes.
+        let ended = updates
+            .iter()
+            .any(|u| matches!(u, Update::State(ConnState::Exited(_))));
+        if ended && let Some(open) = self.open.as_ref().filter(|o| o.conn.control) {
+            let session = open.session.clone();
+            self.drop_open_mirror(&session);
+        }
+        if self.mirror_has_news() {
+            self.store_touched();
         }
         // The connection works again after a failure (or a kept transcript
         // resumed): the network may work again for the others too.
@@ -1035,13 +1188,22 @@ impl Engine {
             conn,
             seen,
             last_progress,
+            body,
             ..
         }) = self.open.as_mut()
         else {
             return;
         };
-        // What arrives while the connection works confirms it.
-        if conn.is_live() {
+        // What arrives while the connection works confirms it (not the
+        // mirror's transcript shown meanwhile).
+        let stored = matches!(
+            body,
+            Body::Replay(Replay {
+                stored: Some(_),
+                ..
+            })
+        );
+        if conn.is_live() && !stored {
             seen.confirmed(now_secs());
         }
         // Replaying the backlog: publishing per batch scrolled the
@@ -1065,6 +1227,10 @@ impl Engine {
             }
             conn.catch_up = None;
             *last_progress = None;
+        }
+        // Caught up (or ended): the new transcript shows.
+        if let Body::Replay(r) = body {
+            r.stored = None;
         }
         self.mark();
     }
@@ -1161,10 +1327,16 @@ impl Engine {
             .find_map(|(i, k)| Some(row(*new_index.get(k)?) + new_first - (row(i) + 1)))
             .unwrap_or(row(t.items.len()) + new_first - (row(old_keys.len()) + 1));
         replay.prepended += shift;
+        if let Some(rec) = self.mirrors.rec.as_mut() {
+            rec.rebase(&replay.history, from);
+        }
         // Before `track_dialogs` stamps the dialogs it does not know.
         t.carry_dialog_stamps(transcript);
         *transcript = t;
         self.track_dialogs();
+        if self.mirror_has_news() {
+            self.store_touched();
+        }
         self.mark();
     }
 
@@ -1606,6 +1778,9 @@ pub(super) struct History {
     /// Where each line starts in the output (its items' keys derive from
     /// it).
     starts: Vec<u64>,
+    /// Where each line ends (after its LF): the last one's is where a
+    /// replay of its mirror reads on.
+    ends: Vec<u64>,
     /// The other updates (notices, connection states).
     others: Vec<HistoryOther>,
 }
@@ -1621,10 +1796,20 @@ struct HistoryOther {
 }
 
 impl History {
-    fn push_line(&mut self, bytes: &[u8], start: u64) {
+    /// A line, from `start` to `end`, as read.
+    pub(super) fn push_line(&mut self, bytes: &[u8], start: u64, end: u64) {
         self.bytes.extend_from_slice(bytes);
         self.bytes.push(b'\n');
         self.starts.push(start);
+        self.ends.push(end);
+    }
+
+    /// The lines, each with where it starts and ends.
+    pub(super) fn lines(&self) -> impl Iterator<Item = (&[u8], u64, u64)> {
+        history_lines(&self.bytes)
+            .zip(&self.starts)
+            .zip(&self.ends)
+            .map(|((line, start), end)| (line, *start, *end))
     }
 
     fn push_other(&mut self, source: u64, update: Update) {
@@ -1648,6 +1833,9 @@ impl History {
         let mut starts: Vec<u64> = frames.iter().map(|f| f.start).collect();
         starts.append(&mut self.starts);
         self.starts = starts;
+        let mut ends: Vec<u64> = frames.iter().map(|f| f.end).collect();
+        ends.append(&mut self.ends);
+        self.ends = ends;
         for o in &mut self.others {
             o.lines += frames.len();
         }
@@ -1655,7 +1843,7 @@ impl History {
 
     /// Applies every update to `t`, in order, each with the key source it
     /// had.
-    fn replay(&self, t: &mut Transcript) {
+    pub(super) fn replay(&self, t: &mut Transcript) {
         let mut others = self.others.iter().peekable();
         let mut apply_others = |t: &mut Transcript, upto: usize| {
             while let Some(o) = others.next_if(|o| o.lines <= upto) {
@@ -1675,7 +1863,7 @@ impl History {
 /// as reading from there starts it ([`Update::Tail`]): what comes before
 /// its first line is keyed from `from`, and a transcript that starts
 /// inside the output does not know whether a run is active.
-fn replay_from(from: u64) -> Transcript {
+pub(super) fn replay_from(from: u64) -> Transcript {
     let mut t = Transcript::new();
     t.set_source(gap_source(from));
     if from > 0 {

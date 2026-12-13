@@ -15,14 +15,14 @@
 //!   [`super::outbox`]);
 //! - `dialogs.json`: the dialogs the app answered, and the dialogs sessions
 //!   were left with waiting (with when they time out);
+//! - `mirrors.json` and `mirrors/`: the sources of the transcripts of the
+//!   sessions opened last, one file each, and their index (see
+//!   [`super::mirror`]);
 //! - `version`: the format of the files ([`FORMAT`]): a store of another
 //!   format is emptied and written anew;
 //! - `lock`: held while an engine uses the store; another process finds it
 //!   taken and keeps nothing (two outboxes would overwrite each other, and
 //!   a prompt cancelled in one would be sent by the other).
-//!
-//! Later parts (the sources of transcripts) go into files and directories
-//! of their own beside these.
 //!
 //! **Loading** happens once, when the engine starts. A file that cannot be
 //! read or parsed is left out, and so is an element of one (a row, an
@@ -40,15 +40,18 @@
 //!
 //! **Writing**: a change is written within [`DELAY`] (a new outbox entry at
 //! once), only the parts that changed (the list: when its rows or hosts
-//! did). [`super::Action::Flush`] writes every part at once (the iOS app
-//! sends it when it goes to the background, the Mac app when it quits),
-//! and so does an engine that stops; the list then also keeps until when
-//! its hosts were followed. The engine thread only serializes; a thread of
-//! the store's writes each file to a file beside it, flushed to disk, then
-//! renamed over it, so a write cut off (the app ended, the disk full)
-//! leaves the last complete file. A write that fails tells once, and the
-//! engine goes on with what it has in memory; later changes are tried
-//! again.
+//! did; a mirror: what was recorded since). [`super::Action::Flush`] writes
+//! every part at once (the iOS app sends it when it goes to the
+//! background, the Mac app when it quits), and so does an engine that
+//! stops; the list then also keeps until when its hosts were followed. The
+//! engine thread only serializes; a thread of the store's writes each file
+//! to a file beside it, flushed to disk, then renamed over it, so a write
+//! cut off (the app ended, the disk full) leaves the last complete file
+//! (mirrors are also appended to: see [`super::mirror`] for why a cut
+//! append is never misread). Mirror files are written before the parts, so
+//! the index never names a mirror that was not written. A write that fails
+//! tells once, and the engine goes on with what it has in memory; later
+//! changes are tried again (a mirror that failed is dropped).
 //!
 //! A command written to pi just before the app ended can still be stored
 //! as unsent: it is sent again with its key, and babysit, which remembers
@@ -67,6 +70,7 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 use super::list::ListSeed;
+use super::mirror;
 use super::stale::Seen;
 use super::{Engine, Reply};
 use crate::pi::reducer::{NoticeLevel, OpenDialog};
@@ -113,13 +117,36 @@ struct Written {
     list: Option<(u64, Option<Vec<String>>)>,
     outbox: Option<Vec<u8>>,
     dialogs: Option<Vec<u8>>,
+    mirrors: Option<Vec<u8>>,
 }
 
 /// Files for the writer thread, and where to say how it went.
 struct Job {
     dir: PathBuf,
+    /// Done first: the index (a part) names only mirrors written.
+    mirrors: Vec<mirror::Op>,
     files: Vec<(&'static str, Vec<u8>)>,
-    done: oneshot::Sender<Result<(), String>>,
+    done: oneshot::Sender<Result<(), Failed>>,
+}
+
+/// Why a job failed, and the mirror files it could not write.
+struct Failed {
+    why: String,
+    mirrors: Vec<String>,
+}
+
+fn writer_stopped() -> Failed {
+    Failed {
+        why: "the store's writer stopped".to_owned(),
+        mirrors: Vec::new(),
+    }
+}
+
+/// A job sent to the writer: how it went, once it is done, and the mirror
+/// files it writes or removes.
+struct SentJob {
+    done: oneshot::Receiver<Result<(), Failed>>,
+    mirrors: Vec<String>,
 }
 
 /// What the store held when the engine started.
@@ -128,6 +155,7 @@ pub(super) struct Loaded {
     list: Option<StoredList>,
     outbox: Option<Value>,
     dialogs: Option<Value>,
+    mirrors: Option<Value>,
     /// What to tell about reading it.
     problems: Vec<String>,
 }
@@ -168,6 +196,9 @@ impl Store {
                     read_part(&dir, LIST_FILE, &mut loaded.problems).map(|v| parse_list(&v));
                 loaded.outbox = read_part(&dir, OUTBOX_FILE, &mut loaded.problems);
                 loaded.dialogs = read_part(&dir, DIALOGS_FILE, &mut loaded.problems);
+                // A cache: one that cannot be read is dropped without a
+                // word (its mirrors' files go with it).
+                loaded.mirrors = read_part(&dir, mirror::INDEX_FILE, &mut Vec::new());
             }
             // A new store, or one written by another version of the app,
             // which this one cannot read: started anew.
@@ -191,6 +222,11 @@ impl Store {
             ..Self::default()
         };
         (store, loaded)
+    }
+
+    /// The directory, when a store is kept.
+    pub(super) fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
     }
 }
 
@@ -298,8 +334,8 @@ fn parse_list(v: &Value) -> StoredList {
     StoredList { hosts, lists }
 }
 
-/// A dialog as `dialogs.json` keeps it.
-fn dialog_value(d: &OpenDialog) -> Value {
+/// A dialog as `dialogs.json` (and a mirror) keeps it.
+pub(super) fn dialog_value(d: &OpenDialog) -> Value {
     json!({
         "record": d.record,
         "in_run": d.in_run,
@@ -308,8 +344,9 @@ fn dialog_value(d: &OpenDialog) -> Value {
     })
 }
 
-/// A dialog of `dialogs.json`; `None` when it cannot be read.
-fn parse_dialog(v: &Value) -> Option<OpenDialog> {
+/// A dialog of `dialogs.json` (or a mirror); `None` when it cannot be
+/// read.
+pub(super) fn parse_dialog(v: &Value) -> Option<OpenDialog> {
     let d = OpenDialog {
         record: v.get("record")?.clone(),
         in_run: v.get("in_run")?.as_bool()?,
@@ -343,11 +380,33 @@ fn write_files(dir: &Path, files: &[(&'static str, Vec<u8>)]) -> Result<(), Stri
     Ok(())
 }
 
-/// The writer thread: writes each job's files in turn, until the store is
-/// dropped.
+/// The writer thread: writes each job's mirror files, then its files, in
+/// turn, until the store is dropped. A mirror that fails does not keep
+/// the parts from being written.
 fn writer(jobs: std_mpsc::Receiver<Job>) {
+    // Mirror files whose last operation failed (see `mirror::write_op`).
+    let mut failed = std::collections::HashSet::new();
     for job in jobs {
-        let _ = job.done.send(write_files(&job.dir, &job.files));
+        let mirror_dir = job.dir.join(mirror::DIR);
+        let mut errors = Vec::new();
+        let mut mirrors = Vec::new();
+        for op in &job.mirrors {
+            if let Err(e) = mirror::write_op(&mirror_dir, op, &mut failed) {
+                errors.push(e);
+                mirrors.extend(op.written().map(str::to_owned));
+            }
+        }
+        if let Err(e) = write_files(&job.dir, &job.files) {
+            errors.push(e);
+        }
+        let r = match errors.first() {
+            None => Ok(()),
+            Some(why) => Err(Failed {
+                why: why.clone(),
+                mirrors,
+            }),
+        };
+        let _ = job.done.send(r);
     }
 }
 
@@ -360,8 +419,10 @@ impl Engine {
             list,
             outbox,
             dialogs,
+            mirrors,
             mut problems,
         } = loaded;
+        self.restore_mirrors(mirrors.as_ref());
         if let Some(stored) = list {
             self.restore_list(stored);
         }
@@ -519,6 +580,23 @@ impl Engine {
         files
     }
 
+    /// The mirror files to write, and the index among `files` when it
+    /// changed (see [`Self::store_files`] for `all`, which came first).
+    fn store_mirrors(
+        &mut self,
+        all: bool,
+        files: &mut Vec<(&'static str, Vec<u8>)>,
+    ) -> Vec<mirror::Op> {
+        let written = self.store.written.mirrors.take();
+        let (ops, index) = self.mirror_ops(all, written.as_deref());
+        self.store.written.mirrors = written;
+        if let Some(index) = index {
+            files.push((mirror::INDEX_FILE, index.clone()));
+            self.store.written.mirrors = Some(index);
+        }
+        ops
+    }
+
     /// `list.json`: every host's rows (in their order) with when its list
     /// was last known to be followed (now, for one followed now), and the
     /// last answer of `babysit hosts`.
@@ -570,45 +648,70 @@ impl Engine {
     /// once it is written (or failed). A failure tells once; what failed is
     /// written again with the next change.
     pub(super) fn flush_store(&mut self, all: bool, reply: Option<Reply>) {
-        let Some(job) = self.store_job(all) else {
+        let Some(job) = self.store_job(all, false) else {
             if let Some(reply) = reply {
                 self.done(reply, Ok(json!({})));
             }
             return;
         };
         self.spawn_task(|weak| async move {
-            let r = job
-                .await
-                .unwrap_or_else(|_| Err("the store's writer stopped".to_owned()));
+            let r = job.done.await.unwrap_or_else(|_| Err(writer_stopped()));
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
-            if let Err(why) = &r {
-                e.store_failed(why);
-            }
+            e.store_job_done(&job.mirrors, &r);
             if let Some(reply) = reply {
-                e.done(reply, r.map(|()| json!({})));
+                e.done(reply, r.map(|()| json!({})).map_err(|f| f.why));
             }
         })
         .detach();
     }
 
-    /// The engine stops: writes every part (the list with when its hosts
-    /// were last followed) and waits until it is written.
-    pub(super) fn flush_store_at_exit(&mut self) {
-        if let Some(job) = self.store_job(true) {
-            let _ = futures::executor::block_on(job);
+    /// A job sent to the writer is done (`r`), with its mirror files
+    /// `mirrors`.
+    fn store_job_done(&mut self, mirrors: &[String], r: &Result<(), Failed>) {
+        self.mirrors_written(mirrors);
+        if let Err(failed) = r {
+            self.mirrors_failed(&failed.mirrors);
+            self.store_failed(&failed.why);
         }
     }
 
-    /// Sends what changed to the writer thread: `None` when nothing did.
-    fn store_job(&mut self, all: bool) -> Option<oneshot::Receiver<Result<(), String>>> {
+    /// The engine stops: writes every part (the list with when its hosts
+    /// were last followed) and waits until it is written.
+    pub(super) fn flush_store_at_exit(&mut self) {
+        if let Some(job) = self.store_job(true, false) {
+            let _ = futures::executor::block_on(job.done);
+        }
+    }
+
+    /// Writes what changed and waits until it and every write sent before
+    /// it are on disk: before a mirror file is read that writes sent (or
+    /// about to be sent) still change.
+    pub(super) fn store_barrier(&mut self) {
+        if let Some(job) = self.store_job(false, true) {
+            let r = futures::executor::block_on(job.done).unwrap_or_else(|_| Err(writer_stopped()));
+            self.store_job_done(&job.mirrors, &r);
+        }
+    }
+
+    /// Sends what changed to the writer thread: `None` when nothing did
+    /// (unless `always`: a job that writes nothing still tells when the
+    /// writes before it are done).
+    fn store_job(&mut self, all: bool, always: bool) -> Option<SentJob> {
         let dir = self.store.dir.clone()?;
-        let files = self.store_files(all);
-        if files.is_empty() {
+        let mut files = self.store_files(all);
+        let mirrors = self.store_mirrors(all, &mut files);
+        if files.is_empty() && mirrors.is_empty() && !always {
             return None;
         }
+        let names = self.mirrors_sent(&mirrors);
         let (done, rx) = oneshot::channel();
-        let job = Job { dir, files, done };
+        let job = Job {
+            dir,
+            mirrors,
+            files,
+            done,
+        };
         let writer = self.store.writer.get_or_insert_with(|| {
             let (tx, jobs) = std_mpsc::channel();
             let started = std::thread::Builder::new()
@@ -621,7 +724,10 @@ impl Engine {
         });
         // Without the thread, `done` is dropped: the write failed.
         let _ = writer.send(job);
-        Some(rx)
+        Some(SentJob {
+            done: rx,
+            mirrors: names,
+        })
     }
 
     /// The store's directory, when one is kept (tests).
