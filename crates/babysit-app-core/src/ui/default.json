@@ -622,11 +622,11 @@
                             "type": "row",
                             "visible": "!$.current.stats.context_warning",
                             "children": [
-                              { "id": "status-touch-percent", "type": "text", "text": "{{ $.current.stats.context_percent_text }}", "style": "title", "visible": "!$.current.stats.context_error" }
+                              { "id": "status-touch-percent", "type": "text", "text": "{{ $.current.stats.context_percent_text }}", "style": "numeric", "visible": "!$.current.stats.context_error" }
                             ]
                           },
-                          { "id": "status-touch-percent-warning", "type": "text", "text": "{{ $.current.stats.context_percent_text }}", "style": "title", "tint": "orange", "visible": "$.current.stats.context_warning" },
-                          { "id": "status-touch-percent-error", "type": "text", "text": "{{ $.current.stats.context_percent_text }}", "style": "title", "tint": "red", "visible": "$.current.stats.context_error" },
+                          { "id": "status-touch-percent-warning", "type": "text", "text": "{{ $.current.stats.context_percent_text }}", "style": "numeric", "tint": "orange", "visible": "$.current.stats.context_warning" },
+                          { "id": "status-touch-percent-error", "type": "text", "text": "{{ $.current.stats.context_percent_text }}", "style": "numeric", "tint": "red", "visible": "$.current.stats.context_error" },
                           { "id": "status-touch-context-label", "type": "text", "text": "context", "style": "tertiary" }
                         ]
                       },

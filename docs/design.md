@@ -471,7 +471,7 @@ the same on both. The UI definition names the differing ones by role
   tapped, not when a session opens.
 - **Status line**: one line under the composer. The context usage comes
   first and is always shown, the most important number of a session:
-  the percentage (`46%`, Headline) and "context", gray, orange
+  the percentage (`46%`, Footnote, as the rest of the line) and "context", gray, orange
   over 70 % and red over 90 % (pi's thresholds); the context in tokens
   while the window is not known yet. The model and thinking
   level follow on the trailing side in secondary Footnote. The token
