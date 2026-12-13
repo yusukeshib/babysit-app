@@ -4,6 +4,8 @@
 //! filters them ([`crate::filter`]) and turns them into the `$.sessions`
 //! data model with [`sidebar_items`].
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -321,6 +323,10 @@ pub struct HostRow<'a> {
     /// are none.
     count: usize,
     empty: bool,
+    /// The host's list is not followed now (its watch failed: the host
+    /// is asleep, off the tailnet, or its babysit failed), and why.
+    offline: bool,
+    error: Option<&'a str>,
 }
 
 /// A session.
@@ -777,6 +783,7 @@ pub fn sidebar_items<'a>(
     shown: &[&'a SessionInfo],
     hosts: &'a [String],
     collapsed: &[String],
+    errors: &'a BTreeMap<String, String>,
     marks: RowMarks<'_>,
     tags: &Tags,
     with_raw: bool,
@@ -799,6 +806,8 @@ pub fn sidebar_items<'a>(
             collapsed: is_collapsed,
             count: rows.len(),
             empty: rows.is_empty(),
+            offline: errors.contains_key(host),
+            error: errors.get(host).map(String::as_str),
         }));
         if !is_collapsed {
             out.extend(rows.into_iter().map(SidebarItem::Session));
@@ -831,10 +840,12 @@ mod tests {
         .unwrap();
         let shown: Vec<&SessionInfo> = list.iter().collect();
         let hosts = vec!["local".to_owned(), "ts://a".to_owned(), "ts://b".to_owned()];
+        let errors = BTreeMap::from([("ts://b".to_owned(), "event stream ended".to_owned())]);
         let items = values(sidebar_items(
             &shown,
             &hosts,
             &[],
+            &errors,
             RowMarks::default(),
             &Tags::default(),
             true,
@@ -855,11 +866,17 @@ mod tests {
         assert_eq!(items[2]["label"], "a");
         assert_eq!(items[2]["count"], 2);
         assert_eq!(items[5]["empty"], true);
+        // A host whose list is not followed says so on its header.
+        assert_eq!(items[0]["offline"], false);
+        assert_eq!(items[5]["offline"], true);
+        assert_eq!(items[5]["error"], "event stream ended");
 
+        let errors = BTreeMap::from([("ts://b".to_owned(), "event stream ended".to_owned())]);
         let items = values(sidebar_items(
             &shown,
             &hosts,
             &["ts://a".to_owned()],
+            &errors,
             RowMarks::default(),
             &Tags::default(),
             true,
@@ -1017,10 +1034,12 @@ mod tests {
         .unwrap();
         let shown: Vec<&SessionInfo> = list.iter().collect();
         let hosts = ["local".to_owned()];
+        let errors = BTreeMap::from([("ts://b".to_owned(), "event stream ended".to_owned())]);
         let items = values(sidebar_items(
             &shown,
             &hosts,
             &[],
+            &errors,
             RowMarks::default(),
             &Tags::default(),
             false,
