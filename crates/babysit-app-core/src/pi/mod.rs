@@ -23,10 +23,26 @@ pub mod sync;
 /// client's, each holding the whole conversation). A failed `get_messages`
 /// only adds a notice, which a transcript can do without. About half of a
 /// pi session's output.
+///
+/// Also the `toolResult` messages (`message_start` and `message_end`, by
+/// their dotted `message.role`, babysit 0.34.0; an older babysit never
+/// matches the dotted key and sends them): each repeats the result of its
+/// tool's `tool_execution_end` (its content, details and `isError`; the
+/// tool item takes the first result it gets, and `tool_execution_end`
+/// also has the duration), images included, so the tool item is the
+/// same without them (`pi::reducer` tests compare recorded sessions with
+/// and without). What goes is the time of those `message_start`s: a
+/// dialog's timeout is judged by the times of pi's other messages only,
+/// so a dialog with a timeout may show as pending a little longer (until
+/// the next assistant or user message, or the run settling). A window
+/// that starts between a tool's `tool_execution_end` and its result
+/// message has no orphan tool item for that message either.
 pub const TRANSCRIPT_SKIP: &[&str] = &[
     "type=agent_end",
     "type=turn_end",
     "type=response,command=get_messages",
+    "type=message_start,message.role=toolResult",
+    "type=message_end,message.role=toolResult",
 ];
 
 /// What a deck transcript (one the app attaches to) leaves out when it
@@ -34,8 +50,15 @@ pub const TRANSCRIPT_SKIP: &[&str] = &[
 /// every command response. Its live lines leave out other clients'
 /// responses ([`sync::SyncState::on_frame`]); those in the output before
 /// the attach are all from other clients or earlier attachments, so a
-/// rebuilt transcript shows what the live one did.
-pub const DECK_SKIP: &[&str] = &["type=agent_end", "type=turn_end", "type=response"];
+/// rebuilt transcript shows what the live one did. (The live lines keep
+/// the `toolResult` messages: applied or not, they give the same items.)
+pub const DECK_SKIP: &[&str] = &[
+    "type=agent_end",
+    "type=turn_end",
+    "type=response",
+    "type=message_start,message.role=toolResult",
+    "type=message_end,message.role=toolResult",
+];
 
 /// The lines the dialog scan leaves out ([`crate::transport::LogFilter::skip`]):
 /// every kind pi writes but the four that decide dialogs

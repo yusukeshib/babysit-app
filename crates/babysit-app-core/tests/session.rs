@@ -649,7 +649,7 @@ fn a_long_session_opens_from_its_end_and_joins_earlier_output() {
 
             // 3. Scrolling up: the output before the window joins it.
             let step = babysit_app_core::tail::TRANSCRIPT_STEP_BYTES;
-            let earlier = babysit_app_core::tail::fetch_earlier(
+            let (earlier, earlier_from) = babysit_app_core::tail::fetch_earlier(
                 &cli,
                 &session,
                 from,
@@ -657,8 +657,7 @@ fn a_long_session_opens_from_its_end_and_joins_earlier_output() {
                 babysit_app_core::pi::TRANSCRIPT_SKIP,
             )
             .await
-            .expect("earlier output")
-            .0;
+            .expect("earlier output");
             let mut before = Transcript::new();
             for f in &earlier {
                 Update::Frame {
@@ -676,6 +675,34 @@ fn a_long_session_opens_from_its_end_and_joins_earlier_output() {
                 "no line lost or read twice where they join"
             );
             assert_eq!(earlier.last().unwrap().end, frames[0].start);
+
+            // 4. babysit 0.34.0 finds where that step starts itself
+            // (`--last-kept`, one read); read in growing steps (as from an
+            // older babysit), the lines from there are the same.
+            let stepped = CliTransport::new();
+            stepped.set_log_flags("local", babysit_app_core::transport::LogFlags::SkipPartial);
+            let (old, old_from) = babysit_app_core::tail::fetch_earlier(
+                &stepped,
+                &session,
+                from,
+                step,
+                babysit_app_core::pi::TRANSCRIPT_SKIP,
+            )
+            .await
+            .expect("earlier output in steps");
+            eprintln!(
+                "babysit log flags: {:?}; from {earlier_from} (in steps {old_from})",
+                cli.log_flags("local")
+            );
+            assert!(old_from <= earlier_from);
+            let lines = |frames: &[babysit_app_core::framing::Frame]| -> Vec<(u64, Vec<u8>)> {
+                frames
+                    .iter()
+                    .filter(|f| f.start >= earlier_from)
+                    .map(|f| (f.start, f.bytes.clone()))
+                    .collect()
+            };
+            assert_eq!(lines(&old), lines(&earlier));
         })
     });
     futures::executor::block_on(cli.kill(&session)).expect("kill fake pi");

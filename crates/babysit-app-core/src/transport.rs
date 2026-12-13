@@ -62,7 +62,8 @@ pub(crate) mod args {
     }
 
     /// [`log`] with `filter` (babysit 0.30.0): `--until N` when it has an
-    /// end, and one `--skip-json` per skip rule.
+    /// end, one `--skip-json` per skip rule, `--skip-partial` (0.31.0) and
+    /// `--last-kept N` (0.34.0).
     pub fn log_with(s: &SessionRef, since: u64, follow: bool, filter: &LogFilter) -> Vec<String> {
         let mut a = log(s, since, follow);
         if let Some(until) = filter.until {
@@ -73,6 +74,9 @@ pub(crate) mod args {
         }
         if filter.skip_partial {
             a.push("--skip-partial".to_owned());
+        }
+        if let Some(bytes) = filter.last_kept {
+            a.extend(owned(&["--last-kept", &bytes.to_string()]));
         }
         a
     }
@@ -497,12 +501,23 @@ pub struct LogFilter {
     /// read that drops that partial line anyway, never for one that
     /// resumes inside a line it continues.
     pub skip_partial: bool,
+    /// `--last-kept BYTES` (babysit 0.34.0, with `until`): only the end of
+    /// the range is sent, from the latest line start `S` from which the
+    /// lines not skipped hold `BYTES` (or the first line start when they
+    /// never do); the bytes from `since` to `S` come as one skip marker
+    /// first, so offsets stay exact. One round trip for what a reader that
+    /// wants that many bytes of lines shown would otherwise read in growing
+    /// steps (see [`crate::tail::read_window`]).
+    pub last_kept: Option<u64>,
 }
 
 impl LogFilter {
     /// Leaves out nothing: a plain `babysit log`.
     pub fn is_empty(&self) -> bool {
-        self.until.is_none() && self.skip.is_empty() && !self.skip_partial
+        self.until.is_none()
+            && self.skip.is_empty()
+            && !self.skip_partial
+            && self.last_kept.is_none()
     }
 
     /// What of this filter a babysit taking `flags` is given.
@@ -511,9 +526,14 @@ impl LogFilter {
             LogFlags::Plain => LogFilter::default(),
             LogFlags::Filters => LogFilter {
                 skip_partial: false,
+                last_kept: None,
                 ..*self
             },
-            LogFlags::SkipPartial => *self,
+            LogFlags::SkipPartial => LogFilter {
+                last_kept: None,
+                ..*self
+            },
+            LogFlags::LastKept => *self,
         }
     }
 }
@@ -528,16 +548,20 @@ pub enum LogFlags {
     Filters,
     /// Also `--skip-partial` (0.31.0).
     SkipPartial,
+    /// Also `--last-kept` (0.34.0).
+    LastKept,
 }
 
 impl LogFlags {
     /// The newest level, assumed until a host rejects it.
-    pub const NEWEST: LogFlags = LogFlags::SkipPartial;
+    pub const NEWEST: LogFlags = LogFlags::LastKept;
 
     /// The level to try after a babysit rejected `filter` (given at its
     /// level): the one below what it used.
     pub fn below(filter: &LogFilter) -> LogFlags {
-        if filter.skip_partial {
+        if filter.last_kept.is_some() {
+            LogFlags::SkipPartial
+        } else if filter.skip_partial {
             LogFlags::Filters
         } else {
             LogFlags::Plain
@@ -1763,6 +1787,7 @@ mod tests {
             until: Some(9),
             skip: &["type=a", "type=b,command=c"],
             skip_partial: false,
+            last_kept: None,
         };
         assert!(!filter.is_empty());
         assert_eq!(
@@ -1787,6 +1812,7 @@ mod tests {
             until: None,
             skip: &["type=a"],
             skip_partial: false,
+            last_kept: None,
         };
         assert_eq!(
             args::log_with(&s, 0, false, &skip_only)[4..],
@@ -1800,10 +1826,38 @@ mod tests {
             args::log_with(&s, 4, false, &partial)[4..],
             ["--since", "4", "--skip-json", "type=a", "--skip-partial"]
         );
+        let last = LogFilter {
+            until: Some(9),
+            last_kept: Some(3),
+            ..partial
+        };
+        assert_eq!(
+            args::log_with(&s, 4, false, &last)[4..],
+            [
+                "--since",
+                "4",
+                "--until",
+                "9",
+                "--skip-json",
+                "type=a",
+                "--skip-partial",
+                "--last-kept",
+                "3"
+            ]
+        );
         // What a host is given at each level.
+        assert_eq!(last.within(LogFlags::LastKept), last);
+        assert_eq!(
+            last.within(LogFlags::SkipPartial),
+            LogFilter {
+                until: Some(9),
+                ..partial
+            }
+        );
         assert_eq!(partial.within(LogFlags::SkipPartial), partial);
         assert_eq!(partial.within(LogFlags::Filters), skip_only);
         assert!(partial.within(LogFlags::Plain).is_empty());
+        assert_eq!(LogFlags::below(&last), LogFlags::SkipPartial);
         assert_eq!(LogFlags::below(&partial), LogFlags::Filters);
         assert_eq!(LogFlags::below(&skip_only), LogFlags::Plain);
     }

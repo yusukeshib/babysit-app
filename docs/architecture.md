@@ -495,7 +495,15 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (`tail::MAX_WINDOW_SPAN`, which bounds what reading markers costs). An
   output whose end is mostly lines left out (older apps wrote
   multi-megabyte `get_messages` responses on every open) would otherwise
-  show almost nothing, and fill a screen only after dozens of steps. A
+  show almost nothing, and fill a screen only after dozens of steps.
+  babysit 0.34.0 does this in one read (`--last-kept 256KiB` over the
+  64 MiB before the step's end, from one byte early as any such read):
+  scanning backwards, it finds the latest line start S from which the
+  lines kept hold 256 KiB and sends everything before S as one marker,
+  then the lines from S; the step starts at S (what is before it is
+  earlier output, loaded as such), or, when the lines never hold that
+  much, where reading started. The growing steps above are what a host
+  with an older babysit (0.31.0 to 0.33.0) gets. A
   process's Log view reads from 256 KiB before O and is never filtered.
   Every read that starts inside a line and drops it
   (the first read of a view, load earlier, the window, the dialog scan)
@@ -505,7 +513,16 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   0.30.0) for the records the reducer ignores (`agent_end`, `turn_end`
   and other clients' `get_messages` responses, about half of a pi
   session's output; a failed one adds only a notice, which a replay does
-  without):
+  without), and, by a dotted key (babysit 0.34.0; an older one never
+  matches it and sends them), the `toolResult` messages
+  (`message_start` and `message_end` whose `message.role` is
+  `toolResult`, a fifth to a third of a session's output): each repeats
+  its tool's `tool_execution_end` (the result with its images and links,
+  `isError`; that one also has the duration), so the tool items are the
+  same without them. Only their times go: a dialog's timeout is judged by
+  the times of pi's other messages, so a dialog with a timeout can show
+  as pending until the next assistant or user message (or its run
+  settling) instead of the next tool result:
   babysit sends a marker line (`ESC _ babysit-skip:N ESC \`) in place of
   each, N the bytes of the line it stands for, so offsets stay those of
   the output (`Framer::with_markers`). A resumed stream never starts
@@ -514,8 +531,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (clap's usage error, before any output): the same is read again at
   once with the flags of the level below, which the host keeps from then
   on (per transport; the read itself steps down too, so a transport that
-  keeps nothing still ends at a plain `babysit log`): all flags (0.31.0),
-  `--until` and `--skip-json` only (0.30.0), or none (older). A process's Log view is never filtered. The transcript is
+  keeps nothing still ends at a plain `babysit log`): all flags (0.34.0),
+  all but `--last-kept` (0.31.0; a step is then read in growing steps,
+  above), `--until` and `--skip-json` only (0.30.0), or none (older). A process's Log view is never filtered. The transcript is
   rebuilt from what it was built from: the raw lines read so far, which
   the engine keeps as bytes (not parsed), and the notices and the
   session's end. Only what a rebuild needs is kept: not the lines the

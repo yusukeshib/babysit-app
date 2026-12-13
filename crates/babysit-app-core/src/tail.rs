@@ -613,6 +613,10 @@ pub(crate) struct Earlier {
     /// left out too): the next line starts there. `from` when there was
     /// none.
     pub end: u64,
+    /// The end of the first line it read when that is a skip marker (not
+    /// the partial first line it drops): with `--last-kept`, where the
+    /// lines babysit sends start when it read from the output's start.
+    head_marker_end: Option<u64>,
 }
 
 impl Earlier {
@@ -620,6 +624,29 @@ impl Earlier {
     /// included.
     pub(crate) fn kept(&self) -> u64 {
         self.frames.iter().map(|f| f.bytes.len() as u64 + 1).sum()
+    }
+
+    /// A `--last-kept` read of `step` bytes: when its lines hold them,
+    /// babysit sent everything before the line start `S` it found as one
+    /// marker, and the window starts at `S` (what is before it is earlier
+    /// output, loaded as such). That marker is the partial first line the
+    /// reader drops (`S` is the first line after it), or, read from the
+    /// output's start, the first line read. With fewer lines, `S` is where
+    /// reading started.
+    fn started_at_last_kept(mut self, step: u64) -> Earlier {
+        if self.kept() < step {
+            return self;
+        }
+        let start = if self.from > 0 {
+            self.first_line
+        } else {
+            self.head_marker_end
+        };
+        if let Some(start) = start {
+            self.from = start;
+            self.first_line = Some(start);
+        }
+        self
     }
 
     /// This read (of the output up to `later`'s first line) followed by
@@ -661,6 +688,13 @@ pub const MAX_WINDOW_SPAN: u64 = 64 * 1024 * 1024;
 ///
 /// It stops at the output's start. What it returns is one read from its
 /// `from`: the lines in order, each once.
+///
+/// A host whose babysit takes `--last-kept` (0.34.0, [`LogFlags::LastKept`])
+/// is asked for the same in one read instead: the span before `until`, of
+/// which babysit sends only the lines from the latest line start from
+/// which the lines kept hold `step`, everything before it as one marker
+/// (see [`Earlier::started_at_last_kept`]). One that rejects it is read in the
+/// steps above (and remembered so).
 pub(crate) async fn read_window<T: Transport>(
     transport: &T,
     session: &SessionRef,
@@ -681,6 +715,25 @@ async fn read_window_within<T: Transport>(
     max_span: u64,
     skip: &'static [&'static str],
 ) -> Result<Earlier> {
+    // babysit 0.34.0 finds where the lines shown hold `step` itself: one
+    // read of the end of the span, the rest before it one marker.
+    if transport.log_flags(&session.host) >= LogFlags::LastKept {
+        let from = until.saturating_sub(max_span);
+        let read = read_earlier_with(
+            transport,
+            session,
+            from,
+            until,
+            skip,
+            Some(step),
+            TailReader::with_markers,
+        )
+        .await?;
+        if let Some(w) = read {
+            return Ok(w.started_at_last_kept(step));
+        }
+        // Rejected (an older babysit): in growing steps.
+    }
     let mut from = until.saturating_sub(step);
     let mut window: Option<Earlier> = None;
     loop {
@@ -729,15 +782,16 @@ pub(crate) async fn read_earlier<T: Transport>(
     until: u64,
     skip: &'static [&'static str],
 ) -> Result<Earlier> {
-    read_earlier_with(
+    let read = read_earlier_with(
         transport,
         session,
         from,
         until,
         skip,
+        None,
         TailReader::with_markers,
-    )
-    .await
+    );
+    Ok(read.await?.expect("read without --last-kept"))
 }
 
 /// The lines of a process's output before `until`, reading from about
@@ -751,11 +805,8 @@ pub async fn fetch_earlier_log<T: Transport>(
     until: u64,
 ) -> Result<Vec<Frame>> {
     let reader = |start| TailReader::with_max_line(start, MAX_LOG_LINE_BYTES);
-    Ok(
-        read_earlier_with(transport, session, from, until, &[], reader)
-            .await?
-            .frames,
-    )
+    let read = read_earlier_with(transport, session, from, until, &[], None, reader);
+    Ok(read.await?.expect("read without --last-kept").frames)
 }
 
 /// Where reading from `from` starts: one byte early, dropping the partial
@@ -769,15 +820,19 @@ fn start_at(from: u64) -> TailStart {
 }
 
 /// [`read_earlier`] with the reader `reader` makes from where reading
-/// starts.
+/// starts, and `--last-kept` when `last_kept` says so (see
+/// [`LogFilter::last_kept`]). `None` when a `--last-kept` read cannot be
+/// made: the host's babysit is known not to take it, or rejected it
+/// (nothing was read then): the caller reads otherwise.
 async fn read_earlier_with<T: Transport>(
     transport: &T,
     session: &SessionRef,
     from: u64,
     until: u64,
     skip: &'static [&'static str],
+    last_kept: Option<u64>,
     reader: fn(TailStart) -> TailReader,
-) -> Result<Earlier> {
+) -> Result<Option<Earlier>> {
     let start = start_at(from);
     let mut reader = reader(start);
     // The partial first line is dropped: babysit 0.31.0 sends it as one
@@ -786,7 +841,12 @@ async fn read_earlier_with<T: Transport>(
         until: Some(until),
         skip,
         skip_partial: reader.is_fresh(),
+        last_kept,
     };
+    let taken = |f: &LogFilter| f.within(transport.log_flags(&session.host));
+    if last_kept.is_some() && taken(&filter).last_kept.is_none() {
+        return Ok(None);
+    }
     let mut log = open_log(transport, session, reader.offset(), false, &filter)?;
     let mut delivered = false;
     let mut buf = vec![0u8; 64 * 1024];
@@ -808,7 +868,7 @@ async fn read_earlier_with<T: Transport>(
             reader.committed()
         };
         if next_line >= until {
-            return Ok(done(out, &reader, &log));
+            return Ok(Some(done(out, &reader, &log)));
         }
         match log.stream.reader.read(&mut buf).await {
             Ok(0) => {
@@ -816,10 +876,15 @@ async fn read_earlier_with<T: Transport>(
                     .await
                     .context("reading earlier output")?
                 {
-                    return Ok(done(out, &reader, &log));
+                    return Ok(Some(done(out, &reader, &log)));
                 }
-                // Rejected before any output: the same with fewer flags.
+                // Rejected before any output: the same with fewer flags
+                // (a `--last-kept` read is the caller's to make otherwise:
+                // without it, it would read the whole range).
                 filter = log.fewer(&filter);
+                if last_kept.is_some() && filter.last_kept.is_none() {
+                    return Ok(None);
+                }
                 log = open_log(transport, session, reader.offset(), false, &filter)?;
             }
             Err(e) => return Err(e).context("reading earlier output"),
@@ -827,7 +892,10 @@ async fn read_earlier_with<T: Transport>(
                 delivered = true;
                 for frame in reader.push_all(&buf[..n]) {
                     if frame.start >= until {
-                        return Ok(done(out, &reader, &log));
+                        return Ok(Some(done(out, &reader, &log)));
+                    }
+                    if out.end == from && frame.marker {
+                        out.head_marker_end = Some(frame.end);
                     }
                     out.end = frame.end;
                     if frame.marker {
@@ -866,6 +934,7 @@ impl TailMode {
             until: None,
             skip,
             skip_partial: fresh,
+            last_kept: None,
         }
     }
 
@@ -1163,8 +1232,46 @@ pub(crate) mod testing {
     /// (`since` is 0, or byte `since - 1` is a LF) that a skip rule matches
     /// is a marker line; the first partial line passes as it is (is one
     /// marker with `--skip-partial`); `--until`
-    /// stops after the line that holds byte `until - 1`.
+    /// stops after the line that holds byte `until - 1`; `--last-kept`
+    /// (babysit 0.34.0) sends only the end of the range from the latest
+    /// line start from which the lines kept hold its bytes, the bytes
+    /// before it as one marker.
     pub(crate) fn filtered_log(output: &[u8], since: usize, filter: &LogFilter) -> Vec<u8> {
+        if let (Some(bytes), Some(until)) = (filter.last_kept, filter.until) {
+            let rest = LogFilter {
+                last_kept: None,
+                skip_partial: true,
+                ..*filter
+            };
+            let until = (until as usize).min(output.len());
+            let is_start = |i: usize| i == 0 || output[i - 1] == b'\n';
+            // The kept bytes of the lines from each line start, scanning
+            // backwards from `until`.
+            let starts: Vec<usize> = (since..until).filter(|&i| is_start(i)).collect();
+            let mut kept = 0u64;
+            let mut found = starts.first().copied();
+            for &start in starts.iter().rev() {
+                let lf = output[start..].iter().position(|&b| b == b'\n');
+                let end = lf.map_or(output.len(), |i| start + i + 1);
+                let line = &output[start..end];
+                if lf.is_some() && !skipped(&line[..line.len() - 1], filter.skip) {
+                    kept += line.len() as u64;
+                }
+                if kept >= bytes {
+                    found = Some(start);
+                    break;
+                }
+            }
+            return match found {
+                Some(s) if s > since => {
+                    let mut out = skip_marker((s - since) as u64);
+                    out.push(b'\n');
+                    out.extend(filtered_log(output, s, &rest));
+                    out
+                }
+                _ => filtered_log(output, since, &rest),
+            };
+        }
         let mut out = Vec::new();
         let mut pos = since.min(output.len());
         let mut known = pos == 0 || output[pos - 1] == b'\n';
@@ -1191,16 +1298,18 @@ pub(crate) mod testing {
         out
     }
 
-    /// Whether a skip rule (`K=V[,K=V...]`) matches `line`'s top-level
-    /// string members.
+    /// Whether a skip rule (`K=V[,K=V...]`) matches `line`'s string
+    /// members; a dotted `K` is a path into nested objects (babysit
+    /// 0.34.0).
     pub(crate) fn skipped(line: &[u8], rules: &[&str]) -> bool {
-        let Ok(Value::Object(m)) = serde_json::from_slice(line) else {
+        let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(line) else {
             return false;
         };
         rules.iter().any(|rule| {
             rule.split(',').all(|kv| {
-                let (k, v) = kv.split_once('=').expect("K=V");
-                m.get(k).and_then(Value::as_str) == Some(v)
+                let (k, want) = kv.split_once('=').expect("K=V");
+                let found = k.split('.').try_fold(&v, |v, key| v.get(key));
+                found.and_then(Value::as_str) == Some(want)
             })
         })
     }
@@ -1479,6 +1588,9 @@ mod tests {
         /// Babysit 0.30.0: [`Transport::log_with`] with `--skip-partial`
         /// fails with a usage error, before any output.
         no_skip_partial: Arc<AtomicBool>,
+        /// Babysit 0.31.0 to 0.33.0: [`Transport::log_with`] with
+        /// `--last-kept` fails with a usage error, before any output.
+        no_last_kept: Arc<AtomicBool>,
         /// [`Transport::set_log_flags`]'s levels.
         flags: Arc<Mutex<Vec<(String, LogFlags)>>>,
         /// [`Transport::set_log_flags`] remembers nothing (the default).
@@ -1493,6 +1605,7 @@ mod tests {
             let rejected = filter.is_some_and(|f| {
                 self.old.load(Ordering::SeqCst)
                     || f.skip_partial && self.no_skip_partial.load(Ordering::SeqCst)
+                    || f.last_kept.is_some() && self.no_last_kept.load(Ordering::SeqCst)
             });
             self.opened.lock().unwrap().push(Opened {
                 since,
@@ -2058,6 +2171,7 @@ mod tests {
             until: None,
             skip: TRANSCRIPT_SKIP,
             skip_partial: false,
+            last_kept: None,
         };
         let at = |i: usize| lines[..i].iter().map(String::len).sum::<usize>() as u64;
 
@@ -2152,6 +2266,7 @@ mod tests {
                 until: Some(until),
                 skip: TRANSCRIPT_SKIP,
                 skip_partial: true,
+                last_kept: None,
             })]
         );
         assert_eq!(logs.opened.lock().unwrap()[0].since, 1);
@@ -2226,17 +2341,26 @@ mod tests {
     }
 
     /// A window over output whose end is mostly lines left out (pi's
-    /// `get_messages` responses) reads earlier until the lines it shows
-    /// hold a step, reading each part of the output once: what it sends is
-    /// those lines and the skip markers, not the lines left out. Loading
-    /// earlier output from inside that end does the same.
+    /// `get_messages` responses) holds a step of lines shown, each part of
+    /// the output read once: what it sends is those lines and the skip
+    /// markers, not the lines left out. babysit 0.34.0 finds where they
+    /// start itself (`--last-kept`, one read); an older one is read earlier
+    /// and earlier until they do (`flags`). Loading earlier output from
+    /// inside that end does the same.
     #[test]
     fn a_window_holds_a_step_of_lines_shown() {
+        for flags in [LogFlags::LastKept, LogFlags::SkipPartial] {
+            a_window_holds_a_step_of_lines_shown_at(flags);
+        }
+    }
+
+    fn a_window_holds_a_step_of_lines_shown_at(flags: LogFlags) {
         let step = TRANSCRIPT_STEP_BYTES;
         let output = mostly_skipped(3 << 20, 12, 512 << 10);
         let o = output.len() as u64;
         let logs = Logs::default();
         *logs.output.lock().unwrap() = output.clone();
+        logs.set_log_flags("local", flags);
         let s = SessionRef::new("local", "s");
 
         let w =
@@ -2260,9 +2384,23 @@ mod tests {
             "sent {bytes}, kept {}",
             w.kept()
         );
-        // Each part once: from the last step, twice as far each time.
+        // Each part once: from the last step, twice as far each time; or
+        // one read.
         let reads = logs.opened.lock().unwrap().len();
-        assert!(reads <= 7, "{reads} reads");
+        if flags == LogFlags::LastKept {
+            assert_eq!(reads, 1);
+            assert_eq!(logs.filters()[0].unwrap().last_kept, Some(step));
+            // The whole span, from the output's start here.
+            let since = o.saturating_sub(MAX_WINDOW_SPAN).saturating_sub(1);
+            assert_eq!(logs.opened.lock().unwrap()[0].since, since);
+        } else {
+            assert!(reads <= 7, "{reads} reads");
+            assert!(
+                logs.filters()
+                    .iter()
+                    .all(|f| f.unwrap().last_kept.is_none())
+            );
+        }
 
         // Loading earlier output from the start of the third last huge
         // line (inside the output left out).
@@ -2270,6 +2408,7 @@ mod tests {
         let until = all[all.len() - 3].0;
         let logs = Logs::default();
         *logs.output.lock().unwrap() = output.clone();
+        logs.set_log_flags("local", flags);
         let (frames, from) =
             futures::executor::block_on(fetch_earlier(&logs, &s, until, step, TRANSCRIPT_SKIP))
                 .unwrap();
@@ -2302,6 +2441,8 @@ mod tests {
         let o = output.len() as u64;
         let logs = Logs::default();
         *logs.output.lock().unwrap() = output.clone();
+        // Before babysit 0.34.0 (see below for `--last-kept`).
+        logs.set_log_flags("local", LogFlags::SkipPartial);
         let s = SessionRef::new("local", "s");
         let span = 64 * 1024;
         let w = futures::executor::block_on(read_window_within(
@@ -2337,6 +2478,91 @@ mod tests {
         .unwrap();
         assert_eq!(w.from, 0);
         assert_eq!(w.skipped.len(), 10);
+
+        // babysit 0.34.0: one read of the span, the same.
+        let output = line.repeat(300).into_bytes();
+        let o = output.len() as u64;
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output;
+        let w = futures::executor::block_on(read_window_within(
+            &logs,
+            &s,
+            o,
+            1024,
+            span,
+            TRANSCRIPT_SKIP,
+        ))
+        .unwrap();
+        assert_eq!(w.from, o - span);
+        assert!(w.frames.is_empty());
+        assert_eq!(w.end, o);
+        assert_eq!(logs.opened.lock().unwrap().len(), 1);
+    }
+
+    /// A babysit older than 0.34.0 rejects `--last-kept`: the window is
+    /// read in growing steps instead, the host is remembered at the level
+    /// below, and the lines are the same as babysit 0.34.0 gives. From the
+    /// output's start, the lines babysit sends after its marker start the
+    /// window; with fewer lines than a step, it starts where reading did.
+    #[test]
+    fn a_window_steps_down_started_at_last_kept() {
+        let step = 4096;
+        let mut output = Vec::new();
+        for i in 0..40 {
+            output.extend(typed("agent_end").bytes());
+            output.extend(
+                format!(
+                    "{{\"type\":\"message_end\",\"i\":{i},\"p\":\"{}\"}}\n",
+                    "x".repeat(400)
+                )
+                .bytes(),
+            );
+        }
+        let o = output.len() as u64;
+        let s = SessionRef::new("local", "s");
+        let window = |logs: &Logs| {
+            futures::executor::block_on(read_window(logs, &s, o, step, TRANSCRIPT_SKIP)).unwrap()
+        };
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let new = window(&logs);
+        assert_eq!(logs.opened.lock().unwrap().len(), 1);
+        assert!(new.kept() >= step);
+        assert!(new.from > 0, "the lines before it are earlier output");
+        assert_eq!(new.first_line, Some(new.from));
+        assert_eq!(new.frames[0].start, new.from);
+        assert!(
+            new.kept() - (new.frames[0].bytes.len() as u64 + 1) < step,
+            "the latest start"
+        );
+
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        logs.no_last_kept.store(true, Ordering::SeqCst);
+        let old = window(&logs);
+        assert_eq!(logs.log_flags("local"), LogFlags::SkipPartial);
+        let filters = logs.filters();
+        assert_eq!(filters[0].unwrap().last_kept, Some(step));
+        assert!(filters[1..].iter().all(|f| f.unwrap().last_kept.is_none()));
+        // In steps it reads a little more, never less.
+        assert!(old.from <= new.from);
+        let got = |w: &Earlier| -> Vec<u64> {
+            w.frames
+                .iter()
+                .map(|f| f.start)
+                .filter(|&s| s >= new.from)
+                .collect()
+        };
+        assert_eq!(got(&old), got(&new));
+        assert_eq!(window(&logs).frames, old.frames, "remembered");
+
+        // Fewer lines than a step: all of them, from the start.
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let w = futures::executor::block_on(read_window(&logs, &s, o, 1 << 20, TRANSCRIPT_SKIP))
+            .unwrap();
+        assert_eq!(w.from, 0);
+        assert_eq!(w.frames.len(), 40);
     }
 
     /// A followed transcript starts with its window (about a step of lines
@@ -2420,6 +2646,7 @@ mod tests {
             until: Some(100),
             skip: TRANSCRIPT_SKIP,
             skip_partial: false,
+            last_kept: None,
         };
         assert_eq!(logs.filters(), [Some(filter), None]);
         assert_eq!(logs.log_flags("local"), LogFlags::Plain);

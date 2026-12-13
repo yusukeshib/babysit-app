@@ -1676,3 +1676,77 @@ fn streaming_tool_call_only_message_shows_no_lone_ellipsis() {
     ]);
     assert_eq!(t.items[0].to_value()["has_content"], true);
 }
+
+/// Recorded (pi 1.9.0, its text scrubbed: letters replaced, structure,
+/// ids and numbers kept; the image replaced by a 1x1 PNG): a shell tool
+/// call whose result has links, one that failed (`isError`), and a read
+/// of an image file, each with its `tool_execution_*` events and its
+/// `toolResult` message.
+const TOOL_RESULTS_FIXTURE: &[u8] =
+    include_bytes!("../../../tests/fixtures/pi-session-tool-results.jsonl");
+
+/// The skip rules of the `toolResult` messages in
+/// [`crate::pi::TRANSCRIPT_SKIP`] and [`crate::pi::DECK_SKIP`].
+const TOOL_RESULT_RULES: &[&str] = &[
+    "type=message_start,message.role=toolResult",
+    "type=message_end,message.role=toolResult",
+];
+
+/// A transcript read without the `toolResult` messages (babysit 0.34.0
+/// leaves them out, see [`crate::pi::TRANSCRIPT_SKIP`]) has the same
+/// items as one read with them: `tool_execution_end` carries the result,
+/// its links, images and `isError`, and the duration. Recorded sessions
+/// with tool errors, links and an image.
+#[test]
+fn tool_result_messages_add_nothing_to_the_items() {
+    for rule in TOOL_RESULT_RULES {
+        assert!(crate::pi::TRANSCRIPT_SKIP.contains(rule));
+        assert!(crate::pi::DECK_SKIP.contains(rule));
+    }
+    for (name, fixture) in [
+        ("pi-session", FIXTURE),
+        ("pi-session-tools", TOOLS_FIXTURE),
+        ("pi-session-tool-results", TOOL_RESULTS_FIXTURE),
+    ] {
+        let mut f = Framer::new(0);
+        let frames = f.push(fixture);
+        let all: Vec<Line> = frames.iter().map(|fr| Line::parse(&fr.bytes)).collect();
+        let kept: Vec<Line> = frames
+            .iter()
+            .filter(|fr| !crate::tail::testing::skipped(&fr.bytes, TOOL_RESULT_RULES))
+            .map(|fr| Line::parse(&fr.bytes))
+            .collect();
+        let left_out = all.len() - kept.len();
+        assert!(left_out >= 2, "{name}: {left_out} left out");
+        let (with, without) = (replay(&all), replay(&kept));
+        let items = |t: &Transcript| -> Vec<Value> {
+            t.items
+                .iter()
+                .map(|i| serde_json::to_value(i.data(DataUses::ALL)).unwrap())
+                .collect()
+        };
+        assert_eq!(items(&with), items(&without), "{name}");
+        assert_eq!(with.to_value(), without.to_value(), "{name}");
+    }
+    // What the recorded tool results show.
+    let t = replay(&lines_of(TOOL_RESULTS_FIXTURE));
+    let tools: Vec<&ToolItem> = t
+        .items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::Tool(tool) => Some(&**tool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools.len(), 3);
+    assert!(tools.iter().all(|t| t.phase == ToolPhase::Done));
+    assert!(tools.iter().all(|t| t.duration_ms.is_some()));
+    assert!(!tools[0].links.is_empty() && !tools[0].is_error);
+    assert!(!tools[1].links.is_empty() && tools[1].is_error);
+    let image = tools[2].result.as_ref().unwrap()["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["type"] == "image");
+    assert!(image);
+}
