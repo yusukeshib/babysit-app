@@ -1,4 +1,5 @@
-//! Strict JSONL framing for the pi RPC byte stream.
+//! Strict line framing of a session's output byte stream (JSONL records,
+//! or a process's terminal output).
 //!
 //! Records end at LF (`\n`) only. A carriage return directly before the LF is
 //! stripped. Unicode line and paragraph separators (U+2028, U+2029) are
@@ -65,6 +66,15 @@ pub struct Frame {
     pub marker: bool,
 }
 
+/// Which lines a [`Framer`] reads as skip markers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Markers {
+    Off,
+    /// The first line only.
+    First,
+    All,
+}
+
 #[derive(Debug, Clone)]
 pub struct Framer {
     /// The kept bytes of the incomplete line.
@@ -74,8 +84,9 @@ pub struct Framer {
     /// Bytes of the incomplete line dropped after `buf` (over `max_line`).
     dropped: u64,
     max_line: Option<usize>,
-    /// Skip markers stand for the lines they replace.
-    markers: bool,
+    /// Which lines may be skip markers that stand for the lines they
+    /// replace.
+    markers: Markers,
 }
 
 impl Framer {
@@ -87,7 +98,7 @@ impl Framer {
             buf_start: offset,
             dropped: 0,
             max_line: None,
-            markers: false,
+            markers: Markers::Off,
         }
     }
 
@@ -98,8 +109,20 @@ impl Framer {
     /// on from there, so they stay those of the original output.
     pub fn with_markers(offset: u64) -> Self {
         Self {
-            markers: true,
+            markers: Markers::All,
             ..Self::new(offset)
+        }
+    }
+
+    /// Like [`Framer::with_max_line`], where only the first line may be a
+    /// skip marker (as [`Framer::with_markers`] reads it): the marker
+    /// `babysit log --skip-partial` sends for a partial first line, in
+    /// output that is otherwise not filtered (a terminal's, where a line
+    /// that starts with ESC is common and must be counted as read).
+    pub fn with_max_line_first_marker(offset: u64, max: usize) -> Self {
+        Self {
+            markers: Markers::First,
+            ..Self::with_max_line(offset, max)
         }
     }
 
@@ -129,7 +152,7 @@ impl Framer {
 
     /// With markers, the partial line may be a marker (it starts with ESC).
     fn holds_marker_start(&self) -> bool {
-        self.markers && self.buf.first() == Some(&0x1b)
+        self.markers != Markers::Off && self.buf.first() == Some(&0x1b)
     }
 
     /// Drops a partial line [`Self::offset`] does not count (one that may
@@ -171,7 +194,7 @@ impl Framer {
         while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
             self.keep(&rest[..pos]);
             let mut bytes = std::mem::take(&mut self.buf);
-            let marker = if self.markers && self.dropped == 0 {
+            let marker = if self.markers != Markers::Off && self.dropped == 0 {
                 parse_skip_marker(&bytes)
             } else {
                 None
@@ -192,6 +215,9 @@ impl Framer {
             });
             self.buf_start = end;
             self.dropped = 0;
+            if self.markers == Markers::First {
+                self.markers = Markers::Off;
+            }
             rest = &rest[pos + 1..];
         }
         self.keep(rest);

@@ -374,9 +374,10 @@ refused.
   `"on_reach_start": <action>`, run when its first item is drawn (it
   scrolled into view); again while it stays in view, but not before the
   engine answered the last one. The default transcript runs
-  `load_earlier`, which reads the output before a read-only transcript
+  `load_earlier`, which reads the output before a transcript
   (shown as its first item, of kind `earlier`) and does nothing when there
-  is none or while it loads.
+  is none or while it loads; the default log list does the same for a
+  process's Log view (its first row, of kind `log_earlier`).
 - **Templates** render `virtual_list` items: the first whose `match` fits
   (`kind`, optional `type` and `when`) wins. `type` is the record type of a
   `raw` item, the role of a `message` and the tool name of a `tool` (e.g.
@@ -501,7 +502,11 @@ refused.
   running` (agents are deck and pi RPC sessions; a kind with none is
   left out; empty without children). The default definition puts them in
   a collapsible headed by it, open by default, with each
-  child's id as a link to it), `$.log` and
+  child's id as a link to it), `$.log` (a process's Log view: `lines`,
+  first a `log_earlier` row while they do not start at the output's start
+  (`loading`, `more`, `kept_all`; the default log list loads it with
+  `on_reach_start`), then lines keyed by where they start; `count`;
+  `prepended`, as `$.current.prepended`) and
   `$.screen` (process views), `$.filter`, `$.hosts`, `$.deck` (list errors,
   `list_stale_text`: how old the rows are while no host's list is
   followed, e.g. `offline · list updated 3 min ago`, empty otherwise;

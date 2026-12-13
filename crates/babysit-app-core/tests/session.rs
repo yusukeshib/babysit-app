@@ -1,8 +1,8 @@
 //! Integration test: a fake pi RPC server under local babysit.
 //!
-//! Covers opening a session with history (sync from `get_messages`), live
-//! streaming, and resuming by offset after the attach connection drops in the
-//! middle of a line.
+//! Covers opening a session from the end of its output (the window), live
+//! streaming, commands and their responses, dialogs, and resuming by
+//! offset after the attach connection drops in the middle of a line.
 //!
 //! Needs `babysit` on PATH (or `BABYSIT_APP_BABYSIT`) and `python3`. Without
 //! babysit the test is skipped unless `BABYSIT_APP_REQUIRE_BABYSIT` is set (CI).
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use babysit_app_core::pi::reducer::{ItemBody, Transcript};
-use babysit_app_core::pi::rpc::{DialogAnswer, command};
+use babysit_app_core::pi::rpc::{DialogAnswer, Kind, Line, command};
 use babysit_app_core::pi::sync::{Command, ConnState, Update, run_session};
 use babysit_app_core::screen::Screen;
 use babysit_app_core::transport::{
@@ -104,11 +104,11 @@ impl Transport for CuttingTransport {
     ) -> Result<LogStream> {
         self.inner.log_with(s, since, follow, filter)
     }
-    fn log_filter_unsupported(&self, host: &str) -> bool {
-        self.inner.log_filter_unsupported(host)
+    fn log_flags(&self, host: &str) -> babysit_app_core::transport::LogFlags {
+        self.inner.log_flags(host)
     }
-    fn set_log_filter_unsupported(&self, host: &str) {
-        self.inner.set_log_filter_unsupported(host)
+    fn set_log_flags(&self, host: &str, flags: babysit_app_core::transport::LogFlags) {
+        self.inner.set_log_flags(host, flags)
     }
     async fn screenshot(&self, s: &SessionRef) -> Result<Screen> {
         self.inner.screenshot(s).await
@@ -140,6 +140,37 @@ struct Run {
     updates: Vec<Update>,
 }
 
+/// Applies `u` to `t` as the engine does, without the history it keeps:
+/// a window's lines are applied in order.
+fn apply_update(t: &mut Transcript, u: &Update) {
+    match u {
+        Update::Window { frames, .. } => {
+            for f in frames {
+                Update::Frame {
+                    bytes: f.bytes.clone(),
+                    start: f.start,
+                    end: f.end,
+                }
+                .apply_to(t);
+            }
+        }
+        u => u.apply_to(t),
+    }
+}
+
+/// The line of an [`Update::Frame`], parsed.
+fn line_of(u: &Update) -> Option<Line> {
+    match u {
+        Update::Frame { bytes, .. } => Some(Line::parse(bytes)),
+        _ => None,
+    }
+}
+
+/// Whether `u` is a line of the output that settles a run.
+fn settles(u: &Update) -> bool {
+    matches!(line_of(u), Some(Line::Json(r)) if matches!(r.kind, Kind::AgentSettled { .. }))
+}
+
 fn assistant_texts(t: &Transcript) -> Vec<String> {
     t.items
         .iter()
@@ -158,7 +189,7 @@ fn user_texts(t: &Transcript) -> Vec<String> {
         .collect()
 }
 
-/// Opens the session, waits for sync, sends `prompt`, and runs until the
+/// Opens the session, waits until it is live, sends `prompt`, and runs until the
 /// reply `echo: <prompt>` is complete and the run settled.
 async fn open_and_prompt<T: Transport>(transport: &T, session: SessionRef, prompt: &str) -> Run {
     let (cmd_tx, cmd_rx) = mpsc::unbounded();
@@ -187,12 +218,12 @@ async fn open_and_prompt<T: Transport>(transport: &T, session: SessionRef, promp
                 Either::Left((None, _)) => panic!("driver ended early: {:#?}", run.updates),
                 Either::Right(_) => panic!("timed out: {:#?}", run.transcript.items),
             };
-            u.apply_to(&mut run.transcript);
-            let reset = matches!(u, Update::Reset { .. });
-            if let Update::Line(babysit_app_core::pi::rpc::Line::Json(r)) = &u {
+            apply_update(&mut run.transcript, &u);
+            let live = matches!(u, Update::Synced);
+            if let Some(Line::Json(r)) = line_of(&u) {
                 match &r.kind {
-                    babysit_app_core::pi::rpc::Kind::AgentSettled { .. } if sent => settled = true,
-                    babysit_app_core::pi::rpc::Kind::Response(resp)
+                    Kind::AgentSettled { .. } if sent => settled = true,
+                    Kind::Response(resp)
                         if settled && resp.command.as_deref() == Some("get_session_stats") =>
                     {
                         refreshed = true
@@ -201,7 +232,7 @@ async fn open_and_prompt<T: Transport>(transport: &T, session: SessionRef, promp
                 }
             }
             run.updates.push(u);
-            if reset && !sent {
+            if live && !sent {
                 let (cmd, _written) = Command::new(command::prompt(prompt, None));
                 cmd_tx.unbounded_send(cmd).unwrap();
                 sent = true;
@@ -225,7 +256,7 @@ async fn open_and_prompt<T: Transport>(transport: &T, session: SessionRef, promp
         }
         drop(cmd_tx); // closes the driver
         while let Some(u) = up_rx.next().await {
-            u.apply_to(&mut run.transcript);
+            apply_update(&mut run.transcript, &u);
             run.updates.push(u);
         }
         run
@@ -262,7 +293,7 @@ async fn client<T: Transport>(
                 Either::Left((None, _)) => panic!("driver ended early: {:#?}", run.updates),
                 Either::Right(_) => panic!("timed out: {:#?}", run.updates),
             };
-            u.apply_to(&mut run.transcript);
+            apply_update(&mut run.transcript, &u);
             run.updates.push(u);
             let mut send = Vec::new();
             let done = step(&run, &mut send);
@@ -276,7 +307,7 @@ async fn client<T: Transport>(
         }
         drop(cmd_tx);
         while let Some(u) = up_rx.next().await {
-            u.apply_to(&mut run.transcript);
+            apply_update(&mut run.transcript, &u);
             run.updates.push(u);
         }
         run
@@ -306,10 +337,8 @@ fn dialogs(t: &Transcript) -> Vec<(String, String, bool)> {
 fn fake_answers(run: &Run) -> Vec<serde_json::Value> {
     run.updates
         .iter()
-        .filter_map(|u| match u {
-            Update::Line(babysit_app_core::pi::rpc::Line::Json(r))
-                if r.raw["type"] == "fake_answer" =>
-            {
+        .filter_map(|u| match line_of(u) {
+            Some(Line::Json(r)) if r.raw["type"] == "fake_answer" => {
                 Some(r.raw["response"].clone())
             }
             _ => None,
@@ -345,10 +374,7 @@ fn dialogs_asked_before_attaching_are_answered() {
             // 1. A client asks for the dialogs and leaves without answering.
             let mut asked = false;
             let first = client(&cli, session.clone(), |run, send| {
-                let synced = run
-                    .updates
-                    .iter()
-                    .any(|u| matches!(u, Update::Reset { .. }));
+                let synced = run.updates.iter().any(|u| matches!(u, Update::Synced));
                 if synced && !asked {
                     asked = true;
                     send.push(command::prompt("/ask confirm select input editor", None));
@@ -359,10 +385,13 @@ fn dialogs_asked_before_attaching_are_answered() {
             assert!(dialogs(&first.transcript).iter().all(|d| d.2));
 
             // 2. The next client attaches after them: they come from the
-            // output before its offset, pending, and it answers each.
+            // output before its offset (its window), pending, and it
+            // answers each, once the dialogs report came (answered before
+            // it, the run may settle before the scan reports them).
             let mut answered = false;
             let second = client(&cli, session.clone(), |run, send| {
-                if !answered && dialogs(&run.transcript).len() == 4 {
+                let reported = run.updates.iter().any(|u| matches!(u, Update::Dialogs(_)));
+                if !answered && reported && dialogs(&run.transcript).len() == 4 {
                     answered = true;
                     for (id, method, _) in dialogs(&run.transcript) {
                         let answer = match method.as_str() {
@@ -374,11 +403,7 @@ fn dialogs_asked_before_attaching_are_answered() {
                         send.push(command::extension_ui_response(&id, &answer));
                     }
                 }
-                fake_answers(run).len() == 4
-                    && run.updates.iter().any(|u| {
-                        matches!(u, Update::Line(babysit_app_core::pi::rpc::Line::Json(r))
-                            if matches!(r.kind, babysit_app_core::pi::rpc::Kind::AgentSettled { .. }))
-                    })
+                fake_answers(run).len() == 4 && run.updates.iter().any(settles)
             })
             .await;
             let found = second
@@ -421,7 +446,8 @@ fn dialogs_asked_before_attaching_are_answered() {
             // The run settled: pi no longer waits for any of them.
             assert!(dialogs(&second.transcript).iter().all(|d| !d.2));
 
-            // 3. A later client finds them answered: none is pending.
+            // 3. A later client finds them answered: none is pending (its
+            // window shows them, resolved with their run).
             let third = client(&cli, session.clone(), |run, _| {
                 run.updates.iter().any(|u| matches!(u, Update::Dialogs(_)))
             })
@@ -435,7 +461,7 @@ fn dialogs_asked_before_attaching_are_answered() {
                 })
                 .collect();
             assert_eq!(found, [0]);
-            assert!(dialogs(&third.transcript).is_empty());
+            assert!(dialogs(&third.transcript).iter().all(|d| !d.2));
         })
     });
     futures::executor::block_on(cli.kill(&session)).expect("kill fake pi");
@@ -444,13 +470,14 @@ fn dialogs_asked_before_attaching_are_answered() {
     }
 }
 
-/// A dialog asked before attaching is found however many clients opened
-/// the session since: each open adds a `get_messages` response holding
-/// the whole conversation (one line, here 700 KB) after it, which the scan
-/// of the output before the offset reads past. Each client is a fresh
+/// A dialog asked before attaching is found however many large responses
+/// follow it: here `get_messages` responses holding the whole conversation
+/// (one line, 700 KB each), as other clients (older versions of this app)
+/// ask on every open. The window holds only the end of the last one; the
+/// scan of the output before it reads past them. Each client is a fresh
 /// driver, as after an app restart.
 #[test]
-fn dialogs_asked_before_large_snapshots_are_found() {
+fn dialogs_asked_before_large_responses_are_found() {
     if !babysit_available() {
         assert!(
             std::env::var_os("BABYSIT_APP_REQUIRE_BABYSIT").is_none(),
@@ -473,21 +500,23 @@ fn dialogs_asked_before_large_snapshots_are_found() {
             // 1. A large conversation, then a dialog nobody answers.
             let mut asked = false;
             client(&cli, session.clone(), |run, send| {
-                let synced = run
-                    .updates
-                    .iter()
-                    .any(|u| matches!(u, Update::Reset { .. }));
+                let synced = run.updates.iter().any(|u| matches!(u, Update::Synced));
                 if synced && !asked {
                     asked = true;
                     send.push(command::prompt("/big 700000", None));
                     send.push(command::prompt("/ask confirm", None));
+                    // What other clients add to the output.
+                    for _ in 0..3 {
+                        send.push(serde_json::json!({"type": "get_messages"}));
+                    }
                 }
                 dialogs(&run.transcript).len() == 1
+                    && run.updates.iter().filter(|u| big(u)).count() == 3
             })
             .await;
 
-            // 2.-4. Each later client finds it pending, after the previous
-            // clients' snapshots; the last one answers it.
+            // 2.-4. Each later client finds it pending, before those
+            // responses; the last one answers it.
             for n in 0..3 {
                 let last = n == 2;
                 let mut answered = false;
@@ -527,7 +556,7 @@ fn dialogs_asked_before_large_snapshots_are_found() {
             let status = cli.status(&session).await.expect("status");
             assert!(
                 status.output_bytes > 3 * 700_000,
-                "three snapshots follow the dialog: {}",
+                "three large responses follow the dialog: {}",
                 status.output_bytes
             );
         })
@@ -538,8 +567,130 @@ fn dialogs_asked_before_large_snapshots_are_found() {
     }
 }
 
+/// A session with more output than the window opens from its end: the
+/// window starts inside the output, the attach where it ends, and the
+/// output before it (what scrolling up loads) joins it without a line lost
+/// or read twice; lines after the attach follow.
 #[test]
-fn open_sync_and_resume_by_offset() {
+fn a_long_session_opens_from_its_end_and_joins_earlier_output() {
+    if !babysit_available() {
+        assert!(
+            std::env::var_os("BABYSIT_APP_REQUIRE_BABYSIT").is_none(),
+            "babysit is required but not found"
+        );
+        eprintln!("skipping: babysit not found");
+        return;
+    }
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_pi.py");
+    let cli = CliTransport::new();
+    let session = futures::executor::block_on(cli.run(&RunSpec {
+        host: "local".into(),
+        id: None,
+        namespace: "babysit-app-test".into(),
+        command: vec!["python3".into(), "-u".into(), script.into()],
+    }))
+    .expect("start fake pi");
+    let numbered = |t: &Transcript| -> Vec<u32> {
+        user_texts(t)
+            .iter()
+            .filter_map(|s| s.strip_prefix("line ")?.get(..5)?.parse().ok())
+            .collect()
+    };
+    let result = std::panic::catch_unwind(|| {
+        futures::executor::block_on(async {
+            // 1. Long output.
+            let mut asked = false;
+            client(&cli, session.clone(), |run, send| {
+                let live = run.updates.iter().any(|u| matches!(u, Update::Synced));
+                if live && !asked {
+                    asked = true;
+                    send.push(command::prompt("/lines 4000", None));
+                }
+                numbered(&run.transcript).last() == Some(&3999)
+            })
+            .await;
+
+            // 2. A new client: the window, then a prompt and its reply.
+            let second = open_and_prompt(&cli, session.clone(), "after").await;
+            let (frames, from) = second
+                .updates
+                .iter()
+                .find_map(|u| match u {
+                    Update::Window { frames, from } => Some((frames.clone(), *from)),
+                    _ => None,
+                })
+                .expect("a window");
+            assert!(from > 0, "the window starts inside the output");
+            let mut window = Transcript::new();
+            for f in &frames {
+                Update::Frame {
+                    bytes: f.bytes.clone(),
+                    start: f.start,
+                    end: f.end,
+                }
+                .apply_to(&mut window);
+            }
+            let shown = numbered(&window);
+            assert_eq!(shown.last(), Some(&3999));
+            assert!(shown.windows(2).all(|w| w[1] == w[0] + 1), "contiguous");
+            // The attach starts where the window ends: the first line after
+            // it is the first after the window's last.
+            let last_end = frames.last().unwrap().end;
+            let first_live = second
+                .updates
+                .iter()
+                .find_map(|u| match u {
+                    Update::Frame { start, .. } => Some(*start),
+                    _ => None,
+                })
+                .expect("a live line");
+            assert_eq!(first_live, last_end);
+            assert_eq!(user_texts(&second.transcript).last().unwrap(), "after");
+
+            // 3. Scrolling up: the output before the window joins it.
+            let step = babysit_app_core::tail::TRANSCRIPT_STEP_BYTES;
+            let earlier = babysit_app_core::tail::fetch_earlier(
+                &cli,
+                &session,
+                from,
+                step,
+                babysit_app_core::pi::TRANSCRIPT_SKIP,
+            )
+            .await
+            .expect("earlier output")
+            .0;
+            let mut before = Transcript::new();
+            for f in &earlier {
+                Update::Frame {
+                    bytes: f.bytes.clone(),
+                    start: f.start,
+                    end: f.end,
+                }
+                .apply_to(&mut before);
+            }
+            let mut all = numbered(&before);
+            assert!(!all.is_empty());
+            all.extend(&shown);
+            assert!(
+                all.windows(2).all(|w| w[1] == w[0] + 1),
+                "no line lost or read twice where they join"
+            );
+            assert_eq!(earlier.last().unwrap().end, frames[0].start);
+        })
+    });
+    futures::executor::block_on(cli.kill(&session)).expect("kill fake pi");
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}
+
+/// A large line of the output (one of the `get_messages` responses).
+fn big(u: &Update) -> bool {
+    matches!(u, Update::Frame { bytes, .. } if bytes.len() > 700_000)
+}
+
+#[test]
+fn open_live_and_resume_by_offset() {
     if !babysit_available() {
         assert!(
             std::env::var_os("BABYSIT_APP_REQUIRE_BABYSIT").is_none(),
@@ -564,17 +715,24 @@ fn open_sync_and_resume_by_offset() {
             let first = open_and_prompt(&cli, session.clone(), "first").await;
             assert_eq!(user_texts(&first.transcript), vec!["first"]);
             assert_eq!(assistant_texts(&first.transcript), vec!["echo: first"]);
-            // The stderr line was written before we attached: not shown.
-            assert!(
-                !first
-                    .transcript
-                    .items
-                    .iter()
-                    .any(|i| matches!(i.body, ItemBody::Text { .. }))
-            );
+            // The stderr line written before we attached is in the window
+            // (the output is what the transcript shows).
+            let texts: Vec<String> = first
+                .transcript
+                .items
+                .iter()
+                .filter_map(|i| match &i.body {
+                    ItemBody::Text { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts, ["fake-pi: ready"]);
+            // Nothing asks pi for its conversation.
+            let written = format!("{:?}", first.updates);
+            assert!(!written.contains("get_messages"));
 
-            // 2. Second client: history comes from the snapshot, and the
-            // first attach drops mid-line during the streamed reply.
+            // 2. Second client: what came before comes from its window, and
+            // the first attach drops mid-line during the streamed reply.
             let cutting = CuttingTransport {
                 inner: CliTransport::new(),
                 armed: Arc::new(AtomicBool::new(true)),
@@ -586,15 +744,18 @@ fn open_sync_and_resume_by_offset() {
                 cutting.cut.load(Ordering::SeqCst),
                 "the cutting attach was cut"
             );
-            let reset = second
+            let window = second
                 .updates
                 .iter()
                 .find_map(|u| match u {
-                    Update::Reset { messages } => Some(messages.len()),
+                    Update::Window { frames, from } => Some((frames.len(), *from)),
                     _ => None,
                 })
-                .expect("synced from get_messages");
-            assert_eq!(reset, 2, "snapshot has the first exchange");
+                .expect("a window");
+            assert!(
+                window.0 > 2 && window.1 == 0,
+                "the first exchange: {window:?}"
+            );
             // It reconnected from the middle of a line: the byte before
             // the offset is not a line's end.
             let cut_at = second
@@ -621,7 +782,11 @@ fn open_sync_and_resume_by_offset() {
                 .transcript
                 .items
                 .iter()
-                .filter(|i| matches!(i.body, ItemBody::Raw { .. } | ItemBody::Text { .. }))
+                .filter(|i| match &i.body {
+                    ItemBody::Raw { .. } => true,
+                    ItemBody::Text { text } => text != "fake-pi: ready",
+                    _ => false,
+                })
                 .collect();
             assert!(raw.is_empty(), "no garbled lines: {raw:#?}");
             // The status line from the stats asked for after the run.
@@ -711,10 +876,12 @@ fn earlier_output_is_filtered_when_babysit_can() {
         futures::executor::block_on(babysit_app_core::tail::fetch_earlier(
             &cli,
             &session,
-            0,
             status.output_bytes,
+            status.output_bytes,
+            babysit_app_core::pi::TRANSCRIPT_SKIP,
         ))
         .expect("earlier output")
+        .0
     };
     let texts = |frames: &[babysit_app_core::framing::Frame]| {
         frames
@@ -723,7 +890,7 @@ fn earlier_output_is_filtered_when_babysit_can() {
             .collect::<Vec<_>>()
     };
     let frames = read();
-    if cli.log_filter_unsupported("local") {
+    if cli.log_flags("local") == babysit_app_core::transport::LogFlags::Plain {
         eprintln!("babysit cannot filter its log: read plain");
         assert_eq!(texts(&frames), lines);
         // Remembered: plain at once.
@@ -733,15 +900,19 @@ fn earlier_output_is_filtered_when_babysit_can() {
         let starts: Vec<u64> = frames.iter().map(|f| f.start).collect();
         let at = |i: usize| lines[..i].iter().map(|l| l.len() as u64 + 1).sum::<u64>();
         assert_eq!(starts, [at(0), at(2), at(4)]);
-        // Up to `until`: the lines that start before it.
-        let frames = futures::executor::block_on(babysit_app_core::tail::fetch_earlier(
+        // Up to `until`: the lines that start before it. A step of the
+        // bytes from 1 to `until` holds fewer bytes of lines kept: reading
+        // starts earlier, here at the output's start.
+        let (frames, from) = futures::executor::block_on(babysit_app_core::tail::fetch_earlier(
             &cli,
             &session,
-            1,
             at(3),
+            at(3) - 1,
+            babysit_app_core::pi::TRANSCRIPT_SKIP,
         ))
         .expect("earlier output");
-        assert_eq!(texts(&frames), [lines[2]]);
+        assert_eq!(texts(&frames), [lines[0], lines[2]]);
+        assert_eq!(from, 0);
     }
 }
 

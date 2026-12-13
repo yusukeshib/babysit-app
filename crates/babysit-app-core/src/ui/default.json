@@ -416,21 +416,12 @@
             "visible": "$.session.view_log",
             "children": [
               {
-                "id": "log-truncated",
-                "type": "row",
-                "padding_x": 16,
-                "padding_y": 4,
-                "visible": "$.log.truncated",
-                "children": [
-                  { "id": "log-truncated-text", "type": "text", "text": "Last {{ $.log.count }} lines ({{ $.log.dropped }} earlier lines not shown)", "style": "tertiary" }
-                ]
-              },
-              {
                 "id": "log",
                 "type": "virtual_list",
                 "items": "$.log.lines",
                 "padding": 16,
-                "follow_tail": true
+                "follow_tail": true,
+                "on_reach_start": "load_earlier"
               }
             ]
           },
@@ -902,6 +893,21 @@
         "children": [
           { "id": "earlier-loading", "type": "text", "text": "Loading earlier messages…", "style": "tertiary", "visible": "item.loading" },
           { "id": "earlier-more", "type": "text", "text": "Earlier messages load as you scroll up", "style": "tertiary", "visible": "!item.loading" }
+        ]
+      }
+    },
+    {
+      "name": "log-earlier",
+      "match": { "kind": "log_earlier" },
+      "layout": {
+        "id": "log-earlier",
+        "type": "row",
+        "justify": "center",
+        "padding_y": 4,
+        "children": [
+          { "id": "log-earlier-loading", "type": "text", "text": "Loading earlier output…", "style": "tertiary", "visible": "item.loading" },
+          { "id": "log-earlier-more", "type": "text", "text": "Earlier output loads as you scroll up", "style": "tertiary", "visible": "item.more" },
+          { "id": "log-earlier-kept", "type": "text", "text": "Earlier output not shown (the log keeps the last 8 MiB)", "style": "tertiary", "visible": "item.kept_all" }
         ]
       }
     },

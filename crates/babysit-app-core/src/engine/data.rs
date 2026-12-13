@@ -12,7 +12,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::open::{Body, OpenSession};
+use super::open::{Body, OpenSession, ProcessView};
+
+/// What `$.log` changes with: its lines' revision, where they start and
+/// whether earlier output is loading.
+pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
 use super::protocol::Status;
 use super::{Connection, Engine, Options, SessionHeader, View};
 use crate::pi::reducer::data::{ExtensionData, FooterData, ItemData, QueueData};
@@ -324,8 +328,8 @@ const_str!(EarlierKey = "earlier");
 /// `$.current`: the open session's transcript.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CurrentData<'a> {
-    /// Transcript items. A read-only transcript that does not start at the
-    /// beginning of the output has an `earlier` row first. Keys stay the
+    /// Transcript items. A transcript that does not start at the beginning
+    /// of the output has an `earlier` row first. Keys stay the
     /// same when earlier output is loaded.
     items: Vec<Row<'a>>,
     /// A run is active (between agent_start and agent_settled).
@@ -355,8 +359,8 @@ pub enum Row<'a> {
     Item(ItemData<'a>),
 }
 
-/// Output not loaded yet before a read-only transcript (the first item;
-/// loaded when scrolled to).
+/// Output not loaded yet before a transcript (the first item; loaded when
+/// scrolled to).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct EarlierRow {
     /// Always `earlier`.
@@ -449,8 +453,8 @@ pub struct ConfirmStopData<'a> {
 /// [`DataUses`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RowId {
-    /// The first row of a read-only transcript that does not start at the
-    /// beginning of the output.
+    /// The first row of a transcript that does not start at the beginning
+    /// of the output.
     Earlier { loading: bool },
     /// A transcript item at a revision.
     Item { key: u64, rev: u64 },
@@ -521,16 +525,31 @@ impl Engine {
             };
         };
         let replay = open.replay();
+        // A process's Log view shows `$.log.lines`, anything else
+        // `$.current.items`.
+        let log = open.process().filter(|p| p.view == ProcessView::Log);
+        let (prepended, can_load_earlier) = match log {
+            // Its `log_earlier` row, not loading, while it can keep more.
+            Some(p) => (
+                p.log_prepended,
+                p.log_from.is_some() && p.log_loading.is_none() && !p.log.kept_all(),
+            ),
+            // The `earlier` row (see `row_ids`), not loading, and not
+            // while a replay's mirror shows (see `Replay::stored`).
+            None => (
+                replay.map_or(0, |r| r.prepended),
+                replay
+                    .is_some_and(|r| r.from.is_some() && r.loading.is_none() && r.stored.is_none()),
+            ),
+        };
         SessionHeader {
             session: Some(open.session.clone()),
             status: open.conn.status().0,
             list_loaded,
             title: self.list.title_of(&open.session).map(str::to_owned),
-            prepended: replay.map_or(0, |r| r.prepended),
-            // The `earlier` row (see `row_ids`), not loading.
-            can_load_earlier: !self.replaying()
-                && replay
-                    .is_some_and(|r| r.from.is_some() && r.loading.is_none() && r.stored.is_none()),
+            log_view: log.is_some(),
+            prepended,
+            can_load_earlier: !self.replaying() && can_load_earlier,
             notice,
             listed,
         }
@@ -662,10 +681,8 @@ impl Engine {
     }
 
     /// The rows of `$.current.items`: none while replaying, else the items
-    /// (a deck session's preview's until it syncs, see
-    /// [`OpenSession::shown_transcript`]), after a first row for the earlier
-    /// part when a read-only transcript does not start at the beginning of
-    /// the output (loaded on scrolling up).
+    /// after a first row for the earlier part when a transcript does not
+    /// start at the beginning of the output (loaded on scrolling up).
     pub(super) fn row_ids(&self) -> Vec<RowId> {
         let Some(open) = self.open.as_ref().filter(|_| !self.replaying()) else {
             return Vec::new();
@@ -767,18 +784,21 @@ impl Engine {
     }
 
     /// The revision of the open process's log (`None`: no log).
-    pub(super) fn log_revision(&self) -> Option<(u64, u64)> {
+    pub(super) fn log_revision(&self) -> Option<LogRevision> {
         self.open
             .as_ref()
             .and_then(OpenSession::process)
-            .map(|p| p.log.revision())
+            .map(|p| (p.log.revision(), p.log_from, p.log_loading.is_some()))
     }
 
     /// `$.log`.
     pub(super) fn log_value(&self) -> Value {
         let lines = !self.replaying();
         match self.open.as_ref().and_then(OpenSession::process) {
-            Some(p) => to_value(p.log.data(lines)),
+            Some(p) => {
+                let earlier = p.log_from.map(|_| p.log_loading.is_some());
+                to_value(p.log.data(lines, earlier, p.log_prepended))
+            }
             None => to_value(LogData::empty()),
         }
     }

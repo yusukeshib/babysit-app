@@ -78,6 +78,11 @@ impl Fake {
 }
 
 impl Transport for Fake {
+    /// Its `log` reads the plain output, as a babysit older than 0.30.0:
+    /// windows and steps are sized by the output they cover.
+    fn log_flags(&self, _: &str) -> babysit_app_core::transport::LogFlags {
+        babysit_app_core::transport::LogFlags::Plain
+    }
     async fn status(&self, s: &SessionRef) -> Result<SessionStatus> {
         Ok(SessionStatus {
             state: SessionState::Running,
@@ -191,7 +196,14 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
         transcript.extend_from_slice(&once);
     }
     let transcript = Arc::new(transcript);
-    let log = Arc::new(b"hello\n\x1b[31mred\x1b[0m line\nlast\n".to_vec());
+    // A process's log: long lines first, more than a Log view reads at
+    // first (so it starts with a `log_earlier` row).
+    let mut log = Vec::new();
+    for i in 0..6 {
+        log.extend(format!("{i} {}\n", "x".repeat(60_000)).into_bytes());
+    }
+    log.extend_from_slice(b"hello\n\x1b[31mred\x1b[0m line\nlast\n");
+    let log = Arc::new(log);
     let outputs = rows
         .iter()
         .map(|r| {

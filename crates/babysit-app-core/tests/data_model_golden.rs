@@ -19,10 +19,12 @@
 //! line's `$.current.footer`, the named `$.deck.confirm_stop`, the
 //! notice cleared by a Stop that waits for its confirmation (a state of
 //! its own before it), tool kinds for pi's built-in tools only and the
-//! `description` a tool call states (its summary, without a preview) and
+//! `description` a tool call states (its summary, without a preview),
 //! how old a disconnected transcript and list are
-//! (`$.session.stale_text`, `$.deck.list_stale_text`), and the outbox
-//! (`$.session.can_send`, `$.session.outbox`).
+//! (`$.session.stale_text`, `$.deck.list_stale_text`), the outbox
+//! (`$.session.can_send`, `$.session.outbox`), and for the Log view's
+//! earlier output (`$.log.prepended`, lines keyed by where they start, no
+//! `dropped` or `truncated`).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

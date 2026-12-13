@@ -98,7 +98,7 @@ struct PublishCache {
     children: Option<(u64, Option<SessionRef>, u64)>,
     /// The log's revision (`None`: no log), and whether its lines were
     /// left out.
-    log: Option<(Option<(u64, u64)>, bool)>,
+    log: Option<(Option<super::data::LogRevision>, bool)>,
 }
 
 impl Engine {
@@ -314,7 +314,14 @@ fn header_of(
     rows: &[std::sync::Arc<crate::transport::SessionInfo>],
 ) -> super::SessionHeader {
     let s = &data["session"];
-    let first = &data["current"]["items"][0];
+    // A process's Log view shows `$.log`, anything else `$.current`.
+    let log_view = s["view_log"] == true;
+    let list = if log_view {
+        (&data["log"]["lines"], &data["log"]["prepended"])
+    } else {
+        (&data["current"]["items"], &data["current"]["prepended"])
+    };
+    let first = &list.0[0];
     let notice = &data["deck"]["notice"];
     super::SessionHeader {
         session: (s["open"] == true).then(|| {
@@ -326,8 +333,13 @@ fn header_of(
         status: serde_json::from_value(s["status"].clone()).expect("a session status"),
         list_loaded: data["deck"]["list_loaded"] == true,
         title: s["title"].as_str().map(str::to_owned),
-        prepended: data["current"]["prepended"].as_i64().unwrap_or_default(),
-        can_load_earlier: first["kind"] == "earlier" && first["loading"] == false,
+        log_view,
+        prepended: list.1.as_i64().unwrap_or_default(),
+        can_load_earlier: match first["kind"].as_str() {
+            Some("earlier") => first["loading"] == false,
+            Some("log_earlier") => first["loading"] == false && first["kept_all"] == false,
+            _ => false,
+        },
         notice: (!notice.is_null()).then(|| {
             let level = serde_json::from_value(notice["level"].clone()).expect("a notice level");
             (

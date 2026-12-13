@@ -254,7 +254,7 @@ fn the_schema_matches_the_data_model() {
     let kinds = |at: &str| c.kinds.get(at).map(|(_, seen)| seen.len());
     assert_eq!(kinds("$.current.items[]"), Some(9));
     assert_eq!(kinds("$.sessions[]"), Some(2));
-    assert_eq!(kinds("$.log.lines[]"), Some(1));
+    assert_eq!(kinds("$.log.lines[]"), Some(2));
 }
 
 /// The comparison itself: a key the schema lacks, a value of another type,

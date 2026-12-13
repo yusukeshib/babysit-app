@@ -27,6 +27,7 @@
 
 pub mod ansi;
 pub mod download;
+pub mod driver;
 pub mod engine;
 pub mod filter;
 pub mod framing;

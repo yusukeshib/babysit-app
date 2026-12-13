@@ -244,15 +244,7 @@ impl ToolPhase {
     }
 }
 
-/// How serious a notice is: of a transcript (`notice` items) or of an
-/// action (`$.deck.notice`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum NoticeLevel {
-    Info,
-    Warning,
-    Error,
-}
+pub use crate::driver::NoticeLevel;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -392,42 +384,6 @@ impl Transcript {
         self.push_raw(record, REASON);
     }
 
-    /// Rebuilds the transcript from a `get_messages` response. Notices stay.
-    pub fn reset_from_messages(&mut self, messages: &[Value]) {
-        self.items
-            .retain(|i| matches!(i.body, ItemBody::Notice { .. }));
-        self.in_flight = None;
-        self.open_assistant = None;
-        self.observed = Default::default();
-        for m in messages {
-            let record = Record::from_value(json!({"type": "message_end", "message": m}));
-            match &record.kind {
-                Kind::MessageEnd(msg) => self.message_end(msg, m),
-                _ => self.push_raw(m.clone(), "unparsable message"),
-            }
-        }
-        // Tool calls without a result in the history were interrupted, except
-        // those of the last assistant message while a run is still active.
-        let live = if self.streaming {
-            self.items
-                .iter()
-                .rev()
-                .find(|i| matches!(i.body, ItemBody::Assistant { .. }))
-                .map(|i| i.key)
-        } else {
-            None
-        };
-        for item in &mut self.items {
-            if let ItemBody::Tool(t) = &mut item.body
-                && !t.phase.is_finished()
-                && (live.is_none() || t.block.map(|b| b.0) != live)
-            {
-                t.phase = ToolPhase::Interrupted;
-                item.rev = next_rev();
-            }
-        }
-    }
-
     pub fn set_state(&mut self, state: Value) {
         if let Some(s) = state.get("isStreaming").and_then(Value::as_bool) {
             self.streaming = s;
@@ -461,14 +417,6 @@ impl Transcript {
     pub fn session_ended(&mut self) {
         self.settle();
         self.queue = Queue::default();
-        self.close_dialogs(|_| true);
-    }
-
-    /// The transcript is only shown, never answered in (a deck session's
-    /// preview until its snapshot comes): its pending dialogs end as
-    /// `closed`, so they show without answer controls. Whether pi waits
-    /// for them is the synced transcript's to say.
-    pub fn close_pending_dialogs(&mut self) {
         self.close_dialogs(|_| true);
     }
 
@@ -624,7 +572,8 @@ impl Transcript {
         })
     }
 
-    /// Adds the dialogs found open in the output before the snapshot (see
+    /// Adds the dialogs found open in the output before a deck session's
+    /// window (see
     /// [`scan_dialogs`]), or kept from an earlier visit, that the
     /// transcript does not show yet.
     pub fn add_open_dialogs(&mut self, dialogs: &[OpenDialog]) {
@@ -743,8 +692,7 @@ impl Transcript {
     fn message_end(&mut self, msg: &Message, raw: &Value) {
         match msg.role.as_str() {
             "assistant" => self.observed.assistant(raw),
-            // The first message after a compaction (a `get_messages`
-            // snapshot).
+            // The first message after a compaction.
             "compactionSummary" => self.observed.compacted(),
             _ => {}
         }
@@ -1263,7 +1211,8 @@ fn message_time(raw: &Value) -> Option<u64> {
 }
 
 /// A dialog request which may still wait for its answer: found in the
-/// output before a snapshot (see [`scan_dialogs`]), or kept by the engine
+/// output before a deck session's window (see [`scan_dialogs`]), or kept by
+/// the engine
 /// from an earlier visit ([`Transcript::pending_dialogs`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenDialog {
@@ -1285,8 +1234,9 @@ impl OpenDialog {
     }
 }
 
-/// What some output (the end of the output before a snapshot, through to
-/// when it is reported) says about dialogs.
+/// What some output (the end of the output before a deck session's window,
+/// the window and what was read since, until it is reported) says about
+/// dialogs.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DialogScan {
     /// The dialogs it leaves open.
@@ -1337,8 +1287,8 @@ pub fn dialog_mark(line: &Line) -> Option<Line> {
     }
 }
 
-/// What `lines` (output in order, e.g. the end of the output before a
-/// snapshot) say about dialogs, by the transcript's own rules: a dialog
+/// What `lines` (output in order, e.g. the end of the output before a deck
+/// session's window) say about dialogs, by the transcript's own rules: a dialog
 /// asked inside a run (after its `agent_start`) was resolved once that run
 /// settles (pi settles a run only once nothing of it waits), and one with
 /// a `timeout` has timed out once pi's messages show that much time passing

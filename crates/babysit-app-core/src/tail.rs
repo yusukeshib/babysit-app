@@ -5,14 +5,23 @@
 //! longer run show their transcript, plain processes their log, all read
 //! with `babysit log --raw --since S` ([`crate::transport::Transport::log`]),
 //! which has no way to write to the session. Reading starts near the end of
-//! the output: S = max(0, output_bytes - window), with a window of
-//! [`TRANSCRIPT_STEP_BYTES`] for transcripts (more is read on demand with
-//! [`fetch_earlier`]) and [`TAIL_BYTES`] for logs; when S > 0 the partial
-//! first line is dropped. There is no `get_messages` snapshot: every later
-//! line is applied as it comes.
+//! the output. A Log view reads from S = max(0, output_bytes -
+//! [`LOG_STEP_BYTES`]), dropping the partial first line when S > 0. A
+//! transcript first reads a window: about [`TRANSCRIPT_STEP_BYTES`] of the
+//! lines it shows before the output's end ([`read_window`]: more of the
+//! output when it leaves most lines out), then reads on from where its
+//! last line ends. More is read on demand, when the view is scrolled to its
+//! top, with [`fetch_earlier`] and [`fetch_earlier_log`]. Every later line
+//! is applied as it comes. A deck session that runs starts its transcript
+//! with the same window ([`crate::pi::sync`]).
+//!
+//! Nothing here knows an agent's format: what a transcript leaves out is
+//! passed in (a [`LogFilter`]'s `skip`), and its lines go to the caller as
+//! read.
 //!
 //! A transcript is read leaving out the records its reducer ignores
-//! ([`TRANSCRIPT_SKIP`], `babysit log --skip-json`, babysit 0.30.0), which
+//! (the transcript format's: [`crate::pi::TRANSCRIPT_SKIP`] for pi;
+//! `babysit log --skip-json`, babysit 0.30.0), which
 //! arrive as skip markers counted at their original length
 //! ([`TailReader::with_markers`]); earlier output also stops at its end
 //! (`--until`). A host whose babysit rejects these flags is read plain
@@ -37,13 +46,13 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::framing::{Frame, Framer};
-use crate::pi::sync::{
-    ConnState, EndSignal, Link, Pause, Timing, Update, ended, exited, pause, read_rest,
+use crate::driver::{
+    ConnState, EndSignal, Event, Link, NoCommand, Pause, Timing, ended, exited, pause, read_rest,
     rest_unread, status_with_retries,
 };
+use crate::framing::{Frame, Framer};
 use crate::transport::{
-    LogFilter, LogStream, SessionRef, SessionStatus, Transport, is_usage_error,
+    LogFilter, LogFlags, LogStream, SessionRef, SessionStatus, Transport, is_usage_error,
 };
 use crate::ui::data::const_str;
 use crate::wake::Wake;
@@ -52,8 +61,9 @@ use crate::wake::Wake;
 /// [`MAX_LINE_CHARS`] characters anyway).
 pub const MAX_LOG_LINE_BYTES: usize = 64 * 1024;
 
-/// How much of the existing output a read-only Log view reads.
-pub const TAIL_BYTES: u64 = 1024 * 1024;
+/// How much a process's Log view reads first, and then per step when the
+/// user scrolls to the top ([`fetch_earlier_log`]).
+pub const LOG_STEP_BYTES: u64 = 256 * 1024;
 
 /// How much a read-only transcript reads first, and then per step when the
 /// user scrolls to the top ([`fetch_earlier`]). A full 6 MB log takes
@@ -64,8 +74,8 @@ pub const TRANSCRIPT_STEP_BYTES: u64 = 256 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TailStart {
     /// S = max(0, output_bytes - window): the first byte shown. The window
-    /// is [`TAIL_BYTES`] for a Log view and [`TRANSCRIPT_STEP_BYTES`] for a
-    /// transcript.
+    /// is [`LOG_STEP_BYTES`] for a Log view and [`TRANSCRIPT_STEP_BYTES`]
+    /// for a transcript.
     pub start: u64,
     /// The offset to read from: S - 1 when S > 0 (see [`TailReader`]),
     /// else 0.
@@ -75,17 +85,12 @@ pub struct TailStart {
 }
 
 /// The start of a read-only view of a session with `output_bytes` of
-/// output.
+/// output, reading at most `window` bytes.
 ///
 /// When S > 0 reading starts one byte early, at S - 1, and the first line
 /// read is dropped: if byte S - 1 is a LF, that line is empty and the line
 /// starting at S is kept whole; otherwise the line containing S is partial
 /// and goes.
-pub fn tail_start(output_bytes: u64) -> TailStart {
-    tail_start_within(output_bytes, TAIL_BYTES)
-}
-
-/// [`tail_start`] reading at most `window` bytes.
 pub fn tail_start_within(output_bytes: u64, window: u64) -> TailStart {
     let start = output_bytes.saturating_sub(window);
     TailStart {
@@ -112,9 +117,11 @@ impl TailReader {
     }
 
     /// A reader that keeps at most `max` bytes of a line (see
-    /// [`Framer::with_max_line`]).
+    /// [`Framer::with_max_line`]); the partial first line it drops may be
+    /// a skip marker (`--skip-partial`, see
+    /// [`Framer::with_max_line_first_marker`]).
     pub fn with_max_line(start: TailStart, max: usize) -> Self {
-        Self::on(Framer::with_max_line(start.since, max), start)
+        Self::on(Framer::with_max_line_first_marker(start.since, max), start)
     }
 
     /// A reader of a filtered `babysit log` ([`crate::transport::LogFilter`],
@@ -162,9 +169,26 @@ impl TailReader {
         self.skip
     }
 
+    /// Nothing was read yet of the partial first line it drops: a stream
+    /// opened at [`Self::offset`] may send it as one skip marker
+    /// (`babysit log --skip-partial`, [`LogFilter::skip_partial`]).
+    pub fn is_fresh(&self) -> bool {
+        self.skip
+            && self.framer.committed() == self.framer.offset()
+            && self.framer.pending().is_empty()
+    }
+
     /// Feeds bytes; returns the complete lines to show: not the partial
     /// first line (which can be a skip marker), nor skip markers.
     pub fn push(&mut self, chunk: &[u8]) -> Vec<Frame> {
+        let mut frames = self.push_all(chunk);
+        frames.retain(|f| !f.marker);
+        frames
+    }
+
+    /// [`Self::push`], with the skip markers of the lines left out (not
+    /// that of the partial first line).
+    pub fn push_all(&mut self, chunk: &[u8]) -> Vec<Frame> {
         let mut frames = self.framer.push(chunk);
         if self.skip && !frames.is_empty() {
             frames.remove(0);
@@ -173,7 +197,6 @@ impl TailReader {
         if self.first_line.is_none() {
             self.first_line = frames.first().map(|f| f.start);
         }
-        frames.retain(|f| !f.marker);
         frames
     }
 }
@@ -235,50 +258,63 @@ fn put(line: &mut Vec<char>, cursor: &mut usize, c: char) {
     *cursor += 1;
 }
 
-/// The Log view's lines: the last [`LogBuffer::cap`] lines, each at most
-/// [`MAX_LINE_CHARS`] characters.
+/// The Log view's lines, each at most [`MAX_LINE_CHARS`] characters, keyed
+/// by where they start in the output (their keys stay when earlier output is
+/// put in front). At most [`LOG_MAX_BYTES`] of text are kept: new lines at
+/// the end push the first ones out ([`Self::push`]), and of earlier output
+/// put in front only the newest lines that fit ([`Self::prepend`]), so the
+/// end the view follows is never what goes. Once lines were left out for
+/// the bound, at either end, the buffer keeps all it can
+/// ([`Self::kept_all`]) and loads no more earlier output, even when later
+/// lines push some out again: loading it would push out lines again, and
+/// the view at its top would load forever.
 #[derive(Debug, Clone)]
 pub struct LogBuffer {
+    /// The lines and where each starts.
     lines: VecDeque<(u64, String)>,
     /// Unique per buffer made in the process (see [`Self::revision`]).
     id: u64,
-    next_key: u64,
-    cap: usize,
-    /// Lines dropped from the front so far.
-    pub dropped: u64,
+    /// Changes with the lines.
+    rev: u64,
+    /// The bytes of text kept.
+    bytes: usize,
+    max_bytes: usize,
+    /// Lines were left out to keep within the bound (see
+    /// [`Self::kept_all`]).
+    kept_all: bool,
 }
 
-/// Lines kept by default.
-pub const LOG_LINES: usize = 5000;
+/// The most text a Log view keeps (bytes; about 50,000 lines of a typical
+/// log): enough to scroll back through a long build, bounded for a process
+/// that prints for days.
+pub const LOG_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Longer lines are cut (with `…`).
 pub const MAX_LINE_CHARS: usize = 2000;
 
 impl Default for LogBuffer {
     fn default() -> Self {
-        Self::new(LOG_LINES)
+        Self::new(LOG_MAX_BYTES)
     }
 }
 
 impl LogBuffer {
-    pub fn new(cap: usize) -> Self {
+    /// A buffer keeping at most `max_bytes` of text (at least one line).
+    pub fn new(max_bytes: usize) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Self {
             lines: VecDeque::new(),
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            next_key: 0,
-            cap: cap.max(1),
-            dropped: 0,
+            rev: 0,
+            bytes: 0,
+            max_bytes,
+            kept_all: false,
         }
-    }
-
-    pub fn cap(&self) -> usize {
-        self.cap
     }
 
     /// Changes whenever the lines do; differs between buffers (a buffer
     /// and its clones aside).
     pub fn revision(&self) -> (u64, u64) {
-        (self.id, self.next_key)
+        (self.id, self.rev)
     }
 
     pub fn len(&self) -> usize {
@@ -289,38 +325,101 @@ impl LogBuffer {
         self.lines.is_empty()
     }
 
-    pub fn push(&mut self, text: String) {
-        let text = if text.chars().count() > MAX_LINE_CHARS {
+    /// It keeps all it can: lines were left out to keep within its bound
+    /// ([`LOG_MAX_BYTES`]), and earlier output is not put in front any
+    /// more. Stays so.
+    pub fn kept_all(&self) -> bool {
+        self.kept_all
+    }
+
+    /// Where the first line kept starts in the output.
+    pub fn first_start(&self) -> Option<u64> {
+        self.lines.front().map(|(start, _)| *start)
+    }
+
+    /// `text` cut to [`MAX_LINE_CHARS`] characters.
+    fn cut(text: String) -> String {
+        if text.chars().count() > MAX_LINE_CHARS {
             let mut t: String = text.chars().take(MAX_LINE_CHARS).collect();
             t.push('…');
             t
         } else {
             text
-        };
-        self.lines.push_back((self.next_key, text));
-        self.next_key += 1;
-        while self.lines.len() > self.cap {
-            self.lines.pop_front();
-            self.dropped += 1;
         }
+    }
+
+    /// Adds the line starting at `start` at the end. Returns how many lines
+    /// went from the front to keep within the bound.
+    pub fn push(&mut self, text: String, start: u64) -> usize {
+        let text = Self::cut(text);
+        self.bytes += text.len();
+        self.lines.push_back((start, text));
+        self.rev += 1;
+        let mut dropped = 0;
+        while self.bytes > self.max_bytes && self.lines.len() > 1 {
+            let (_, t) = self.lines.pop_front().expect("more than one line");
+            self.bytes -= t.len();
+            dropped += 1;
+        }
+        if dropped > 0 {
+            self.kept_all = true;
+        }
+        dropped
+    }
+
+    /// Puts `lines` (the output before the first line, each with where it
+    /// starts) in front: the newest of them that fit within the bound
+    /// (nothing once it [`Self::kept_all`]). When not all fit, it keeps all
+    /// it can from now on. Returns how many were put in front.
+    pub fn prepend(&mut self, lines: Vec<(u64, String)>) -> usize {
+        if self.kept_all {
+            return 0;
+        }
+        let mut added = 0;
+        for (start, text) in lines.into_iter().rev() {
+            let text = Self::cut(text);
+            if self.bytes + text.len() > self.max_bytes {
+                self.kept_all = true;
+                break;
+            }
+            self.bytes += text.len();
+            self.lines.push_front((start, text));
+            added += 1;
+        }
+        self.rev += 1;
+        added
     }
 
     /// `$.log` as JSON (see [`Self::data`]).
     pub fn to_value(&self) -> Value {
-        serde_json::to_value(self.data(true)).expect("the log serializes")
+        serde_json::to_value(self.data(true, None, 0)).expect("the log serializes")
     }
 
     /// `$.log`, with its `lines` only when `with_lines` (else none, the
-    /// counts stay).
-    pub fn data(&self, with_lines: bool) -> LogData<'_> {
+    /// counts stay), after an earlier row when `earlier` says the log does
+    /// not start at the output's start (whether that output is loading),
+    /// and how far the lines moved by loading it (`prepended`).
+    pub fn data(&self, with_lines: bool, earlier: Option<bool>, prepended: i64) -> LogData<'_> {
         let lines = if with_lines {
-            self.lines
-                .iter()
-                .map(|(key, text)| LogLineData {
-                    key: *key,
-                    kind: LogLineKind,
-                    text,
+            let earlier = earlier.map(|loading| {
+                let kept_all = self.kept_all && !loading;
+                LogRow::Earlier(LogEarlierRow {
+                    key: LogEarlierKind,
+                    kind: LogEarlierKind,
+                    loading,
+                    more: !loading && !kept_all,
+                    kept_all,
                 })
+            });
+            earlier
+                .into_iter()
+                .chain(self.lines.iter().map(|(key, text)| {
+                    LogRow::Line(LogLineData {
+                        key: *key,
+                        kind: LogLineKind,
+                        text,
+                    })
+                }))
                 .collect()
         } else {
             Vec::new()
@@ -328,23 +427,27 @@ impl LogBuffer {
         LogData {
             lines,
             count: self.lines.len(),
-            dropped: self.dropped,
-            truncated: self.dropped > 0,
+            prepended,
         }
     }
 }
 
 const_str!(LogLineKind = "log_line");
+const_str!(LogEarlierKind = "log_earlier");
 
 /// `$.log`: the open process session's Log view.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LogData<'a> {
-    /// The last lines, escapes stripped.
-    lines: Vec<LogLineData<'a>>,
+    /// The lines kept, escapes stripped; first a `log_earlier` row when they
+    /// do not start at the beginning of the output (loaded on scrolling
+    /// up). Keys stay the same when earlier output is loaded.
+    lines: Vec<LogRow<'a>>,
+    /// Lines kept.
     count: usize,
-    /// Lines dropped from the front (at most 5000 are kept).
-    dropped: u64,
-    truncated: bool,
+    /// How far the lines moved down in `lines` since the view opened, by
+    /// loading earlier output (negative when lines went from the front):
+    /// clients keep their scroll position with it.
+    prepended: i64,
 }
 
 impl LogData<'static> {
@@ -353,13 +456,36 @@ impl LogData<'static> {
         Self {
             lines: Vec::new(),
             count: 0,
-            dropped: 0,
-            truncated: false,
+            prepended: 0,
         }
     }
 }
 
-/// A line of a process's output.
+/// A row of `$.log.lines`.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LogRow<'a> {
+    Earlier(LogEarlierRow),
+    Line(LogLineData<'a>),
+}
+
+/// Output not loaded before the Log view's lines (the first row; loaded
+/// when scrolled to).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LogEarlierRow {
+    /// Always `log_earlier`.
+    key: LogEarlierKind,
+    kind: LogEarlierKind,
+    /// The earlier output is being read.
+    loading: bool,
+    /// It loads on scrolling up (not loading, and not `kept_all`).
+    more: bool,
+    /// The view keeps all it can ([`LOG_MAX_BYTES`]): scrolling up loads
+    /// nothing more (not while loading).
+    kept_all: bool,
+}
+
+/// A line of a process's output, keyed by where it starts in the output.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LogLineData<'a> {
     key: u64,
@@ -367,30 +493,31 @@ pub struct LogLineData<'a> {
     text: &'a str,
 }
 
-/// The lines a read-only transcript's replay leaves out
-/// ([`LogFilter::skip`]): the reducer ignores `agent_end`, `turn_end` and
-/// the answers to `get_messages` (every client's open adds one, holding
-/// the whole conversation). A failed `get_messages` only adds a notice,
-/// which a replay can do without. About half of a pi session's output.
-pub const TRANSCRIPT_SKIP: &[&str] = &[
-    "type=agent_end",
-    "type=turn_end",
-    "type=response,command=get_messages",
-];
-
 /// A `babysit log` opened by [`open_log`].
 pub(crate) struct OpenedLog {
     pub stream: LogStream,
-    /// Opened with a filter: babysit may reject it ([`finish_log`]).
-    filtered: bool,
+    /// The flags it was opened with (what of the asked filter the host's
+    /// babysit takes): babysit may reject them ([`finish_log`]).
+    filter: LogFilter,
+}
+
+impl OpenedLog {
+    /// `filter` at the level below the one this log was opened with
+    /// ([`LogFlags::below`]): what to open again with after [`finish_log`]
+    /// says babysit rejected the flags. Lowered here too, not only in
+    /// [`Transport::set_log_flags`], so a transport that does not remember
+    /// levels (the default) still steps down, at most twice, to a plain
+    /// `babysit log`, instead of being rejected again and again.
+    pub(crate) fn fewer(&self, filter: &LogFilter) -> LogFilter {
+        filter.within(LogFlags::below(&self.filter))
+    }
 }
 
 /// Opens `babysit log --raw` of `session` from `since` (following with
-/// `follow`) with `filter`, or plain when the filter is empty or the
-/// session's host rejected filters before
-/// ([`Transport::log_filter_unsupported`]). Read it with a reader that
-/// knows skip markers ([`TailReader::with_markers`]) and end it with
-/// [`finish_log`].
+/// `follow`) with what of `filter` the session's host takes
+/// ([`Transport::log_flags`], [`LogFilter::within`]), plain when that is
+/// nothing. Read it with a reader that knows skip markers
+/// ([`TailReader::with_markers`]) and end it with [`finish_log`].
 pub(crate) fn open_log<T: Transport>(
     transport: &T,
     session: &SessionRef,
@@ -398,23 +525,26 @@ pub(crate) fn open_log<T: Transport>(
     follow: bool,
     filter: &LogFilter,
 ) -> Result<OpenedLog> {
-    let filtered = !filter.is_empty() && !transport.log_filter_unsupported(&session.host);
-    let stream = if filtered {
-        transport.log_with(session, since, follow, filter)
-    } else {
+    let filter = filter.within(transport.log_flags(&session.host));
+    let stream = if filter.is_empty() {
         transport.log(session, since, follow)
+    } else {
+        transport.log_with(session, since, follow, &filter)
     }
     .context("babysit log failed")?;
-    Ok(OpenedLog { stream, filtered })
+    Ok(OpenedLog { stream, filter })
 }
 
 /// The reader of a stream from [`open_log`] ended (after `delivered` bytes
 /// or none): waits for its end ([`crate::transport::StreamGuard::finish`]).
 /// `Ok(true)` when it ended cleanly. `Ok(false)` when babysit rejected the
-/// filter (a usage error before any output: a babysit older than 0.30.0):
-/// the host is remembered ([`Transport::set_log_filter_unsupported`]) and
-/// the caller reads the same again with a plain `babysit log`. Any other
-/// failure is an error: what was read may be incomplete.
+/// flags (a usage error before any output: `--skip-partial` before 0.31.0,
+/// `--until`/`--skip-json` before 0.30.0): the host is remembered at the
+/// level below ([`LogFlags::below`], [`Transport::set_log_flags`]) and the
+/// caller opens the same again with [`open_log`] and [`OpenedLog::fewer`]
+/// of its filter, which gives fewer flags (at most twice, down to a plain
+/// `babysit log`). Any other failure
+/// is an error: what was read may be incomplete.
 pub(crate) async fn finish_log<T: Transport>(
     transport: &T,
     session: &SessionRef,
@@ -423,52 +553,162 @@ pub(crate) async fn finish_log<T: Transport>(
 ) -> Result<bool> {
     match log.stream.guard.finish().await {
         Ok(()) => Ok(true),
-        Err(e) if log.filtered && !delivered && is_usage_error(&e) => {
+        Err(e) if !log.filter.is_empty() && !delivered && is_usage_error(&e) => {
+            let flags = LogFlags::below(&log.filter);
             eprintln!(
-                "babysit-app: {} rejects babysit log filters, reading plain output: {e:#}",
+                "babysit-app: {} rejects babysit log flags, reading with {flags:?}: {e:#}",
                 session.host
             );
-            transport.set_log_filter_unsupported(&session.host);
+            transport.set_log_flags(&session.host, flags);
             Ok(false)
         }
         Err(e) => Err(e),
     }
 }
 
-/// The lines of a session's output before `until`, reading from about
-/// `from`: every complete line that starts at or after the first line
-/// boundary at `from` and starts before `until`, but the lines a
-/// transcript leaves out ([`TRANSCRIPT_SKIP`], when the host's babysit can).
+/// The lines of a session's output before `until` that a transcript
+/// shows, about `step` bytes of them ([`read_window`]): every complete
+/// line that starts at or after the first line boundary at where reading
+/// started and starts before `until`, but the lines `skip` matches
+/// ([`LogFilter::skip`], when the host's babysit can: a transcript's
+/// format says which, e.g. [`crate::pi::TRANSCRIPT_SKIP`]).
 ///
-/// A read-only view that started reading at `until` (see [`tail_start`])
-/// dropped exactly the lines starting before `until`, so these frames are
-/// what it lacks. Reads without `--follow`, so it ends at the current end
-/// of the output even when no line starts after `until` yet. Never writes
-/// to the session.
+/// A read-only view whose lines start at `until` dropped exactly the
+/// lines starting before `until`, so these frames are what it lacks.
+/// Reads without `--follow`, so it ends at the current end of the output
+/// even when no line starts after `until` yet. Never writes to the
+/// session. Returns the frames and where reading started.
 pub async fn fetch_earlier<T: Transport>(
     transport: &T,
     session: &SessionRef,
-    from: u64,
     until: u64,
-) -> Result<Vec<Frame>> {
-    Ok(
-        read_earlier(transport, session, from, until, TRANSCRIPT_SKIP)
-            .await?
-            .frames,
-    )
+    step: u64,
+    skip: &'static [&'static str],
+) -> Result<(Vec<Frame>, u64)> {
+    let earlier = read_window(transport, session, until, step, skip).await?;
+    Ok((earlier.frames, earlier.from))
 }
 
 /// What [`read_earlier`] read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Earlier {
+    /// Where reading started (see [`read_window`]).
+    pub from: u64,
     /// The lines, without those `skip` left out.
     pub frames: Vec<Frame>,
+    /// The lengths of the lines `skip` left out (their skip markers), in
+    /// order; empty where babysit leaves out nothing.
+    pub skipped: Vec<u64>,
     /// The bytes of output it covered (those of the lines left out too).
     pub read: u64,
     /// Where the first line starting at or after `from`, and before
     /// `until`, starts: the first frame's start, or a line's left out
     /// before it.
     pub first_line: Option<u64>,
+    /// It was read with `skip` given to babysit (`--skip-json`): babysit
+    /// left out the lines it matches. False for a plain read (no `skip`,
+    /// or a host whose babysit does not take it).
+    pub filtered: bool,
+    /// Where the last line it read that starts before `until` ends (a line
+    /// left out too): the next line starts there. `from` when there was
+    /// none.
+    pub end: u64,
+}
+
+impl Earlier {
+    /// The bytes of the lines it returns (not those left out), LFs
+    /// included.
+    pub(crate) fn kept(&self) -> u64 {
+        self.frames.iter().map(|f| f.bytes.len() as u64 + 1).sum()
+    }
+
+    /// This read (of the output up to `later`'s first line) followed by
+    /// `later`, which has a line: one read from this one's `from`.
+    fn then(mut self, later: Earlier) -> Earlier {
+        self.frames.extend(later.frames);
+        self.skipped.extend(later.skipped);
+        Earlier {
+            read: self.read + later.read,
+            first_line: self.first_line.or(later.first_line),
+            end: later.end,
+            ..self
+        }
+    }
+}
+
+/// The most of the output one [`read_window`] covers while it reads
+/// earlier for lines to show (the lines left out included): it bounds
+/// what reading the skip markers of a long run of left-out lines costs.
+pub const MAX_WINDOW_SPAN: u64 = 64 * 1024 * 1024;
+
+/// The lines a transcript shows that start before `until`, about `step`
+/// bytes of them: a window ([`crate::pi::sync`], [`drive_tail`]) or one
+/// step of loading earlier output ([`fetch_earlier`]).
+///
+/// It reads the last `step` bytes before `until` ([`read_earlier`]), then
+/// earlier output, the range from `until` twice as long each time (only
+/// the part not read yet is read, up to the first line read so far):
+/// - while no line starts in what it read (one left out counts), as for
+///   a plain read: a window inside one long line would otherwise read
+///   nothing to show;
+/// - when babysit leaves lines out (a read with `skip`, see
+///   [`Earlier::filtered`]), until the lines it returns
+///   ([`Earlier::kept`]) hold `step` bytes, or the range covers
+///   [`MAX_WINDOW_SPAN`]: output whose end is mostly lines left out (pi's
+///   multi-megabyte `get_messages` responses) would otherwise show almost
+///   nothing, and fill a screen only after dozens of steps. The partial
+///   line a read drops does not count: it may be one of those.
+///
+/// It stops at the output's start. What it returns is one read from its
+/// `from`: the lines in order, each once.
+pub(crate) async fn read_window<T: Transport>(
+    transport: &T,
+    session: &SessionRef,
+    until: u64,
+    step: u64,
+    skip: &'static [&'static str],
+) -> Result<Earlier> {
+    read_window_within(transport, session, until, step, MAX_WINDOW_SPAN, skip).await
+}
+
+/// [`read_window`], covering at most `max_span` of the output while it
+/// reads earlier for lines to show.
+async fn read_window_within<T: Transport>(
+    transport: &T,
+    session: &SessionRef,
+    until: u64,
+    step: u64,
+    max_span: u64,
+    skip: &'static [&'static str],
+) -> Result<Earlier> {
+    let mut from = until.saturating_sub(step);
+    let mut window: Option<Earlier> = None;
+    loop {
+        // Up to the first line read so far (it ends where that one
+        // starts), or everything again while no line started.
+        let later = window.filter(|w| w.first_line.is_some());
+        let to = later.as_ref().and_then(|w| w.first_line).unwrap_or(until);
+        let earlier = read_earlier(transport, session, from, to, skip).await?;
+        let w = match later {
+            Some(later) => earlier.then(later),
+            None => earlier,
+        };
+        let filtered = w.filtered;
+        let enough = if filtered {
+            w.kept() >= step || until - from >= max_span
+        } else {
+            w.first_line.is_some()
+        };
+        if enough || from == 0 {
+            return Ok(w);
+        }
+        let span = (until - from).max(1);
+        from = until.saturating_sub(span.saturating_mul(2));
+        if filtered {
+            from = from.max(until.saturating_sub(max_span));
+        }
+        window = Some(w);
+    }
 }
 
 /// [`fetch_earlier`] leaving out the lines `skip` matches
@@ -480,8 +720,8 @@ pub(crate) struct Earlier {
 /// (babysit's `--until`, or the app's check of what it reads): when the
 /// partial first line it skips runs past `until`, or the line it reads
 /// starts at or after `until`. Neither line is returned, and either can be
-/// megabytes (a `get_messages` response): reading it whole would cost a
-/// transfer the answer does not need.
+/// megabytes: reading it whole would cost a transfer the answer does not
+/// need.
 pub(crate) async fn read_earlier<T: Transport>(
     transport: &T,
     session: &SessionRef,
@@ -489,65 +729,77 @@ pub(crate) async fn read_earlier<T: Transport>(
     until: u64,
     skip: &'static [&'static str],
 ) -> Result<Earlier> {
-    let earlier = read_earlier_as(transport, session, from, until, skip, Unfiltered::Plain).await?;
-    Ok(earlier.expect("read plain when babysit cannot filter"))
+    read_earlier_with(
+        transport,
+        session,
+        from,
+        until,
+        skip,
+        TailReader::with_markers,
+    )
+    .await
 }
 
-/// [`read_earlier`] only when the host's babysit filters (0.30.0):
-/// `Ok(None)`, without reading, when it is known not to
-/// ([`Transport::log_filter_unsupported`]), and when it rejects the filter
-/// (the host is remembered, see [`finish_log`]): the same is not read
-/// plain. For a read that is worth it only filtered (a deck session's
-/// preview, whose plain output can hold megabytes of `get_messages`
-/// responses that would compete with the snapshot).
-pub(crate) async fn read_earlier_filtered<T: Transport>(
+/// The lines of a process's output before `until`, reading from about
+/// `from`, as [`fetch_earlier`] reads a transcript's but leaving out
+/// nothing and keeping at most [`MAX_LOG_LINE_BYTES`] of a line: what a Log
+/// view that starts at `until` lacks.
+pub async fn fetch_earlier_log<T: Transport>(
     transport: &T,
     session: &SessionRef,
     from: u64,
     until: u64,
-    skip: &'static [&'static str],
-) -> Result<Option<Earlier>> {
-    read_earlier_as(transport, session, from, until, skip, Unfiltered::Skip).await
+) -> Result<Vec<Frame>> {
+    let reader = |start| TailReader::with_max_line(start, MAX_LOG_LINE_BYTES);
+    Ok(
+        read_earlier_with(transport, session, from, until, &[], reader)
+            .await?
+            .frames,
+    )
 }
 
-/// What [`read_earlier_as`] does when the host's babysit cannot filter.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Unfiltered {
-    /// Reads the plain output.
-    Plain,
-    /// Reads nothing (`None`).
-    Skip,
-}
-
-async fn read_earlier_as<T: Transport>(
-    transport: &T,
-    session: &SessionRef,
-    from: u64,
-    until: u64,
-    skip: &'static [&'static str],
-    unfiltered: Unfiltered,
-) -> Result<Option<Earlier>> {
-    if unfiltered == Unfiltered::Skip && transport.log_filter_unsupported(&session.host) {
-        return Ok(None);
-    }
-    let start = TailStart {
+/// Where reading from `from` starts: one byte early, dropping the partial
+/// first line (see [`tail_start_within`]).
+fn start_at(from: u64) -> TailStart {
+    TailStart {
         start: from,
         since: from.saturating_sub(1),
         skip_first_line: from > 0,
-    };
-    let mut reader = TailReader::with_markers(start);
-    let filter = LogFilter {
+    }
+}
+
+/// [`read_earlier`] with the reader `reader` makes from where reading
+/// starts.
+async fn read_earlier_with<T: Transport>(
+    transport: &T,
+    session: &SessionRef,
+    from: u64,
+    until: u64,
+    skip: &'static [&'static str],
+    reader: fn(TailStart) -> TailReader,
+) -> Result<Earlier> {
+    let start = start_at(from);
+    let mut reader = reader(start);
+    // The partial first line is dropped: babysit 0.31.0 sends it as one
+    // marker (a re-open after a rejection starts fresh again).
+    let mut filter = LogFilter {
         until: Some(until),
         skip,
+        skip_partial: reader.is_fresh(),
     };
     let mut log = open_log(transport, session, reader.offset(), false, &filter)?;
     let mut delivered = false;
     let mut buf = vec![0u8; 64 * 1024];
-    let mut out = Vec::new();
-    let done = |out: Vec<Frame>, reader: &TailReader| Earlier {
-        frames: out,
-        read: reader.offset() - start.since,
-        first_line: reader.first_line().filter(|&s| s < until),
+    let mut out = Earlier {
+        from,
+        end: from,
+        ..Earlier::default()
+    };
+    let done = |mut out: Earlier, reader: &TailReader, log: &OpenedLog| {
+        out.filtered = !log.filter.skip.is_empty();
+        out.read = reader.offset() - start.since;
+        out.first_line = reader.first_line().filter(|&s| s < until);
+        out
     };
     loop {
         let next_line = if reader.is_skipping() {
@@ -556,7 +808,7 @@ async fn read_earlier_as<T: Transport>(
             reader.committed()
         };
         if next_line >= until {
-            return Ok(Some(done(out, &reader)));
+            return Ok(done(out, &reader, &log));
         }
         match log.stream.reader.read(&mut buf).await {
             Ok(0) => {
@@ -564,28 +816,25 @@ async fn read_earlier_as<T: Transport>(
                     .await
                     .context("reading earlier output")?
                 {
-                    return Ok(Some(done(out, &reader)));
+                    return Ok(done(out, &reader, &log));
                 }
-                if unfiltered == Unfiltered::Skip {
-                    return Ok(None);
-                }
-                // Rejected before any output: the same, plain.
-                log = open_log(
-                    transport,
-                    session,
-                    reader.offset(),
-                    false,
-                    &LogFilter::default(),
-                )?;
+                // Rejected before any output: the same with fewer flags.
+                filter = log.fewer(&filter);
+                log = open_log(transport, session, reader.offset(), false, &filter)?;
             }
             Err(e) => return Err(e).context("reading earlier output"),
             Ok(n) => {
                 delivered = true;
-                for frame in reader.push(&buf[..n]) {
+                for frame in reader.push_all(&buf[..n]) {
                     if frame.start >= until {
-                        return Ok(Some(done(out, &reader)));
+                        return Ok(done(out, &reader, &log));
                     }
-                    out.push(frame);
+                    out.end = frame.end;
+                    if frame.marker {
+                        out.skipped.push(frame.end - frame.start);
+                    } else {
+                        out.frames.push(frame);
+                    }
                 }
             }
         }
@@ -595,29 +844,35 @@ async fn read_earlier_as<T: Transport>(
 /// What a read-only view turns lines into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TailMode {
-    /// pi RPC records for the reducer ([`Update::Frame`]).
-    Transcript,
-    /// Plain text without escapes ([`Update::LogLine`]).
+    /// Records of the transcript's format, as read ([`Event::Line`]),
+    /// leaving out the lines `skip` matches ([`LogFilter::skip`]): those
+    /// the format's reducer ignores, chosen by the caller (e.g.
+    /// [`crate::pi::TRANSCRIPT_SKIP`]).
+    Transcript { skip: &'static [&'static str] },
+    /// Plain text without escapes ([`Event::LogLine`]).
     Log,
 }
 
 impl TailMode {
-    /// What the view's `babysit log` leaves out: a transcript the lines
-    /// its reducer ignores ([`TRANSCRIPT_SKIP`]), a Log view nothing.
-    fn filter(self) -> LogFilter {
-        match self {
-            TailMode::Transcript => LogFilter {
-                until: None,
-                skip: TRANSCRIPT_SKIP,
-            },
-            TailMode::Log => LogFilter::default(),
+    /// What the view's `babysit log` leaves out: a transcript what its
+    /// format says, a Log view nothing. `fresh`: the read starts with the
+    /// partial line the reader drops ([`TailReader::is_fresh`]).
+    fn filter(self, fresh: bool) -> LogFilter {
+        let skip = match self {
+            TailMode::Transcript { skip } => skip,
+            TailMode::Log => &[],
+        };
+        LogFilter {
+            until: None,
+            skip,
+            skip_partial: fresh,
         }
     }
 
     /// The reader of the view's output from `start`.
     fn reader(self, start: TailStart) -> TailReader {
         match self {
-            TailMode::Transcript => TailReader::with_markers(start),
+            TailMode::Transcript { .. } => TailReader::with_markers(start),
             TailMode::Log => TailReader::with_max_line(start, MAX_LOG_LINE_BYTES),
         }
     }
@@ -632,52 +887,59 @@ pub const RESUME_MAX_BYTES: u64 = 1024 * 1024;
 /// Reads a session's output read-only (or the receiver of `updates` goes
 /// away): a running session until it exits, one that `end` already says
 /// has ended only to the current end of its output. Reports
-/// [`Update::Tail`] once reading starts, then lines, offsets and connection
-/// states, as [`crate::pi::sync::run_session`] does. When the session ends
+/// [`Event::Tail`] once reading starts, then lines, offsets and connection
+/// states, as [`crate::pi::sync::run_session`] does. A transcript starts
+/// with its window ([`read_window`]: [`Event::Tail`] says where it starts,
+/// its lines follow), and reading goes on from where its last line ends,
+/// so no line is lost or sent twice at the join. When the session ends
 /// while it is followed (`end` fires, or `status` says so after the stream
 /// ended), the rest of the output is read and the session reported as
 /// exited with that status. Never writes to the session. `wake` ends the
 /// pauses before trying again after a failure (see [`crate::wake`]).
 ///
 /// `resume`: a transcript shown already ends with the line that ends at
-/// this offset: reading starts there when the output is at most
-/// [`RESUME_MAX_BYTES`] longer (its [`Update::Tail`] then starts there),
-/// else as without it. (A Log view never resumes.)
-pub async fn run_tail<T: Transport>(
+/// this offset: reading starts there, without a window, when the output
+/// is at most [`RESUME_MAX_BYTES`] longer (its [`Event::Tail`] then starts
+/// there), else as without it. (A Log view never resumes.)
+pub async fn run_tail<T: Transport, U: From<Event>>(
     transport: &T,
     session: SessionRef,
     mode: TailMode,
     resume: Option<u64>,
     end: EndSignal,
-    updates: UnboundedSender<Update>,
+    updates: UnboundedSender<U>,
     wake: Wake,
 ) -> Result<()> {
     let timing = Timing::real(wake);
-    let result = drive_tail(transport, session, mode, resume, end, &updates, &timing).await;
+    let send = |e: Event| updates.unbounded_send(U::from(e)).is_ok();
+    let result = drive_tail(transport, session, mode, resume, end, &send, &timing).await;
     if let Err(e) = &result {
-        let _ = updates.unbounded_send(Update::State(ConnState::Error(format!("{e:#}"))));
+        send(Event::State(ConnState::Error(format!("{e:#}"))));
     }
     result
 }
 
-/// Turns bytes into updates; false when the view went away.
+/// Turns bytes into events; false when the view went away.
 fn push(
     reader: &mut TailReader,
     mode: TailMode,
     bytes: &[u8],
-    send: &impl Fn(Update) -> bool,
+    send: &impl Fn(Event) -> bool,
 ) -> bool {
     for frame in reader.push(bytes) {
         send(match mode {
-            TailMode::Transcript => Update::Frame {
+            TailMode::Transcript { .. } => Event::Line {
                 bytes: frame.bytes,
                 start: frame.start,
                 end: frame.end,
             },
-            TailMode::Log => Update::LogLine(strip_ansi(&frame.bytes)),
+            TailMode::Log => Event::LogLine {
+                text: strip_ansi(&frame.bytes),
+                start: frame.start,
+            },
         });
     }
-    send(Update::Offset(reader.offset()))
+    send(Event::Offset(reader.offset()))
 }
 
 /// The session ended with status `s`: reads the rest of its output
@@ -688,10 +950,11 @@ async fn end_tail<T: Transport>(
     s: SessionStatus,
     reader: &mut TailReader,
     mode: TailMode,
-    send: &impl Fn(Update) -> bool,
+    send: &impl Fn(Event) -> bool,
 ) -> Result<()> {
     reader.resync();
-    match read_rest(transport, session, reader.offset(), &mode.filter(), |b| {
+    let filter = mode.filter(reader.is_fresh());
+    match read_rest(transport, session, reader.offset(), &filter, |b| {
         push(reader, mode, b, send)
     })
     .await
@@ -712,46 +975,79 @@ async fn drive_tail<T: Transport>(
     mode: TailMode,
     resume: Option<u64>,
     mut end: EndSignal,
-    updates: &UnboundedSender<Update>,
+    send: &impl Fn(Event) -> bool,
     timing: &Timing,
 ) -> Result<()> {
-    let send = |u: Update| updates.unbounded_send(u).is_ok();
-    send(Update::State(ConnState::Connecting));
+    send(Event::State(ConnState::Connecting));
     // Known to have ended (its list row): never follow it.
     let known_end = end.try_recv().ok().flatten();
-    let status = status_with_retries(transport, &session, updates, timing).await;
+    let status = status_with_retries(
+        transport,
+        &session,
+        &|e| {
+            send(e);
+        },
+        timing,
+    )
+    .await;
     // Or told while `status` was asked again (which can take long).
     let known_end = known_end.or_else(|| end.try_recv().ok().flatten());
     let resume = resume.filter(|at| {
-        mode == TailMode::Transcript
+        matches!(mode, TailMode::Transcript { .. })
             && status.output_bytes >= *at
             && status.output_bytes - at <= RESUME_MAX_BYTES
     });
-    let start = match (mode, resume) {
-        // At the start of a line: nothing to drop.
-        (_, Some(at)) => TailStart {
-            start: at,
-            since: at,
-            skip_first_line: false,
-        },
-        (TailMode::Transcript, None) => {
-            tail_start_within(status.output_bytes, TRANSCRIPT_STEP_BYTES)
+    // A transcript's window: about TRANSCRIPT_STEP_BYTES of the lines it
+    // shows before the output's end (`read_window`), and reading goes on
+    // after its last line. A Log view reads from LOG_STEP_BYTES before
+    // the end.
+    let (start, window) = match (mode, resume) {
+        // Reading goes on after the transcript shown.
+        (TailMode::Transcript { .. }, Some(at)) => (start_at(at), None),
+        (TailMode::Transcript { .. }, None) if status.output_bytes == 0 => (start_at(0), None),
+        (TailMode::Transcript { skip }, None) => {
+            let o = status.output_bytes;
+            match read_window(transport, &session, o, TRANSCRIPT_STEP_BYTES, skip).await {
+                Ok(w) => (start_at(w.end), Some(w)),
+                Err(e) => {
+                    // Read from the last step's start, as without one.
+                    eprintln!("babysit-app: reading the window of {session:?}: {e:#}");
+                    (tail_start_within(o, TRANSCRIPT_STEP_BYTES), None)
+                }
+            }
         }
-        (TailMode::Log, None) => tail_start(status.output_bytes),
+        (TailMode::Log, _) => (tail_start_within(status.output_bytes, LOG_STEP_BYTES), None),
     };
     let mut reader = mode.reader(start);
-    let filter = mode.filter();
     let mut buf = vec![0u8; 64 * 1024];
-    let tail = Update::Tail {
-        start: start.start,
-        output_bytes: status.output_bytes,
+    // The view starts with its window's lines, then those read after it.
+    let shown = |window: Option<Earlier>| {
+        let tail = Event::Tail {
+            start: window.as_ref().map_or(start.start, |w| w.from),
+            output_bytes: status.output_bytes,
+        };
+        if !send(tail) {
+            return false;
+        }
+        let Some(w) = window else { return true };
+        for f in w.frames {
+            if !send(Event::Line {
+                bytes: f.bytes,
+                start: f.start,
+                end: f.end,
+            }) {
+                return false;
+            }
+        }
+        send(Event::Offset(w.end))
     };
     if let Some(s) = known_end.or_else(|| (!status.is_running()).then(|| status.clone())) {
         // Not running: read what there is, without following. A log that
         // failed part way is an error, not the whole output.
-        if send(tail)
+        let filter = mode.filter(reader.is_fresh());
+        if shown(window)
             && read_rest(transport, &session, reader.offset(), &filter, |b| {
-                push(&mut reader, mode, b, &send)
+                push(&mut reader, mode, b, send)
             })
             .await?
         {
@@ -761,10 +1057,11 @@ async fn drive_tail<T: Transport>(
     }
     let end = ended(end).fuse();
     pin_mut!(end);
-    let mut first = Some(tail);
+    let mut first = Some(window);
     let mut link = Link::new(false);
-    // The host rejected the filter: follow with a plain `babysit log`.
-    let mut plain = false;
+    // The flags the host's babysit takes, lowered when it rejects some
+    // (see `OpenedLog::fewer`).
+    let mut flags = LogFlags::NEWEST;
     loop {
         // A later stream starts one byte early and drops that byte: one
         // that works delivers at least it, so it proves itself even when
@@ -772,15 +1069,18 @@ async fn drive_tail<T: Transport>(
         // counted to, so not inside a skip marker.
         reader.resync();
         let early = u64::from(first.is_none() && reader.offset() > 0);
-        let filter = if plain { LogFilter::default() } else { filter };
+        // Only a stream that starts with the partial line the reader drops
+        // may have it sent as a marker; never one that resumes inside a
+        // line, or one byte early.
+        let filter = mode.filter(early == 0 && reader.is_fresh()).within(flags);
         let mut log = open_log(transport, &session, reader.offset() - early, true, &filter)?;
         let mut skip = early as usize;
         let mut delivered = false;
         // The first stream counts as working at once: `status` just
         // answered.
         let mut proven = false;
-        if let Some(tail) = first.take() {
-            if !send(tail) {
+        if let Some(window) = first.take() {
+            if !shown(window) {
                 return Ok(());
             }
             link.set_live();
@@ -801,12 +1101,12 @@ async fn drive_tail<T: Transport>(
                         proven = true;
                         if link.proved() {
                             link.set_live();
-                            send(Update::State(ConnState::Live));
+                            send(Event::State(ConnState::Live));
                         }
                     }
                     let dropped = skip.min(n);
                     skip -= dropped;
-                    if !push(&mut reader, mode, &buf[dropped..n], &send) {
+                    if !push(&mut reader, mode, &buf[dropped..n], send) {
                         return Ok(()); // the view went away
                     }
                 }
@@ -816,9 +1116,10 @@ async fn drive_tail<T: Transport>(
         if ended.is_none() {
             match finish_log(transport, &session, &mut log, delivered).await {
                 Ok(true) => {}
-                // Rejected before any output: follow again at once, plain.
+                // Rejected before any output: follow again at once, with
+                // fewer flags.
                 Ok(false) => {
-                    plain = true;
+                    flags = flags.min(LogFlags::below(&log.filter));
                     continue;
                 }
                 Err(e) => eprintln!("babysit-app: following {session:?}: {e:#}"),
@@ -826,23 +1127,23 @@ async fn drive_tail<T: Transport>(
         }
         drop(log);
         if let Some(s) = ended {
-            return end_tail(transport, &session, s, &mut reader, mode, &send).await;
+            return end_tail(transport, &session, s, &mut reader, mode, send).await;
         }
         let status = transport.status(&session).await;
         if let Ok(s) = &status
             && !s.is_running()
         {
-            return end_tail(transport, &session, s.clone(), &mut reader, mode, &send).await;
+            return end_tail(transport, &session, s.clone(), &mut reader, mode, send).await;
         }
         let progressed = reader.offset() > before;
-        let wait = link.lost(reader.offset(), progressed, status.as_ref().err(), |u| {
-            send(u);
+        let wait = link.lost(reader.offset(), progressed, status.as_ref().err(), |e| {
+            send(e);
         });
-        match pause(wait, timing, None, &mut end).await {
+        match pause::<NoCommand>(wait, timing, None, &mut end).await {
             Pause::Elapsed => {}
             Pause::Closed => return Ok(()),
             Pause::Ended(s) => {
-                return end_tail(transport, &session, s, &mut reader, mode, &send).await;
+                return end_tail(transport, &session, s, &mut reader, mode, send).await;
             }
         }
     }
@@ -860,7 +1161,8 @@ pub(crate) mod testing {
     /// What `babysit log --raw --since since` with `filter` sends of
     /// `output` (without `--follow`): a complete line whose start is known
     /// (`since` is 0, or byte `since - 1` is a LF) that a skip rule matches
-    /// is a marker line; the first partial line passes as it is; `--until`
+    /// is a marker line; the first partial line passes as it is (is one
+    /// marker with `--skip-partial`); `--until`
     /// stops after the line that holds byte `until - 1`.
     pub(crate) fn filtered_log(output: &[u8], since: usize, filter: &LogFilter) -> Vec<u8> {
         let mut out = Vec::new();
@@ -873,7 +1175,8 @@ pub(crate) mod testing {
             let lf = output[pos..].iter().position(|&b| b == b'\n');
             let end = lf.map_or(output.len(), |i| pos + i + 1);
             let line = &output[pos..end];
-            if known && lf.is_some() && skipped(&line[..line.len() - 1], filter.skip) {
+            let partial = !known && filter.skip_partial && lf.is_some();
+            if partial || known && lf.is_some() && skipped(&line[..line.len() - 1], filter.skip) {
                 out.extend(skip_marker(line.len() as u64));
                 out.push(b'\n');
             } else {
@@ -890,7 +1193,7 @@ pub(crate) mod testing {
 
     /// Whether a skip rule (`K=V[,K=V...]`) matches `line`'s top-level
     /// string members.
-    fn skipped(line: &[u8], rules: &[&str]) -> bool {
+    pub(crate) fn skipped(line: &[u8], rules: &[&str]) -> bool {
         let Ok(Value::Object(m)) = serde_json::from_slice(line) else {
             return false;
         };
@@ -927,6 +1230,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pi::TRANSCRIPT_SKIP;
     use crate::pi::reducer::{Transcript, apply};
     use crate::pi::rpc::Line;
     use serde_json::json;
@@ -941,16 +1245,16 @@ mod tests {
     #[test]
     fn tail_start_reads_the_last_window() {
         assert_eq!(
-            tail_start(1000),
+            tail_start_within(1000, LOG_STEP_BYTES),
             TailStart {
                 start: 0,
                 since: 0,
                 skip_first_line: false
             }
         );
-        assert_eq!(tail_start(TAIL_BYTES).start, 0);
-        let t = tail_start(20 * 1024 * 1024);
-        assert_eq!(t.start, 20 * 1024 * 1024 - TAIL_BYTES);
+        assert_eq!(tail_start_within(LOG_STEP_BYTES, LOG_STEP_BYTES).start, 0);
+        let t = tail_start_within(20 * 1024 * 1024, LOG_STEP_BYTES);
+        assert_eq!(t.start, 20 * 1024 * 1024 - LOG_STEP_BYTES);
         assert_eq!(t.since, t.start - 1);
         assert!(t.skip_first_line);
     }
@@ -985,7 +1289,7 @@ mod tests {
         assert_eq!(texts(&out), ["second line", "third"]);
 
         // S = 0: nothing is dropped.
-        let mut r = TailReader::new(tail_start(stream.len() as u64));
+        let mut r = TailReader::new(tail_start_within(stream.len() as u64, LOG_STEP_BYTES));
         assert_eq!(texts(&r.push(stream)).len(), 3);
     }
 
@@ -1006,23 +1310,52 @@ mod tests {
         assert_eq!(strip_ansi(b"bad \xff utf8"), "bad \u{fffd} utf8");
     }
 
+    /// New lines push the first ones out past the bound; earlier lines go
+    /// in front only while it is not reached, so the end is never what
+    /// goes. Lines are keyed by where they start, and cut to
+    /// [`MAX_LINE_CHARS`].
     #[test]
-    fn log_buffer_caps_lines() {
-        let mut b = LogBuffer::new(3);
-        for i in 0..5 {
-            b.push(format!("l{i}"));
+    fn log_buffer_keeps_its_end_within_its_bound() {
+        let mut b = LogBuffer::new(6);
+        for i in 0..5u64 {
+            let dropped = b.push(format!("l{i}"), 10 * i);
+            assert_eq!(dropped, usize::from(i == 3 || i == 4), "{i}");
         }
+        assert!(b.kept_all());
+        assert_eq!(b.first_start(), Some(20));
         let v = b.to_value();
         let lines = v["lines"].as_array().unwrap();
         assert_eq!(lines.len(), 3);
         assert_eq!(
             lines[0],
-            json!({"key": 2, "kind": "log_line", "text": "l2"})
+            json!({"key": 20, "kind": "log_line", "text": "l2"})
         );
-        assert_eq!(v["dropped"], 2);
-        assert_eq!(v["truncated"], true);
-        b.push("x".repeat(MAX_LINE_CHARS + 10));
-        let last = b.to_value()["lines"][2]["text"]
+        assert_eq!(v["count"], 3);
+        // Full: nothing goes in front.
+        let rev = b.revision();
+        assert_eq!(b.prepend(vec![(10, "l1".into())]), 0);
+        assert_eq!(b.revision(), rev);
+
+        let mut b = LogBuffer::new(100_000);
+        b.push("c".into(), 20);
+        assert_eq!(b.prepend(vec![(0, "a".into()), (10, "b".into())]), 2);
+        let keys: Vec<u64> = b.to_value()["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["key"].as_u64().unwrap())
+            .collect();
+        assert_eq!(keys, [0, 10, 20]);
+        // With an earlier row first, and how far the lines moved.
+        let d = serde_json::to_value(b.data(true, Some(false), 2)).unwrap();
+        assert_eq!(
+            d["lines"][0],
+            json!({"key": "log_earlier", "kind": "log_earlier", "loading": false,
+                "more": true, "kept_all": false})
+        );
+        assert_eq!(d["prepended"], 2);
+        b.push("x".repeat(MAX_LINE_CHARS + 10), 30);
+        let last = b.to_value()["lines"][3]["text"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -1110,8 +1443,10 @@ mod tests {
     use futures::task::LocalSpawnExt as _;
     use futures::{StreamExt as _, TryStreamExt as _};
 
-    use crate::pi::sync::RETRY_MAX;
-    use crate::pi::sync::testing::Clock;
+    use crate::driver::RETRY_MAX;
+    use crate::driver::testing::Clock;
+    use crate::pi::sync::Update;
+    use crate::transport::LogFlags;
     use crate::transport::{
         Attachment, LogStream, RunSpec, SessionInfo, SessionState, StreamGuard,
     };
@@ -1141,8 +1476,13 @@ mod tests {
         /// Babysit older than 0.30.0: [`Transport::log_with`] fails with a
         /// usage error, before any output.
         old: Arc<AtomicBool>,
-        /// [`Transport::set_log_filter_unsupported`]'s hosts.
-        filterless: Arc<Mutex<Vec<String>>>,
+        /// Babysit 0.30.0: [`Transport::log_with`] with `--skip-partial`
+        /// fails with a usage error, before any output.
+        no_skip_partial: Arc<AtomicBool>,
+        /// [`Transport::set_log_flags`]'s levels.
+        flags: Arc<Mutex<Vec<(String, LogFlags)>>>,
+        /// [`Transport::set_log_flags`] remembers nothing (the default).
+        forgetful: Arc<AtomicBool>,
     }
 
     impl Logs {
@@ -1150,7 +1490,10 @@ mod tests {
         fn open(&self, since: u64, follow: bool, filter: Option<LogFilter>) -> Result<LogStream> {
             let (tx, rx) = unbounded::<Vec<u8>>();
             let dead = self.dead.load(Ordering::SeqCst);
-            let rejected = filter.is_some() && self.old.load(Ordering::SeqCst);
+            let rejected = filter.is_some_and(|f| {
+                self.old.load(Ordering::SeqCst)
+                    || f.skip_partial && self.no_skip_partial.load(Ordering::SeqCst)
+            });
             self.opened.lock().unwrap().push(Opened {
                 since,
                 follow,
@@ -1235,11 +1578,19 @@ mod tests {
         ) -> Result<LogStream> {
             self.open(since, follow, Some(*filter))
         }
-        fn log_filter_unsupported(&self, host: &str) -> bool {
-            self.filterless.lock().unwrap().iter().any(|h| h == host)
+        fn log_flags(&self, host: &str) -> LogFlags {
+            let flags = self.flags.lock().unwrap();
+            flags
+                .iter()
+                .filter(|(h, _)| h == host)
+                .map(|(_, f)| *f)
+                .min()
+                .unwrap_or(LogFlags::NEWEST)
         }
-        fn set_log_filter_unsupported(&self, host: &str) {
-            self.filterless.lock().unwrap().push(host.to_owned());
+        fn set_log_flags(&self, host: &str, flags: LogFlags) {
+            if !self.forgetful.load(Ordering::SeqCst) {
+                self.flags.lock().unwrap().push((host.to_owned(), flags));
+            }
         }
         async fn screenshot(&self, _: &SessionRef) -> Result<crate::screen::Screen> {
             anyhow::bail!("no screen")
@@ -1291,16 +1642,11 @@ mod tests {
             pool.spawner()
                 .spawn_local(async move {
                     let session = SessionRef::new("local", "s");
-                    let r = drive_tail(
-                        &l,
-                        session,
-                        TailMode::Transcript,
-                        None,
-                        end_rx,
-                        &up_tx,
-                        &timing,
-                    )
-                    .await;
+                    let mode = TailMode::Transcript {
+                        skip: TRANSCRIPT_SKIP,
+                    };
+                    let send = |e: Event| up_tx.unbounded_send(Update::from(e)).is_ok();
+                    let r = drive_tail(&l, session, mode, None, end_rx, &send, &timing).await;
                     *done.borrow_mut() = Some(r);
                 })
                 .unwrap();
@@ -1497,8 +1843,8 @@ mod tests {
         t.logs.status_fails.store(false, Ordering::SeqCst);
         wake.notify();
         t.run();
-        assert_eq!(t.opened(), 1);
-        t.output(0, b"first\n");
+        // Its window, then following from the window's end.
+        assert_eq!(t.opened(), 2);
         assert_eq!(t.frames(), ["first"]);
         assert_eq!(notices(&t), 1);
     }
@@ -1534,7 +1880,9 @@ mod tests {
         let r = futures::executor::block_on(run_tail(
             &logs,
             session,
-            TailMode::Transcript,
+            TailMode::Transcript {
+                skip: crate::pi::TRANSCRIPT_SKIP,
+            },
             None,
             end_rx,
             up_tx,
@@ -1642,10 +1990,25 @@ mod tests {
             read: Arc::default(),
         };
         let (from, until) = (300_000u64, 600_000u64);
-        let frames = futures::executor::block_on(fetch_earlier(&fake, &s, from, until)).unwrap();
-        assert!(frames.is_empty());
+        let earlier =
+            futures::executor::block_on(read_earlier(&fake, &s, from, until, TRANSCRIPT_SKIP))
+                .unwrap();
+        assert!(earlier.frames.is_empty());
+        assert_eq!(earlier.first_line, None);
         let read = fake.read.load(Ordering::SeqCst) as u64;
         assert!(read <= until - from + CHUNK as u64, "read {read}");
+        // Fetched for a view, it starts earlier until a line starts: here
+        // the output's start.
+        let (frames, start) = futures::executor::block_on(fetch_earlier(
+            &fake,
+            &s,
+            until,
+            until - from,
+            TRANSCRIPT_SKIP,
+        ))
+        .unwrap();
+        assert_eq!(start, 0);
+        assert_eq!(frames.len(), 1, "the long line, whole");
 
         // A step whose `until` is followed by a 1 MiB line.
         let mut output = b"one\ntwo\n".to_vec();
@@ -1654,7 +2017,8 @@ mod tests {
             output: Arc::new(output),
             read: Arc::default(),
         };
-        let frames = futures::executor::block_on(fetch_earlier(&fake, &s, 0, 8)).unwrap();
+        let (frames, _) =
+            futures::executor::block_on(fetch_earlier(&fake, &s, 8, 8, TRANSCRIPT_SKIP)).unwrap();
         assert_eq!(texts(&frames), ["one", "two"]);
         let read = fake.read.load(Ordering::SeqCst);
         assert!(read <= CHUNK, "read {read}");
@@ -1664,6 +2028,14 @@ mod tests {
     }
 
     // -- Filtered output (babysit 0.30.0's `--until`, `--skip-json`) -----
+
+    /// What a followed transcript asks for.
+    fn transcript_filter(fresh: bool) -> LogFilter {
+        TailMode::Transcript {
+            skip: TRANSCRIPT_SKIP,
+        }
+        .filter(fresh)
+    }
 
     /// A JSON line of type `ty`.
     fn typed(ty: &str) -> String {
@@ -1685,6 +2057,7 @@ mod tests {
         let filter = LogFilter {
             until: None,
             skip: TRANSCRIPT_SKIP,
+            skip_partial: false,
         };
         let at = |i: usize| lines[..i].iter().map(String::len).sum::<usize>() as u64;
 
@@ -1778,6 +2151,7 @@ mod tests {
             [Some(LogFilter {
                 until: Some(until),
                 skip: TRANSCRIPT_SKIP,
+                skip_partial: true,
             })]
         );
         assert_eq!(logs.opened.lock().unwrap()[0].since, 1);
@@ -1786,6 +2160,244 @@ mod tests {
         let earlier = futures::executor::block_on(read_earlier(&logs, &s, 0, at(3), &[])).unwrap();
         assert_eq!(earlier.frames.len(), 3);
         assert_eq!(earlier.first_line, Some(0));
+    }
+
+    /// A pi output whose end is mostly lines a transcript leaves out:
+    /// about `kept` bytes of `message_end` lines, then `huge` `get_messages`
+    /// responses of `size` bytes each, each followed by an `agent_end` (also
+    /// left out) and one short `message_end`.
+    fn mostly_skipped(kept: usize, huge: usize, size: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut n = 0;
+        while out.len() < kept {
+            let pad = "p".repeat(1000);
+            out.extend(
+                format!("{{\"type\":\"message_end\",\"n\":{n},\"pad\":\"{pad}\"}}\n").bytes(),
+            );
+            n += 1;
+        }
+        for i in 0..huge {
+            let data = "m".repeat(size);
+            out.extend(
+                format!(
+                    "{{\"type\":\"response\",\"command\":\"get_messages\",\"data\":\"{data}\"}}\n"
+                )
+                .bytes(),
+            );
+            out.extend(typed("agent_end").bytes());
+            out.extend(format!("{{\"type\":\"message_end\",\"late\":{i}}}\n").bytes());
+        }
+        out
+    }
+
+    /// The lines of `output` a transcript shows that start in
+    /// `from..until`, with where each starts.
+    fn shown_lines(output: &[u8], from: u64, until: u64) -> Vec<(u64, Vec<u8>)> {
+        let mut pos = 0u64;
+        let mut shown = Vec::new();
+        for line in output.split_inclusive(|&b| b == b'\n') {
+            let start = pos;
+            pos += line.len() as u64;
+            let text = &line[..line.len() - 1];
+            if (from..until).contains(&start)
+                && line.ends_with(b"\n")
+                && !testing::skipped(text, TRANSCRIPT_SKIP)
+            {
+                shown.push((start, text.to_vec()));
+            }
+        }
+        shown
+    }
+
+    /// The bytes the non-following `babysit log` streams opened on `logs`
+    /// sent.
+    fn sent(logs: &Logs) -> usize {
+        let output = logs.output.lock().unwrap();
+        logs.opened
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|o| !o.follow)
+            .map(|o| {
+                testing::filtered_log(&output, o.since as usize, &o.filter.unwrap_or_default())
+                    .len()
+            })
+            .sum()
+    }
+
+    /// A window over output whose end is mostly lines left out (pi's
+    /// `get_messages` responses) reads earlier until the lines it shows
+    /// hold a step, reading each part of the output once: what it sends is
+    /// those lines and the skip markers, not the lines left out. Loading
+    /// earlier output from inside that end does the same.
+    #[test]
+    fn a_window_holds_a_step_of_lines_shown() {
+        let step = TRANSCRIPT_STEP_BYTES;
+        let output = mostly_skipped(3 << 20, 12, 512 << 10);
+        let o = output.len() as u64;
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let s = SessionRef::new("local", "s");
+
+        let w =
+            futures::executor::block_on(read_window(&logs, &s, o, step, TRANSCRIPT_SKIP)).unwrap();
+        assert!(w.kept() >= step, "kept {}", w.kept());
+        assert!(w.from > 0, "it did not need the whole output");
+        let got: Vec<(u64, Vec<u8>)> = w
+            .frames
+            .iter()
+            .map(|f| (f.start, f.bytes.clone()))
+            .collect();
+        assert!(
+            got == shown_lines(&output, w.from, o),
+            "every line once, in order"
+        );
+        assert_eq!(w.first_line, got.first().map(|l| l.0));
+        assert_eq!(w.end, o);
+        let bytes = sent(&logs);
+        assert!(
+            bytes as u64 <= w.kept() + 4096,
+            "sent {bytes}, kept {}",
+            w.kept()
+        );
+        // Each part once: from the last step, twice as far each time.
+        let reads = logs.opened.lock().unwrap().len();
+        assert!(reads <= 7, "{reads} reads");
+
+        // Loading earlier output from the start of the third last huge
+        // line (inside the output left out).
+        let all = shown_lines(&output, 0, o);
+        let until = all[all.len() - 3].0;
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let (frames, from) =
+            futures::executor::block_on(fetch_earlier(&logs, &s, until, step, TRANSCRIPT_SKIP))
+                .unwrap();
+        let got: Vec<(u64, Vec<u8>)> = frames.iter().map(|f| (f.start, f.bytes.clone())).collect();
+        assert!(got == shown_lines(&output, from, until));
+        let kept: u64 = frames.iter().map(|f| f.bytes.len() as u64 + 1).sum();
+        assert!(kept >= step, "kept {kept}");
+        assert!(sent(&logs) as u64 <= kept + 4096);
+
+        // Plain (nothing left out): the last step, as before.
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        logs.old.store(true, Ordering::SeqCst);
+        let w =
+            futures::executor::block_on(read_window(&logs, &s, o, step, TRANSCRIPT_SKIP)).unwrap();
+        assert_eq!(w.from, o - step);
+        assert!(w.skipped.is_empty());
+    }
+
+    /// A window over output that is all lines left out stops reading
+    /// earlier once it covers its bound ([`MAX_WINDOW_SPAN`]), showing
+    /// nothing; one that reaches the output's start stops there.
+    #[test]
+    fn a_window_covers_at_most_its_span() {
+        let line = format!(
+            "{{\"type\":\"agent_end\",\"x\":\"{}\"}}\n",
+            "a".repeat(1000)
+        );
+        let output = line.repeat(300).into_bytes();
+        let o = output.len() as u64;
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let s = SessionRef::new("local", "s");
+        let span = 64 * 1024;
+        let w = futures::executor::block_on(read_window_within(
+            &logs,
+            &s,
+            o,
+            1024,
+            span,
+            TRANSCRIPT_SKIP,
+        ))
+        .unwrap();
+        assert_eq!(w.from, o - span);
+        assert!(w.frames.is_empty());
+        assert!(w.first_line.is_some());
+        assert_eq!(w.end, o);
+        let read: u64 = w.skipped.iter().sum();
+        assert!(read <= span + line.len() as u64);
+        // 1, 2, 4, ..., 64 KiB.
+        assert_eq!(logs.opened.lock().unwrap().len(), 7);
+
+        // A shorter output: to its start.
+        let output = line.repeat(10).into_bytes();
+        let o = output.len() as u64;
+        *logs.output.lock().unwrap() = output;
+        let w = futures::executor::block_on(read_window_within(
+            &logs,
+            &s,
+            o,
+            1024,
+            span,
+            TRANSCRIPT_SKIP,
+        ))
+        .unwrap();
+        assert_eq!(w.from, 0);
+        assert_eq!(w.skipped.len(), 10);
+    }
+
+    /// A followed transcript starts with its window (about a step of lines
+    /// shown, read earlier past the lines left out at the output's end)
+    /// and follows from where its last line ends: the next line comes
+    /// once.
+    #[test]
+    fn a_followed_transcript_starts_with_its_window() {
+        let output = mostly_skipped(3 << 20, 12, 512 << 10);
+        let o = output.len() as u64;
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let mut t = Tail::start(logs);
+        let Some(Update::Tail {
+            start,
+            output_bytes,
+        }) = t
+            .seen
+            .iter()
+            .find(|u| matches!(u, Update::Tail { .. }))
+            .cloned()
+        else {
+            panic!("no tail: {:?}", t.seen)
+        };
+        assert_eq!(output_bytes, o);
+        assert!(start > 0);
+        let frames: Vec<(u64, Vec<u8>)> = t
+            .seen
+            .iter()
+            .filter_map(|u| match u {
+                Update::Frame { bytes, start, .. } => Some((*start, bytes.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(frames == shown_lines(&output, start, o));
+        let kept: u64 = frames.iter().map(|f| f.1.len() as u64 + 1).sum();
+        assert!(kept >= TRANSCRIPT_STEP_BYTES, "kept {kept}");
+        assert!(t.seen.contains(&Update::Offset(o)));
+        // Following from the window's end: a byte before it, that LF
+        // dropped.
+        let follow = {
+            let opened = t.logs.opened.lock().unwrap();
+            let last = opened.last().unwrap();
+            assert!(last.follow);
+            assert_eq!(last.since, o - 1);
+            opened.len() - 1
+        };
+        t.output(follow, b"\n{\"type\":\"next\"}\n");
+        let next: Vec<&Update> = t
+            .seen
+            .iter()
+            .filter(|u| matches!(u, Update::Frame { start, .. } if *start >= o))
+            .collect();
+        assert_eq!(
+            next,
+            [&Update::Frame {
+                bytes: br#"{"type":"next"}"#.to_vec(),
+                start: o,
+                end: o + 16,
+            }]
+        );
     }
 
     /// A babysit older than 0.30.0 rejects the flags (a usage error before
@@ -1807,9 +2419,10 @@ mod tests {
         let filter = LogFilter {
             until: Some(100),
             skip: TRANSCRIPT_SKIP,
+            skip_partial: false,
         };
         assert_eq!(logs.filters(), [Some(filter), None]);
-        assert!(logs.log_filter_unsupported("local"));
+        assert_eq!(logs.log_flags("local"), LogFlags::Plain);
         assert_eq!(read().frames.len(), 3);
         assert_eq!(logs.filters(), [Some(filter), None, None]);
 
@@ -1818,7 +2431,10 @@ mod tests {
         *logs.output.lock().unwrap() = lines.concat().into_bytes();
         logs.old.store(true, Ordering::SeqCst);
         let mut got = Vec::new();
-        let filter = TailMode::Transcript.filter();
+        let filter = TailMode::Transcript {
+            skip: TRANSCRIPT_SKIP,
+        }
+        .filter(false);
         let r = futures::executor::block_on(read_rest(&logs, &s, 0, &filter, |b| {
             got.extend_from_slice(b);
             true
@@ -1834,42 +2450,7 @@ mod tests {
         assert!(
             futures::executor::block_on(read_earlier(&logs, &s, 0, 100, TRANSCRIPT_SKIP)).is_err()
         );
-        assert!(!logs.log_filter_unsupported("local"));
-    }
-
-    /// A read that is worth it only filtered gives up when babysit rejects
-    /// the filter (the host is remembered, nothing is read plain), and
-    /// reads nothing once the host is known not to filter. Filtered, it
-    /// reads what `read_earlier` does.
-    #[test]
-    fn a_filtered_only_read_gives_up_without_filters() {
-        let lines = [typed("a"), typed("agent_end"), typed("b")];
-        let s = SessionRef::new("local", "s");
-        let read = |logs: &Logs| {
-            futures::executor::block_on(read_earlier_filtered(logs, &s, 0, 100, TRANSCRIPT_SKIP))
-                .unwrap()
-        };
-        let filter = LogFilter {
-            until: Some(100),
-            skip: TRANSCRIPT_SKIP,
-        };
-
-        let logs = Logs::default();
-        *logs.output.lock().unwrap() = lines.concat().into_bytes();
-        let earlier = read(&logs).expect("filtered");
-        let plain =
-            futures::executor::block_on(read_earlier(&logs, &s, 0, 100, TRANSCRIPT_SKIP)).unwrap();
-        assert_eq!(earlier, plain);
-        assert_eq!(earlier.frames.len(), 2);
-
-        let logs = Logs::default();
-        *logs.output.lock().unwrap() = lines.concat().into_bytes();
-        logs.old.store(true, Ordering::SeqCst);
-        assert_eq!(read(&logs), None);
-        assert_eq!(logs.filters(), [Some(filter)], "no plain retry");
-        assert!(logs.log_filter_unsupported("local"));
-        assert_eq!(read(&logs), None);
-        assert_eq!(logs.filters(), [Some(filter)], "nothing read");
+        assert_eq!(logs.log_flags("local"), LogFlags::NEWEST);
     }
 
     /// A followed transcript asks for the filter and reads markers: their
@@ -1878,7 +2459,7 @@ mod tests {
     #[test]
     fn a_followed_transcript_reads_markers() {
         let mut t = Tail::start(Logs::default());
-        assert_eq!(t.logs.filters(), [Some(TailMode::Transcript.filter())]);
+        assert_eq!(t.logs.filters(), [Some(transcript_filter(false))]);
         let mut marker = crate::framing::skip_marker(1000);
         marker.push(b'\n');
         let mut first = b"first\n".to_vec();
@@ -1916,13 +2497,178 @@ mod tests {
         let mut t = Tail::start(logs);
         assert_eq!(
             t.logs.filters(),
-            [Some(TailMode::Transcript.filter()), None],
+            [Some(transcript_filter(false)), None],
             "no pause"
         );
         t.output(1, b"first\n");
         assert_eq!(t.frames(), ["first"]);
-        assert!(t.logs.log_filter_unsupported("local"));
+        assert_eq!(t.logs.log_flags("local"), LogFlags::Plain);
         let reconnecting = |u: &Update| matches!(u, Update::State(ConnState::Reconnecting { .. }));
         assert_eq!(t.count(reconnecting), 0, "{:?}", t.seen);
+    }
+
+    /// A buffer that left lines out for its bound keeps all it can for
+    /// good, even when later lines push more out (lines of uneven sizes):
+    /// the view at its top does not load forever. Earlier output put in
+    /// front keeps only its newest lines that fit.
+    #[test]
+    fn a_log_buffer_that_left_lines_out_loads_no_more() {
+        let mut b = LogBuffer::new(100);
+        b.push("x".repeat(60), 100);
+        b.push("y".repeat(30), 200);
+        assert!(!b.kept_all());
+        // Of the earlier lines, only the newest that fit (10 bytes).
+        let added = b.prepend(vec![
+            (0, "a".repeat(5)),
+            (10, "b".repeat(20)),
+            (50, "c".repeat(8)),
+        ]);
+        assert_eq!(added, 1);
+        assert!(b.kept_all());
+        assert_eq!(b.first_start(), Some(50));
+        assert_eq!(b.prepend(vec![(0, "a".into())]), 0);
+        // A long line pushes out several; a short one then leaves room,
+        // but it still keeps all it can.
+        assert_eq!(b.push("z".repeat(70), 300), 2);
+        b.push("w".into(), 400);
+        assert!(b.kept_all());
+        let v = serde_json::to_value(b.data(true, Some(false), 0)).unwrap();
+        assert_eq!(v["lines"][0]["kept_all"], true);
+        assert_eq!(v["lines"][0]["more"], false);
+
+        // Pushed out at the end first: the same.
+        let mut b = LogBuffer::new(10);
+        b.push("12345678".into(), 0);
+        assert_eq!(b.push("abc".into(), 9), 1);
+        assert!(b.kept_all());
+        assert_eq!(b.prepend(vec![(0, "1".into())]), 0);
+    }
+
+    /// Flags a host's babysit rejects are dropped a level at a time and
+    /// remembered: `--skip-partial` (0.30.0), then every flag (older).
+    #[test]
+    fn rejected_log_flags_go_down_a_level_at_a_time() {
+        let lines = [typed("a"), typed("agent_end"), typed("b"), typed("c")];
+        let output = lines.concat().into_bytes();
+        let s = SessionRef::new("local", "s");
+        let read = |logs: &Logs| {
+            futures::executor::block_on(read_earlier(
+                logs,
+                &s,
+                3,
+                output.len() as u64,
+                TRANSCRIPT_SKIP,
+            ))
+            .unwrap()
+        };
+        // 0.31.0: the partial first line as one marker, and filters.
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let earlier = read(&logs);
+        assert_eq!(
+            texts(&earlier.frames),
+            [r#"{"type":"b"}"#, r#"{"type":"c"}"#]
+        );
+        assert!(logs.filters()[0].is_some_and(|f| f.skip_partial));
+        // 0.30.0: rejects `--skip-partial`; filters still.
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        logs.no_skip_partial.store(true, Ordering::SeqCst);
+        let earlier = read(&logs);
+        assert_eq!(
+            texts(&earlier.frames),
+            [r#"{"type":"b"}"#, r#"{"type":"c"}"#]
+        );
+        let filters = logs.filters();
+        assert_eq!(filters.len(), 2);
+        assert!(filters[1].is_some_and(|f| !f.skip_partial && !f.skip.is_empty()));
+        assert_eq!(logs.log_flags("local"), LogFlags::Filters);
+        read(&logs);
+        assert_eq!(logs.filters().len(), 3, "remembered");
+        // Older: rejects both levels, then plain.
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        logs.old.store(true, Ordering::SeqCst);
+        let earlier = read(&logs);
+        assert_eq!(earlier.frames.len(), 3, "agent_end is not left out");
+        assert_eq!(logs.filters().len(), 3);
+        assert_eq!(logs.filters()[2], None);
+        assert_eq!(logs.log_flags("local"), LogFlags::Plain);
+    }
+
+    /// A transport that does not remember levels (the default
+    /// `set_log_flags`) still steps down to a plain `babysit log` for each
+    /// read: rejected flags are lowered locally too, so nothing loops.
+    #[test]
+    fn rejected_log_flags_step_down_without_a_memory() {
+        let lines = [typed("a"), typed("agent_end"), typed("b")];
+        let output = lines.concat().into_bytes();
+        let s = SessionRef::new("local", "s");
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        logs.old.store(true, Ordering::SeqCst);
+        logs.forgetful.store(true, Ordering::SeqCst);
+        let earlier = futures::executor::block_on(read_earlier(
+            &logs,
+            &s,
+            0,
+            output.len() as u64,
+            TRANSCRIPT_SKIP,
+        ))
+        .unwrap();
+        assert_eq!(earlier.frames.len(), 3);
+        let filters = logs.filters();
+        assert_eq!(filters.len(), 2, "{filters:?}");
+        assert_eq!(filters[1], None);
+        assert_eq!(logs.log_flags("local"), LogFlags::NEWEST, "not remembered");
+
+        // The rest of an ended session.
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        logs.old.store(true, Ordering::SeqCst);
+        logs.forgetful.store(true, Ordering::SeqCst);
+        let filter = TailMode::Transcript {
+            skip: TRANSCRIPT_SKIP,
+        }
+        .filter(true);
+        let mut got = Vec::new();
+        let r = futures::executor::block_on(read_rest(&logs, &s, 0, &filter, |b| {
+            got.extend_from_slice(b);
+            true
+        }));
+        assert!(r.unwrap());
+        assert_eq!(got, output);
+        assert_eq!(logs.filters().len(), 3, "{:?}", logs.filters());
+        assert_eq!(logs.filters()[2], None);
+
+        // A followed transcript.
+        let logs = Logs::default();
+        logs.old.store(true, Ordering::SeqCst);
+        logs.forgetful.store(true, Ordering::SeqCst);
+        let mut t = Tail::start(logs);
+        assert_eq!(t.logs.filters(), [Some(transcript_filter(false)), None]);
+        t.output(1, b"first\n");
+        assert_eq!(t.frames(), ["first"]);
+    }
+
+    /// A Log view's reader reads the partial first line as one marker
+    /// (`--skip-partial`) and counts its bytes, while later lines that
+    /// start with ESC (colours) are plain lines, counted as read.
+    #[test]
+    fn a_log_reader_reads_only_its_first_line_as_a_marker() {
+        let start = tail_start_within(1000, 990);
+        let mut r = TailReader::with_max_line(start, MAX_LOG_LINE_BYTES);
+        let mut bytes = crate::framing::skip_marker(20);
+        bytes.push(b'\n');
+        bytes.extend(b"\x1b[31mred\x1b[0m\n\x1b[1mpartial");
+        let frames = r.push(&bytes);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].start, start.since + 20);
+        assert_eq!(strip_ansi(&frames[0].bytes), "red");
+        let red_len = "\x1b[31mred\x1b[0m\n".len() as u64;
+        assert_eq!(
+            r.offset(),
+            start.since + 20 + red_len + "\x1b[1mpartial".len() as u64
+        );
     }
 }

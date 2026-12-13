@@ -173,14 +173,12 @@ skipped.
   killed or dead): "This session has ended.", with its transcript still
   readable. A session that runs keeps its composer and dialog controls
   working while it connects or reconnects, with a note that messages are
-  sent once connected (Interrupt waits for the connection); on a first
-  open it shows the
-  end of the output (as a read-only transcript would) until pi's snapshot
-  replaces it. What differs on purpose: a
-  read-only transcript is read from the end of the output (its earlier
-  part loads on scrolling up, 256 KiB at a time, leaving out the records
-  it does not show when the host's babysit can), and while its last
-  256 KiB are replayed
+  sent once connected (Interrupt waits for the connection). Both are
+  read from the end of the output, which is all a transcript shows (its
+  earlier part loads on scrolling up, about 256 KiB of shown records at
+  a time, leaving out the records it does not show when the host's
+  babysit can). What differs on purpose: while a read-only transcript's
+  window is replayed
   the view shows `loading history… N%` instead of a transcript scrolling
   by; a dialog's answer controls write, so a read-only session shows what
   the dialog offers and who answers instead (below).

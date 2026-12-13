@@ -13,6 +13,9 @@ all are answered the run settles.
 
 The prompt "/big <n>" adds a user message of n bytes to the conversation
 without a run (so every `get_messages` response, one line, is that large).
+
+The prompt "/lines <n>" prints n user `message_end` records ("line <i>"),
+without a run: a long output.
 """
 import json
 import sys
@@ -77,6 +80,12 @@ while True:
         size = int(cmd["message"].split()[1])
         messages.append({"role": "user", "content": [{"type": "text", "text": "b" * size}],
                          "timestamp": 0})
+    elif t == "prompt" and cmd.get("message", "").startswith("/lines "):
+        respond(cmd, {"disposition": "handled"})
+        for i in range(int(cmd["message"].split()[1])):
+            text = "line %05d %s" % (i, "x" * 80)
+            out({"type": "message_end", "message": {"role": "user",
+                 "content": [{"type": "text", "text": text}], "timestamp": 0}})
     elif t == "prompt" and cmd.get("message", "").startswith("/ask "):
         respond(cmd, {"disposition": "started"})
         streaming = True

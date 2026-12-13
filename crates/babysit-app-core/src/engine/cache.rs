@@ -1,6 +1,7 @@
 //! The transcripts of deck sessions switched away from, to show them again
 //! at once when they are reopened and resume them from where they stopped
-//! (see [`crate::pi::sync::Start::resume`]) instead of loading a snapshot.
+//! (see [`crate::pi::sync::Start::resume`]) instead of reading their end
+//! again.
 //!
 //! Only synced transcripts of deck sessions that run, whose dialogs were
 //! reported (a resumed transcript never reads the output before its
@@ -15,6 +16,7 @@
 //! entry is taken out when its session opens again: the open session is
 //! never in the cache.
 
+use super::open::History;
 use super::stale::Seen;
 use crate::pi::reducer::Transcript;
 use crate::pi::sync::SyncState;
@@ -30,6 +32,10 @@ pub(super) const CAPACITY_OVER_MIRRORS: usize = 2;
 pub(super) struct Cached {
     /// Items, run state, stats, extension state and queue, as shown.
     pub(super) transcript: Transcript,
+    /// What `transcript` was built from, to load earlier output into it.
+    pub(super) history: History,
+    /// Where its output starts, when not at byte 0.
+    pub(super) from: Option<u64>,
     /// Every line before this offset (the start of a line) is applied to
     /// `transcript`, and none after.
     pub(super) offset: u64,
@@ -94,6 +100,8 @@ mod tests {
     fn cached(offset: u64) -> Cached {
         Cached {
             transcript: Transcript::new(),
+            history: History::default(),
+            from: None,
             offset,
             sync: SyncState::with_prefix("c"),
             started_at: None,
