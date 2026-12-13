@@ -396,8 +396,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   When the output is shorter than the offset (the
   session restarted), the driver starts over with a window at the new
   end, keeping the transcript's notices. An outage shows in the header,
-  not the transcript: `$.session.status_text` (`reconnecting from offset
-  N`, an error) and `$.session.connection_note` (the first failed
+  not the transcript: `$.session.status_text` (`reconnecting…`, an
+  error) and `$.session.connection_note` (the first failed
   `status` of it, commands unanswered, the transcript loaded again),
   however many attaches it takes; the attach that works clears them.
   The session's exit is the transcript's last line. Prompts and dialog answers go

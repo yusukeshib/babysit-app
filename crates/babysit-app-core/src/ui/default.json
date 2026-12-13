@@ -510,7 +510,7 @@
                   }
                 ]
               },
-              { "id": "not-connected-text", "type": "text", "text": "Not connected ({{ $.session.status_text }}). Messages will be sent once connected.", "style": "secondary", "visible": "$.session.disconnected" },
+              { "id": "not-connected-text", "type": "text", "text": "Not connected ({{ $.session.status_text }})", "style": "secondary", "visible": "$.session.disconnected" },
               {
                 "id": "composer-slot",
                 "type": "column",
