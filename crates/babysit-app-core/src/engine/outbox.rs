@@ -57,6 +57,11 @@
 //! go through the outbox: they take the live path, as do `abort`,
 //! `dequeue` and the definition's `send_rpc`. A live-path prompt is
 //! refused while the session has unsent entries, which it would overtake.
+//!
+//! The store keeps the entries not written yet across runs (see
+//! [`super::store`] and [`Outbox::restore`]). An entry kept from an earlier
+//! run, or queued for a session opened from a stored row, is sent only
+//! once this run's list of its host says whether its session still runs.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -140,6 +145,150 @@ impl Outbox {
             .iter()
             .any(|e| e.session == *session && e.state.unsent())
     }
+
+    /// What the store keeps (see [`super::store`]): the entries not written
+    /// yet, in order, and the sessions whose input may be torn. Written
+    /// ones are not kept: their responses cannot be seen after a restart
+    /// (no session is open then), as for a session switched away from.
+    pub(super) fn saved(&self) -> Value {
+        let entries: Vec<Value> = self
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let (state, error, maybe) = match &e.state {
+                    EntryState::Queued => ("queued", None, false),
+                    EntryState::Sending => ("sending", None, false),
+                    EntryState::Failed { error, maybe } => ("failed", Some(error), *maybe),
+                    EntryState::Written => return None,
+                };
+                let request_id = match &e.kind {
+                    EntryKind::Prompt => None,
+                    EntryKind::Answer { request_id } => Some(request_id),
+                };
+                Some(json!({
+                    "key": e.key,
+                    "host": e.session.host,
+                    "id": e.session.id,
+                    "started_at": e.started_at,
+                    "request_id": request_id,
+                    "rpc": e.rpc,
+                    "text": e.text,
+                    "state": state,
+                    "error": error,
+                    "maybe": maybe,
+                    "uncertain": e.uncertain,
+                    "cancel": e.cancel.is_some(),
+                }))
+            })
+            .collect();
+        let torn: std::collections::BTreeSet<&SessionRef> = self.torn.iter().collect();
+        json!({ "entries": entries, "torn": torn })
+    }
+
+    /// Takes in the entries the store kept (see [`Self::saved`]), before
+    /// any of this run, with their keys (another process's, which this
+    /// one's never equal). One that was being sent may have been written:
+    /// it is queued again, uncertain, and sent with the same key, which
+    /// babysit writes at most once. One whose cancel waited for that send
+    /// fails instead: sent again, it might be written although cancelled.
+    /// What cannot be read is left out (counted in the result).
+    pub(super) fn restore(&mut self, v: &Value) -> Restored {
+        let mut out = Restored::default();
+        let mut entries = Vec::new();
+        for e in v
+            .get("entries")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            match restore_entry(e) {
+                Some(entry) => {
+                    if let (EntryKind::Answer { request_id }, true) =
+                        (&entry.kind, entry.state.unsent())
+                    {
+                        out.answering.push(request_id.clone());
+                    }
+                    out.hosts.insert(entry.session.host.clone());
+                    entries.push(entry);
+                }
+                None => out.dropped += 1,
+            }
+        }
+        for s in v
+            .get("torn")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(s) = serde_json::from_value::<SessionRef>(s.clone()) {
+                out.hosts.insert(s.host.clone());
+                self.torn.insert(s);
+            }
+        }
+        entries.append(&mut self.entries);
+        self.entries = entries;
+        out
+    }
+}
+
+/// What [`Outbox::restore`] took in.
+#[derive(Default)]
+pub(super) struct Restored {
+    /// The hosts of the entries' sessions.
+    pub(super) hosts: std::collections::BTreeSet<String>,
+    /// The dialogs answers are on their way to.
+    pub(super) answering: Vec<String>,
+    /// Entries that could not be read.
+    pub(super) dropped: usize,
+}
+
+/// An entry the store kept (see [`Outbox::restore`]); `None` when it cannot
+/// be read.
+fn restore_entry(v: &Value) -> Option<Entry> {
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let key = s("key").filter(|k| !k.is_empty())?;
+    let session = SessionRef::new(s("host")?, s("id")?);
+    let kind = match s("request_id") {
+        Some(request_id) => EntryKind::Answer { request_id },
+        None => EntryKind::Prompt,
+    };
+    let rpc = v.get("rpc").filter(|r| r.is_object())?.clone();
+    let mut uncertain = flag("uncertain");
+    let state = match s("state")?.as_str() {
+        "queued" => EntryState::Queued,
+        "sending" if flag("cancel") => {
+            uncertain = true;
+            EntryState::Failed {
+                error: "cancelled while it was being sent, then the app stopped: it may have \
+                        been sent"
+                    .into(),
+                maybe: false,
+            }
+        }
+        "sending" => {
+            uncertain = true;
+            EntryState::Queued
+        }
+        "failed" => EntryState::Failed {
+            error: s("error").unwrap_or_else(|| "failed".into()),
+            maybe: flag("maybe"),
+        },
+        _ => return None,
+    };
+    Some(Entry {
+        key,
+        session,
+        started_at: s("started_at"),
+        kind,
+        rpc,
+        text: s("text")?,
+        state,
+        uncertain,
+        retrying: None,
+        cancel: None,
+        uncancelled: false,
+    })
 }
 
 /// A prompt or dialog answer in the outbox.
@@ -259,16 +408,18 @@ fn row_gone(row: &SessionInfo, started_at: &Option<String>) -> Option<String> {
 
 impl Engine {
     /// The open session takes outbox entries: a deck session that runs,
-    /// opened with its driver, by an engine with a transport.
+    /// opened with its driver (or waiting for this run's row, see
+    /// [`super::open::OpenSession::unconfirmed`]), by an engine with a
+    /// transport.
     fn outbox_open(&self) -> Option<SessionRef> {
         let open = self.open.as_ref()?;
         let ended = self
             .list
-            .row(&open.session)
+            .live_row(&open.session)
             .is_some_and(|r| r.ended_status().is_some());
         let usable = self.transport.is_some()
             && open.conn.control
-            && open.driver.is_some()
+            && (open.driver.is_some() || open.unconfirmed)
             && !ended
             && !matches!(open.conn.state, ConnState::Exited(_))
             && matches!(open.body, Body::Deck { .. });
@@ -355,6 +506,8 @@ impl Engine {
             uncancelled: false,
         });
         self.pump_outbox(&session);
+        // Written at once: until then, it is in memory only.
+        self.flush_store(false, None);
         self.mark();
     }
 
@@ -419,14 +572,33 @@ impl Engine {
         }
     }
 
+    /// The lists of `hosts` arrived in this run: entries of their sessions
+    /// kept from an earlier run go (or fail) as the rows now say.
+    pub(super) fn outbox_hosts_listed(&mut self, hosts: &[String]) {
+        if hosts.is_empty() {
+            return;
+        }
+        let sessions: HashSet<SessionRef> = self
+            .outbox
+            .entries
+            .iter()
+            .filter(|e| hosts.contains(&e.session.host))
+            .map(|e| e.session.clone())
+            .collect();
+        for session in sessions {
+            self.pump_outbox(&session);
+        }
+    }
+
     /// The open session's driver says `session` exited.
     pub(super) fn outbox_exited(&mut self, session: &SessionRef) {
         self.fail_unsent(session, "not sent: the session ended".into());
     }
 
-    /// Fails `session`'s entries whose session ended or started again.
+    /// Fails `session`'s entries whose session ended or started again, by
+    /// this run's row (a stored one does not say).
     fn fail_gone(&mut self, session: &SessionRef) {
-        let Some(row) = self.list.row(session).cloned() else {
+        let Some(row) = self.list.live_row(session).cloned() else {
             return;
         };
         let gone: Vec<(String, String)> = self
@@ -509,6 +681,12 @@ impl Engine {
     fn next_job(&mut self, session: &SessionRef) -> Option<Job> {
         loop {
             if self.outbox.unkeyed.contains(session) {
+                return None;
+            }
+            // Kept from an earlier run (or queued for a session opened
+            // from a stored row): sent once this run's list of its host
+            // says whether it still runs (see `outbox_hosts_listed`).
+            if self.list.unconfirmed.contains(&session.host) {
                 return None;
             }
             self.fail_gone(session);
@@ -750,7 +928,7 @@ impl Engine {
         let e = &self.outbox.entries[i];
         let gone = self
             .list
-            .row(&e.session)
+            .live_row(&e.session)
             .and_then(|row| row_gone(row, &e.started_at));
         if let Some(why) = gone.or_else(|| {
             self.outbox_open()

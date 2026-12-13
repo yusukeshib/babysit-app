@@ -53,7 +53,11 @@ pub fn render_data(
     e.open = Some(OpenSession::detached(connection, transcript));
     e.uses = uses;
     if let Some(rows) = sessions {
-        e.set_sessions(rows.into_iter().map(Arc::new).collect(), true);
+        e.set_sessions(
+            rows.into_iter().map(Arc::new).collect(),
+            true,
+            &Default::default(),
+        );
     }
     e.data()
 }

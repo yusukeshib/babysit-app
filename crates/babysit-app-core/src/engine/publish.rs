@@ -108,8 +108,10 @@ impl Engine {
         self.publishing.task = Some(self.spawn_task(|weak| publisher(weak, kick_rx)));
     }
 
-    /// The data model changed: publish it soon.
+    /// The data model changed: publish it soon, and write what the store
+    /// keeps of it (see [`super::store`]).
     pub(super) fn mark(&mut self) {
+        self.store_touched();
         let p = &mut self.publishing;
         p.dirty = true;
         if !p.kicked {

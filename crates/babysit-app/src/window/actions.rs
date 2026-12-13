@@ -63,6 +63,18 @@ impl WindowView {
         self.send_action(Action::NetworkChanged, Then::Nothing, cx);
     }
 
+    /// Has the engine write its store now (the iOS app going to the
+    /// background, where it can be ended without notice). Not a user's
+    /// action: the window's notice stays, and a failure is the engine's
+    /// notice.
+    #[cfg(target_os = "ios")]
+    pub fn flush_store(&self) {
+        if let Some(engine) = &self.engine {
+            // Sent now; the answer is not waited for.
+            drop(engine.action(Action::Flush));
+        }
+    }
+
     /// Opens `session` (with the kind of its list row, once the list is
     /// loaded).
     pub fn open_session(&mut self, session: SessionRef, cx: &mut Context<Self>) {

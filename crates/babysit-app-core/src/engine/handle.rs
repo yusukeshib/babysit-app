@@ -100,15 +100,15 @@ impl EngineHandle {
 }
 
 impl Engine {
-    /// Starts an engine on its own thread. With `state`, the persisted
-    /// state (filter, collapsed hosts, last session) is loaded from it, and
-    /// saved to it unless it is read-only.
+    /// Starts an engine on its own thread, without a store. With `state`,
+    /// the persisted state (filter, collapsed hosts, last session) is
+    /// loaded from it, and saved to it unless it is read-only.
     pub fn spawn(transport: SharedTransport, state: Option<StateFile>) -> EngineHandle {
         Self::spawn_with(
             transport,
             Options {
                 state,
-                observe_only: false,
+                ..Options::default()
             },
         )
     }
@@ -149,7 +149,8 @@ fn run_thread(transport: SharedTransport, options: Options, mut rx: mpsc::Unboun
         }
     };
     async_io::block_on(ex.run(serve));
-    // Ends the drivers (killing their attach and log processes) and pollers.
+    // Ends the drivers (killing their attach and log processes) and
+    // pollers, once what the store keeps is written.
     let tasks = engine.borrow_mut().shutdown();
     drop(tasks);
 }

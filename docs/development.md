@@ -20,7 +20,12 @@ cargo run --release -p babysit-app -- --host ts://yusuke-t4-3 --session 084946d1
 filter, collapsed hosts, the sessions' color tags and the session opened last, which reopens at the
 next start unless `--session` is given; `window.json` for the window's
 position and size, the sidebar's width and the text size (⌘+ / ⌘-); `ui.json` for a custom UI
-definition).
+definition; `store/` for what the app keeps between runs: the session
+list, prompts not sent yet and the dialogs' state, see
+[architecture.md](architecture.md), The store). Deleting `store/` while the
+app is not running starts it afresh from the hosts, losing only prompts
+not sent yet. One app process uses `store/` at a time; another one started
+meanwhile keeps nothing and says so.
 
 To open the app like any Mac app (double-click, Dock, Spotlight), build and
 install the bundle:
@@ -69,7 +74,10 @@ hosts. At first the app has no host: enter one in the list, as
 `ts://<name>` or `<name>`; it is kept only if it answers. One host is enough: the others it knows are
 found through it. The app has no other way to add or remove hosts. On an iPhone the list and a session take turns (the back
 button or the edge swipe returns to the list). The iOS app is a limited
-edition: it has no Rename, Stop, color tags or interrupt. Back in the foreground, the
+edition: it has no Rename, Stop, color tags or interrupt. Its settings and
+store are in the app's container (`Library/Application Support/babysit-app`);
+going to the background, it writes its store at once, since iOS may end it
+there without notice. Back in the foreground, the
 app connects again at once; when the network path changes (Wi-Fi, cellular, back in
 coverage), it tries at once the connections waiting to be tried again. The fonts embedded for iOS (`ios/fonts`) are Noto Sans and
 Noto Sans Mono, under the SIL Open Font License.

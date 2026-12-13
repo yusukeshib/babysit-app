@@ -18,7 +18,7 @@
 //! the engine's [`Wake`] says the network may work again; the polls of a
 //! host that answers keep their interval.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -107,15 +107,35 @@ pub struct HostSessions {
     hosts: BTreeMap<String, BTreeMap<String, Arc<SessionInfo>>>,
     /// Hosts whose stream is down, with why.
     pub errors: BTreeMap<String, String>,
+    /// Hosts whose rows were kept from an earlier run (the app's store)
+    /// and have not been replaced by a snapshot of this one: shown, but
+    /// not reported (see [`Self::with_stored`]).
+    stored: BTreeSet<String>,
 }
 
 impl HostSessions {
+    /// Starts with the rows `stored` keeps from an earlier run, by host:
+    /// they show until the host's first snapshot replaces them, and do not
+    /// count as the host's report ([`Self::reported`]) or as a followed
+    /// list ([`Self::any_connected`]).
+    pub fn with_stored(stored: BTreeMap<String, Vec<Arc<SessionInfo>>>) -> Self {
+        let mut out = Self::default();
+        for (host, rows) in stored {
+            out.stored.insert(host.clone());
+            let rows = rows.into_iter().map(|r| (r.id.clone(), r)).collect();
+            out.hosts.insert(host, rows);
+        }
+        out
+    }
+
     /// Applies an event of `host`; returns whether the rows changed.
     pub fn apply(&mut self, host: &str, event: HostEvent) -> bool {
         match event {
             HostEvent::Snapshot(rows) => {
                 self.errors.remove(host);
-                let first = !self.hosts.contains_key(host);
+                // Stored rows become this run's: a change, even when equal.
+                let was_stored = self.stored.remove(host);
+                let first = was_stored || !self.hosts.contains_key(host);
                 let old = self.hosts.remove(host).unwrap_or_default();
                 let mut changed = first;
                 // Unchanged rows keep their shared copy.
@@ -159,6 +179,7 @@ impl HostSessions {
     /// Forgets `host` (it left the host set); returns whether rows went.
     pub fn remove_host(&mut self, host: &str) -> bool {
         self.errors.remove(host);
+        self.stored.remove(host);
         self.hosts.remove(host).is_some_and(|r| !r.is_empty())
     }
 
@@ -173,13 +194,26 @@ impl HostSessions {
     /// Whether `host` has reported: its snapshot arrived, or its stream
     /// failed.
     pub fn reported(&self, host: &str) -> bool {
-        self.hosts.contains_key(host) || self.errors.contains_key(host)
+        (self.hosts.contains_key(host) && !self.stored.contains(host))
+            || self.errors.contains_key(host)
     }
 
-    /// Whether any host's list is followed now: its snapshot arrived, and
-    /// its stream (or poll) has not failed since.
+    /// The hosts whose snapshot arrived (in this run: not stored rows).
+    pub fn listed_hosts(&self) -> impl Iterator<Item = &String> {
+        self.hosts.keys().filter(|h| !self.stored.contains(*h))
+    }
+
+    /// The hosts whose list is followed now: its snapshot arrived, and its
+    /// stream (or poll) has not failed since.
+    pub fn connected_hosts(&self) -> impl Iterator<Item = &String> {
+        self.listed_hosts()
+            .filter(|h| !self.errors.contains_key(*h))
+    }
+
+    /// Whether any host's list is followed now (see
+    /// [`Self::connected_hosts`]).
     pub fn any_connected(&self) -> bool {
-        self.hosts.keys().any(|h| !self.errors.contains_key(h))
+        self.connected_hosts().next().is_some()
     }
 }
 
