@@ -423,7 +423,8 @@ pub struct TextProps {
     /// app downloads the file when the text is dragged out of the window
     /// (to the Finder) or from its context menu (Download, to ~/Downloads).
     /// A relative path starts at the session's working directory. The text
-    /// is then not selectable; a click still reaches what is under it.
+    /// is then not selectable, underlined under the pointer, and a click
+    /// downloads the file and opens it with its default app.
     /// Empty: plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,

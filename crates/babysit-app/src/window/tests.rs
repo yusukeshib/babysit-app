@@ -779,7 +779,7 @@ fn tool_links_in_the_header_open_without_toggling(cx: &mut TestAppContext) {
 }
 
 /// A tool's file path: its context menu downloads the file from the open
-/// session, and a press dragged away becomes a drag out of the window
+/// session, a click downloads and opens it, and a press dragged away becomes a drag out of the window
 /// (none in tests: no AppKit view).
 #[cfg(target_os = "macos")]
 #[gpui_kit::test]
@@ -836,6 +836,15 @@ fn a_tool_file_path_downloads_from_its_context_menu(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(2.), px(2.)), Modifiers::default());
     redraw(cx, &view);
     view.read_with(cx, |v, _| assert!(v.context_menu.is_none(), "closed"));
+    // A click downloads it and opens it.
+    cx.simulate_click(at, Modifiers::default());
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| match v.opened.as_slice() {
+        [Download::File { session, path }] => {
+            assert_eq!((session.id.as_str(), path.as_str()), ("s1", "src/a.txt"));
+        }
+        _ => panic!("one file opened"),
+    });
     // A press, then a move past the slop: the drag starts (and the press
     // is used up).
     cx.simulate_event(MouseDownEvent {

@@ -210,7 +210,9 @@ skipped.
   2.5x at that point. Esc or the close button always closes it. On the Mac an image, and a file path a tool
   names, has Download in its context menu (to ~/Downloads, as Safari
   saves) and can be dragged out of the window to the Finder, where the
-  file is downloaded from the session's host once it is dropped.
+  file is downloaded from the session's host once it is dropped. A file
+  path is underlined under the pointer (with the pointing hand), and a
+  click downloads it and opens it with its default app.
 - **Read-only sessions look like the ones the app controls**: a pi
   subagent (driven by its parent) has the same header (its kind reads
   `pi`), transcript, extension widgets, status line and dialog cards, each

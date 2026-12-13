@@ -280,9 +280,12 @@ refused.
   dragged out of the window (to the Finder, the Desktop, ...) is
   downloaded where it is dropped. A relative path starts at the session's
   working directory, `~` at the home directory there; the host needs
-  babysit 0.26.0 (`babysit cat`). The text is not selectable; a click
-  still reaches what is under it (a collapsible's toggle target toggles). With
-  `grow` only the text is the file. On iOS it is plain text. A tool item's
+  babysit 0.26.0 (`babysit cat`). The text is not selectable; it is
+  underlined with the pointing hand under the pointer, and a click
+  downloads the file to ~/Downloads as Download does and opens it with
+  its default app (only a failure is told in a toast). The click is the
+  file's alone (a collapsible's toggle target under it does not toggle).
+  With `grow` only the text is the file. On iOS it is plain text. A tool item's
   `item.file` is the `path` or `file_path` argument its summary shows, in
   full (empty when the summary is something else); the default tool
   template gives it to its summary.

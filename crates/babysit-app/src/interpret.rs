@@ -629,9 +629,11 @@ fn raw_json(
 }
 
 /// A `text` node with a `file` (Mac): `d` (the text's styled box) as
-/// plain text that is not selectable, downloadable (see [`downloadable`]).
-/// With `grow`, an outer box takes the remaining room and only the text is
-/// the file, as with a link.
+/// text that is not selectable and shows it can be pressed: underlined
+/// with the pointing hand under the pointer. A click downloads the file
+/// and opens it; it is also downloadable from its context menu and by
+/// dragging (see [`downloadable`]). With `grow`, an outer box takes the
+/// remaining room and only the text is the file, as with a link.
 fn file_text(
     id: SharedString,
     text: String,
@@ -640,10 +642,25 @@ fn file_text(
     grow: bool,
     view: WeakEntity<WindowView>,
 ) -> AnyElement {
+    let of: DownloadOf = Rc::new(move |v: &WindowView| v.session_file(&file));
+    let (click_view, click_of) = (view.clone(), of.clone());
     let el = downloadable(
-        d.id(id).min_w_0().child(text),
+        d.id(id)
+            .min_w_0()
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child(text)
+            .on_click(move |_, _, cx| {
+                // The click is the file's alone.
+                cx.stop_propagation();
+                let _ = click_view.update(cx, |v, cx| {
+                    if let Some(d) = click_of(v) {
+                        v.open_download(d, cx);
+                    }
+                });
+            }),
         view,
-        Rc::new(move |v: &WindowView| v.session_file(&file)),
+        of,
     )
     .test_support();
     if grow {
