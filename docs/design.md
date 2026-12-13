@@ -47,6 +47,10 @@ Decide details from these.
   remembered across restarts.
 - Translucent sidebar unified with the titlebar; 28 pt rows; the selection
   is a rounded accent highlight.
+- Menus, context menus and a button's (the filter's) alike, look like the
+  system's: menu material, 6 pt corners, a hairline border and a soft
+  shadow, 13 pt items 22 pt high, a rounded accent highlight with white
+  text. A button's menu opens on mouse down, against the button's edge.
 - Standard keys: ⌘N new session, ⌘F filter, Esc closes a sheet, a menu or the
   image preview, and otherwise, in the composer during a run, interrupts
   it (as ⌘. does), ⌥↑ in the composer takes the queued messages back, ⌘C
@@ -97,15 +101,19 @@ skipped.
   disabled until one is chosen). A session
   row has no buttons: a click opens the session (a double click
   does the same, once), and a right click (or Control-click) on it opens its
-  context menu: Rename… (the Rename sheet), Stop (while the session runs),
+  context menu: Rename… (the Rename sheet), Copy Session Info (the
+  session as one line of JSON, `{"host": …, "id": …, "title": …}`, to
+  paste into an agent on another host: `local` becomes this Mac's
+  tailnet host `ts://<name>`, and a local session has no such item until
+  babysit has told that name), Stop (while the session runs),
   a separator and Finder's row of color dots (Red,
   Orange, Yellow, Green, Blue, Purple, Gray). A session has at most one
   color: clicking a dot sets it, clicking the checked dot clears it.
   The app keeps the colors in `state.json`; the filter also matches color
-  names (`red`). Stop kills a session the app started at once; for any
-  other session (one the app only reads) it first asks in a sheet, as a
-  Mac app confirms a destructive action: “Stop “title”?” with Cancel
-  (Esc) and a destructive Stop button. When a verified update of the app is ready, it
+  names (`red`). Stop always asks first in a sheet, as a Mac app
+  confirms a destructive action: “Stop “title”?” with Cancel (Esc) and a
+  destructive Stop button; for a session the app did not start (one it
+  only reads), the sheet adds that its owner may still need it. When a verified update of the app is ready, it
   shows as a toast floating
   at the top center of the window, over the content (nothing moves): a
   pill on a translucent material (dark in dark mode, light in light mode)
@@ -354,18 +362,24 @@ app comes back to the foreground. SF Pro and SF Mono as on the Mac.
 |---|---|---|---|
 | large title | the list page's title | (none) | Large Title, bold (34) |
 | `title` | the header's title, a sheet's heading | 13 semibold | Headline (17 semibold) |
-| list row | a session's title in the list | 13 (`body`) | Body (17) |
+| list row | a session's title in the list | 13 (`body`) | Subheadline (15) |
 | `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Subheadline (15) |
-| `headline` | a host's section header | 11 semibold | Footnote, semibold (13) |
-| `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Caption 1 (12) |
-| `code`, `diff` | commands, results, diffs | 12 mono | Footnote, SF Mono (13) |
-| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Footnote, SF Mono, bold (13) |
+| `headline` | a host's section header | 11 semibold, secondary | Subheadline, semibold (15), secondary |
+| `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Footnote (13) |
+| `code`, `diff` | commands, results, diffs | 12 mono | Footnote, mono (13) |
+| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Footnote, mono, bold (13) |
 
-Transcript text is one step below Body on purpose: a transcript is dense
-and long, as a document is, while the list and the controls stay at
-Body. The user's messages, replies and thinking are all `body`: they
-are one size (on the Mac too): Subheadline (15), chosen over 14 by
-comparing both on an iPhone. ⌘+ / ⌘- do not exist on iOS; the system setting replaces them.
+The iOS sizes start from the system's text styles. Controls are Body
+(17), as the system's are; list rows are Subheadline (15), Body read
+too large for a dense list. The content of a session (the
+user's messages, replies, thinking, notices) is one step below, at
+Subheadline (15), and its secondary lines (subtitles, the status line,
+timestamps) and code one more, at Footnote (13): the same steps the Mac
+takes under its 13 pt controls. Body for the transcript read too large on
+an iPhone, a chat app's dense text set like a settings list. A host's
+section header is semibold Subheadline: the size of the rows it heads, set apart by
+weight and the secondary color, never larger than them.
+⌘+ / ⌘- do not exist on iOS; the system setting replaces them.
 
 ### Color
 
@@ -374,8 +388,8 @@ contrast are the system's:
 
 | Role | iOS |
 |---|---|
-| Content background | `systemBackground` |
-| Sidebar (iPad), list on iPhone | `systemBackground`; grouped cards on `systemGroupedBackground` |
+| Content background | `systemBackground` at the elevated level (dark: #1C1C1E, a dark gray as the Mac's content, not black) |
+| Sidebar (iPad), list on iPhone | the same; cards, sheets and menus one level up (dark: #2C2C2E) |
 | Label, secondary, tertiary | `label`, `secondaryLabel`, `tertiaryLabel` |
 | Separator | `separator` |
 | Accent (tint) | `systemBlue` (iOS has no user accent color) |
@@ -427,7 +441,7 @@ the same on both. The UI definition names the differing ones by role
   New Session sheet. While there is no host, a short explanation and a
   one-line field (`ts://name`) with an Add button take the first one; the
   others are found through it. One section per host: its name as a section
-  header (Footnote, semibold, secondary) with the collapse chevron; no
+  header (Headline, secondary) with the collapse chevron; no
   button on the header. Rows: the kind icon (20, secondary), the title
   (Body) and the attention dot at the trailing edge. A tap opens
   the session; a pressed row turns `systemFill`. Finished sessions are
@@ -439,7 +453,7 @@ the same on both. The UI definition names the differing ones by role
   Links between sessions (a babysit tool's session ids) make this the
   main way around. The edge swipe goes back, as Safari's does (it closes
   the drawer when that is open). Center: the title
-  (Headline, one line) over the subtitle (host · status; Caption 1,
+  (Headline, one line) over the subtitle (host · status; Subheadline,
   secondary). Nothing trailing. A process's views (Log, Screen) are a
   row of buttons under the bar.
 - **Menus** (`+`, filter): iOS pull-down menus,
@@ -458,11 +472,11 @@ the same on both. The UI definition names the differing ones by role
   tapped, not when a session opens.
 - **Status line**: one line under the composer. The context usage comes
   first and is always shown, the most important number of a session:
-  the percentage (`46%`, Footnote semibold) and "context", gray, orange
+  the percentage (`46%`, Subheadline, as the rest of the line) and "context", gray, orange
   over 70 % and red over 90 % (pi's thresholds); the context in tokens
   while the window is not known yet. The model and thinking
-  level follow on the trailing side in secondary Caption 1. The token
-  counts and cost are left out.
+  level follow on the trailing side in secondary Subheadline. The cost
+  (`$0.332`) follows the context usage; the token counts are left out.
 - **Transcript**: as on the Mac, with the iOS text roles and the side
   margin. Every tool block starts closed, showing only its header (an
   edit's diff and the previews of results included); a tap opens it.

@@ -1226,7 +1226,17 @@ fn stop_session_kills_the_named_session() {
     // The open session.
     deck.open(&r_ref.host, &r_ref.id);
     let lists_before = fake.log(|l| l.lists);
+    // A session the app started needs confirming too: killing it cannot
+    // be undone.
+    let r = deck.act(target("stop_session", &running)).unwrap();
+    assert_eq!(r["confirm"], true);
+    assert!(fake.log(|l| l.kills.is_empty()), "the first call only asks");
+    let d = deck.data();
+    assert_eq!(d["deck"]["confirm_stop"]["id"], r_ref.id.as_str());
+    assert_eq!(d["deck"]["confirm_stop"]["kind"], "deck");
+    assert_eq!(d["deck"]["confirm_stop"]["read_only"], false);
     // The reply comes once it is killed.
+    std::thread::sleep(super::CONFIRM_DELAY);
     deck.act(target("stop_session", &running)).unwrap();
     assert_eq!(fake.log(|l| l.kills.clone()), std::slice::from_ref(&r_ref));
     let d = deck.wait_data("the refreshed list", |d| {
@@ -1243,6 +1253,9 @@ fn stop_session_kills_the_named_session() {
         .find(|r| r["id"] != running["id"] && r["session_kind"] == "deck")
         .cloned()
         .unwrap();
+    deck.act(target("stop_session", &other)).unwrap();
+    assert_eq!(fake.log(|l| l.kills.len()), 1);
+    std::thread::sleep(super::CONFIRM_DELAY);
     deck.act(target("stop_session", &other)).unwrap();
     assert_eq!(
         fake.log(|l| l.kills.last().cloned()).unwrap(),
@@ -2564,7 +2577,7 @@ fn backlog_lists_stay_empty_until_caught_up() {
 }
 
 #[test]
-fn stop_needs_a_confirming_call_unless_deck() {
+fn stop_needs_a_confirming_call() {
     let fake = Fake::all_kinds();
     let deck = Deck::new(&fake);
     deck.show_all();
@@ -2582,6 +2595,7 @@ fn stop_needs_a_confirming_call_unless_deck() {
     assert_eq!(d["deck"]["confirm_stop"]["id"], sub_ref.id.as_str());
     assert_eq!(d["session"]["stop_label"], "Confirm Stop");
     assert_eq!(d["deck"]["confirm_stop"]["kind"], "pi_rpc");
+    assert_eq!(d["deck"]["confirm_stop"]["read_only"], true);
     // What the confirmation sheet names.
     assert_eq!(
         d["deck"]["confirm_stop"]["label"],
@@ -2668,12 +2682,15 @@ fn stop_needs_a_confirming_call_unless_deck() {
 }
 
 #[test]
-fn stop_on_a_deck_session_is_immediate() {
+fn stop_on_a_deck_session_needs_confirming() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
-    deck.act(json!({"name": "stop_session", "host": "local", "id": "s1"}))
-        .unwrap();
+    let stop = json!({"name": "stop_session", "host": "local", "id": "s1"});
+    deck.act(stop.clone()).unwrap();
+    assert!(fake.log(|l| l.kills.is_empty()), "the first call only asks");
+    std::thread::sleep(super::CONFIRM_DELAY);
+    deck.act(stop).unwrap();
     assert_eq!(
         fake.log(|l| l.kills.clone()),
         [SessionRef::new("local", "s1")]

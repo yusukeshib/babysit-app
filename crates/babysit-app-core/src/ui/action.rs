@@ -238,8 +238,8 @@ pub enum ActionSpec {
     /// Close the new-session sheet.
     CancelNewSession {},
     /// Kill a session (`session`/`host`, the template item, or the open
-    /// one) with babysit kill. Sessions that are not deck sessions need a
-    /// second, confirming Stop: the first sets `$.deck.confirm_stop` (the
+    /// one) with babysit kill. Every session needs a second, confirming
+    /// Stop: the first sets `$.deck.confirm_stop` (the
     /// default definition shows a confirmation sheet).
     StopSession {
         /// Host of `session` (default `local`).
@@ -409,6 +409,11 @@ pub enum ActionSpec {
         /// of `$.view.toasts`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Text>,
+    },
+    /// Copy `text` to the clipboard, e.g. a session row's `info`.
+    CopyText {
+        /// The text, trimmed (nothing to copy is an error).
+        text: Text,
     },
     /// Load the output before what the open transcript shows
     /// (its `earlier` row), e.g. as the transcript list's
@@ -823,6 +828,7 @@ impl ActionSpec {
             ActionSpec::ApplyUpdate { .. } => "apply_update",
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
             ActionSpec::DismissToast { .. } => "dismiss_toast",
+            ActionSpec::CopyText { .. } => "copy_text",
             ActionSpec::LoadEarlier { .. } => "load_earlier",
         }
     }
@@ -977,6 +983,8 @@ pub enum LocalAction {
     DismissUpdate,
     /// Close the toast with this key (`$.view.toasts`).
     DismissToast { key: String },
+    /// Put `text` on the clipboard.
+    CopyText { text: String },
     /// Show the session shown before the current one (the window's
     /// history).
     GoBack,
@@ -1204,6 +1212,9 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::CancelRename {} => Local(LocalAction::CancelRename),
         ActionSpec::ApplyUpdate {} => Local(LocalAction::ApplyUpdate),
         ActionSpec::DismissUpdate {} => Local(LocalAction::DismissUpdate),
+        ActionSpec::CopyText { text } => Local(LocalAction::CopyText {
+            text: text.text(scope).ok_or("copy_text: `text` is empty")?,
+        }),
         ActionSpec::DismissToast { key } => Local(LocalAction::DismissToast {
             key: text(key)
                 .or_else(|| Some(scope.item?.get("key")?.as_str()?.to_owned()))
@@ -1356,6 +1367,7 @@ mod tests {
                 "apply_update",
                 "dismiss_update",
                 "dismiss_toast",
+                "copy_text",
                 "load_earlier",
             ]
         );
@@ -1768,6 +1780,18 @@ mod tests {
         assert_eq!(
             local(json!("cancel_new_session"), scope, None),
             LocalAction::CancelNewSession
+        );
+        // copy_text: the interpolated text (a session row's `info`).
+        let row = json!({"kind": "session", "info": "{\"host\":\"ts://m\",\"id\":\"a\"}"});
+        assert_eq!(
+            local(
+                json!({"name": "copy_text", "text": "{{ item.info }}"}),
+                scope.with_item(&row),
+                None
+            ),
+            LocalAction::CopyText {
+                text: r#"{"host":"ts://m","id":"a"}"#.into()
+            }
         );
         assert_eq!(
             local(

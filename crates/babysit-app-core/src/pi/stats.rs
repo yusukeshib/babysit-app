@@ -165,6 +165,9 @@ pub struct StatsData {
     pub usage_text: String,
     /// The context usage / window (`54.6%/1.0M (auto)`).
     pub context_text: String,
+    /// The session's cost as in `usage_text` (`$246.322`, `$0.000 (sub)`
+    /// on a subscription); empty while pi has not told one.
+    pub cost_text: String,
     /// `claude-opus-5-5 • high`: the model id and thinking level.
     pub model_text: String,
     /// `text` and `model_text` on one line.
@@ -196,7 +199,7 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
     let model_window = model
         .and_then(|m| m.get("contextWindow"))
         .and_then(Value::as_f64);
-    let (usage_text, context_text, percent) = match stats {
+    let (usage_text, cost_text, context_text, percent) = match stats {
         Some(stats) => from_stats(stats, model, observed.usage.as_ref(), model_window, auto),
         None if observed.context_tokens.is_none() && observed.model.is_none() => {
             return StatsData::default();
@@ -213,7 +216,7 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
                 Some(None) => (format!("? context{auto}"), None),
                 None => (String::new(), None),
             };
-            (String::new(), context_text, percent)
+            (String::new(), String::new(), context_text, percent)
         }
     };
 
@@ -255,6 +258,7 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
         text,
         usage_text,
         context_text,
+        cost_text,
         model_text,
         context_percent: percent,
         context_percent_text: percent.map_or_else(String::new, |p| format!("{}%", js_fixed(p, 0))),
@@ -271,15 +275,15 @@ fn context_text(percent: Option<f64>, window: u64, auto: &str) -> String {
     }
 }
 
-/// The usage totals and cost, the context usage text and percent of a
-/// `get_session_stats` answer.
+/// The usage totals and cost, the cost alone, the context usage text and
+/// percent of a `get_session_stats` answer.
 fn from_stats(
     stats: &Value,
     model: Option<&Value>,
     usage: Option<&Value>,
     model_window: Option<f64>,
     auto: &str,
-) -> (String, String, Option<f64>) {
+) -> (String, String, String, Option<f64>) {
     let tokens = stats.get("tokens");
     let t = |k: &str| num(tokens.and_then(|t| t.get(k)));
     let (input, output, cache_read, cache_write) =
@@ -309,9 +313,14 @@ fn from_stats(
     {
         parts.push(format!("CH{}%", js_fixed(h, 1)));
     }
-    if cost != 0.0 || subscription {
+    let cost_text = if cost != 0.0 || subscription {
         let sub = if subscription { " (sub)" } else { "" };
-        parts.push(format!("${}{sub}", js_fixed(cost, 3)));
+        format!("${}{sub}", js_fixed(cost, 3))
+    } else {
+        String::new()
+    };
+    if !cost_text.is_empty() {
+        parts.push(cost_text.clone());
     }
     let context = stats.get("contextUsage").filter(|c| c.is_object());
     let window = context
@@ -328,6 +337,7 @@ fn from_stats(
     };
     (
         parts.join(" "),
+        cost_text,
         context_text(percent, window, auto),
         percent,
     )

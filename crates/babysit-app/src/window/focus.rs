@@ -106,7 +106,18 @@ impl WindowView {
             return !shown;
         }
         let input = self.input_values(cx);
-        let scope = Scope::new(&self.data).with_input(&input);
+        // The drawer shows the list the page hides (`$.view.hide_list`):
+        // its fields (Filter) are shown while it is.
+        let drawn;
+        let data = if self.drawer_shown() {
+            let mut d = (*self.data).clone();
+            d["view"]["hide_list"] = false.into();
+            drawn = d;
+            &drawn
+        } else {
+            &self.data
+        };
+        let scope = Scope::new(data).with_input(&input);
         let mut shown = Vec::new();
         shown_textareas(&self.definition.layout, scope, &mut shown);
         !shown

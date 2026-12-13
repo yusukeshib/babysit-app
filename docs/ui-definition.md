@@ -290,9 +290,9 @@ refused.
   click outside runs its `dismiss`. A sheet without a textarea takes the
   keys from the composer while it is shown. `ui check` reports a `focus`
   that names no textarea of the sheet.
-- **Stop confirmation**: the first `stop_session` of a session the app
-  does not control sets `$.deck.confirm_stop` (`host`, `host_label`, `id`,
-  `label`, `kind`); a second one kills it, and `cancel_stop` (or any other
+- **Stop confirmation**: the first `stop_session` of any session sets
+  `$.deck.confirm_stop` (`host`, `host_label`, `id`, `label`, `kind`, and
+  `read_only` for a session the app did not start); a second one kills it, and `cancel_stop` (or any other
   action but `load_earlier`) drops it. The default definition asks in a
   sheet.
 - **Color tags**: a `tag` node (`{"type": "tag", "value": "item.tag"}`)
@@ -428,7 +428,8 @@ refused.
   toast),
   `reconnect` (connect again at once, without waiting for the retry),
   `set_tag`, `set_view`, `load_earlier`, and
-  the window-only `go_back` / `go_forward` (the window's history, see
+  the window-only `copy_text` (puts `text` on the clipboard; a session
+  row's `info` is the session as another host names it), `go_back` / `go_forward` (the window's history, see
   History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (on a touch screen the New
   Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to

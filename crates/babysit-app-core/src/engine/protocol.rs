@@ -105,13 +105,11 @@ pub enum Action {
     NewSession {
         host: String,
     },
-    /// Kill a session. A session that is not a deck session needs a second,
-    /// confirming call with no other action than [`Action::LoadEarlier`]
-    /// (which a list scrolled to its start runs),
-    /// [`Action::NetworkChanged`] (which the system's network does) or
-    /// [`Action::Flush`] (which the app going away does) in between, at
-    /// least
-    /// [`super::CONFIRM_DELAY`] after the first (an earlier one is the second
+    /// Kill a session. Every session needs a second, confirming call with
+    /// no other action than [`Action::LoadEarlier`] (which a list scrolled
+    /// to its start runs), [`Action::NetworkChanged`] (which the system's
+    /// network does) or [`Action::Flush`] (which the app going away does)
+    /// in between, at least [`super::CONFIRM_DELAY`] after the first (an earlier one is the second
     /// click of a double-click and is ignored). The first call sets
     /// `$.deck.confirm_stop` (the default definition's confirmation sheet).
     StopSession {

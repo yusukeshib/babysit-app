@@ -183,11 +183,21 @@ pub fn set_text_size(size: TextSize, cx: &mut App) {
     apply_theme_text_size(size, cx);
 }
 
+/// GPUI Kit's controls (selects, their lists, fields) take the theme's
+/// sizes: the window's text size on the Mac, Subheadline (and Footnote
+/// for monospaced text) of Dynamic Type on iOS, the transcript's.
 fn apply_theme_text_size(size: TextSize, cx: &mut App) {
-    let scale = size.scale();
+    #[cfg(target_os = "ios")]
+    let (text, mono) = {
+        let _ = size;
+        let t = dynamic_type::sizes();
+        (t.subheadline, t.footnote)
+    };
+    #[cfg(not(target_os = "ios"))]
+    let (text, mono) = (13. * size.scale(), 12. * size.scale());
     Theme::update(cx, |t| {
-        t.font_size = px(13. * scale);
-        t.mono_font_size = px(12. * scale);
+        t.font_size = px(text);
+        t.mono_font_size = px(mono);
     });
 }
 /// Height of the title bar area (traffic lights, pane titles).
@@ -224,6 +234,10 @@ pub struct Palette {
     pub sidebar: Hsla,
     pub band: Hsla,
     pub card: Hsla,
+    /// An iPhone sheet's background and its grouped rows (iOS's grouped
+    /// background and its secondary, elevated in dark mode).
+    pub sheet: Hsla,
+    pub sheet_row: Hsla,
     pub code: Hsla,
     /// Pointer over a row or borderless button.
     pub hover: Hsla,
@@ -275,14 +289,19 @@ impl Palette {
                 quaternary: rgba(0xEBEBF5, 0.16),
                 separator: rgba(0x545458, 0.65),
                 accent: rgb_hsla(0x0A84FF),
-                menu: rgb_hsla(0x252527),
+                // The elevated backgrounds (`systemBackground` as a
+                // presented page has it, then its secondary and tertiary
+                // levels): a dark gray as the Mac's content, not black.
+                menu: rgb_hsla(0x2C2C2E),
                 menu_border: gray(1., 0.08),
                 menu_separator: rgba(0x545458, 0.65),
-                window: rgb_hsla(0x000000),
-                content: rgb_hsla(0x000000),
-                sidebar: rgb_hsla(0x000000),
+                window: rgb_hsla(0x1C1C1E),
+                content: rgb_hsla(0x1C1C1E),
+                sidebar: rgb_hsla(0x1C1C1E),
                 band: rgba(0x767680, 0.24),
-                card: rgb_hsla(0x1C1C1E),
+                card: rgb_hsla(0x2C2C2E),
+                sheet: rgb_hsla(0x1C1C1E),
+                sheet_row: rgb_hsla(0x2C2C2E),
                 code: rgba(0x767680, 0.24),
                 hover: rgba(0x787880, 0.36),
                 control: rgba(0x767680, 0.24),
@@ -306,6 +325,8 @@ impl Palette {
                 sidebar: rgb_hsla(0xFFFFFF),
                 band: rgba(0x767680, 0.12),
                 card: rgb_hsla(0xF2F2F7),
+                sheet: rgb_hsla(0xF2F2F7),
+                sheet_row: rgb_hsla(0xFFFFFF),
                 code: rgba(0x767680, 0.12),
                 hover: rgba(0x787880, 0.2),
                 control: rgba(0x767680, 0.12),
@@ -342,6 +363,8 @@ impl Palette {
                 sidebar: gray(0.17, 0.72),
                 band: gray(1., 0.05),
                 card: gray(1., 0.04),
+                sheet: gray(0.16, 1.),
+                sheet_row: gray(0.22, 1.),
                 code: gray(1., 0.05),
                 hover: gray(1., 0.06),
                 inactive_selection: gray(1., 0.1),
@@ -375,6 +398,8 @@ impl Palette {
                 sidebar: gray(0.93, 0.72),
                 band: gray(0., 0.035),
                 card: gray(0., 0.025),
+                sheet: gray(0.925, 1.),
+                sheet_row: gray(1., 1.),
                 code: gray(0., 0.035),
                 hover: gray(0., 0.05),
                 inactive_selection: gray(0., 0.1),
@@ -453,12 +478,15 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
         return match s {
             TextStyle::LargeTitle => (t.large_title, FontWeight::BOLD, false),
             TextStyle::Title => (t.headline, FontWeight::SEMIBOLD, false),
-            TextStyle::Headline => (t.footnote, FontWeight::SEMIBOLD, false),
+            // A host's section header: the size of the rows it heads.
+            TextStyle::Headline => (t.subheadline, FontWeight::SEMIBOLD, false),
+            // Content (the transcript, details) one step under Body, as
+            // the Mac's is under its controls; Body is the controls'.
             TextStyle::Body | TextStyle::Secondary | TextStyle::Error => {
                 (t.subheadline, FontWeight::NORMAL, false)
             }
             TextStyle::Caption | TextStyle::Tertiary | TextStyle::Numeric => {
-                (t.caption, FontWeight::NORMAL, false)
+                (t.footnote, FontWeight::NORMAL, false)
             }
             TextStyle::Code
             | TextStyle::CodeSecondary
@@ -497,9 +525,8 @@ pub mod dynamic_type {
     use std::cell::Cell;
 
     use objc2_ui_kit::{
-        UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleCaption1,
-        UIFontTextStyleFootnote, UIFontTextStyleHeadline, UIFontTextStyleLargeTitle,
-        UIFontTextStyleSubheadline,
+        UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
+        UIFontTextStyleHeadline, UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
     };
 
     /// The point sizes of the text styles the app uses.
@@ -515,8 +542,6 @@ pub mod dynamic_type {
         pub subheadline: f32,
         /// Footnote (13 pt).
         pub footnote: f32,
-        /// Caption 1 (12 pt).
-        pub caption: f32,
     }
 
     thread_local! {
@@ -541,7 +566,6 @@ pub mod dynamic_type {
                 body: size(UIFontTextStyleBody),
                 subheadline: size(UIFontTextStyleSubheadline),
                 footnote: size(UIFontTextStyleFootnote),
-                caption: size(UIFontTextStyleCaption1),
             }
         };
         SIZES.set(Some(s));
@@ -586,12 +610,12 @@ pub fn control_text_size(scale: f32) -> f32 {
 }
 
 /// The window's base text size: 13 pt scaled (⌘+ / ⌘-) on the Mac, the
-/// Subheadline size of Dynamic Type on iOS.
+/// Body size of Dynamic Type on iOS.
 pub fn base_text_size(scale: f32) -> f32 {
     #[cfg(target_os = "ios")]
     {
         let _ = scale;
-        dynamic_type::sizes().subheadline
+        dynamic_type::sizes().body
     }
     #[cfg(not(target_os = "ios"))]
     {

@@ -481,6 +481,9 @@ pub struct ConfirmStopData<'a> {
     label: &'a str,
     /// deck, pi_rpc or process.
     kind: SessionKind,
+    /// The app did not start it and only reads it (not a deck session):
+    /// its owner may still need it.
+    read_only: bool,
 }
 
 /// A row of `$.current.items`: rows with equal ids are equal (for the same
@@ -810,6 +813,7 @@ impl Engine {
                 selected: self.current_ref().as_ref(),
                 stop_pending,
                 attention: &self.attention_rows(),
+                this_host: self.list.this_host.as_deref(),
             },
             &self.list.tags,
             self.uses.session_raw,
@@ -871,6 +875,7 @@ impl Engine {
                 id: &p.session.id,
                 label: self.list.title_of(&p.session).unwrap_or(&p.session.id),
                 kind: self.kind_of(&p.session),
+                read_only: self.kind_of(&p.session).is_read_only(),
             }),
         })
     }

@@ -350,6 +350,9 @@ impl WindowView {
             LocalAction::ApplyUpdate => self.apply_update(cx),
             LocalAction::DismissUpdate => self.dismiss_update(cx),
             LocalAction::DismissToast { key } => self.close_toast(&key, cx),
+            LocalAction::CopyText { text } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text))
+            }
             LocalAction::GoBack => self.go(Step::Back, cx),
             LocalAction::GoForward => self.go(Step::Forward, cx),
             LocalAction::ShowList => self.open_drawer(cx),
