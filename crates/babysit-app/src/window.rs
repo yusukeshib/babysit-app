@@ -726,6 +726,18 @@ impl WindowView {
         cx.notify();
     }
 
+    /// A swipe from the trailing edge (iOS, see `crate::ios_forward`):
+    /// forward in the history, as the leading edge's goes back. Nothing
+    /// while the drawer, the image preview, a sheet or a menu is over the
+    /// session.
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    pub fn swipe_forward(&mut self, cx: &mut Context<Self>) {
+        if self.drawer_shown() || self.modal_shown(cx) {
+            return;
+        }
+        self.go(Step::Forward, cx);
+    }
+
     /// Shows the session one step back or forward in the history, past
     /// sessions no longer listed (see [`History::go`]).
     fn go(&mut self, step: Step, cx: &mut Context<Self>) {

@@ -445,9 +445,9 @@ the same on both. The UI definition names the differing ones by role
 ### Components
 
 - **Layout**: on iPhone (compact width) the session fills the screen and
-  the list is a drawer: the list button slides it in from the left over
-  the whole screen (280 ms). Opening a session, a swipe to the left on
-  it or the edge swipe closes it. While no session is shown, the drawer is open. iPad in
+  the list is a drawer: the list button slides it in from the right over
+  the whole screen (280 ms). Opening a session, a swipe to the right on
+  it or the leading edge swipe closes it. While no session is shown, the drawer is open. iPad in
   a regular width shows both side by side, as the Mac does, with iOS
   values.
 - **Stack navigation (iPhone)**: a session opened from within the one
@@ -455,16 +455,16 @@ the same on both. The UI definition names the differing ones by role
   child session's row) is a push, as in `UINavigationController`: its
   page slides in from the right with a shadow while the page left
   slides 30 % of the width to the left under it and dims. Back (the
-  button, ⌘[, the edge swipe) is a pop: the page shown slides out to
-  the right over the one gone back to; Forward (the button, ⌘]) is a
-  push again. 300 ms, ease-out; nothing takes
+  button, ⌘[, the leading edge swipe) is a pop: the page shown slides
+  out to the right over the one gone back to; Forward (the trailing edge
+  swipe, ⌘]) is a push again. 300 ms, ease-out; nothing takes
   a tap meanwhile. The page left is drawn from what it showed (its
   fields and menus as plain shapes). Opening a session from the list, iPad in a regular width and the Mac switch at once; so does
   everything when the system asks for reduced motion. Only the view
   moves: the history and the engine are as without it.
-- **List (the drawer on iPhone)**: a bar with the close button (the list
-  symbol, where the list button is; only while a session is shown) and
-  `+` (tint) at the right, then a Large Title "Sessions"; `+` opens the
+- **List (the drawer on iPhone)**: a bar with `+` (tint) and the close
+  button (the list symbol, at the trailing edge where the list button
+  is; only while a session is shown) at the right, then a Large Title "Sessions"; `+` opens the
   New Session sheet. While there is no host, a short explanation and a
   one-line field (`ts://name`) with an Add button take the first one; the
   others are found through it. One section per host: its name as a section
@@ -475,13 +475,16 @@ the same on both. The UI definition names the differing ones by role
   dimmed. A row has no menu. At the bottom, the search field of iOS
   (36 high, rounded, magnifier, "Filter") and the filter menu button.
 - **Navigation bar (session page, iPhone)**: 44 high. Leading, in tint:
-  the list button (opens the drawer), Back and Forward through the
-  window's history, as on the Mac (⌘[ / ⌘]); disabled at either end.
-  Links between sessions (a babysit tool's session ids) make this the
-  main way around. The edge swipe goes back, as Safari's does (it closes
-  the drawer when that is open). Center: the title
-  (Headline, one line) over the subtitle (host · status; Subheadline,
-  secondary). Nothing trailing. A process's views (Log, Screen) are a
+  Back through the window's history, as on the Mac (⌘[); disabled at
+  its start. Trailing, in tint: the list button (opens the drawer, which
+  comes from that side). Forward has no button: a swipe from the
+  trailing edge goes forward and one from the leading edge goes back, as
+  in Safari (the leading one closes the drawer when that is open). Links
+  between sessions (a babysit tool's session ids) make the history the
+  main way around. Center, on the middle of the bar (the sides are as
+  wide), cut where it meets them: the title (Headline, one line) over
+  the subtitle (host · status; Subheadline, secondary). iPad in a
+  regular width keeps Back and Forward buttons at the leading side. A process's views (Log, Screen) are a
   row of buttons under the bar. The view chosen last is the one every
   process opens with (one setting for all, in `state.json`), on the Mac
   too.
