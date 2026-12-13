@@ -132,10 +132,15 @@ skipped.
   "Verifying babysit 0.1.N…", and the result ("babysit 0.1.N is ready",
   "babysit 0.1.N is up to date", or "Could not check for updates" with
   the error in red under it) in the same toast; checks the app runs on
-  its own stay silent until an update is ready. Every one-shot result of
-  something the user did is such a toast too: Stop, Rename, New Session,
-  Add Host, a link not found, an upload or download, a command the app
-  could not send, an action refused. Toasts stack under each other,
+  its own stay silent until an update is ready. A one-shot result of
+  something the user did is such a toast too, unless the window already
+  shows it: a failed Stop, Rename, New Session or Add Host, a link not
+  found, an upload's progress and failure (and its paths when they could
+  not go in the composer), a finished download, a command the app could
+  not send, an action refused. A success that shows by itself has no
+  toast: a new session opens, a stopped one dims and its header says it
+  ended, a renamed one shows its title, uploaded paths appear in the
+  composer. Toasts stack under each other,
   newest on top, three at most (an older one goes); one has an icon by
   level (an `i` for info, a check for success, the orange warning sign
   for warnings and errors, a spinner for progress), its text, the error
@@ -313,7 +318,7 @@ skipped.
   is taken), one after the other in the background, with "Uploading
   NAME…" in a progress toast; then their paths on that host are
   inserted the same way, where they were dropped (at the cursor if the
-  text changed meanwhile), and a toast says "Uploaded NAME to HOST".
+  text changed meanwhile), with no toast: the paths say it worked.
   A folder is not uploaded, and a failed upload is not inserted: each
   is an error toast ("Couldn't upload NAME: …"; an older babysit:
   "the babysit on HOST cannot receive files: it needs babysit 0.27.0 or

@@ -221,7 +221,8 @@ impl WindowView {
     }
 
     /// Inserts the paths of the files `uploaded` for `dropped` (with their
-    /// names) and says how the upload went.
+    /// names). Says how the upload went only when that does not show by
+    /// itself: errors, and paths it could not insert.
     fn finish_upload(
         &mut self,
         dropped: Dropped,
@@ -261,17 +262,10 @@ impl WindowView {
             cursor..cursor
         };
         insert_words(&state, &words, Some(range), window, cx);
+        // The inserted paths say it worked; no notice then.
         if !errors.is_empty() {
-            return self.show_upload_errors(errors, cx);
+            self.show_upload_errors(errors, cx);
         }
-        let what = match uploaded.as_slice() {
-            [(name, _)] => name.clone(),
-            more => format!("{} files", more.len()),
-        };
-        self.show_local_notice(
-            ViewNotice::success(format!("Uploaded {what} to {host}")),
-            cx,
-        );
     }
 
     /// Shows the first of `errors` (with how many more there are) as an

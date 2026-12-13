@@ -1159,7 +1159,8 @@ fn new_session_runs_pi_and_opens_it() {
     assert_eq!(d["session"]["id"], new1.as_str());
     assert_eq!(d["session"]["kind"], "deck");
     assert_eq!(d["deck"]["busy"], Value::Null);
-    assert_eq!(d["deck"]["notices"][0]["level"], "info");
+    // No notice: the session opening says it started.
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
     // The list is refreshed and shows the new session, selected.
     deck.wait_data("the new row", |d| {
         sessions(d)
@@ -1244,7 +1245,8 @@ fn stop_session_kills_the_named_session() {
     });
     assert!(fake.log(|l| l.lists) > lists_before, "list refreshed");
     assert_eq!(row(&d, &r_ref.host, &r_ref.id)["running"], false);
-    assert_eq!(d["deck"]["notices"][0]["level"], "info");
+    // No notice: the row (and the header) say it ended.
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
     assert_eq!(d["deck"]["busy"], Value::Null);
 
     // Another row.
