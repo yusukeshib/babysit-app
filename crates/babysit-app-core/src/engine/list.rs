@@ -358,6 +358,7 @@ impl Engine {
         list.list_loaded = loaded;
         self.refresh_tags();
         self.drop_ended_waiting();
+        self.outbox_rows_changed();
         // Hosts report separately: a session waiting for its row opens once
         // the row is there.
         if let Some(p) = &self.pending_open

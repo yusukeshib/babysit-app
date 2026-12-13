@@ -16,6 +16,8 @@
 //! - [`open`]: the open session ([`open::OpenSession`]: its connection,
 //!   driver, transcript and [`open::Body`], the state of its kind);
 //! - [`actions`]: Stop, New, Rename, the busy state and notices;
+//! - [`outbox`]: prompts and dialog answers on their way to deck sessions
+//!   (`babysit send --key`), whether or not the open session is connected;
 //! - [`data`]: `$`, built from typed structs (the data model schema's
 //!   types, see [`crate::ui::data`]);
 //! - [`publish`]: what changed, and the patches built from it;
@@ -68,6 +70,7 @@ pub(crate) mod data;
 mod handle;
 mod list;
 mod open;
+mod outbox;
 mod publish;
 mod stale;
 
@@ -187,9 +190,12 @@ pub struct Engine {
     /// the response. A session opened again shows them answered, although
     /// its output does not say so.
     answered: HashMap<String, Value>,
-    /// The dialogs whose answer is being written, by request id: another
-    /// answer to one is refused (pi takes only the first).
+    /// The dialogs whose answer is being sent (queued in the outbox, or
+    /// being written), by request id: another answer to one is refused (pi
+    /// takes only the first).
     answering: HashSet<String>,
+    /// Prompts and dialog answers on their way to deck sessions.
+    outbox: outbox::Outbox,
     /// Deck sessions left (another one was opened) while dialogs in them
     /// waited for the user: those dialogs. Opened again, the session shows
     /// them once its driver reports the dialogs that wait (unless what it
@@ -241,6 +247,7 @@ impl Engine {
                 titled: HashSet::new(),
                 answered: HashMap::new(),
                 answering: HashSet::new(),
+                outbox: outbox::Outbox::default(),
                 waiting: HashMap::new(),
                 waiting_timer: None,
                 publishing: Publishing::new(),
@@ -344,6 +351,8 @@ impl Engine {
             Action::AnswerDialog {
                 request_id, answer, ..
             } => return self.answer_dialog(request_id, answer, reply),
+            Action::CancelOutbox { key, .. } => return self.cancel_outbox(&key, reply),
+            Action::RetryOutbox { key, .. } => return self.retry_outbox(&key, reply),
             Action::OpenSession { host, id } => {
                 self.open_session(SessionRef::new(host, id));
                 Ok(())

@@ -22,8 +22,9 @@ const INFO_NOTICE_TIME: std::time::Duration = std::time::Duration::from_secs(6);
 /// What to do when the engine answers an action.
 pub(super) enum Then {
     Nothing,
-    /// The prompt `text` of textarea `input` (`state`) was sent: once it
-    /// is written, take it out of the textarea (see [`unsent_text`]).
+    /// The prompt `text` of textarea `input` (`state`) was sent: once the
+    /// engine took it (into its outbox, or written on the live path), take
+    /// it out of the textarea (see [`unsent_text`]).
     PromptSent {
         input: String,
         state: Entity<TextareaState>,
@@ -34,6 +35,11 @@ pub(super) enum Then {
     RestoreQueue {
         composer: Option<Entity<TextareaState>>,
         dequeue: bool,
+    },
+    /// Put the text of a cancelled outbox entry (`cancel_outbox`'s `text`,
+    /// none for a dialog answer) back in the composer.
+    RestoreCancelled {
+        composer: Option<Entity<TextareaState>>,
     },
     /// Set controls to the values they bind to, once the data shows them.
     ReapplyWidgets,
@@ -197,6 +203,21 @@ impl WindowView {
                     s.set_cursor_position(end, window, cx);
                 });
             }
+            (Then::RestoreCancelled { composer }, Ok(r)) => {
+                let (Some(text), Some(state)) = (r["text"].as_str(), composer) else {
+                    return;
+                };
+                let texts = [text.to_owned()];
+                state.update(cx, |s, cx| {
+                    let text = restored_text(&texts, &s.value());
+                    let end = text_end(&text);
+                    s.set_value(text, window, cx);
+                    s.set_cursor_position(end, window, cx);
+                });
+            }
+            // A cancel that came too late says so (the engine's error is
+            // the action's only: the entry shows it was sent).
+            (Then::RestoreCancelled { .. }, Err(e)) => self.set_local_notice(e, cx),
             (Then::ReapplyWidgets, Ok(r)) => {
                 let rev = r["rev"].as_u64().unwrap_or(0);
                 if self.rev >= rev {
@@ -283,6 +304,10 @@ impl WindowView {
                     .or_else(|| self.composer_state()),
                 dequeue: matches!(action, Action::Dequeue { .. }),
             },
+            // A cancelled prompt goes back to the composer.
+            Action::CancelOutbox { .. } => Then::RestoreCancelled {
+                composer: self.composer_state(),
+            },
             _ => Then::Nothing,
         };
         self.send_action(action, then, cx);
@@ -331,10 +356,10 @@ impl WindowView {
     }
 
     /// Sends the text of textarea `input` to the open session; it is taken
-    /// out once written to the session (it stays when it could not be).
-    /// Nothing is sent while the textarea's last prompt is being written: a
-    /// second Return (or a click on Send) before the answer would send the
-    /// same text again.
+    /// out once the engine took it (queued in its outbox, or written on the
+    /// live path; it stays when it was refused). Nothing is sent while the
+    /// textarea's last prompt waits for that answer: a second Return (or a
+    /// click on Send) before it would send the same text again.
     fn send_prompt(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(state) = self.inputs.get(id).cloned() else {
             return self.set_local_notice(format!("send_prompt: no textarea `{id}`"), cx);
@@ -369,10 +394,10 @@ impl WindowView {
 }
 
 /// What textarea text `now` becomes once the prompt `sent` (its text when
-/// it was sent) is written: empty when it still holds just that, the text
-/// typed after it when it starts with it (the next message, typed while
-/// the prompt was being written), and `None` (left as it is) when it was
-/// edited otherwise.
+/// it was sent) is taken by the engine: empty when it still holds just
+/// that, the text typed after it when it starts with it (the next message,
+/// typed while the engine had not answered), and `None` (left as it is)
+/// when it was edited otherwise.
 pub(super) fn unsent_text(now: &str, sent: &str) -> Option<String> {
     now.strip_prefix(sent)
         .map(|rest| rest.trim_start().to_owned())

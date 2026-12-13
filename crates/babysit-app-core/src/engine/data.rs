@@ -78,10 +78,15 @@ pub struct SessionData {
     /// Synced and attached to a deck session that runs: commands can be
     /// sent (status `live`).
     connected: bool,
-    /// `writable` but not `connected`: the composer shows, and commands
-    /// cannot be sent yet (connecting, reconnecting, or an engine that
-    /// only observes).
+    /// `writable` but not `connected` (connecting, reconnecting, or an
+    /// engine that only observes): the composer shows; prompts and dialog
+    /// answers wait in the outbox (`can_send`), and live-only commands
+    /// (Interrupt) cannot be sent.
     disconnected: bool,
+    /// Prompts and dialog answers can be sent: a `writable` session opened
+    /// with control takes them into the outbox, connected or not (they go
+    /// once the network lets them).
+    can_send: bool,
     /// The output stream is attached (any kind; `connected` also needs
     /// `writable`).
     live: bool,
@@ -133,6 +138,11 @@ pub struct SessionData {
     /// was switched away from, when that was). Empty while it works, before
     /// it ever worked and once the session exited.
     stale_text: String,
+    /// The prompts and dialog answers on their way to this session (the
+    /// outbox), in order: queued, being sent, written to pi and not yet
+    /// accepted by it, or failed. One leaves when pi accepts it (pi's own
+    /// user message replaces it in the transcript) or it is cancelled.
+    outbox: Vec<super::outbox::OutboxItemData>,
     /// Byte offset read so far.
     offset: u64,
     /// reconnecting: the offset it resumes from.
@@ -173,6 +183,7 @@ impl SessionData {
             running: false,
             connected: false,
             disconnected: false,
+            can_send: false,
             live: false,
             connecting: false,
             loading: false,
@@ -194,6 +205,7 @@ impl SessionData {
             status: Status::None,
             status_text: String::new(),
             stale_text: String::new(),
+            outbox: Vec::new(),
             offset: 0,
             reconnect_offset: None,
             exit_state: None,
@@ -260,6 +272,7 @@ impl Connection {
             running: !exited,
             connected,
             disconnected: writable && !connected,
+            can_send: writable && self.control,
             live,
             connecting: status == Status::Connecting,
             loading: status == Status::Loading,
@@ -281,6 +294,7 @@ impl Connection {
             status,
             status_text,
             stale_text: String::new(),
+            outbox: Vec::new(),
             offset: self.offset,
             reconnect_offset: match &self.state {
                 ConnState::Reconnecting { offset } => Some(*offset),
@@ -561,6 +575,7 @@ impl Engine {
         }
         session.needs_attention = self.attention().is_some();
         session.stale_text = self.session_stale_text();
+        session.outbox = self.outbox_data();
         session
     }
 

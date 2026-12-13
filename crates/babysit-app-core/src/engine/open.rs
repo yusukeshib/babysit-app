@@ -24,7 +24,7 @@ use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
 use crate::framing::Frame;
 use crate::pi::reducer::{NoticeLevel, OpenDialog, Transcript, apply};
-use crate::pi::rpc::{DialogAnswer, Kind, Line, Response, StreamingBehavior, command};
+use crate::pi::rpc::{DialogAnswer, Kind, Line, Response, command};
 use crate::pi::sync::{
     Command, ConnState, Start, SyncState, Update, client_prefix, gap_source, line_source,
     run_session_from,
@@ -565,6 +565,9 @@ impl Engine {
         }) {
             return;
         }
+        if let Some(left) = self.current_ref().filter(|s| *s != session) {
+            self.outbox_left(&left);
+        }
         self.leave_open_session();
         // A deck driver reports the dialogs that wait, and those kept from
         // earlier join them then (see `apply_updates`); until then the row
@@ -684,6 +687,7 @@ impl Engine {
         });
         // A kept transcript's dialogs may have timed out while away.
         self.track_dialogs();
+        self.outbox_opened();
         self.mark();
     }
 
@@ -769,6 +773,8 @@ impl Engine {
             ..
         } = open;
         let mut waiting_changed = false;
+        // Responses to the outbox's prompts are looked for after the batch.
+        let mut responses = Vec::new();
         for u in &updates {
             match (u, &mut *body) {
                 (
@@ -797,10 +803,11 @@ impl Engine {
                 (Update::Offset(o), _) => conn.offset = *o,
                 (Update::LogLine(text), Body::Process(p)) => p.log.push(text.clone()),
                 (Update::Line(Line::Json(r)), Body::Deck { awaiting, .. }) => {
-                    if let Kind::Response(resp) = &r.kind
-                        && let Some(tx) = resp.id.as_ref().and_then(|id| awaiting.remove(id))
-                    {
-                        let _ = tx.send(resp.clone());
+                    if let Kind::Response(resp) = &r.kind {
+                        if let Some(tx) = resp.id.as_ref().and_then(|id| awaiting.remove(id)) {
+                            let _ = tx.send(resp.clone());
+                        }
+                        responses.push(resp.clone());
                     }
                 }
                 _ => {}
@@ -916,6 +923,29 @@ impl Engine {
             .any(|u| matches!(u, Update::Resumed | Update::State(ConnState::Live)))
         {
             self.wake.notify();
+        }
+        // The outbox: responses to its prompts, the session's end, a sync
+        // from a snapshot (which may start after the responses to what it
+        // wrote), and a live attachment for a session it writes over it.
+        if let Some(session) = self.current_ref() {
+            for resp in &responses {
+                self.outbox_response(resp);
+            }
+            for u in &updates {
+                match u {
+                    Update::State(ConnState::Connecting) => self.outbox_resync(&session),
+                    Update::State(ConnState::Exited(_)) => self.outbox_exited(&session),
+                    _ => {}
+                }
+            }
+            if updates.iter().any(|u| {
+                matches!(
+                    u,
+                    Update::Reset { .. } | Update::Resumed | Update::State(ConnState::Live)
+                )
+            }) {
+                self.pump_outbox(&session);
+            }
         }
         if waiting_changed {
             self.track_waiting();
@@ -1058,15 +1088,27 @@ impl Engine {
         self.mark();
     }
 
-    /// Sends a pi command to the open (deck) session. The reply comes once
-    /// the driver wrote it (or failed to). Refused, never queued, while the
-    /// session is not live (connecting, reconnecting, exited) or read-only:
-    /// nothing is ever written to a read-only session. A refusal or failure
+    /// Sends a pi command to the open (deck) session on the live path: the
+    /// driver writes it to the attachment, and the reply comes once it did
+    /// (or failed to). Refused, never queued, while the session is not live
+    /// (connecting, reconnecting, exited) or read-only (nothing is ever
+    /// written to a read-only session), and a prompt while the outbox has
+    /// unsent entries for the session (see [`super::outbox`]), which it
+    /// would overtake. A refusal or failure
     /// is shown as a notice in the session's transcript (where the command
     /// would have shown its effect). An `extension_ui_response` marks its
     /// dialog as answered once written.
     pub(super) fn send(&mut self, cmd: Value, reply: Reply) {
         let ty = command_type(&cmd);
+        // Behind the outbox's prompts, never before them.
+        if let Some(text) = self.overtakes_outbox(&cmd) {
+            if let Some(open) = self.open.as_mut() {
+                open.transcript
+                    .push_notice(NoticeLevel::Warning, text.clone());
+            }
+            self.mark();
+            return self.done(reply, Err(text));
+        }
         match self.submit(&cmd) {
             Ok(written) => self.sending(cmd, ty, written, reply),
             Err(text) => self.done(reply, Err(text)),
@@ -1074,10 +1116,12 @@ impl Engine {
     }
 
     /// Answers the open session's pending dialog `request_id` (see
-    /// [`super::Action::AnswerDialog`]). A dialog that is not shown, no
-    /// longer pending, already being answered (its answer not written yet)
-    /// or of a method that does not take `answer` is refused (a transcript
-    /// notice), as any command is when the session is not connected.
+    /// [`super::Action::AnswerDialog`]) through the outbox (see
+    /// [`super::outbox`]), or on the live path where the outbox does not
+    /// take it. A dialog that is not shown, no longer pending, already
+    /// being answered (its answer not sent yet) or of a method that does
+    /// not take `answer` is refused (a transcript notice), as the live path
+    /// refuses any command when the session is not connected.
     pub(super) fn answer_dialog(&mut self, request_id: String, answer: DialogAnswer, reply: Reply) {
         let refused = match self.open.as_ref().map(|o| o.transcript.dialog(&request_id)) {
             None => None, // `submit` says why
@@ -1102,6 +1146,9 @@ impl Engine {
             self.mark();
             return self.done(reply, Err(text));
         }
+        let Err(reply) = self.queue_answer(&request_id, &answer, reply) else {
+            return;
+        };
         let cmd = command::extension_ui_response(&request_id, &answer);
         match self.submit(&cmd) {
             Ok(written) => {
@@ -1380,17 +1427,6 @@ impl Engine {
             e.done(reply, result);
         })
         .detach();
-    }
-
-    /// Sends a prompt (a steer while pi streams). The reply comes once it
-    /// is written; the client keeps the text until then, and on failure.
-    pub(super) fn send_prompt(&mut self, text: &str, reply: Reply) {
-        if text.trim().is_empty() {
-            return self.done(reply, Err("send_prompt: empty prompt".into()));
-        }
-        let streaming = self.open.as_ref().is_some_and(|o| o.transcript.streaming);
-        let behavior = streaming.then_some(StreamingBehavior::Steer);
-        self.send(command::prompt(text, behavior), reply)
     }
 
     /// Switches the open session's view. Log and Screen exist for processes

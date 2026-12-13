@@ -162,7 +162,9 @@ impl<T: JsonSchema> JsonSchema for Bound<T> {
 #[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ActionSpec {
     /// Send the input textarea's text as `prompt` (with streamingBehavior
-    /// `steer` while streaming); clears it.
+    /// `steer`, which pi uses only while it streams); clears it once the
+    /// outbox has it (connected or not: it is sent once the network lets
+    /// it, see `$.session.outbox`).
     SendPrompt {
         /// Id of the textarea whose text is sent (and cleared). Default: the
         /// textarea that runs the action.
@@ -291,8 +293,9 @@ pub enum ActionSpec {
     /// Answer an extension dialog of the open session with an
     /// `extension_ui_response`: one of `value` (select, input, editor),
     /// `confirmed` (confirm) or `cancelled` (any). Refused unless the
-    /// dialog is pending, takes that answer, and the session is connected;
-    /// once written the dialog shows how it was answered.
+    /// dialog is pending and takes that answer; it goes through the outbox
+    /// as a prompt does (`$.session.can_send`), and once written the dialog
+    /// shows how it was answered.
     AnswerDialog {
         /// The dialog's request id. Default: the template item's
         /// `request_id` (a dialog item, or an entry of its `choices`).
@@ -310,6 +313,24 @@ pub enum ActionSpec {
         /// or false for confirm).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cancelled: bool,
+    },
+    /// Cancel an entry of the open session's outbox (`$.session.outbox`,
+    /// its `can_cancel`): a queued or failed one at once (offline too), and
+    /// a prompt's text goes back to the composer (before its text). One
+    /// being sent is cancelled only if that send wrote nothing; otherwise
+    /// a notice says it could not be.
+    CancelOutbox {
+        /// The entry's key. Default: the template item's `key` (an entry of
+        /// `$.session.outbox`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Text>,
+    },
+    /// Send a failed entry of the open session's outbox again (its
+    /// `can_retry`).
+    RetryOutbox {
+        /// The entry's key. Default: the template item's `key`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Text>,
     },
     /// Set filter `field` (query, hosts, kinds, running_only, namespace) to
     /// `value`; lists are comma-separated, hosts `all` means every host.
@@ -781,6 +802,8 @@ impl ActionSpec {
             ActionSpec::RenameSession { .. } => "rename_session",
             ActionSpec::SendRpc { .. } => "send_rpc",
             ActionSpec::AnswerDialog { .. } => "answer_dialog",
+            ActionSpec::CancelOutbox { .. } => "cancel_outbox",
+            ActionSpec::RetryOutbox { .. } => "retry_outbox",
             ActionSpec::SetFilter { .. } => "set_filter",
             ActionSpec::ToggleFilter { .. } => "toggle_filter",
             ActionSpec::ResetFilter { .. } => "reset_filter",
@@ -1090,6 +1113,27 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 answer,
             })
         }
+        ActionSpec::CancelOutbox { key } | ActionSpec::RetryOutbox { key } => {
+            let key = text(key)
+                .or_else(|| Some(scope.item?.get("key")?.as_str()?.to_owned()))
+                .ok_or_else(|| {
+                    format!("{}: no `key` (needs one or an outbox item)", spec.name())
+                })?;
+            let s = open()?;
+            if matches!(spec, ActionSpec::CancelOutbox { .. }) {
+                Engine(Action::CancelOutbox {
+                    host: s.host,
+                    id: s.id,
+                    key,
+                })
+            } else {
+                Engine(Action::RetryOutbox {
+                    host: s.host,
+                    id: s.id,
+                    key,
+                })
+            }
+        }
         ActionSpec::OpenSession { host, session } => {
             let s = target(spec.name(), host, session, scope)?
                 .ok_or("open_session: no session (needs `session` or a session item)".to_owned())?;
@@ -1283,6 +1327,8 @@ mod tests {
                 "rename_session",
                 "send_rpc",
                 "answer_dialog",
+                "cancel_outbox",
+                "retry_outbox",
                 "set_filter",
                 "toggle_filter",
                 "reset_filter",
@@ -1305,6 +1351,10 @@ mod tests {
         };
         assert_eq!(args("abort"), []);
         assert_eq!(args("load_earlier"), []);
+        assert_eq!(
+            args("cancel_outbox"),
+            [("key".into(), false, ArgKind::Text)]
+        );
         assert_eq!(args("go_back"), []);
         assert_eq!(args("go_forward"), []);
         assert_eq!(

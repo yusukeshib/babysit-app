@@ -260,14 +260,29 @@ pub fn pi_command() -> Vec<String> {
     vec!["pi".into(), "--mode".into(), "rpc".into()]
 }
 
-/// `babysit --host HOST run -d --no-tty --namespace pi-rpc --json -- pi --mode rpc`,
-/// in the home folder of `host` (see [`crate::transport::RunSpec`]).
+/// `babysit --host HOST run -d --no-tty --namespace pi-rpc --json --id ID -- pi --mode rpc`,
+/// in the home folder of `host` (see [`crate::transport::RunSpec`]), with
+/// an id of the app's own ([`new_session_id`]), so a `run` whose answer
+/// was lost can be repeated without starting a second session.
 pub fn new_session_spec(host: &str) -> RunSpec {
     RunSpec {
         host: host.to_owned(),
+        id: Some(new_session_id()),
         namespace: NAMESPACE.to_owned(),
         command: pi_command(),
     }
+}
+
+/// A new random session id, as babysit makes them (8 hex digits).
+pub fn new_session_id() -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    h.write_u128(now);
+    h.write_u32(std::process::id());
+    format!("{:08x}", h.finish() as u32)
 }
 
 /// `2026-12-10T19:08:16.078Z` → `2026-12-10 19:08` (UTC, as babysit prints it).
@@ -1165,6 +1180,12 @@ mod tests {
     fn new_session_spec_runs_pi_in_rpc_mode() {
         let s = new_session_spec("ts://h");
         assert_eq!(s.host, "ts://h");
+        let id = s.id.expect("an id of the app's own");
+        assert!(
+            id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{id}"
+        );
+        assert_ne!(new_session_spec("ts://h").id.unwrap(), id);
         assert_eq!(s.namespace, "pi-rpc");
         assert_eq!(s.command, ["pi", "--mode", "rpc"]);
     }

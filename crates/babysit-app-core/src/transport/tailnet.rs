@@ -34,9 +34,9 @@ use serde_json::Value;
 use zstd::stream::raw::{Decoder, InBuffer, Operation, OutBuffer};
 
 use super::{
-    Attachment, BoxReader, CALL_TIMEOUT, FilterlessHosts, LogFilter, LogStream, ProcessFailed,
-    RunSpec, SessionInfo, SessionRef, SessionScope, SessionStatus, StreamGuard, Transport, args,
-    parse_host_list, parse_put, parse_status,
+    Attachment, BoxReader, CALL_TIMEOUT, FilterlessHosts, KeyedSend, LogFilter, LogStream,
+    ProcessFailed, RunSpec, SessionInfo, SessionRef, SessionScope, SessionStatus, StreamGuard,
+    Transport, args, parse_host_list, parse_keyed_send, parse_put, parse_status,
 };
 use crate::screen::{Screen, parse_screenshot};
 
@@ -154,6 +154,24 @@ impl TailnetTransport {
     /// Runs `babysit <args>` on `host` and returns its stdout, failing with
     /// its stderr when it exits non-zero. Gives up after [`CALL_TIMEOUT`].
     async fn output(&self, host: &str, args: Vec<String>) -> Result<Vec<u8>> {
+        let (code, stdout, stderr) = self.output_status(host, &args).await?;
+        if code != 0 {
+            return Err(ProcessFailed {
+                command: format!(
+                    "babysit {} on {host}",
+                    args.first().map(String::as_str).unwrap_or_default()
+                ),
+                code: Some(code),
+                stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+            }
+            .into());
+        }
+        Ok(stdout)
+    }
+
+    /// Runs `babysit <args>` on `host` to its end and returns its exit code,
+    /// stdout and stderr. Gives up after [`CALL_TIMEOUT`].
+    async fn output_status(&self, host: &str, args: &[String]) -> Result<(i32, Vec<u8>, Vec<u8>)> {
         let run = async {
             let stream = self.connect(host).await?;
             let mut stdout = Vec::new();
@@ -162,7 +180,7 @@ impl TailnetTransport {
             // `_cancel` lives as long as this call: never cancelled.
             let code = exec(
                 stream,
-                &args,
+                args,
                 Stdin::<futures::io::Empty>::Closed,
                 &mut stdout,
                 &mut stderr,
@@ -170,18 +188,7 @@ impl TailnetTransport {
             )
             .await?
             .ok_or_else(|| anyhow!("cancelled"))?;
-            if code != 0 {
-                return Err(ProcessFailed {
-                    command: format!(
-                        "babysit {} on {host}",
-                        args.first().map(String::as_str).unwrap_or_default()
-                    ),
-                    code: Some(code),
-                    stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
-                }
-                .into());
-            }
-            Ok(stdout)
+            Ok((code, stdout, stderr))
         };
         with_timeout(run, CALL_TIMEOUT).await.unwrap_or_else(|| {
             bail!(
@@ -810,6 +817,19 @@ impl Transport for TailnetTransport {
         self.output(&session.host, args::kill(session))
             .await
             .map(|_| ())
+    }
+
+    async fn send_keyed(&self, session: &SessionRef, key: &str, text: &str) -> Result<KeyedSend> {
+        let args = args::send_keyed(session, key, text);
+        // Every failure babysit decides exits 1 with its outcome on stdout;
+        // a connection that failed (babysit's 255) is an error here.
+        let (code, stdout, stderr) = self.output_status(&session.host, &args).await?;
+        parse_keyed_send(
+            &format!("babysit send on {}", session.host),
+            Some(code),
+            &stdout,
+            &String::from_utf8_lossy(&stderr),
+        )
     }
 
     async fn set_title(&self, session: &SessionRef, title: Option<&str>) -> Result<()> {

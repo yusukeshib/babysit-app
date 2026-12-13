@@ -46,7 +46,11 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     uploads (`write_file`, without the short calls' time limit) run on the
     caller's executor; `attach`, `log` and `events` run their
     connection on a thread of their own, streamed through pipes, and end
-    when their guard is dropped. It cannot list hosts by itself:
+    when their guard is dropped. `send_keyed` (`babysit send --key
+    --json`, the outbox's send) reads babysit's outcome from stdout on
+    either transport, whether it exited 0 or 1 (`KeyedSend`); no JSON
+    (the call failed in transport or timed out) or a usage error (a
+    babysit without `--key`) is an error. It cannot list hosts by itself:
     `Transport::hosts` gets the hosts known so far and asks the first that
     answers (`babysit hosts --json`), learning their addresses; until then
     a host is dialed by its MagicDNS name `babysit-<name>`.
@@ -60,9 +64,10 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     `open` (the open session: its connection, driver, transcript and the
     state of its kind: commands for a controlled deck session, the replay
     history for a read-only transcript, Log and Screen for a process),
-    `actions` (Stop, New, Rename, busy, notices), `data` (`$`) and
-    `publish` (patches) and `stale` (how old a disconnected transcript
-    and list are). `$` is serialized from typed structs, and the
+    `actions` (Stop, New, Rename, busy, notices), `outbox` (prompts and
+    dialog answers on their way to deck sessions, see The outbox below),
+    `data` (`$`) and `publish` (patches) and `stale` (how old a
+    disconnected transcript and list are). `$` is serialized from typed structs, and the
     data model schema (`ui::data`) is made of the same types, so the two
     cannot differ. An action that fails says why in `$.deck.notice`; what
     happens in the open session (including a command it refused) is a
@@ -268,18 +273,79 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   the session is open (from 1 s, doubling up to 5 s), never given up on.
   An outage adds one `reconnecting` notice (and the
   first failed `status` of it), however many attaches it takes; the attach
-  that works ends it with `reconnected`. Commands are written only while attached and live:
-  one sent while connecting, reconnecting or after the end is refused with
-  a transcript notice, never queued, and a prompt is answered only once it
-  is written (the composer keeps the text otherwise). Command ids have a
+  that works ends it with `reconnected`. Prompts and dialog answers go
+  through the outbox (below), connected or not. Every other command
+  (`abort`, `clear_queue`, the definition's `send_rpc`, and a prompt too
+  long for the outbox) takes the live path: written to the attachment
+  only while attached and live, refused with a transcript notice while
+  connecting, reconnecting or after the end, never queued, and answered
+  once it is written (a refused prompt stays in the composer). A
+  live-path prompt is also refused while the outbox has unsent entries
+  for the session, which it would overtake. Command ids have a
   random per-client prefix, because every client of a session sees every
   response; a long line that starts as another client's response is
   skipped from its first keys without parsing it.
+- **The outbox** (`engine::outbox`): `send_prompt` and `answer_dialog`
+  queue an entry for the open deck session (one that runs: its row has
+  not ended) and answer at once, so the composer empties whether or not
+  the session is connected (`$.session.can_send`; the composer and the
+  dialogs' controls are enabled by it, and the note above the composer
+  says that messages are sent once connected). Each entry has a key of
+  this client's own (its random prefix and a counter), which is also the
+  prompt's command id (an answer's id is pi's request id), and is sent
+  with `babysit send --key` (babysit's idempotent send, see its
+  `docs/concepts.md`): one short call, without an attachment, so the
+  half minute a train stands in a station is enough. Every prompt says
+  `streamingBehavior: "steer"`: pi 1.9.0 reads it only while a run
+  streams (`AgentSession.prompt` queues a steer then and otherwise
+  starts a run, ignoring it), so pi decides when the prompt arrives
+  whether it steers or starts a run. A session's entries go one at a
+  time, in order; delivery runs on whichever session is open. A send
+  that babysit says wrote nothing (`written: "none"`), or whose answer
+  was lost, is sent again with the same key, for as long as it takes
+  (from 1 s, doubling up to 5 s, sooner on the wake): babysit writes a
+  key once, so a command is never written twice. Rechecked when it is
+  sent, an entry whose session's row ended (or started again) fails, and
+  so does an answer whose dialog is known not to wait; entries never
+  expire and are sent however old they are. An entry is `queued`,
+  `sending`, `sent` (written to pi's stdin) or `failed`, shown in
+  `$.session.outbox` (the default definition lists them above the
+  composer, with Cancel and Retry). It leaves when pi's response to its
+  id accepts it (pi's own user message replaces it), when it is
+  cancelled, or, written, when that can no longer be seen: an answer (pi
+  does not answer one), and a prompt of a session switched away from or
+  syncing again from a snapshot (which may start after the response). pi
+  refusing it (`success: false`) fails it with pi's error. The open
+  session's driver takes the responses to the outbox's ids as its own
+  (`SyncState::expect_response`). A send that may have been partly
+  written (`written: "maybe"`) may also have been written whole: it
+  fails (a response to its id still accepts it) and holds the session's
+  later entries. Retrying it (`retry_outbox`, which gives any failed
+  entry a new key) first sends a lone newline with a key of its own, so
+  pi reads a torn line as one bad line, then the entry with a new key and
+  command id; babysit is not asked to close lines, since it knows nothing
+  of pi's JSONL. `cancel_outbox` takes a queued or failed entry out at
+  once, offline too, and the window puts a prompt's text back in the
+  composer (editing is cancelling and writing again); one whose earlier
+  try had no answer adds a notice that it may have been sent. An entry
+  being sent cannot be called back: the cancel waits for that call and
+  is honoured only when it wrote nothing (it is not sent again);
+  otherwise it was sent, the cancel fails with that, and the entry says
+  it could not be cancelled. A host whose babysit rejects `--key` (a
+  usage error) or a session whose worker predates it (`unsupported:
+  "key"`) falls back, for that session, to the live path: its entries
+  are written to the attachment only while the session is open and
+  live, and fail when that write fails (they are not written again on
+  their own). A command longer than 100 KiB of JSON (babysit takes the
+  text as one argument, and Linux takes at most 128 KiB in one) takes the
+  live path instead. The outbox is in memory only.
 - **Extension dialogs** (`select`, `confirm`, `input`, `editor`): pi waits
   for an `extension_ui_response` with the request's id; `answer_dialog`
   sends the one the method takes (`value`, `confirmed` or `cancelled`)
-  and is refused for a dialog that no longer waits, or while an answer to
-  it is being written (a double click: pi takes only the first). The
+  through the outbox, and is refused for a dialog that no longer waits,
+  or while an answer to it is queued or being sent (a double click: pi
+  takes only the first). Once written, the dialog shows how it was
+  answered. The
   snapshot has no dialogs, so while the deck driver attaches it also
   reads the output before O (`babysit log`, read-only) backwards in
   growing chunks until it holds 128 KiB of lines other than command
@@ -368,7 +434,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   after a failure stay short (the list's up to 10 s, a session's up to
   5 s), and they end at once when something shows the network works
   again. The engine holds one wake (`wake::Wake`), shared by the list
-  watchers, the `babysit hosts` reader and the open session's driver;
+  watchers, the `babysit hosts` reader, the open session's driver, the
+  outbox's deliveries and New Session's repeats;
   it notifies it when a host's list streams (or is polled) again after
   it failed, when `babysit hosts` answers again after it failed, when
   the open session's connection works again (`Resumed`, or `Live` after
@@ -440,7 +507,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (or, for a `ts://` host, this machine's tailnet name) is known, the
   link waits for its row as any open does and is refused then.
 - **Actions on the open session** (`send_prompt`, `abort`, `dequeue`,
-  `send_rpc`, `answer_dialog`, `set_view`, `load_earlier`) name the session the window
+  `send_rpc`, `answer_dialog`, `cancel_outbox`, `retry_outbox`,
+  `set_view`, `load_earlier`) name the session the window
   shows; the engine refuses them when another session is open by then.
   That refusal is only the action's error, without a notice: it belongs
   to a session the window no longer shows (e.g. the old transcript's
@@ -450,7 +518,16 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   with the queued messages), and answers with the texts `clear_queue`
   took (matched to its response by a command id of the engine's own;
   none after 5 s without one). `dequeue` (pi's ⌥↑) sends only
-  `clear_queue`. The window puts the texts back in the composer.
+  `clear_queue`. The window puts the texts back in the composer. Both
+  take the live path, never the outbox: an interrupt that arrived late
+  could stop a later run.
+- **New Session** runs `babysit run` with an id of the app's own
+  (`--id`, 8 hex digits). A `run` whose answer was lost (it failed in
+  transport or timed out; babysit may have started it) is repeated with
+  the same id up to three times (from 1 s, doubling, sooner on the
+  wake); babysit refusing it because the id exists counts as started
+  when that id's row is in `pi-rpc`. So a lost answer never starts two
+  sessions.
 - **Stop** runs `babysit kill` only from an explicit action. Sessions the app
   does not control need a second, confirming Stop; a confirming Stop less
   than 500 ms after the first is the second click of a double-click and is
@@ -471,6 +548,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   pi knowledge (session kinds, transcripts) so babysit stays pi-agnostic.
 - An engine inside the app separates the state built from babysit streams
   from the view, so the window holds only view state.
+- Prompts go through an outbox with `babysit send --key` instead of the
+  attachment: on a train the attachment rarely works long enough, and
+  input an attachment accepted just before it broke can be lost. The key
+  is a generic idempotent send in babysit; what is pi's (command ids,
+  accepting by pi's response, ending a torn JSONL line) stays in the app.
 - `babysit events` instead of polling: polling all hosts moved about 5 MB
   every 5 s. `--recent` (babysit 0.28.0) keeps the snapshot to recent
   sessions; every session of a host is 2-5 MB.

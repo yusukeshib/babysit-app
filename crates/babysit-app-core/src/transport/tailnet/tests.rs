@@ -435,6 +435,62 @@ fn events_keep_stdin_open() {
     drop(s);
 }
 
+/// `send --key` reads babysit's outcome from stdout whether it exited 0 or
+/// 1, and a usage error (an older babysit) stays an error.
+#[test]
+fn keyed_sends_read_the_outcome_on_any_exit() {
+    let t = serve_many(vec![
+        Box::new(|c: &mut Conn| {
+            assert_eq!(
+                c.args(),
+                [
+                    "send",
+                    "-s",
+                    "s1",
+                    "--key",
+                    "k1",
+                    "--json",
+                    "--",
+                    "{\"type\":\"prompt\"}"
+                ]
+            );
+            c.send(STDOUT, br#"{"sent":17,"offset":40,"duplicate":true}"#);
+            c.exit(0);
+        }),
+        Box::new(|c: &mut Conn| {
+            c.send(
+                STDOUT,
+                br#"{"error":"timed out","written":"maybe","duplicate":false}"#,
+            );
+            c.exit(1);
+        }),
+        Box::new(|c: &mut Conn| {
+            c.send(
+                STDERR,
+                b"error: unexpected argument '--key' found\n\nUsage: babysit send",
+            );
+            c.exit(2);
+        }),
+    ]);
+    let send =
+        |key: &str| async_io::block_on(t.send_keyed(&session(), key, r#"{"type":"prompt"}"#));
+    assert_eq!(
+        send("k1").unwrap(),
+        KeyedSend::Sent {
+            offset: 40,
+            duplicate: true
+        }
+    );
+    assert_eq!(
+        send("k2").unwrap(),
+        KeyedSend::Maybe {
+            error: "timed out".into()
+        }
+    );
+    let e = send("k3").unwrap_err();
+    assert!(crate::transport::is_usage_error(&e), "{e:#}");
+}
+
 #[test]
 fn run_and_title_send_the_cli_arguments() {
     let t = serve_many(vec![
@@ -464,6 +520,7 @@ fn run_and_title_send_the_cli_arguments() {
     ]);
     let spec = RunSpec {
         host: HOST.into(),
+        id: None,
         namespace: "pi-rpc".into(),
         command: vec!["pi".into(), "--mode".into(), "rpc".into()],
     };

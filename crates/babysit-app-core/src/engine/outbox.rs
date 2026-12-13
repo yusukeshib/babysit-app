@@ -1,0 +1,975 @@
+//! The outbox: prompts and dialog answers on their way to deck sessions,
+//! sent whether or not the session's attachment works.
+//!
+//! `send_prompt` and `answer_dialog` queue an entry and answer at once (the
+//! composer empties); nothing waits for a connection. Each entry has a key
+//! of this client's own, which is also the prompt's pi command id (a dialog
+//! answer's id is pi's request id), and is sent with `babysit send --key`
+//! ([`Transport::send_keyed`]): one short call, no attachment needed, so a
+//! station stop's half minute of network is enough. The same key is sent
+//! again for as long as babysit cannot say that nothing was written (no
+//! answer, or `written: "none"`), backing off from [`RETRY_FIRST`] to
+//! [`RETRY_MAX`], sooner when the engine's wake says the network may work
+//! again: babysit writes a key at most once, so a command is never written
+//! twice. Entries of a session go one at a time, in order; sessions do not
+//! wait for each other, and delivery goes on whichever session is open.
+//!
+//! An entry is `queued`, `sending` (a call is out), `written` (babysit says
+//! pi's stdin has it) or `failed`; it leaves the outbox when pi accepts it
+//! (the response to its id says `success`, and pi's own user message
+//! replaces it in the transcript), when it is cancelled, or, written, when
+//! that can no longer be seen: a dialog answer (pi does not answer one),
+//! and a prompt of a session that is not open (or that syncs again from a
+//! snapshot, which may start after the response). Responses come through
+//! the open session's driver, which takes them as its own
+//! ([`SyncState::expect_response`](crate::pi::sync::SyncState::expect_response)).
+//!
+//! Every prompt says `streamingBehavior: "steer"`: pi 1.9.0 uses it only
+//! while a run streams (its `AgentSession.prompt` queues a steer then, and
+//! otherwise starts a run, ignoring it), so pi itself decides, when the
+//! prompt arrives, whether it steers the run or starts a new one.
+//!
+//! - **Rechecked when sent**: an entry whose session's row ended (or
+//!   started again) fails (`failed`, its text kept), and so does a dialog
+//!   answer whose dialog is known not to wait any more. Entries never
+//!   expire and are sent however old they are.
+//! - **Partly written** (`written: "maybe"`): it may also have been written
+//!   whole. It fails (pi's response, if it comes, still accepts it) and
+//!   holds the entries after it. Retrying it first ends the line that may
+//!   be torn with a lone newline (sent with a key of its own; pi takes an
+//!   empty line for a bad command), then sends it with a new key and a new
+//!   command id. babysit is not asked to close lines: it knows nothing of
+//!   pi's JSONL.
+//! - **Cancel**: a queued or failed entry is cancelled at once (offline
+//!   too) and its text goes back to the composer. A `sending` one cannot
+//!   be called back: the cancel waits for that call, and is honoured only
+//!   when it wrote nothing (it is not tried again); otherwise the entry
+//!   was sent and the cancel says it could not be. A queued entry whose
+//!   last try had no answer (it may have been written) is cancelled with a
+//!   notice saying so.
+//! - **Older babysit**: a host whose CLI rejects `--key` (a usage error) or
+//!   a session whose worker predates it (`unsupported: "key"`) falls back,
+//!   for that session, to the attachment: an entry is written with the
+//!   driver's commands only while the session is open and live, and fails
+//!   when that write fails (never tried again on its own).
+//!
+//! Commands too long for one argument (more than [`MAX_COMMAND`]) do not
+//! go through the outbox: they take the live path, as do `abort`,
+//! `dequeue` and the definition's `send_rpc`. A live-path prompt is
+//! refused while the session has unsent entries, which it would overtake.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Weak;
+use std::time::Duration;
+
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::open::Body;
+use super::{Engine, Reply};
+use crate::pi::reducer::NoticeLevel;
+use crate::pi::rpc::{DialogAnswer, Response, StreamingBehavior, command};
+use crate::pi::sync::{Command, ConnState, client_prefix, exit_text};
+use crate::transport::{KeyedSend, SessionInfo, SessionRef, Transport as _, is_usage_error};
+
+/// The longest command (its JSON line) the outbox sends: `babysit send`
+/// takes the text as one argument, and Linux takes at most 128 KiB in one.
+pub(super) const MAX_COMMAND: usize = 100 * 1024;
+
+/// The first pause before an entry is sent again (short in tests).
+const RETRY_FIRST: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(1)
+};
+/// The longest pause before an entry is sent again: short, so the outbox
+/// tries again within the half minute a train stands in a station.
+const RETRY_MAX: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(5)
+};
+
+/// The engine's outbox (see the [module](self)).
+pub(super) struct Outbox {
+    /// Keys are `<prefix>-out-<n>`.
+    prefix: String,
+    next: u64,
+    /// Every session's entries, in the order they were queued.
+    pub(super) entries: Vec<Entry>,
+    /// Sessions whose babysit does not take `send --key`: their entries are
+    /// written over the attachment.
+    unkeyed: HashSet<SessionRef>,
+    /// Sessions whose input may end inside a line (a send was partly
+    /// written): the next keyed send there is a lone newline first.
+    torn: HashSet<SessionRef>,
+    /// Sessions with a delivery task.
+    delivering: HashSet<SessionRef>,
+}
+
+impl Default for Outbox {
+    fn default() -> Self {
+        Self {
+            prefix: client_prefix(),
+            next: 1,
+            entries: Vec::new(),
+            unkeyed: HashSet::new(),
+            torn: HashSet::new(),
+            delivering: HashSet::new(),
+        }
+    }
+}
+
+impl Outbox {
+    /// A key no other send of this client (of any session) has.
+    fn new_key(&mut self) -> String {
+        let key = format!("{}-out-{}", self.prefix, self.next);
+        self.next += 1;
+        key
+    }
+
+    fn find(&self, key: &str) -> Option<usize> {
+        self.entries.iter().position(|e| e.key == key)
+    }
+
+    /// `session` has entries that will still be sent (queued or sending).
+    pub(super) fn has_unsent(&self, session: &SessionRef) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.session == *session && e.state.unsent())
+    }
+}
+
+/// A prompt or dialog answer in the outbox.
+pub(super) struct Entry {
+    /// The `babysit send --key` key; a prompt's command id too. A new one
+    /// only when a failed entry is retried.
+    pub(super) key: String,
+    pub(super) session: SessionRef,
+    /// The session's start when it was queued (its list row's): a session
+    /// that started again since is not the one it was meant for.
+    started_at: Option<String>,
+    kind: EntryKind,
+    /// The pi command.
+    rpc: Value,
+    /// What it shows: the prompt, or the answer.
+    text: String,
+    pub(super) state: EntryState,
+    /// A try had no answer: it may have been written (the same key keeps
+    /// it from being written twice).
+    uncertain: bool,
+    /// Why the last try wrote nothing, while it is tried again.
+    retrying: Option<String>,
+    /// A cancel waiting for the call that is out (`sending`).
+    cancel: Option<Reply>,
+    /// It was sent although cancelled.
+    uncancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EntryKind {
+    Prompt,
+    Answer { request_id: String },
+}
+
+/// Where an [`Entry`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EntryState {
+    Queued,
+    /// A call is out (or, on the live path, a write).
+    Sending,
+    /// babysit (or the attachment) wrote it to pi's stdin.
+    Written,
+    /// Not sent, with why; `maybe`: part of it may have been written.
+    Failed {
+        error: String,
+        maybe: bool,
+    },
+}
+
+impl EntryState {
+    fn unsent(&self) -> bool {
+        matches!(self, EntryState::Queued | EntryState::Sending)
+    }
+}
+
+/// One `babysit send --key`: an entry's command, or the newline that ends
+/// a torn line (`entry` `None`).
+struct Job {
+    key: String,
+    text: String,
+    entry: Option<String>,
+}
+
+/// An entry of `$.session.outbox`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OutboxItemData {
+    /// Its key, for `cancel_outbox` and `retry_outbox`.
+    key: String,
+    /// prompt or answer (to a dialog).
+    kind: &'static str,
+    /// The prompt, or the dialog's answer.
+    text: String,
+    /// queued, sending, sent (written to pi, not accepted yet) or failed.
+    state: &'static str,
+    /// One flag per state.
+    queued: bool,
+    sending: bool,
+    sent: bool,
+    failed: bool,
+    /// The state for people, e.g. `waiting to send`, `sending…`, `sent`
+    /// or why it failed.
+    state_text: String,
+    /// `cancel_outbox` applies (queued, sending without a cancel pending,
+    /// failed).
+    can_cancel: bool,
+    /// `retry_outbox` applies (failed, and the session still runs).
+    can_retry: bool,
+}
+
+/// The JSON line of `rpc` as `babysit send` takes it (babysit adds the
+/// newline).
+fn line_of(rpc: &Value) -> String {
+    serde_json::to_string(rpc).expect("serializable")
+}
+
+/// How an answer shows in the outbox.
+fn answer_text(answer: &DialogAnswer) -> String {
+    match answer {
+        DialogAnswer::Value(v) => format!("answer: {v}"),
+        DialogAnswer::Confirmed(true) => "answer: confirm".into(),
+        DialogAnswer::Confirmed(false) => "answer: deny".into(),
+        DialogAnswer::Cancelled => "answer: cancel".into(),
+    }
+}
+
+/// Why an entry for a session started at `started_at` can no longer be
+/// sent to the session of `row`: it ended, or started again.
+fn row_gone(row: &SessionInfo, started_at: &Option<String>) -> Option<String> {
+    if let Some(s) = row.ended_status() {
+        return Some(format!("not sent: the session ended ({})", exit_text(&s)));
+    }
+    if started_at.is_some() && row.started_at.is_some() && row.started_at != *started_at {
+        return Some("not sent: the session started again".into());
+    }
+    None
+}
+
+impl Engine {
+    /// The open session takes outbox entries: a deck session that runs,
+    /// opened with its driver, by an engine with a transport.
+    fn outbox_open(&self) -> Option<SessionRef> {
+        let open = self.open.as_ref()?;
+        let ended = self
+            .list
+            .row(&open.session)
+            .is_some_and(|r| r.ended_status().is_some());
+        let usable = self.transport.is_some()
+            && open.conn.control
+            && open.driver.is_some()
+            && !ended
+            && !matches!(open.conn.state, ConnState::Exited(_))
+            && matches!(open.body, Body::Deck { .. });
+        usable.then(|| open.session.clone())
+    }
+
+    /// Whether a live-path command `cmd` (see [`Self::send`]) would
+    /// overtake the open session's unsent entries: a prompt (or steer,
+    /// follow-up) while it has some. Returns why it is refused.
+    pub(super) fn overtakes_outbox(&self, cmd: &Value) -> Option<String> {
+        let ty = cmd.get("type").and_then(Value::as_str)?;
+        let session = self.current_ref()?;
+        (matches!(ty, "prompt" | "steer" | "follow_up") && self.outbox.has_unsent(&session))
+            .then(|| format!("earlier messages are still being sent: {ty} not sent"))
+    }
+
+    /// Sends a prompt to the open session through the outbox (see the
+    /// [module](self)); answers once it is queued. A session that takes no
+    /// entries (read-only, ended, no transport) and a prompt longer than
+    /// [`MAX_COMMAND`] take the live path, which refuses what it cannot
+    /// write now.
+    pub(super) fn send_prompt(&mut self, text: &str, reply: Reply) {
+        if text.trim().is_empty() {
+            return self.done(reply, Err("send_prompt: empty prompt".into()));
+        }
+        let key = self.outbox.new_key();
+        let mut rpc = command::prompt(text, Some(StreamingBehavior::Steer));
+        rpc["id"] = json!(key);
+        if self.outbox_open().is_none() || line_of(&rpc).len() > MAX_COMMAND {
+            // A steer only while pi streams: the live path writes at once.
+            let streaming = self.open.as_ref().is_some_and(|o| o.transcript.streaming);
+            let behavior = streaming.then_some(StreamingBehavior::Steer);
+            return self.send(command::prompt(text, behavior), reply);
+        }
+        self.queue(key, EntryKind::Prompt, rpc, text.to_owned());
+        self.done(reply, Ok(json!({})));
+    }
+
+    /// Answers dialog `request_id` of the open session through the outbox
+    /// (the dialog was checked: shown, pending, not being answered, and
+    /// the answer fits). False when the outbox does not take it (see
+    /// [`Self::send_prompt`]): the caller writes it on the live path.
+    pub(super) fn queue_answer(
+        &mut self,
+        request_id: &str,
+        answer: &DialogAnswer,
+        reply: Reply,
+    ) -> Result<(), Reply> {
+        let rpc = command::extension_ui_response(request_id, answer);
+        if self.outbox_open().is_none() || line_of(&rpc).len() > MAX_COMMAND {
+            return Err(reply);
+        }
+        // Until it is sent (or fails, or is cancelled), another answer is
+        // refused: pi takes only the first.
+        self.answering.insert(request_id.to_owned());
+        let key = self.outbox.new_key();
+        let kind = EntryKind::Answer {
+            request_id: request_id.to_owned(),
+        };
+        self.queue(key, kind, rpc, answer_text(answer));
+        self.done(reply, Ok(json!({})));
+        Ok(())
+    }
+
+    /// Queues an entry for the open session and starts its delivery.
+    fn queue(&mut self, key: String, kind: EntryKind, rpc: Value, text: String) {
+        let session = self.current_ref().expect("an open session");
+        let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
+        // pi answers a prompt (by its id, the key), never a dialog answer.
+        if kind == EntryKind::Prompt {
+            self.expect_responses(&session, std::slice::from_ref(&key));
+        }
+        self.outbox.entries.push(Entry {
+            key,
+            session: session.clone(),
+            started_at,
+            kind,
+            rpc,
+            text,
+            state: EntryState::Queued,
+            uncertain: false,
+            retrying: None,
+            cancel: None,
+            uncancelled: false,
+        });
+        self.pump_outbox(&session);
+        self.mark();
+    }
+
+    /// The open session's driver takes the responses to `keys` as its own,
+    /// when `session` is open with one.
+    fn expect_responses(&mut self, session: &SessionRef, keys: &[String]) {
+        if let Some(open) = self.open.as_ref().filter(|o| o.session == *session)
+            && let Body::Deck { sync, .. } = &open.body
+        {
+            let mut sync = sync.borrow_mut();
+            for key in keys {
+                sync.expect_response(key);
+            }
+        }
+    }
+
+    /// The open session was (re)opened: its driver takes the responses to
+    /// its entries' prompts as its own, and a fallback session's entries
+    /// wait for it to be live.
+    pub(super) fn outbox_opened(&mut self) {
+        let Some(session) = self.current_ref() else {
+            return;
+        };
+        let keys: Vec<String> = self
+            .outbox
+            .entries
+            .iter()
+            .filter(|e| e.session == session && e.kind == EntryKind::Prompt)
+            .map(|e| e.key.clone())
+            .collect();
+        self.expect_responses(&session, &keys);
+        self.pump_outbox(&session);
+    }
+
+    /// `session` is no longer open: its written prompts leave the outbox,
+    /// since their responses will not be seen.
+    pub(super) fn outbox_left(&mut self, session: &SessionRef) {
+        self.outbox
+            .entries
+            .retain(|e| !(e.session == *session && e.state == EntryState::Written));
+    }
+
+    /// The open session syncs (again) from a snapshot, which may start
+    /// after the responses to its written prompts: they leave the outbox
+    /// (the snapshot shows what pi took).
+    pub(super) fn outbox_resync(&mut self, session: &SessionRef) {
+        self.outbox_left(session);
+    }
+
+    /// The rows changed (or `session`'s driver says it exited): entries of
+    /// sessions that ended or started again fail, and the written ones of
+    /// those sessions leave (no response will come).
+    pub(super) fn outbox_rows_changed(&mut self) {
+        let sessions: HashSet<SessionRef> = self
+            .outbox
+            .entries
+            .iter()
+            .map(|e| e.session.clone())
+            .collect();
+        for session in sessions {
+            self.fail_gone(&session);
+        }
+    }
+
+    /// The open session's driver says `session` exited.
+    pub(super) fn outbox_exited(&mut self, session: &SessionRef) {
+        self.fail_unsent(session, "not sent: the session ended".into());
+    }
+
+    /// Fails `session`'s entries whose session ended or started again.
+    fn fail_gone(&mut self, session: &SessionRef) {
+        let Some(row) = self.list.row(session).cloned() else {
+            return;
+        };
+        let gone: Vec<(String, String)> = self
+            .outbox
+            .entries
+            .iter()
+            .filter(|e| e.session == *session)
+            .filter_map(|e| Some((e.key.clone(), row_gone(&row, &e.started_at)?)))
+            .collect();
+        for (key, why) in gone {
+            self.fail_entry(&key, why);
+        }
+    }
+
+    /// Fails every queued entry of `session` (and drops its written ones).
+    fn fail_unsent(&mut self, session: &SessionRef, why: String) {
+        let keys: Vec<String> = self
+            .outbox
+            .entries
+            .iter()
+            .filter(|e| e.session == *session)
+            .map(|e| e.key.clone())
+            .collect();
+        for key in keys {
+            self.fail_entry(&key, why.clone());
+        }
+    }
+
+    /// Entry `key`'s session is gone: queued, it fails with `why`; written,
+    /// it leaves; sending, the call that is out decides.
+    fn fail_entry(&mut self, key: &str, why: String) {
+        let Some(i) = self.outbox.find(key) else {
+            return;
+        };
+        match self.outbox.entries[i].state {
+            EntryState::Queued => self.set_failed(i, why, false),
+            EntryState::Written => {
+                self.outbox.entries.remove(i);
+            }
+            EntryState::Sending | EntryState::Failed { .. } => return,
+        }
+        self.mark();
+    }
+
+    /// Entry `i` failed: a cancel waiting for it is honoured, and a dialog
+    /// it answered can be answered again.
+    fn set_failed(&mut self, i: usize, error: String, maybe: bool) {
+        let e = &mut self.outbox.entries[i];
+        e.state = EntryState::Failed { error, maybe };
+        e.retrying = None;
+        if let EntryKind::Answer { request_id } = &e.kind {
+            let id = request_id.clone();
+            self.answering.remove(&id);
+        }
+        if let Some(reply) = self.outbox.entries[i].cancel.take() {
+            self.cancelled(i, reply);
+        }
+    }
+
+    /// Delivers `session`'s entries: a delivery task with `babysit send
+    /// --key`, or the live path where babysit has no keyed send.
+    pub(super) fn pump_outbox(&mut self, session: &SessionRef) {
+        if self.transport.is_none() {
+            return;
+        }
+        if self.outbox.unkeyed.contains(session) {
+            return self.pump_live(session);
+        }
+        if !self.outbox.delivering.insert(session.clone()) {
+            return;
+        }
+        let session = session.clone();
+        self.spawn_task(|weak| deliver(weak, session)).detach();
+    }
+
+    /// The next send of `session`'s delivery: the first unsent entry, after
+    /// a newline when a send there was partly written, unless the session
+    /// writes over its attachment, a failed partial send holds the queue,
+    /// or nothing is queued. Fails what can no longer be sent on the way.
+    fn next_job(&mut self, session: &SessionRef) -> Option<Job> {
+        loop {
+            if self.outbox.unkeyed.contains(session) {
+                return None;
+            }
+            self.fail_gone(session);
+            let i = self.outbox.entries.iter().position(|e| {
+                e.session == *session
+                    && matches!(
+                        e.state,
+                        EntryState::Queued
+                            | EntryState::Sending
+                            | EntryState::Failed { maybe: true, .. }
+                    )
+            })?;
+            let e = &self.outbox.entries[i];
+            if e.state != EntryState::Queued {
+                return None;
+            }
+            if let Some(why) = self.answer_refused(e) {
+                self.set_failed(i, why, false);
+                self.mark();
+                continue;
+            }
+            if self.outbox.torn.contains(session) {
+                let key = self.outbox.new_key();
+                return Some(Job {
+                    key,
+                    text: String::new(),
+                    entry: None,
+                });
+            }
+            let e = &mut self.outbox.entries[i];
+            e.state = EntryState::Sending;
+            let job = Job {
+                key: e.key.clone(),
+                text: line_of(&e.rpc),
+                entry: Some(e.key.clone()),
+            };
+            self.mark();
+            return Some(job);
+        }
+    }
+
+    /// Why dialog answer `e` is not sent: its dialog is known not to wait
+    /// any more (the open transcript says so, or a session left while it
+    /// waited no longer keeps it). `None` for a prompt.
+    fn answer_refused(&self, e: &Entry) -> Option<String> {
+        let EntryKind::Answer { request_id } = &e.kind else {
+            return None;
+        };
+        let waits = match self.open.as_ref().filter(|o| o.session == e.session) {
+            Some(open) => open.transcript.dialog(request_id).is_none_or(|(_, p)| p),
+            None => self
+                .waiting
+                .get(&e.session)
+                .is_some_and(|ds| ds.iter().any(|d| d.id() == request_id)),
+        };
+        (!waits).then(|| format!("not sent: dialog {request_id} no longer waits"))
+    }
+
+    /// What `result` says about `job`; true when the entry is to be sent
+    /// again after a pause.
+    fn settle(
+        &mut self,
+        session: &SessionRef,
+        job: Job,
+        result: anyhow::Result<KeyedSend>,
+    ) -> bool {
+        let unsupported = match &result {
+            Ok(KeyedSend::Unsupported { .. }) => true,
+            Err(e) => is_usage_error(e),
+            Ok(_) => false,
+        };
+        if unsupported {
+            self.outbox.unkeyed.insert(session.clone());
+            if let Some(i) = job.entry.and_then(|k| self.outbox.find(&k)) {
+                // Nothing was written.
+                self.outbox.entries[i].state = EntryState::Queued;
+                if let Some(reply) = self.outbox.entries[i].cancel.take() {
+                    self.cancelled(i, reply);
+                }
+            }
+            self.pump_live(session);
+            return false;
+        }
+        let Some(key) = job.entry else {
+            // The newline that ends a torn line.
+            return match result {
+                Ok(KeyedSend::Sent { .. }) => {
+                    self.outbox.torn.remove(session);
+                    false
+                }
+                _ => true,
+            };
+        };
+        // Accepted (or refused) by pi before babysit answered: done.
+        let Some(i) = self.outbox.find(&key) else {
+            return false;
+        };
+        if self.outbox.entries[i].state != EntryState::Sending {
+            return false;
+        }
+        match result {
+            Ok(KeyedSend::Sent { .. }) => {
+                self.written(i);
+                false
+            }
+            Ok(KeyedSend::Maybe { error }) => {
+                self.outbox.torn.insert(session.clone());
+                self.outbox.entries[i].uncertain = true;
+                self.set_failed(i, format!("may have been partly sent: {error}"), true);
+                false
+            }
+            Ok(KeyedSend::Unwritten { error }) => self.unwritten(i, error, false),
+            Err(e) => self.unwritten(i, format!("{e:#}"), true),
+            Ok(KeyedSend::Unsupported { .. }) => unreachable!("handled above"),
+        }
+    }
+
+    /// Entry `i`'s try wrote nothing (or, `uncertain`, had no answer): it
+    /// is tried again with the same key, unless a cancel waits for it or
+    /// its session is gone. True when it is tried again.
+    fn unwritten(&mut self, i: usize, error: String, uncertain: bool) -> bool {
+        let e = &mut self.outbox.entries[i];
+        e.uncertain |= uncertain;
+        e.state = EntryState::Queued;
+        e.retrying = Some(error);
+        if let Some(reply) = e.cancel.take() {
+            self.cancelled(i, reply);
+            return false;
+        }
+        true
+    }
+
+    /// Entry `i` was written to pi's stdin: a dialog it answers shows the
+    /// answer, the first prompt names the session, a cancel waiting for it
+    /// says it came too late, and it leaves the outbox unless its response
+    /// will be seen (a prompt of the open session).
+    fn written(&mut self, i: usize) {
+        let e = &mut self.outbox.entries[i];
+        e.state = EntryState::Written;
+        e.retrying = None;
+        let (session, kind, rpc, text) = (
+            e.session.clone(),
+            e.kind.clone(),
+            e.rpc.clone(),
+            e.text.clone(),
+        );
+        if let Some(reply) = e.cancel.take() {
+            e.uncancelled = true;
+            self.done(reply, Err("already sent: it could not be cancelled".into()));
+        }
+        let open = self.current_ref().as_ref() == Some(&session);
+        match kind {
+            EntryKind::Answer { request_id } => {
+                self.answering.remove(&request_id);
+                if let Some(o) = self.open.as_mut().filter(|_| open) {
+                    o.transcript.extension_ui_responded(&request_id, &rpc);
+                }
+                self.answered.insert(request_id, rpc);
+                self.outbox.entries.remove(i);
+            }
+            EntryKind::Prompt => {
+                self.title_from_prompt(session, &text);
+                if !open {
+                    self.outbox.entries.remove(i);
+                }
+            }
+        }
+        self.mark();
+    }
+
+    /// Cancels entry `i`: it leaves the outbox and `reply` gets its text
+    /// for the composer (a prompt's; none for a dialog answer, whose dialog
+    /// can be answered again). One that may have been written says so in
+    /// the transcript.
+    fn cancelled(&mut self, i: usize, reply: Reply) {
+        let e = self.outbox.entries.remove(i);
+        if let EntryKind::Answer { request_id } = &e.kind {
+            self.answering.remove(request_id);
+        }
+        if e.uncertain
+            && let Some(open) = self.open.as_mut().filter(|o| o.session == e.session)
+        {
+            open.transcript.push_notice(
+                NoticeLevel::Warning,
+                "cancelled, but an earlier try may have sent it",
+            );
+        }
+        let text = (e.kind == EntryKind::Prompt).then_some(e.text);
+        self.mark();
+        self.pump_outbox(&e.session);
+        self.done(reply, Ok(json!({ "text": text })));
+    }
+
+    /// `cancel_outbox`: cancels entry `key` of the open session (see the
+    /// [module](self)).
+    pub(super) fn cancel_outbox(&mut self, key: &str, reply: Reply) {
+        let session = self.current_ref();
+        let Some(i) = self
+            .outbox
+            .find(key)
+            .filter(|&i| Some(&self.outbox.entries[i].session) == session.as_ref())
+        else {
+            return self.done(reply, Err(format!("cancel_outbox: no message {key}")));
+        };
+        match self.outbox.entries[i].state {
+            EntryState::Queued | EntryState::Failed { .. } => self.cancelled(i, reply),
+            EntryState::Sending if self.outbox.entries[i].cancel.is_some() => {
+                self.done(reply, Err("cancel_outbox: a cancel waits already".into()))
+            }
+            EntryState::Sending => {
+                self.outbox.entries[i].cancel = Some(reply);
+                self.mark();
+            }
+            EntryState::Written => self.done(
+                reply,
+                Err("already sent: it can no longer be cancelled".into()),
+            ),
+        }
+    }
+
+    /// `retry_outbox`: sends failed entry `key` of the open session again,
+    /// with a new key (and a prompt with a new command id); after a partial
+    /// send, a newline first ends the line it may have torn.
+    pub(super) fn retry_outbox(&mut self, key: &str, reply: Reply) {
+        let session = self.current_ref();
+        let Some(i) = self
+            .outbox
+            .find(key)
+            .filter(|&i| Some(&self.outbox.entries[i].session) == session.as_ref())
+        else {
+            return self.done(reply, Err(format!("retry_outbox: no message {key}")));
+        };
+        if !matches!(self.outbox.entries[i].state, EntryState::Failed { .. }) {
+            return self.done(
+                reply,
+                Err("retry_outbox: only a failed message is sent again".into()),
+            );
+        }
+        let e = &self.outbox.entries[i];
+        let gone = self
+            .list
+            .row(&e.session)
+            .and_then(|row| row_gone(row, &e.started_at));
+        if let Some(why) = gone.or_else(|| {
+            self.outbox_open()
+                .is_none()
+                .then(|| "the session takes no messages".to_owned())
+        }) {
+            return self.done(reply, Err(format!("retry_outbox: {why}")));
+        }
+        let new = self.outbox.new_key();
+        let e = &mut self.outbox.entries[i];
+        e.key = new.clone();
+        e.state = EntryState::Queued;
+        e.uncertain = false;
+        e.retrying = None;
+        e.uncancelled = false;
+        let session = e.session.clone();
+        match e.kind.clone() {
+            EntryKind::Prompt => {
+                e.rpc["id"] = json!(new);
+                self.expect_responses(&session, std::slice::from_ref(&new));
+            }
+            EntryKind::Answer { request_id } => {
+                self.answering.insert(request_id);
+            }
+        }
+        self.pump_outbox(&session);
+        self.mark();
+        self.done(reply, Ok(json!({})));
+    }
+
+    /// A response the open session's driver read: one to an entry's
+    /// prompt accepts it (it leaves; pi's user message replaces it) or, on
+    /// failure, fails it with pi's error.
+    pub(super) fn outbox_response(&mut self, resp: &Response) {
+        let (Some(id), Some(session)) = (resp.id.as_deref(), self.current_ref()) else {
+            return;
+        };
+        let Some(i) = self.outbox.find(id).filter(|&i| {
+            let e = &self.outbox.entries[i];
+            e.session == session && e.kind == EntryKind::Prompt
+        }) else {
+            return;
+        };
+        // pi read it whole: no torn line.
+        if matches!(
+            self.outbox.entries[i].state,
+            EntryState::Failed { maybe: true, .. }
+        ) {
+            self.outbox.torn.remove(&session);
+        }
+        if resp.success {
+            if self.outbox.entries[i].state.unsent() {
+                // Before babysit's answer (or after a try without one).
+                self.written(i);
+            }
+            if let Some(i) = self.outbox.find(id) {
+                let e = self.outbox.entries.remove(i);
+                if let Some(reply) = e.cancel {
+                    self.done(reply, Err("already sent: it could not be cancelled".into()));
+                }
+            }
+        } else {
+            let why = resp.error.clone().unwrap_or_else(|| "failed".into());
+            self.set_failed(i, format!("pi refused it: {why}"), false);
+        }
+        self.pump_outbox(&session);
+        self.mark();
+    }
+
+    /// Writes the next entry of `session` over the open session's
+    /// attachment, where babysit has no keyed send: only while it is open
+    /// and live, one at a time; a failed write fails the entry (it is not
+    /// written again on its own).
+    fn pump_live(&mut self, session: &SessionRef) {
+        if self.current_ref().as_ref() != Some(session) {
+            return;
+        }
+        loop {
+            let live = self.open.as_ref().is_some_and(|o| o.conn.is_live());
+            if !live || self.outbox_open().is_none() {
+                return;
+            }
+            self.fail_gone(session);
+            let Some(i) = self
+                .outbox
+                .entries
+                .iter()
+                .position(|e| e.session == *session && e.state.unsent())
+            else {
+                return;
+            };
+            if self.outbox.entries[i].state != EntryState::Queued {
+                return;
+            }
+            if let Some(why) = self.answer_refused(&self.outbox.entries[i]) {
+                self.set_failed(i, why, false);
+                continue;
+            }
+            let (command, written) = Command::new(self.outbox.entries[i].rpc.clone());
+            let sent = match self.open.as_ref().map(|o| &o.body) {
+                Some(Body::Deck { commands, .. }) => commands.unbounded_send(command).is_ok(),
+                _ => false,
+            };
+            if !sent {
+                return;
+            }
+            let key = self.outbox.entries[i].key.clone();
+            self.outbox.entries[i].state = EntryState::Sending;
+            self.mark();
+            let session = session.clone();
+            self.spawn_task(|weak| async move {
+                let r = written
+                    .await
+                    .unwrap_or_else(|_| Err("not connected: not sent".into()));
+                let Some(e) = weak.upgrade() else { return };
+                let mut e = e.borrow_mut();
+                if let Some(i) = e
+                    .outbox
+                    .find(&key)
+                    .filter(|&i| e.outbox.entries[i].state == EntryState::Sending)
+                {
+                    match r {
+                        Ok(()) => e.written(i),
+                        Err(why) => e.set_failed(i, format!("not sent: {why}"), false),
+                    }
+                }
+                e.pump_live(&session);
+                e.mark();
+            })
+            .detach();
+            return;
+        }
+    }
+
+    /// `$.session.outbox`: the open session's entries.
+    pub(super) fn outbox_data(&self) -> Vec<OutboxItemData> {
+        let Some(session) = self.current_ref() else {
+            return Vec::new();
+        };
+        let unkeyed = self.outbox.unkeyed.contains(&session);
+        let live = self.open.as_ref().is_some_and(|o| o.conn.is_live());
+        let usable = self.outbox_open().is_some();
+        self.outbox
+            .entries
+            .iter()
+            .filter(|e| e.session == session)
+            .map(|e| {
+                let (state, state_text) = match &e.state {
+                    EntryState::Queued if unkeyed && !live => {
+                        ("queued", "waiting for the connection".to_owned())
+                    }
+                    EntryState::Queued => match &e.retrying {
+                        Some(why) => ("queued", format!("waiting to send (last try: {why})")),
+                        None => ("queued", "waiting to send".to_owned()),
+                    },
+                    EntryState::Sending if e.cancel.is_some() => {
+                        ("sending", "sending… (cancel requested)".to_owned())
+                    }
+                    EntryState::Sending => ("sending", "sending…".to_owned()),
+                    EntryState::Written if e.uncancelled => {
+                        ("sent", "sent: it could not be cancelled".to_owned())
+                    }
+                    EntryState::Written => ("sent", "sent".to_owned()),
+                    EntryState::Failed { error, .. } => ("failed", error.clone()),
+                };
+                OutboxItemData {
+                    key: e.key.clone(),
+                    kind: match e.kind {
+                        EntryKind::Prompt => "prompt",
+                        EntryKind::Answer { .. } => "answer",
+                    },
+                    text: e.text.clone(),
+                    state,
+                    queued: state == "queued",
+                    sending: state == "sending",
+                    sent: state == "sent",
+                    failed: state == "failed",
+                    state_text,
+                    can_cancel: match e.state {
+                        EntryState::Queued | EntryState::Failed { .. } => true,
+                        EntryState::Sending => e.cancel.is_none(),
+                        EntryState::Written => false,
+                    },
+                    can_retry: usable && matches!(e.state, EntryState::Failed { .. }),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Delivers `session`'s entries with `babysit send --key`, one at a time,
+/// until none is left to send (see [`Engine::next_job`]); a send that wrote
+/// nothing is sent again (same key) after a pause that the wake cuts short.
+async fn deliver(weak: Weak<RefCell<Engine>>, session: SessionRef) {
+    let mut delay = RETRY_FIRST;
+    loop {
+        let (transport, job, wake) = {
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            let Some(job) = e.next_job(&session) else {
+                e.outbox.delivering.remove(&session);
+                return;
+            };
+            let transport = e.transport.clone().expect("a transport delivers");
+            (transport, job, e.wake.clone())
+        };
+        let result = transport.send_keyed(&session, &job.key, &job.text).await;
+        let again = {
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            let again = e.settle(&session, job, result);
+            e.mark();
+            again
+        };
+        if again {
+            wake.sleep(delay).await;
+            delay = (delay * 2).min(RETRY_MAX);
+        } else {
+            delay = RETRY_FIRST;
+        }
+    }
+}

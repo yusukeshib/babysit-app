@@ -171,8 +171,10 @@ skipped.
   else moves whatever the text size; the queue has no `⌥↑` hint. A
   session the app started has the same note once it has ended (exited,
   killed or dead): "This session has ended.", with its transcript still
-  readable. A session that runs keeps its composer, disabled with the
-  reason while it connects or reconnects; on a first open it shows the
+  readable. A session that runs keeps its composer and dialog controls
+  working while it connects or reconnects, with a note that messages are
+  sent once connected (Interrupt waits for the connection); on a first
+  open it shows the
   end of the output (as a read-only transcript would) until pi's snapshot
   replaces it. What differs on purpose: a
   read-only transcript is read from the end of the output (its earlier
@@ -215,7 +217,14 @@ skipped.
   scrolls, with no buttons: the keys send and interrupt. During a run, messages sent steer it; pi queues them, and the
   composer lists them above it as pi's terminal interface does
   (`Steering: …`, `Follow-up: …`, then `↳ ⌥↑ to edit all queued
-  messages`). Interrupting (Esc in the composer, or ⌘.) works as pi's Esc: the
+  messages`). Messages and dialog answers on their way (the outbox) are
+  listed above the composer, oldest first, one row each: the text in
+  secondary color, truncated to a line, its state below it in caption
+  text (`waiting to send`, `sending…`, `sent`), or why it failed in red,
+  and Retry (failed) and Cancel push buttons at the end. A row goes when
+  pi takes the message, and pi's own user message takes its place in the
+  transcript; Cancel puts a message back in the composer, before its
+  text. Interrupting (Esc in the composer, or ⌘.) works as pi's Esc: the
   queued messages are taken back (`clear_queue`) before the run is
   aborted, so no new turn starts with them, and they return to the
   composer, before the text it holds, separated by blank lines, the

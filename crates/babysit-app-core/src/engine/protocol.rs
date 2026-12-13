@@ -119,8 +119,13 @@ pub enum Action {
     },
     /// Drop a Stop waiting for its confirmation (`$.deck.confirm_stop`).
     CancelStop,
-    /// Send a prompt to the open (deck) session; steers while it streams.
-    /// The reply comes once it is written to the session (or failed).
+    /// Send a prompt to the open (deck) session; steers while it streams
+    /// (`streamingBehavior: "steer"`, which pi uses only then). A session
+    /// that runs takes it into the outbox, connected or not: the reply comes
+    /// once it is queued, and `$.session.outbox` follows it until pi
+    /// accepts it. A prompt too long for the outbox (100 KiB of JSON) is
+    /// written on the live path: the reply comes once it is written (or
+    /// refused, while not connected or behind unsent outbox entries).
     SendPrompt {
         host: String,
         id: String,
@@ -145,8 +150,10 @@ pub enum Action {
         host: String,
         id: String,
     },
-    /// Send a pi RPC command to the open (deck) session. The reply comes
-    /// once it is written (or failed).
+    /// Send a pi RPC command to the open (deck) session on the live path:
+    /// only while connected (a prompt also only while the outbox has no
+    /// unsent entries for the session). The reply comes once it is written
+    /// (or failed).
     SendRpc {
         host: String,
         id: String,
@@ -156,14 +163,34 @@ pub enum Action {
     /// `request_id` with an `extension_ui_response`: `{"value": text}`
     /// (select, input, editor), `{"confirmed": bool}` (confirm) or
     /// `"cancelled"` (any). Refused for a dialog that is not pending, that
-    /// an answer is being written to already, or that does not take the
-    /// answer. The reply comes once it is written; the
-    /// dialog then shows how it was answered.
+    /// an answer is being sent to already, or that does not take the
+    /// answer. Sent through the outbox as [`Action::SendPrompt`] is (the
+    /// reply comes once it is queued); once written, the dialog shows how
+    /// it was answered.
     AnswerDialog {
         host: String,
         id: String,
         request_id: String,
         answer: DialogAnswer,
+    },
+    /// Cancel the open session's outbox entry `key` (`$.session.outbox`):
+    /// a queued or failed one at once, offline too; the reply holds the
+    /// prompt's `text` for the client's composer (`null` for a dialog
+    /// answer). One being sent is cancelled only if that send wrote
+    /// nothing; otherwise it was sent and the reply is an error saying it
+    /// could not be cancelled. Written to pi already: an error.
+    CancelOutbox {
+        host: String,
+        id: String,
+        key: String,
+    },
+    /// Send the open session's failed outbox entry `key` again, with a new
+    /// key (after a partial send, a newline first ends the line it may have
+    /// torn).
+    RetryOutbox {
+        host: String,
+        id: String,
+        key: String,
     },
     /// Set filter `field` to `value`.
     SetFilter {
@@ -234,7 +261,8 @@ impl Action {
             | Action::Abort { .. }
             | Action::Dequeue { .. }
             | Action::SendRpc { .. }
-            | Action::AnswerDialog { .. } => true,
+            | Action::AnswerDialog { .. }
+            | Action::RetryOutbox { .. } => true,
             // Reading sessions, and the app's own state (the filter,
             // collapsed hosts and color tags are in `state.json`).
             Action::OpenSession { .. }
@@ -242,6 +270,8 @@ impl Action {
             | Action::OpenAdjacentSession { .. }
             | Action::RestoreSession
             | Action::CancelStop
+            // Takes an entry out of the outbox; writes nothing.
+            | Action::CancelOutbox { .. }
             | Action::SetFilter { .. }
             | Action::ToggleFilter { .. }
             | Action::ResetFilter
@@ -263,6 +293,8 @@ impl Action {
             | Action::Dequeue { host, id }
             | Action::SendRpc { host, id, .. }
             | Action::AnswerDialog { host, id, .. }
+            | Action::CancelOutbox { host, id, .. }
+            | Action::RetryOutbox { host, id, .. }
             | Action::SetView { host, id, .. }
             | Action::LoadEarlier { host, id } => Some((host, id)),
             _ => None,
@@ -497,6 +529,22 @@ mod tests {
                     id: "x".into(),
                     request_id: "r3".into(),
                     answer: DialogAnswer::Cancelled,
+                },
+            ),
+            (
+                json!({"name": "cancel_outbox", "host": "local", "id": "x", "key": "k"}),
+                Action::CancelOutbox {
+                    host: "local".into(),
+                    id: "x".into(),
+                    key: "k".into(),
+                },
+            ),
+            (
+                json!({"name": "retry_outbox", "host": "local", "id": "x", "key": "k"}),
+                Action::RetryOutbox {
+                    host: "local".into(),
+                    id: "x".into(),
+                    key: "k".into(),
                 },
             ),
             (

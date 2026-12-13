@@ -387,7 +387,9 @@ refused.
   and no `when`). Items without a template show as
   a collapsed raw-JSON row, so new pi record types stay visible.
 - **Actions** (a name, or an object with `name` and arguments):
-  `send_prompt`, `abort`, `dequeue`, `send_rpc`, `answer_dialog`, `open_session`,
+  `send_prompt`, `abort`, `dequeue`, `send_rpc`, `answer_dialog`,
+  `cancel_outbox` and `retry_outbox` (an entry of `$.session.outbox`,
+  by its `key`, by default the item's), `open_session`,
   `open_adjacent_session`, `new_session`,
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
   `reset_filter`, `toggle_host`, `add_host` (a host followed besides the transport's own, saved in
@@ -439,18 +441,27 @@ refused.
   but interpolates to nothing is such a rejection: the action never falls
   back to the item or the open session then (a confirmed Stop whose
   pending session is gone stops nothing). `send_prompt`, `abort`, `dequeue`,
-  `send_rpc`, `answer_dialog`, `set_view` and `load_earlier` act on the session the window
+  `send_rpc`, `answer_dialog`, `cancel_outbox`, `retry_outbox`,
+  `set_view` and `load_earlier` act on the session the window
   shows open (from the engine's session header): the window adds it, and
   the engine refuses the action when another session is open by then,
   silently (no notice: the action belongs to a session no longer shown;
   the composer keeps the text of a prompt refused so).
-  `send_prompt`, `abort`, `send_rpc` and `answer_dialog` are refused (with a transcript
-  notice) unless the session is controlled and live
-  (`$.session.connected`); the composer's text stays until the prompt is
-  written. Until the engine answers, `send_prompt` from the same textarea
+  `send_prompt` and `answer_dialog` go through the engine's outbox (see
+  [architecture.md](architecture.md)) while the session is controlled
+  and runs (`$.session.can_send`), connected or not: the engine answers
+  once the entry is queued, and it is sent once the network lets it.
+  `abort`, `dequeue` and `send_rpc` (and a prompt longer than the outbox
+  takes, 100 KiB of JSON) are refused (with a transcript notice) unless
+  the session is controlled and live (`$.session.connected`), and a
+  prompt among them also while the outbox has unsent entries for the
+  session. Until the engine answers, `send_prompt` from the same textarea
   sends nothing (a second Return would send the text again); once the
-  prompt is written, only its text is taken out: what was typed after it
-  stays, and text edited otherwise is left as it is. `abort` interrupts
+  engine took the prompt, only its text is taken out: what was typed
+  after it stays, and text edited otherwise is left as it is; a refused
+  prompt's text stays. `cancel_outbox` puts a cancelled prompt's text
+  back in the composer, before its text (an answer has none); one that
+  came too late (the entry was sent) is shown in `$.view.notice`. `abort` interrupts
   as pi's Esc does (`clear_queue`, then `abort`) and `dequeue` only
   takes the queue (`clear_queue`); the texts taken go back to the textarea that ran the action (one of whose `keys`
   it is), else to the composer (the first `autofocus` textarea), before
@@ -465,8 +476,18 @@ refused.
   (exited, or its row says it ended) is replayed read-only:
   `$.session.writable` and `$.session.connected` are false, so the default
   definition shows "This session has ended." instead of its composer; one
-  that runs keeps `writable` while it connects or reconnects, its composer
-  disabled; `$.session.stale_text` says how old its transcript is while
+  that runs keeps `writable` while it connects or reconnects, and
+  `can_send`: its composer and dialogs stay enabled, their prompts and
+  answers waiting in the outbox, while `connected`, `can_abort` (and so
+  Interrupt) are false; `$.session.outbox` lists the prompts and dialog
+  answers on their way to it, in order, each with `key`, `kind`
+  (`prompt`, `answer`), `text`, `state` (`queued`, `sending`, `sent`:
+  written to pi and not accepted yet, `failed`) with a boolean per
+  state, `state_text` (e.g. `waiting to send`, `sending…`, or why it
+  failed), `can_cancel` and `can_retry`; one leaves when pi accepts it,
+  and pi's own user message replaces it. The default definition lists
+  them above the composer, with Retry and Cancel;
+  `$.session.stale_text` says how old its transcript is while
   its connection does not work after it worked, e.g. `updated 3 min ago`,
   empty otherwise),
   `$.current` (its transcript items, by `kind`; `$.current.stats` is
