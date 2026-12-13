@@ -87,22 +87,13 @@ pub fn command_name(cmd: &Value) -> String {
 /// at its `message_end` unless it calls tools), its command response on a
 /// controlled session, and whether a run settled.
 pub fn facts(line: &Line, controlled: bool) -> LineFacts {
+    let keep = keep(line, controlled);
     let Line::Json(r) = line else {
         return LineFacts {
-            keep: Keep::Line,
+            keep,
             response: None,
             run_settled: false,
         };
-    };
-    let keep = match &r.kind {
-        _ if controlled && crate::pi::deck_history_skips(line) => Keep::Skip,
-        Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd => Keep::Skip,
-        Kind::MessageStart(_) => Keep::MessageStart,
-        Kind::MessageUpdate(ev) => Keep::MessageUpdate {
-            needed: ev.kind.starts_with("toolcall"),
-        },
-        Kind::MessageEnd(_) => Keep::MessageEnd,
-        _ => Keep::Line,
     };
     let response = match &r.kind {
         Kind::Response(resp) if controlled => Some(response(resp)),
@@ -112,6 +103,23 @@ pub fn facts(line: &Line, controlled: bool) -> LineFacts {
         keep,
         response,
         run_settled: matches!(r.kind, Kind::AgentSettled { .. }),
+    }
+}
+
+/// What a transcript's history keeps of `line` (see [`facts`]).
+pub fn keep(line: &Line, controlled: bool) -> Keep {
+    let Line::Json(r) = line else {
+        return Keep::Line;
+    };
+    match &r.kind {
+        _ if controlled && crate::pi::deck_history_skips(line) => Keep::Skip,
+        Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd => Keep::Skip,
+        Kind::MessageStart(_) => Keep::MessageStart,
+        Kind::MessageUpdate(ev) => Keep::MessageUpdate {
+            needed: ev.kind.starts_with("toolcall"),
+        },
+        Kind::MessageEnd(_) => Keep::MessageEnd,
+        _ => Keep::Line,
     }
 }
 

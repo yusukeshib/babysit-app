@@ -24,14 +24,13 @@ use super::cache::Cached;
 use super::mirror::{self, Mirrored, Recorder, Source};
 use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
-use crate::agent::client_prefix;
+use crate::agent::{
+    AgentCommand, AgentId, Command, CommandResponse, ControlPath, Controller, DialogAnswer,
+    DialogScan, Keep, LineFacts, OpenDialog, RawKind, client_prefix, run_attached,
+};
 use crate::driver::{ConnState, NoticeLevel};
 use crate::filter::SavedView;
 use crate::framing::Frame;
-use crate::pi::TRANSCRIPT_SKIP;
-use crate::pi::reducer::{DialogScan, OpenDialog, apply};
-use crate::pi::rpc::{DialogAnswer, Kind, Line, Response, command};
-use crate::pi::sync::{Command, Start, SyncState, run_session_from};
 use crate::screen::Screen;
 use crate::sessions::{SessionKind, classify};
 use crate::tail::{
@@ -59,6 +58,15 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Whether the app attaches to a session of `kind` to control it while it
+/// runs: its backend says the app controls it, on the attached path
+/// ([`ControlPath::Attached`]; a session of an agent without one opens
+/// read-only for now).
+fn attached(kind: SessionKind) -> bool {
+    let class = kind.class();
+    class.controlled() && class.transcript_agent().control_path() == ControlPath::Attached
 }
 
 /// How often the Screen view takes a screenshot.
@@ -187,12 +195,14 @@ pub(super) enum Body {
     Deck {
         /// To the driver, which writes them while attached.
         commands: mpsc::UnboundedSender<Command>,
-        /// Commands whose response the engine waits for (`clear_queue`),
-        /// by id. Dropped with the session: the waiters then give up.
-        awaiting: HashMap<String, oneshot::Sender<Response>>,
-        /// The driver's command ids and what decides the dialogs, kept with
-        /// the transcript when the session is switched away from.
-        sync: Rc<RefCell<SyncState>>,
+        /// Commands whose answer the engine waits for (the one that takes
+        /// the queue back), by id. Dropped with the session: the waiters
+        /// then give up.
+        awaiting: HashMap<String, oneshot::Sender<CommandResponse>>,
+        /// The attached driver's state (pi's command ids and what decides
+        /// the dialogs), kept with the transcript when the session is
+        /// switched away from.
+        controller: Controller,
         /// The transcript holds its window and every line read since: every
         /// line before `conn.offset` is applied to it and none after (from
         /// [`Update::Window`], or resumed from the cache).
@@ -286,24 +296,25 @@ pub(super) enum ProcessView {
 
 impl Body {
     /// The body of a session opened with `conn` (its driver's `commands`
-    /// and `start` for a deck session), whose transcript was built from
-    /// `replay` (a kept one's, or none yet); a process shows `process_view`.
+    /// and controller for a deck session, and whether it resumes a kept
+    /// transcript), whose transcript was built from `replay` (a kept
+    /// one's, or none yet); a process shows `process_view`.
     fn new(
         conn: &Connection,
-        deck: Option<(mpsc::UnboundedSender<Command>, &Start)>,
+        deck: Option<(mpsc::UnboundedSender<Command>, Controller, bool)>,
         replay: Replay,
         process_view: SavedView,
     ) -> Self {
         if conn.control {
             // Without a driver (`ui render`): nothing reads the commands.
-            let (commands, sync, resumed) = match deck {
-                Some((commands, start)) => (commands, start.sync.clone(), start.resume.is_some()),
-                None => (mpsc::unbounded().0, Rc::default(), false),
-            };
+            let (commands, controller, resumed) = deck.unwrap_or_else(|| {
+                let agent = conn.kind.class().transcript_agent();
+                (mpsc::unbounded().0, Controller::new(agent), false)
+            });
             Body::Deck {
                 commands,
                 awaiting: HashMap::new(),
-                sync,
+                controller,
                 synced: resumed,
                 dialogs_reported: resumed,
                 replay,
@@ -509,7 +520,7 @@ impl Engine {
             return;
         }
         if open.unconfirmed {
-            let control = kind == SessionKind::Deck && ended.is_none() && !self.observe_only;
+            let control = attached(kind) && ended.is_none() && !self.observe_only;
             if open.driver.is_none() || open.conn.control != control {
                 let session = open.session.clone();
                 return self.open_as(session, kind, true);
@@ -828,8 +839,9 @@ impl Engine {
         // Opened again because this run's list does not have the session a
         // stored row showed: nothing says it runs, so it is only read.
         let unlisted = again && !self.list.is_listed(&session);
-        let control =
-            kind == SessionKind::Deck && row_ended.is_none() && !unlisted && !self.observe_only;
+        let control = attached(kind) && row_ended.is_none() && !unlisted && !self.observe_only;
+        // The format its transcript is read in.
+        let agent = kind.class().transcript_agent();
         let deferred = stored && control;
         // A deck session that ends while open keeps its driver (told by
         // `follow_open_row`) and its transcript.
@@ -886,7 +898,8 @@ impl Engine {
         let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
         if deferred {
             // Its mirror shows (as old as it is) until the driver starts.
-            let mirrored = self.load_mirror(&session, mirror::Kind::Deck, started_at.as_deref());
+            let mirrored =
+                self.load_mirror(&session, mirror::Kind::Deck, agent, started_at.as_deref());
             let (transcript, replay, seen) = match mirrored {
                 Some((
                     Mirrored {
@@ -909,7 +922,7 @@ impl Engine {
                     };
                     (transcript, replay, seen)
                 }
-                _ => (Transcript::new(), Replay::default(), host_seen),
+                _ => (Transcript::for_agent(agent), Replay::default(), host_seen),
             };
             self.mirror_opened(&session, None);
             self.open = Some(OpenSession {
@@ -941,7 +954,7 @@ impl Engine {
             _ => Some(mirror::Kind::Replay),
         };
         let mirrored = match (&cached, mirror_kind) {
-            (None, Some(k)) => self.load_mirror(&session, k, started_at.as_deref()),
+            (None, Some(k)) => self.load_mirror(&session, k, agent, started_at.as_deref()),
             _ => None,
         };
         let from_cache = cached.is_some();
@@ -949,18 +962,17 @@ impl Engine {
         // where its output starts (when known).
         let mut mirror_len = None;
         let mut mirror_from = None;
-        // The transcript, how its driver starts, what it was built from (to
-        // load earlier output) and how old it is.
+        // The transcript, how its driver starts (a controlled session's
+        // driver state, `None` for a new one, and the offset a kept
+        // transcript resumes from), what it was built from (to load earlier
+        // output) and how old it is.
         let (transcript, start, replay, seen) = match (cached, mirrored) {
             (Some(c), _) => {
                 // Shown as it was, reconnecting until attached. Its mirror
                 // (when it has one) was recorded up to its offset.
                 conn.offset = c.offset;
                 conn.state = ConnState::Reconnecting { offset: c.offset };
-                let start = Start {
-                    sync: Rc::new(RefCell::new(c.sync)),
-                    resume: Some(c.offset),
-                };
+                let start = (Some(Controller::resume(c.controller)), Some(c.offset));
                 mirror_len = self.mirror_len(&session);
                 // It loads earlier output as it did.
                 let replay = Replay {
@@ -985,10 +997,7 @@ impl Engine {
                     } => {
                         conn.offset = offset;
                         conn.state = ConnState::Reconnecting { offset };
-                        let start = Start {
-                            sync: Rc::default(),
-                            resume: Some(offset),
-                        };
+                        let start = (None, Some(offset));
                         let replay = Replay {
                             history,
                             from: (from > 0).then_some(from),
@@ -1010,13 +1019,13 @@ impl Engine {
                             resume: Some(end),
                             ..Replay::default()
                         };
-                        (transcript, Start::default(), replay, seen)
+                        (transcript, (None, None), replay, seen)
                     }
                 }
             }
             (None, None) => (
-                Transcript::new(),
-                Start::default(),
+                Transcript::for_agent(agent),
+                (None, None),
                 Replay::default(),
                 unconfirmed_seen.unwrap_or_default(),
             ),
@@ -1045,14 +1054,17 @@ impl Engine {
             None => Some(end_tx),
         };
         let wake = self.wake.clone();
-        let (commands, run) = if control {
+        let (controller, resume) = start;
+        let (deck, run) = if control {
             let (cmd_tx, cmd_rx) = mpsc::unbounded();
-            let driver_start = start.clone();
+            let controller = controller.unwrap_or_else(|| Controller::new(agent));
+            let driver_controller = controller.clone();
             let run = self.ex.spawn(async move {
-                let r = run_session_from(
+                let r = run_attached(
                     &transport,
                     target,
-                    driver_start,
+                    &driver_controller,
+                    resume,
                     cmd_rx,
                     end_rx,
                     up_tx,
@@ -1064,13 +1076,13 @@ impl Engine {
                 }
                 done_flag.set(true);
             });
-            (Some(cmd_tx), run)
+            (Some((cmd_tx, controller, resume.is_some())), run)
         } else {
             let mode = if kind == SessionKind::Process {
                 TailMode::Log
             } else {
                 TailMode::Transcript {
-                    skip: TRANSCRIPT_SKIP,
+                    skip: agent.transcript_skip(),
                 }
             };
             let run = self.ex.spawn(async move {
@@ -1095,12 +1107,7 @@ impl Engine {
         });
         self.open = Some(OpenSession {
             session,
-            body: Body::new(
-                &conn,
-                commands.map(|c| (c, &start)),
-                replay,
-                self.list.process_view,
-            ),
+            body: Body::new(&conn, deck, replay, self.list.process_view),
             conn,
             driver: Some(Driver {
                 end,
@@ -1134,7 +1141,7 @@ impl Engine {
             return;
         };
         let Body::Deck {
-            sync,
+            controller,
             synced: true,
             dialogs_reported: true,
             replay,
@@ -1156,7 +1163,7 @@ impl Engine {
             history: std::mem::take(&mut replay.history),
             from: replay.from,
             offset: open.conn.offset,
-            sync: sync.borrow().clone(),
+            controller: controller.keep(),
             started_at: self
                 .list
                 .row(&open.session)
@@ -1220,12 +1227,17 @@ impl Engine {
             // The oldest lines went for the bound: the earlier row was
             // shown before (see `Replay::push_line_within`).
             let mut trimmed = None;
-            // A line is parsed once, here.
+            let deck = matches!(body, Body::Deck { .. });
+            // A line is parsed once, here, in the transcript's agent's
+            // format, with what the engine needs to know about it.
             let line = match u {
-                Update::Frame { bytes, .. } => Some(Line::parse(bytes)),
+                Update::Frame { bytes, .. } => {
+                    let line = transcript.agent().parse(bytes);
+                    let facts = line.facts(deck);
+                    Some((line, facts))
+                }
                 _ => None,
             };
-            let deck = matches!(body, Body::Deck { .. });
             match (u, &mut *body) {
                 (
                     Update::Tail {
@@ -1273,8 +1285,8 @@ impl Engine {
                     Body::Replay(r) | Body::Deck { replay: r, .. },
                 ) => {
                     let had_row = r.from.is_some();
-                    let line = line.as_ref().expect("parsed above");
-                    let pushed = r.push_line(bytes, *start, *end, line, deck);
+                    let (line, facts) = line.as_ref().expect("parsed above");
+                    let pushed = r.push_line(bytes, *start, *end, facts.keep, line.agent());
                     if pushed.trimmed {
                         trimmed = Some(had_row);
                     }
@@ -1311,10 +1323,18 @@ impl Engine {
                 }
                 _ => {}
             }
-            // A response the engine waits for (`clear_queue`), and those
-            // the outbox looks for after the batch.
-            if let (Some(Line::Json(r)), Body::Deck { awaiting, .. }) = (&line, &mut *body)
-                && let Kind::Response(resp) = &r.kind
+            // An answer the engine waits for (the one that takes the queue
+            // back), and those the outbox looks for after the batch.
+            if let (
+                Some((
+                    _,
+                    LineFacts {
+                        response: Some(resp),
+                        ..
+                    },
+                )),
+                Body::Deck { awaiting, .. },
+            ) = (&line, &mut *body)
             {
                 if let Some(tx) = resp.id.as_ref().and_then(|id| awaiting.remove(id)) {
                     let _ = tx.send(resp.clone());
@@ -1382,7 +1402,7 @@ impl Engine {
                         }
                         waiting_changed = true;
                     }
-                    unanswered.extend(replay.start_window(frames, *from));
+                    unanswered.extend(replay.start_window(frames, *from, transcript.agent()));
                     *transcript = rebuilt(replay, transcript, &self.answered);
                     // A new mirror starts with it (the lines its history
                     // kept).
@@ -1438,18 +1458,18 @@ impl Engine {
                     u.apply_to(transcript);
                 }
                 Update::Frame { start, .. } => {
-                    let line = line.as_ref().expect("parsed above");
+                    let (line, facts) = line.as_ref().expect("parsed above");
                     // Before the kept dialogs are restored: a run settling
                     // now settles theirs.
                     if conn.control
-                        && matches!(line, Line::Json(r) if matches!(r.kind, Kind::AgentSettled { .. }))
+                        && facts.run_settled
                         && let Some(kept) = self.waiting.get_mut(&*session)
                     {
                         kept.retain(|d| !d.in_run);
                         waiting_changed = true;
                     }
                     transcript.set_source(line_source(*start));
-                    apply(transcript, line);
+                    line.apply(transcript);
                 }
                 _ => u.apply_to(transcript),
             }
@@ -1598,10 +1618,11 @@ impl Engine {
         // A deck transcript leaves out every command response, as its live
         // lines do (other clients'); a read-only one shows them.
         let deck = matches!(open.body, Body::Deck { .. });
+        let agent = open.transcript.agent();
         let skip = if deck {
-            crate::pi::DECK_SKIP
+            agent.controlled_skip()
         } else {
-            TRANSCRIPT_SKIP
+            agent.transcript_skip()
         };
         // Answered by the task, or first by a new window that drops it
         // (see `apply_updates`).
@@ -1612,7 +1633,7 @@ impl Engine {
                 .await
                 .map(|(frames, from)| {
                     let frames = if deck {
-                        crate::pi::sync::without_responses(frames)
+                        agent.without_responses(frames)
                     } else {
                         frames
                     };
@@ -1772,7 +1793,7 @@ impl Engine {
         self.mark();
     }
 
-    /// Sends a pi command to the open (deck) session on the live path: the
+    /// Sends a command to the open (deck) session on the live path: the
     /// driver writes it to the attachment, and the reply comes once it did
     /// (or failed to). Refused, never queued, while the session is not live
     /// (connecting, reconnecting, exited) or read-only (nothing is ever
@@ -1780,19 +1801,71 @@ impl Engine {
     /// unsent entries for the session (see [`super::outbox`]), which it
     /// would overtake. A refusal or failure
     /// is a warning notice (`$.deck.notices`, a toast) and the action's
-    /// error; the transcript keeps only what the session did. An `extension_ui_response` marks its
-    /// dialog as answered once written.
-    pub(super) fn send(&mut self, cmd: Value, reply: Reply) {
-        let ty = command_type(&cmd);
+    /// error; the transcript keeps only what the session did. A dialog
+    /// answer marks its dialog as answered once written.
+    pub(super) fn send(&mut self, cmd: AgentCommand<'_>, reply: Reply) {
+        let (agent, encoded) = match self.encode(cmd, None) {
+            Ok(e) => e,
+            Err(text) => return self.done(reply, Err(text)),
+        };
+        let cmd = encoded.value;
+        let ty = agent.command_name(&cmd);
+        let kind = agent.describe(&cmd);
         // Behind the outbox's prompts, never before them.
-        if let Some(text) = self.overtakes_outbox(&cmd) {
+        if let Some(text) = self.overtakes_outbox(&kind, &ty) {
             self.notify(NoticeLevel::Warning, text.clone());
             return self.done(reply, Err(text));
         }
         match self.submit(&cmd) {
-            Ok(written) => self.sending(cmd, ty, written, reply),
+            Ok(written) => self.sending(cmd, kind, ty, written, reply),
             Err(text) => self.done(reply, Err(text)),
         }
+    }
+
+    /// Sends a raw command in the open session's agent's format (see
+    /// [`super::Action::SendRpc`]) on the live path ([`Self::send`]).
+    pub(super) fn send_rpc(&mut self, rpc: Value, reply: Reply) {
+        if let Some(text) = self.unsupported(|c| c.raw_commands, "raw commands") {
+            return self.done(reply, Err(text));
+        }
+        self.send(AgentCommand::Raw(&rpc), reply);
+    }
+
+    /// `cmd` in the open session's agent's format, with command id `id`
+    /// when given.
+    pub(super) fn encode(
+        &self,
+        cmd: AgentCommand<'_>,
+        id: Option<&str>,
+    ) -> Result<(AgentId, crate::agent::Encoded), String> {
+        let agent = self
+            .open
+            .as_ref()
+            .map(|o| o.transcript.agent())
+            .ok_or("no session is open: not sent")?;
+        let encoded = agent
+            .encode(cmd, id)
+            .map_err(|crate::agent::Unsupported(why)| format!("{why}: not sent"))?;
+        Ok((agent, encoded))
+    }
+
+    /// Why the open session, controlled, does not take `what` (its agent's
+    /// [`Capabilities`](crate::agent::Capabilities) lack it): a warning
+    /// notice too. A session that is not controlled is refused as
+    /// read-only by [`Self::submit`] instead.
+    fn unsupported(
+        &mut self,
+        takes: impl Fn(crate::agent::Capabilities) -> bool,
+        what: &str,
+    ) -> Option<String> {
+        let open = self.open.as_ref().filter(|o| o.conn.control)?;
+        let class = open.conn.kind.class();
+        if takes(class.capabilities()) {
+            return None;
+        }
+        let text = format!("{} sessions take no {what}: not sent", class.label());
+        self.notify(NoticeLevel::Warning, text.clone());
+        Some(text)
     }
 
     /// Answers the open session's pending dialog `request_id` (see
@@ -1803,6 +1876,9 @@ impl Engine {
     /// not take `answer` is refused (a warning notice), as the live path
     /// refuses any command when the session is not connected.
     pub(super) fn answer_dialog(&mut self, request_id: String, answer: DialogAnswer, reply: Reply) {
+        if let Some(text) = self.unsupported(|c| c.dialogs, "dialog answers") {
+            return self.done(reply, Err(text));
+        }
         let refused = match self.open.as_ref().map(|o| o.transcript.dialog(&request_id)) {
             None => None, // `submit` says why
             Some(None) => Some(format!("no dialog {request_id}: answer not sent")),
@@ -1825,13 +1901,21 @@ impl Engine {
         let Err(reply) = self.queue_answer(&request_id, &answer, reply) else {
             return;
         };
-        let cmd = command::extension_ui_response(&request_id, &answer);
+        let dialog_answer = AgentCommand::DialogAnswer {
+            request_id: &request_id,
+            answer: &answer,
+        };
+        let (agent, cmd) = match self.encode(dialog_answer, None) {
+            Ok((agent, e)) => (agent, e.value),
+            Err(text) => return self.done(reply, Err(text)),
+        };
         match self.submit(&cmd) {
             Ok(written) => {
                 // Until it is written (or fails), another answer is
                 // refused: pi takes only the first.
                 self.answering.insert(request_id);
-                self.sending(cmd, "extension_ui_response".into(), written, reply)
+                let (kind, ty) = (agent.describe(&cmd), agent.command_name(&cmd));
+                self.sending(cmd, kind, ty, written, reply)
             }
             Err(text) => self.done(reply, Err(text)),
         }
@@ -1944,14 +2028,14 @@ impl Engine {
         }
     }
 
-    /// Gives a pi command to the open deck session's driver; the receiver
-    /// says whether it was written. Refused (see [`Self::send`]) with the
-    /// error, shown as a warning notice when a session is open.
+    /// Gives a command (encoded) to the open deck session's driver; the
+    /// receiver says whether it was written. Refused (see [`Self::send`])
+    /// with the error, shown as a warning notice when a session is open.
     fn submit(&mut self, cmd: &Value) -> Result<oneshot::Receiver<Result<(), String>>, String> {
-        let ty = command_type(cmd);
         let Some(open) = self.open.as_mut() else {
-            return Err(format!("no session is open: {ty} not sent"));
+            return Err("no session is open: not sent".into());
         };
+        let ty = open.transcript.agent().command_name(cmd);
         let refused = match &open.body {
             _ if !open.conn.control => format!("read-only session: {ty} not sent"),
             _ if !open.conn.is_live() => {
@@ -1971,15 +2055,23 @@ impl Engine {
     }
 
     /// Takes the queued steering and follow-up messages out of the open
-    /// session with `clear_queue`, then, when `abort`, sends `abort` (also
-    /// when `clear_queue` fails), as pi's TUI does on Esc (`abort` alone
-    /// would go on with the queued messages). Replies with the texts taken
-    /// (see [`super::Action::Abort`] and [`super::Action::Dequeue`]).
+    /// session ([`AgentCommand::ClearQueue`]), then, when `abort`,
+    /// interrupts the run ([`AgentCommand::Abort`], also when taking the
+    /// queue fails), as pi's TUI does on Esc (an interrupt alone would go
+    /// on with the queued messages). Replies with the texts taken (see
+    /// [`super::Action::Abort`] and [`super::Action::Dequeue`]).
     pub(super) fn take_queue(&mut self, abort: bool, reply: Reply) {
+        let takes = |c: crate::agent::Capabilities| c.dequeue && (c.abort || !abort);
+        if let Some(text) = self.unsupported(takes, "interrupts") {
+            return self.done(reply, Err(text));
+        }
         let id = clear_queue_id();
-        let mut cmd = command::clear_queue();
-        cmd["id"] = json!(id);
-        let cleared = self.submit(&cmd).map(|written| {
+        let (agent, clear) = match self.encode(AgentCommand::ClearQueue, Some(&id)) {
+            Ok((agent, e)) => (agent, e.value),
+            Err(text) => return self.done(reply, Err(text)),
+        };
+        let clear_name = agent.command_name(&clear);
+        let cleared = self.submit(&clear).map(|written| {
             let (tx, rx) = oneshot::channel();
             if let Some(OpenSession {
                 body: Body::Deck { awaiting, .. },
@@ -1993,14 +2085,21 @@ impl Engine {
         if !abort && let Err(e) = &cleared {
             return self.done(reply, Err(e.clone()));
         }
-        let aborted = abort.then(|| self.submit(&command::abort()));
+        let aborted = abort.then(|| {
+            let abort = agent.encode(AgentCommand::Abort, None);
+            let abort = abort.map_err(|crate::agent::Unsupported(why)| format!("{why}: not sent"));
+            abort.and_then(|e| {
+                let name = agent.command_name(&e.value);
+                self.submit(&e.value).map(|written| (name, written))
+            })
+        });
         let session = self.current_ref();
         self.spawn_task(|weak| async move {
             // Refusals are notices already; failures after that become ones.
             let mut notices = Vec::new();
             let queue = match cleared {
-                Ok((written, rx)) => queue_response(written, rx).await.map_err(|why| {
-                    let text = format!("clear_queue failed: {why}");
+                Ok((written, rx)) => queue_response(written, rx, agent).await.map_err(|why| {
+                    let text = format!("{clear_name} failed: {why}");
                     notices.push(text.clone());
                     text
                 }),
@@ -2009,11 +2108,11 @@ impl Engine {
             let aborted = match aborted {
                 None => Ok(()),
                 Some(Err(e)) => Err(e),
-                Some(Ok(written)) => written
+                Some(Ok((name, written))) => written
                     .await
                     .unwrap_or_else(|_| Err("not connected: not sent".into()))
                     .map_err(|why| {
-                        let text = format!("abort not sent: {why}");
+                        let text = format!("{name} not sent: {why}");
                         notices.push(text.clone());
                         text
                     }),
@@ -2030,8 +2129,8 @@ impl Engine {
                 e.notify(NoticeLevel::Warning, text);
             }
             // The texts taken from the queue go back to the client even
-            // when `abort` failed: pi no longer has them. Without any, the
-            // interrupt failed only when `abort` did.
+            // when the interrupt failed: the agent no longer has them.
+            // Without any, the interrupt failed only when it did.
             let result = match (queue, aborted) {
                 (Ok((steering, follow_up)), _) if !steering.is_empty() || !follow_up.is_empty() => {
                     Ok(json!({"steering": steering, "follow_up": follow_up}))
@@ -2045,31 +2144,30 @@ impl Engine {
         .detach();
     }
 
-    /// Waits for a command given to the driver to be written, then replies.
+    /// Waits for a command given to the driver (`cmd`, of kind `kind`,
+    /// named `ty`) to be written, then replies: a prompt may name the
+    /// session, and a dialog answer shows on its dialog.
     fn sending(
         &mut self,
         cmd: Value,
+        kind: RawKind,
         ty: String,
         written: oneshot::Receiver<Result<(), String>>,
         reply: Reply,
     ) {
         let session = self.current_ref();
-        let prompt = (ty == "prompt")
-            .then(|| {
-                cmd.get("message")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .flatten();
+        let (prompt, answer) = match kind {
+            RawKind::Prompt { title } => (title, None),
+            RawKind::DialogAnswer { request_id } => (None, request_id),
+            RawKind::Other => (None, None),
+        };
         self.spawn_task(|weak| async move {
             let r = written
                 .await
                 .unwrap_or_else(|_| Err("not connected: not sent".into()));
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
-            if ty == "extension_ui_response"
-                && let Some(id) = cmd.get("id").and_then(Value::as_str)
-            {
+            if let Some(id) = &answer {
                 e.answering.remove(id);
             }
             // Another session was opened meanwhile: its transcript is not
@@ -2078,15 +2176,13 @@ impl Engine {
             let open = e.open.as_mut().filter(|_| still_open);
             let result = match r {
                 Ok(()) => {
-                    if ty == "extension_ui_response"
-                        && let Some(id) = cmd.get("id").and_then(Value::as_str)
-                    {
+                    if let Some(id) = answer {
                         // Kept answered when the transcript is rebuilt
                         // (`answered`).
                         if let Some(o) = open {
-                            o.transcript.extension_ui_responded(id, &cmd);
+                            o.transcript.extension_ui_responded(&id, &cmd);
                         }
-                        e.answered.insert(id.to_owned(), cmd.clone());
+                        e.answered.insert(id, cmd.clone());
                     }
                     if let (Some(text), Some(s)) = (prompt, session) {
                         e.title_from_prompt(s, &text);
@@ -2239,15 +2335,15 @@ const KEPT_RESPONSES_MAX_BYTES: usize = 64 * 1024;
 /// ([`Replay::history`]), in order, to rebuild it with earlier output in
 /// front.
 ///
-/// Only what a rebuild needs is kept: lines the reducer ignores
-/// (`agent_end`, `turn_start`, `turn_end`) are not, nor, in a deck
-/// transcript, the live lines pi's [`crate::pi::deck_history_skips`]
-/// names (they give the same items; its window and earlier output are
-/// read without them), and the `message_update` lines of a message go
-/// once its `message_end` is kept (that replaces the item its
-/// `message_start` made with the whole message, so the rebuilt transcript
-/// is the same) unless it calls tools: its tool items are made from those
-/// lines. At most
+/// Only what a rebuild needs is kept, as the agent says of each line
+/// ([`Keep`]): for pi, lines the reducer ignores (`agent_end`,
+/// `turn_start`, `turn_end`) are not, nor, in a deck transcript, the live
+/// lines pi's [`crate::pi::deck_history_skips`] names (they give the same
+/// items; its window and earlier output are read without them), and the
+/// `message_update` lines of a message go once its `message_end` is kept
+/// (that replaces the item its `message_start` made with the whole
+/// message, so the rebuilt transcript is the same) unless it calls tools:
+/// its tool items are made from those lines. At most
 /// [`HISTORY_MAX_BYTES`] of lines are kept (more for a while after earlier
 /// output was loaded).
 ///
@@ -2323,34 +2419,20 @@ impl History {
         }
     }
 
-    /// Keeps a line read (`line` parsed) of a deck transcript (`deck`) or
-    /// a read-only one, unless a rebuild does not need it (see
-    /// [`History`]). True when it was kept (for now: the `message_update`
-    /// lines of a message may go at its `message_end`): what is not kept
-    /// is not recorded in the transcript's mirror either, which holds what
-    /// the history holds ([`super::mirror`]).
-    pub(super) fn push_line(
-        &mut self,
-        bytes: &[u8],
-        start: u64,
-        end: u64,
-        line: &Line,
-        deck: bool,
-    ) -> bool {
+    /// Keeps a line read, as `keep` (what its agent says of it, see
+    /// [`crate::agent::LineFacts`]) asks, unless a rebuild does not need it
+    /// (see [`History`]). True when it was kept (for now: the
+    /// `message_update` lines of a message may go at its `message_end`):
+    /// what is not kept is not recorded in the transcript's mirror either,
+    /// which holds what the history holds ([`super::mirror`]).
+    pub(super) fn push_line(&mut self, bytes: &[u8], start: u64, end: u64, keep: Keep) -> bool {
         self.next = self.next.max(start.saturating_add(1));
-        if deck && crate::pi::deck_history_skips(line) {
-            return false;
-        }
-        let kind = match line {
-            Line::Json(r) => Some(&r.kind),
-            _ => None,
-        };
-        match kind {
-            Some(Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd) => return false,
-            Some(Kind::MessageStart(_)) => self.streaming = Some(Vec::new()),
-            Some(Kind::MessageUpdate(ev)) => {
+        match keep {
+            Keep::Skip => return false,
+            Keep::MessageStart => self.streaming = Some(Vec::new()),
+            Keep::MessageUpdate { needed } => {
                 if let Some(updates) = &mut self.streaming {
-                    if ev.kind.starts_with("toolcall") {
+                    if needed {
                         // Its tool items come from these lines (keys,
                         // streamed arguments): all are kept.
                         self.streaming = None;
@@ -2359,10 +2441,10 @@ impl History {
                     }
                 }
             }
-            _ => {}
+            Keep::Line | Keep::MessageEnd => {}
         }
         self.add(bytes, start, end);
-        if let Some(Kind::MessageEnd(_)) = kind
+        if keep == Keep::MessageEnd
             && let Some(updates) = self.streaming.take()
         {
             self.remove(&updates);
@@ -2458,8 +2540,9 @@ impl History {
     /// one line at least): where the first line kept starts, when any
     /// went. The other updates stay where they are (by offset): those of
     /// the lines that went come first. The failed command responses among
-    /// the lines that went are kept apart ([`Self::responses`]).
-    fn drop_front(&mut self, max: usize) -> Option<u64> {
+    /// the lines that went (lines of `agent`'s format) are kept apart
+    /// ([`Self::responses`]).
+    fn drop_front(&mut self, max: usize, agent: AgentId) -> Option<u64> {
         let k = self.first_within(max);
         if k == 0 {
             return None;
@@ -2467,7 +2550,7 @@ impl History {
         for i in 0..k {
             let line = &self.bytes[self.span(i)];
             let line = &line[..line.len() - 1];
-            if is_failed_response(line) {
+            if agent.is_failed_response(line) {
                 let (start, end) = (self.starts[i], self.ends[i]);
                 self.responses.push((start, end, line.to_vec()));
             }
@@ -2566,20 +2649,18 @@ impl History {
     }
 }
 
-/// Whether `line` is a command response that failed (it shows as an
-/// error notice).
-fn is_failed_response(line: &[u8]) -> bool {
-    const RESPONSE: &[u8] = b"\"response\"";
-    line.windows(RESPONSE.len()).any(|w| w == RESPONSE)
-        && matches!(Line::parse(line), Line::Json(r) if matches!(&r.kind, Kind::Response(resp) if !resp.success))
-}
-
 impl Replay {
-    /// Keeps a line read (`line` parsed) of a deck transcript (`deck`) or
-    /// a read-only one for a rebuild, within [`HISTORY_MAX_BYTES`] (see
-    /// [`Self::push_line_within`]).
-    fn push_line(&mut self, bytes: &[u8], start: u64, end: u64, line: &Line, deck: bool) -> Pushed {
-        self.push_line_within(bytes, start, end, line, deck, HISTORY_MAX_BYTES)
+    /// Keeps a line read (of `agent`'s format) for a rebuild, as `keep`
+    /// asks, within [`HISTORY_MAX_BYTES`] (see [`Self::push_line_within`]).
+    fn push_line(
+        &mut self,
+        bytes: &[u8],
+        start: u64,
+        end: u64,
+        keep: Keep,
+        agent: AgentId,
+    ) -> Pushed {
+        self.push_line_within(bytes, start, end, keep, agent, HISTORY_MAX_BYTES)
     }
 
     /// [`Self::push_line`] keeping at most `max` bytes of lines more than
@@ -2598,17 +2679,20 @@ impl Replay {
         bytes: &[u8],
         start: u64,
         end: u64,
-        line: &Line,
-        deck: bool,
+        keep: Keep,
+        agent: AgentId,
         max: usize,
     ) -> Pushed {
-        let kept = self.history.push_line(bytes, start, end, line, deck);
+        let kept = self.history.push_line(bytes, start, end, keep);
         let trimmed = self.history.bytes.len() > max.saturating_add(self.loaded)
-            && self.history.drop_front(max * 3 / 4).is_some_and(|first| {
-                self.from = Some(first);
-                self.loaded = 0;
-                true
-            });
+            && self
+                .history
+                .drop_front(max * 3 / 4, agent)
+                .is_some_and(|first| {
+                    self.from = Some(first);
+                    self.loaded = 0;
+                    true
+                });
         Pushed { kept, trimmed }
     }
 
@@ -2621,7 +2705,7 @@ impl Replay {
             return false;
         }
         let had_row = self.from.is_some();
-        let Some(first) = self.history.drop_front(max) else {
+        let Some(first) = self.history.drop_front(max, t.agent()) else {
             return false;
         };
         self.from = Some(first);
@@ -2636,9 +2720,10 @@ impl Replay {
     /// output's offsets need not follow the old ones (a restarted session's
     /// start again from 0). Reported dialogs are not kept: the new scan
     /// reports them. Earlier output still being read is dropped: returns
-    /// its request, for the caller to answer first.
+    /// its request, for the caller to answer first. The lines are of
+    /// `agent`'s format.
     #[must_use]
-    fn start_window(&mut self, frames: &[Frame], from: u64) -> Option<Reply> {
+    fn start_window(&mut self, frames: &[Frame], from: u64, agent: AgentId) -> Option<Reply> {
         let pending = self
             .loading
             .take()
@@ -2654,10 +2739,8 @@ impl Replay {
             .collect();
         self.history = History::starting_at(from);
         for f in frames {
-            let line = Line::parse(&f.bytes);
-            let _ = self
-                .history
-                .push_line(&f.bytes, f.start, f.end, &line, true);
+            let keep = agent.parse(&f.bytes).keep(true);
+            let _ = self.history.push_line(&f.bytes, f.start, f.end, keep);
         }
         self.history.others = others;
         self.from = (from > 0).then_some(from);
@@ -2672,7 +2755,7 @@ impl Replay {
 /// app answered (`answered`, by request id; pi says nothing when a dialog
 /// is answered).
 fn rebuilt(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript {
-    let mut t = replay_from(replay.from.unwrap_or(0));
+    let mut t = replay_from(replay.from.unwrap_or(0), old.agent());
     replay.history.replay(&mut t);
     t.carry_dialog_stamps(old);
     let pending = t.pending_dialogs();
@@ -2753,12 +2836,13 @@ fn rebuild_shown(
     *t = new;
 }
 
-/// An empty transcript of a replay whose output starts at byte `from`,
-/// as reading from there starts it ([`Update::Tail`]): what comes before
-/// its first line is keyed from `from`, and a transcript that starts
-/// inside the output does not know whether a run is active.
-pub(super) fn replay_from(from: u64) -> Transcript {
-    let mut t = Transcript::new();
+/// An empty transcript (of `agent`'s format) of a replay whose output
+/// starts at byte `from`, as reading from there starts it
+/// ([`Update::Tail`]): what comes before its first line is keyed from
+/// `from`, and a transcript that starts inside the output does not know
+/// whether a run is active.
+pub(super) fn replay_from(from: u64, agent: AgentId) -> Transcript {
+    let mut t = Transcript::for_agent(agent);
     t.set_source(gap_source(from));
     if from > 0 {
         t.run_state_unknown();
@@ -2771,37 +2855,32 @@ pub(super) fn replay_from(from: u64) -> Transcript {
 /// its offset.
 pub(super) fn apply_frame(t: &mut Transcript, bytes: &[u8], start: u64) {
     t.set_source(line_source(start));
-    apply(t, &Line::parse(bytes));
+    t.apply_line(bytes);
 }
 
-/// How long [`Engine::take_queue`] waits for the `clear_queue` response.
+/// How long [`Engine::take_queue`] waits for the answer to taking the
+/// queue back.
 const QUEUE_RESPONSE_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_millis(500)
 } else {
     Duration::from_secs(5)
 };
 
-/// A command's `type`, for messages.
-fn command_type(cmd: &Value) -> String {
-    cmd.get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("command")
-        .to_owned()
-}
-
-/// A `clear_queue` id no other command (of any client) has: its response
-/// is matched by it.
+/// An id for taking the queue back that no other command (of any client)
+/// has: its answer is matched by it.
 fn clear_queue_id() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("{}-clear-queue-{n}", client_prefix())
 }
 
-/// The steering and follow-up texts a `clear_queue` took, once it was
-/// written and pi answered (within [`QUEUE_RESPONSE_TIMEOUT`]).
+/// The steering and follow-up texts taking the queue back took, once it
+/// was written and the agent (`agent`) answered (within
+/// [`QUEUE_RESPONSE_TIMEOUT`]).
 async fn queue_response(
     written: oneshot::Receiver<Result<(), String>>,
-    response: oneshot::Receiver<Response>,
+    response: oneshot::Receiver<CommandResponse>,
+    agent: AgentId,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     written
         .await
@@ -2820,18 +2899,7 @@ async fn queue_response(
     if !resp.success {
         return Err(resp.error.unwrap_or_else(|| "failed".into()));
     }
-    let texts = |key: &str| -> Vec<String> {
-        resp.data
-            .as_ref()
-            .and_then(|d| d.get(key))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    };
-    Ok((texts("steering"), texts("followUp")))
+    Ok(agent.queue_taken(&resp))
 }
 
 /// The lines of [`History::bytes`] (each is followed by a LF).
@@ -2901,7 +2969,7 @@ mod tests {
 
     /// The transcript `replay`'s history rebuilds.
     fn rebuild(replay: &Replay) -> Transcript {
-        let mut t = replay_from(replay.from.unwrap_or(0));
+        let mut t = replay_from(replay.from.unwrap_or(0), AgentId::Pi);
         replay.history.replay(&mut t);
         t
     }
@@ -2926,18 +2994,18 @@ mod tests {
             json!({"type": "agent_settled", "aborted": false}),
         ];
         let mut replay = Replay::default();
-        let mut plain = replay_from(0);
+        let mut plain = replay_from(0, AgentId::Pi);
         let mut start = 0u64;
         let mut kept = Vec::new();
         for r in &records {
             let bytes = rec(r.clone());
-            let line = Line::parse(&bytes);
+            let line = AgentId::Pi.parse(&bytes);
             let end = start + bytes.len() as u64 + 1;
-            let pushed = replay.push_line(&bytes, start, end, &line, false);
+            let pushed = replay.push_line(&bytes, start, end, line.keep(false), AgentId::Pi);
             assert!(!pushed.trimmed);
             kept.push(pushed.kept);
             plain.set_source(line_source(start));
-            apply(&mut plain, &line);
+            line.apply(&mut plain);
             start += bytes.len() as u64 + 1;
         }
         // agent_start, message_start, message_end, agent_settled; the
@@ -2975,16 +3043,20 @@ mod tests {
         ];
         for deck in [true, false] {
             let mut replay = Replay::default();
-            let mut plain = replay_from(0);
+            let mut plain = replay_from(0, AgentId::Pi);
             let mut start = 0u64;
             let mut kept = Vec::new();
             for r in &records {
                 let bytes = rec(r.clone());
-                let line = Line::parse(&bytes);
+                let line = AgentId::Pi.parse(&bytes);
                 let end = start + bytes.len() as u64 + 1;
-                kept.push(replay.push_line(&bytes, start, end, &line, deck).kept);
+                kept.push(
+                    replay
+                        .push_line(&bytes, start, end, line.keep(deck), AgentId::Pi)
+                        .kept,
+                );
                 plain.set_source(line_source(start));
-                apply(&mut plain, &line);
+                line.apply(&mut plain);
                 start = end;
             }
             assert_eq!(kept, [true, true, true, true, !deck, !deck, true]);
@@ -3013,7 +3085,7 @@ mod tests {
             },
         );
         let end = from + late.len() as u64 + 1;
-        assert!(h.push_line(&late, from, end, &Line::parse(&late), false));
+        assert!(h.push_line(&late, from, end, AgentId::Pi.parse(&late).keep(false)));
         let frame = Frame {
             bytes: early,
             start: 0,
@@ -3021,7 +3093,7 @@ mod tests {
             marker: false,
         };
         h.prepend(&[frame], 0);
-        let mut t = replay_from(0);
+        let mut t = replay_from(0, AgentId::Pi);
         h.replay(&mut t);
         let texts: Vec<String> = t.items.iter().map(|i| i.to_value().to_string()).collect();
         assert_eq!(texts.len(), 3, "{texts:#?}");
@@ -3042,7 +3114,14 @@ mod tests {
                 "message": {"role": "user", "content": format!("{i} {}", "x".repeat(100))}}));
             starts.push(start);
             let end = start + bytes.len() as u64 + 1;
-            let _ = replay.push_line_within(&bytes, start, end, &Line::parse(&bytes), false, 2000);
+            let _ = replay.push_line_within(
+                &bytes,
+                start,
+                end,
+                AgentId::Pi.parse(&bytes).keep(false),
+                AgentId::Pi,
+                2000,
+            );
             start += bytes.len() as u64 + 1;
         }
         assert!(replay.history.bytes.len() <= 2000);
@@ -3075,8 +3154,8 @@ mod tests {
         fn new(max: usize) -> Self {
             Self {
                 replay: Replay::default(),
-                t: replay_from(0),
-                plain: replay_from(0),
+                t: replay_from(0, AgentId::Pi),
+                plain: replay_from(0, AgentId::Pi),
                 frames: Vec::new(),
                 start: 0,
                 max,
@@ -3086,17 +3165,17 @@ mod tests {
 
         fn line(&mut self, v: serde_json::Value) -> u64 {
             let bytes = rec(v);
-            let line = Line::parse(&bytes);
+            let line = AgentId::Pi.parse(&bytes);
             let start = self.start;
             let had_row = self.replay.from.is_some();
             let end = start + bytes.len() as u64 + 1;
             let trimmed = self
                 .replay
-                .push_line_within(&bytes, start, end, &line, false, self.max)
+                .push_line_within(&bytes, start, end, line.keep(false), AgentId::Pi, self.max)
                 .trimmed;
             for t in [&mut self.t, &mut self.plain] {
                 t.set_source(line_source(start));
-                apply(t, &line);
+                line.apply(t);
             }
             if trimmed {
                 self.trims += 1;

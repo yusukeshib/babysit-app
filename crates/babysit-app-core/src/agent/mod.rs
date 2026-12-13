@@ -295,6 +295,13 @@ impl AgentLine {
         }
     }
 
+    /// What a transcript's history keeps of it ([`LineFacts::keep`]).
+    pub fn keep(&self, controlled: bool) -> Keep {
+        match self {
+            AgentLine::Pi(line) => crate::pi::agent::keep(line, controlled),
+        }
+    }
+
     /// Applies it to `t` (the reducer of its agent).
     pub fn apply(&self, t: &mut Transcript) {
         match self {

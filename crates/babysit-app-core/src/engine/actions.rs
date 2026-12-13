@@ -18,6 +18,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::{Engine, Reply};
+use crate::agent::{Access, AgentId, SessionClass};
 use crate::driver::NoticeLevel;
 use crate::sessions::{self, SessionKind};
 use crate::transport::{
@@ -228,7 +229,8 @@ impl Engine {
     }
 
     /// Starts `pi --mode rpc` on `host` (in the home folder there), then
-    /// opens it. The session gets an id of the app's own (`run --id`), so
+    /// opens it (New Session starts pi only, see
+    /// [`sessions::new_session_spec`]). The session gets an id of the app's own (`run --id`), so
     /// a `run` whose answer was lost is repeated with it (see
     /// [`run_once`]): it never starts two sessions.
     pub(super) fn new_session(&mut self, host: String, reply: Reply) {
@@ -240,7 +242,12 @@ impl Engine {
             return self.fail_reply(reply, text);
         }
         let spec = sessions::new_session_spec(&host);
-        self.busy = Some(format!("starting pi on {host}…"));
+        let class = SessionClass::Agent {
+            agent: AgentId::Pi,
+            access: Access::Control,
+        };
+        let label = class.label();
+        self.busy = Some(format!("starting {label} on {host}…"));
         self.mark();
         let wake = self.wake.clone();
         self.spawn_task(|weak| async move {
@@ -259,11 +266,11 @@ impl Engine {
                     e.pending_open = None;
                     // `pi --mode rpc` in namespace pi-rpc: a deck session.
                     // Its row comes with the host's next list event.
-                    e.open_session_as(s, SessionKind::Deck);
+                    e.open_session_as(s, SessionKind::from(class));
                     Ok(json!({"session": started}))
                 }
                 Err(err) => e
-                    .fail(format!("starting pi on {host} failed: {err:#}"))
+                    .fail(format!("starting {label} on {host} failed: {err:#}"))
                     .map(|()| json!({})),
             };
             e.done(reply, result);

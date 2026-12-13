@@ -19,9 +19,9 @@ use super::open::Body;
 use super::{
     Action, Engine, EngineHandle, Event, Method, Reply, SessionHeader, StateFile, View, patch,
 };
+use crate::agent::{DialogAnswer, DialogScan, OpenDialog};
 use crate::driver::{ConnState, NoticeLevel};
-use crate::pi::reducer::{DialogScan, OpenDialog};
-use crate::pi::rpc::{DialogAnswer, Line};
+use crate::pi::rpc::Line;
 use crate::screen::{Screen, parse_screenshot};
 use crate::transport::{
     Attachment, LogStream, RunSpec, SessionInfo, SessionRef, SessionState, SessionStatus,
@@ -7136,9 +7136,14 @@ fn a_replay_mirror_shows_its_transcript_and_reads_on_from_its_end() {
 fn mirror_started_at(dir: &std::path::Path, host: &str, id: &str) -> Option<String> {
     let file = std::fs::read(mirror_file(dir, host, id)).unwrap();
     let session = SessionRef::new(host, id);
-    super::mirror::read(&file, &session, super::mirror::Kind::Replay)
-        .expect("a replay mirror")
-        .started_at
+    super::mirror::read(
+        &file,
+        &session,
+        super::mirror::Kind::Replay,
+        crate::agent::AgentId::Pi,
+    )
+    .expect("a replay mirror")
+    .started_at
 }
 
 /// A read-only session that ended, restored at launch from its stored

@@ -19,9 +19,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
 use super::path::{self, Scope};
+use crate::agent::DialogAnswer;
 use crate::engine::{Action, SessionHeader, View};
 use crate::filter::{FilterField, parse_kind};
-use crate::pi::rpc::DialogAnswer;
 use crate::sessions::{Direction, SessionKind};
 use crate::tags::TagColor;
 use crate::transport::SessionRef;

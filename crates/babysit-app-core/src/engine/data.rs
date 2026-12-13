@@ -276,25 +276,25 @@ impl Connection {
         // no longer runs is replayed read-only and has no composer.
         let writable = !self.kind.is_read_only() && !exited && !ended;
         let connected = writable && live && self.control;
+        // What the session's agent takes (nothing for a process).
+        let class = self.kind.class();
+        let caps = class.capabilities();
         SessionData {
             open: true,
             host_label: sessions::host_label(&self.host),
-            kind_label: match self.kind {
-                SessionKind::Deck | SessionKind::PiRpc => "pi",
-                SessionKind::Process => "process",
-            },
+            kind_label: class.label(),
             show_transcript: view == View::Transcript && status != Status::Loading,
             can_stop: !exited && !stop_pending,
             running: !exited,
             connected,
             disconnected: writable && !connected,
-            can_send: writable && self.control,
+            can_send: writable && self.control && caps.prompt,
             live,
             connecting: status == Status::Connecting,
             loading: status == Status::Loading,
             reconnecting: status == Status::Reconnecting,
             exited,
-            can_abort: connected && streaming,
+            can_abort: connected && streaming && caps.abort,
             needs_attention: false,
             kind: self.kind.as_str(),
             writable,
@@ -694,8 +694,12 @@ impl Engine {
     /// it waits for the user's answer (`$.session.needs_attention`).
     pub(super) fn attention(&self) -> Option<&SessionRef> {
         let open = self.open.as_ref()?;
-        (open.conn.control && open.conn.is_live() && open.transcript.has_pending_dialog())
-            .then_some(&open.session)
+        let dialogs = open.conn.kind.class().capabilities().dialogs;
+        (open.conn.control
+            && open.conn.is_live()
+            && dialogs
+            && open.transcript.has_pending_dialog())
+        .then_some(&open.session)
     }
 
     /// `$.current` with no `items` (see [`Self::row_ids`]).
