@@ -18,8 +18,8 @@
 
 use super::open::History;
 use super::stale::Seen;
-use crate::pi::reducer::Transcript;
 use crate::pi::sync::SyncState;
+use crate::transcript::Transcript;
 use crate::transport::SessionRef;
 
 /// How many sessions are kept without a store.

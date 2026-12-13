@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use babysit_app_core::driver::ConnState;
-use babysit_app_core::pi::reducer::{ItemBody, Transcript};
 use babysit_app_core::pi::rpc::{DialogAnswer, Kind, Line, command};
 use babysit_app_core::pi::sync::{Command, run_session};
 use babysit_app_core::screen::Screen;
+use babysit_app_core::transcript::{ItemBody, Transcript};
 use babysit_app_core::transport::{
     Attachment, CliTransport, KeyedSend, LogFilter, LogStream, RunSpec, SessionInfo, SessionRef,
     SessionScope, SessionStatus, Transport,

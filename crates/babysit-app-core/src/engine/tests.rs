@@ -3192,7 +3192,8 @@ fn step(
 #[test]
 fn patches_equal_the_full_diff_on_recorded_sessions() {
     use crate::framing::Framer;
-    use crate::pi::reducer::{Transcript, apply};
+    use crate::pi::reducer::apply;
+    use crate::transcript::Transcript;
     use crate::ui::DataUses;
     for (name, fixture) in SESSION_FIXTURES {
         let fake = Fake::all_kinds();

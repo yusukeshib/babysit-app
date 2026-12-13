@@ -16,6 +16,7 @@ pub mod agent;
 pub mod detect;
 pub mod reducer;
 pub mod rpc;
+pub mod state;
 pub mod stats;
 pub mod sync;
 

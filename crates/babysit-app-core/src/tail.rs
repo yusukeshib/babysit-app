@@ -1389,8 +1389,9 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
     use crate::pi::TRANSCRIPT_SKIP;
-    use crate::pi::reducer::{Transcript, apply};
+    use crate::pi::reducer::apply;
     use crate::pi::rpc::Line;
+    use crate::transcript::Transcript;
     use serde_json::json;
 
     fn texts(frames: &[Frame]) -> Vec<String> {

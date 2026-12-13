@@ -19,12 +19,13 @@ use super::open::{Body, OpenSession, ProcessView};
 pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
 use super::protocol::{EngineNotice, Status};
 use super::{Connection, Engine, Options, SessionHeader, View};
+use crate::agent::AgentSections;
 use crate::driver::{ConnState, NoticeLevel, exit_text};
-use crate::pi::reducer::Transcript;
-use crate::pi::reducer::data::{ExtensionData, FooterData, ItemData, QueueData};
 use crate::screen::Screen;
 use crate::sessions::{self, SessionKind};
 use crate::tail::LogData;
+use crate::transcript::Transcript;
+use crate::transcript::data::ItemData;
 use crate::transport::{SessionInfo, SessionRef, SessionState};
 use crate::ui::DataUses;
 use crate::ui::data::const_str;
@@ -342,17 +343,10 @@ pub struct CurrentData<'a> {
     items: Vec<Row<'a>>,
     /// A run is active (between agent_start and agent_settled).
     streaming: bool,
-    /// Last `get_state` data from pi.
-    state: &'a Value,
-    /// pi's footer status line (tokens, cache, cost, context, model).
-    stats: crate::pi::stats::StatsData,
-    /// What extensions set with setStatus / setWidget / setTitle.
-    extension: ExtensionData<'a>,
-    /// The status line under the composer: pi's stats, then the
-    /// extensions' statuses (with their links).
-    footer: FooterData,
-    /// Pending steering and follow-up messages (`queue_update`).
-    queue: QueueData<'a>,
+    /// What the transcript's agent shows besides its items: `state`,
+    /// `stats`, `extension`, `footer`, `queue` (see [`AgentSections`]).
+    #[serde(flatten)]
+    agent: AgentSections<'a>,
     /// How far the items moved down in `items` since the session opened,
     /// by loading earlier output (negative when only the `earlier` row
     /// went): clients keep their scroll position with it.
@@ -717,11 +711,7 @@ impl Engine {
         to_value(CurrentData {
             items: Vec::new(),
             streaming: t.streaming,
-            state: t.state_value(),
-            stats: t.stats_data(),
-            extension: t.extension_data(),
-            footer: t.footer_data(),
-            queue: t.queue_data(),
+            agent: t.agent_sections(),
             prepended,
         })
     }

@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::agent::detect::shell_c;
 use crate::agent::{Access, AgentId, SessionClass};
-use crate::pi::reducer::one_line;
 use crate::tags::Tags;
+use crate::transcript::one_line;
 use crate::transport::{RunSpec, SessionInfo, SessionRef};
 use crate::ui::data::const_str;
 

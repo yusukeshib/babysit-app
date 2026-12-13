@@ -29,7 +29,7 @@ use crate::driver::{ConnState, NoticeLevel};
 use crate::filter::SavedView;
 use crate::framing::Frame;
 use crate::pi::TRANSCRIPT_SKIP;
-use crate::pi::reducer::{DialogScan, OpenDialog, Transcript, apply};
+use crate::pi::reducer::{DialogScan, OpenDialog, apply};
 use crate::pi::rpc::{DialogAnswer, Kind, Line, Response, command};
 use crate::pi::sync::{Command, Start, SyncState, run_session_from};
 use crate::screen::Screen;
@@ -38,6 +38,7 @@ use crate::tail::{
     LOG_STEP_BYTES, LogBuffer, TRANSCRIPT_STEP_BYTES, TailMode, fetch_earlier, fetch_earlier_log,
     run_tail, strip_ansi,
 };
+use crate::transcript::Transcript;
 use crate::transport::{SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _};
 use crate::update::{Update, gap_source, line_source};
 
@@ -2685,12 +2686,7 @@ fn rebuilt(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript
 /// without them, and the lines that had them may have gone for the bound).
 fn rebuilt_keeping_status(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript {
     let mut t = rebuilt(replay, old, answered);
-    if t.state.is_none() {
-        t.state.clone_from(&old.state);
-    }
-    if t.session_stats.is_none() {
-        t.session_stats.clone_from(&old.session_stats);
-    }
+    t.keep_status_of(old);
     t
 }
 
@@ -3210,7 +3206,11 @@ mod tests {
             }
             assert!(live.trims > 0);
             assert_eq!(live.replay.history.responses.len(), 1);
-            assert_eq!(live.t.state, Some(json!({"model": "m"})), "carried over");
+            assert_eq!(
+                live.t.pi().state,
+                Some(json!({"model": "m"})),
+                "carried over"
+            );
             assert!(
                 live.t
                     .items
@@ -3249,7 +3249,7 @@ mod tests {
             .t
             .items
             .iter()
-            .filter(|i| matches!(i.body, crate::pi::reducer::ItemBody::ExtensionDialog { .. }))
+            .filter(|i| matches!(i.body, crate::transcript::ItemBody::ExtensionDialog { .. }))
             .count();
         assert_eq!(dialogs, 1, "{:#?}", live.t.items);
     }

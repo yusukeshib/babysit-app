@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use babysit_app_core::agent::AgentId;
 use babysit_app_core::driver::ConnState;
 use babysit_app_core::framing::Framer;
 use babysit_app_core::link;
-use babysit_app_core::pi::reducer::{Transcript, apply};
-use babysit_app_core::pi::rpc::Line;
+use babysit_app_core::transcript::Transcript;
 use babysit_app_core::transport::{CliTransport, SessionRef, SharedTransport, parse_list};
 use babysit_app_core::ui;
 use clap::{Parser, Subcommand};
@@ -585,10 +585,12 @@ fn fixture_data(
     uses: ui::DataUses,
 ) -> Result<serde_json::Value> {
     let bytes = std::fs::read(fixture).with_context(|| format!("reading {}", fixture.display()))?;
-    let mut transcript = Transcript::new();
+    // A recorded pi session, shown as a deck session.
+    let kind = babysit_app_core::sessions::SessionKind::Deck;
+    let mut transcript = Transcript::for_agent(AgentId::Pi);
     let mut framer = Framer::new(0);
     for frame in framer.push(&bytes) {
-        apply(&mut transcript, &Line::parse(&frame.bytes));
+        transcript.apply_line(&frame.bytes);
     }
     let connection = Connection {
         host: "fixture".into(),
@@ -596,7 +598,7 @@ fn fixture_data(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        kind: babysit_app_core::sessions::SessionKind::Deck,
+        kind,
         control: true,
         state: ConnState::Live,
         offset: framer.offset(),

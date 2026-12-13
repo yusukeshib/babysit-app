@@ -40,6 +40,7 @@ pub mod screen;
 pub mod sessions;
 pub mod tags;
 pub mod tail;
+pub mod transcript;
 pub mod transport;
 pub mod ui;
 pub mod update;

@@ -85,8 +85,9 @@ use super::Engine;
 use super::open::{HISTORY_CUT_BYTES, History, HistorySource, apply_frame, replay_from};
 use super::stale::Seen;
 use super::store::{dialog_value, parse_dialog};
-use crate::pi::reducer::{DialogScan, OpenDialog, Transcript};
+use crate::pi::reducer::{DialogScan, OpenDialog};
 use crate::pi::rpc::Line;
+use crate::transcript::Transcript;
 use crate::transport::SessionRef;
 use crate::update::Update;
 

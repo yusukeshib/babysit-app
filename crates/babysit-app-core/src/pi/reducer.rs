@@ -3,8 +3,13 @@
 //! Nothing that arrives is silently dropped: records without a dedicated
 //! item become [`ItemBody::Raw`], non-JSON lines become [`ItemBody::Text`].
 //! Records that only change state (run lifecycle, the steering / follow-up
-//! queue, extension status and widgets) update [`Transcript`] fields instead
-//! of adding items.
+//! queue, extension status and widgets) update the transcript's run state
+//! and its pi state ([`crate::pi::state::PiState`]) instead of adding
+//! items. The transcript ([`crate::transcript`]) is the common model; what
+//! is pi's here is how its lines change it.
+//!
+//! Extension dialogs are pi's too: when a dialog item closes, times out or
+//! shows as answered ([`OpenDialog`], [`DialogScan`], [`scan_dialogs`]).
 //!
 //! Tool calls: a tool item ([`ItemBody::Tool`]) is created as soon as the
 //! assistant starts streaming a tool-call block (`toolcall_start`), or from
@@ -12,252 +17,19 @@
 //! `tool_execution_*` events and the `toolResult` message, all correlated by
 //! `toolCallId`. The assistant message keeps its tool-call blocks too.
 
-pub mod data;
-pub mod preview;
+use std::collections::{HashMap, HashSet};
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-use schemars::JsonSchema;
-use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::driver::NoticeLevel;
 use crate::pi::rpc::{
     AssistantEvent, Content, ContentBlock, ExtensionUiRequest, Kind, Line, Message, QueueUpdate,
-    Record, ToolExecution,
+    Record, ToolExecution, block_value,
 };
-
-/// Item revisions, unique in the process (across transcripts).
-static NEXT_REV: AtomicU64 = AtomicU64::new(1);
-
-fn next_rev() -> u64 {
-    NEXT_REV.fetch_add(1, Ordering::Relaxed)
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Transcript {
-    pub items: Vec<Item>,
-    /// A run is active (between `agent_start` and `agent_settled`).
-    pub streaming: bool,
-    /// Last `get_state` data.
-    pub state: Option<Value>,
-    /// Last `get_session_stats` data (see [`crate::pi::stats`]).
-    pub session_stats: Option<Value>,
-    /// What the transcript tells about the status line: the latest
-    /// assistant message's `usage` (its cache hit rate is pi's `CH`), the
-    /// context it used and its model (see [`crate::pi::stats`]).
-    pub observed: crate::pi::stats::Observed,
-    /// Extension `setStatus` / `setWidget` / `setTitle` state.
-    pub extension: ExtensionState,
-    /// Pending steering and follow-up messages (`queue_update`).
-    pub queue: Queue,
-    /// Index of the assistant message between its `message_start` (or the
-    /// first `message_update` of a stream joined mid-message) and its
-    /// `message_end`.
-    open_assistant: Option<usize>,
-    /// Index of the message of another role between its `message_start`
-    /// and `message_end`. Kept apart from `open_assistant`, so a message of
-    /// another role that starts while the assistant streams does not make
-    /// the assistant message lose track of its item.
-    in_flight: Option<usize>,
-    /// What new items' keys derive from (see [`Transcript::set_source`]).
-    source: u64,
-    /// Items keyed from `source` so far.
-    sub: u64,
-    /// Whether a run was active before the first line is not known (a
-    /// replay that starts inside the output, see
-    /// [`Transcript::run_state_unknown`]), and no run boundary came since.
-    run_unknown: bool,
-}
-
-/// What extensions set through fire-and-forget UI requests.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExtensionState {
-    /// `setStatus` texts by `statusKey`.
-    pub statuses: BTreeMap<String, String>,
-    /// `setWidget` lines by `widgetKey`.
-    pub widgets: BTreeMap<String, Widget>,
-    /// Last `setTitle`.
-    pub title: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Widget {
-    pub lines: Vec<String>,
-    /// `widgetPlacement: "belowEditor"` (default is above the editor).
-    pub below: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Queue {
-    pub steering: Vec<String>,
-    pub follow_up: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Item {
-    /// Unique per transcript; used as the list key in the UI. Derived from
-    /// the source of the update that created the item (see
-    /// [`Transcript::set_source`]), so a transcript rebuilt from the same
-    /// lines gives the same items the same keys.
-    pub key: u64,
-    /// Changed only by [`Transcript`]'s methods, which give the item a new
-    /// [`Item::rev`] whenever they change it.
-    pub body: ItemBody,
-    rev: u64,
-}
-
-/// Items are equal when their content is; the revision is bookkeeping.
-impl PartialEq for Item {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.body == other.body
-    }
-}
-
-impl Item {
-    /// Changes whenever the transcript changes the item, and is unique in
-    /// the process: an item with the same key and revision as before is
-    /// unchanged, so its [`Item::to_value`] can be reused.
-    pub fn rev(&self) -> u64 {
-        self.rev
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ItemBody {
-    User {
-        text: String,
-    },
-    Assistant {
-        blocks: Vec<Block>,
-        /// Still streaming (no `message_end` yet).
-        streaming: bool,
-        /// Created by a `message_update` without a known `message_start`
-        /// (the run was already streaming when we synced).
-        placeholder: bool,
-        stop_reason: Option<String>,
-        error: Option<String>,
-    },
-    /// Any other message role (system, bashExecution, custom, ...).
-    Message {
-        role: String,
-        text: String,
-        raw: Value,
-    },
-    /// A tool call and its execution.
-    Tool(Box<ToolItem>),
-    /// An extension dialog (`select`, `confirm`, `input`, `editor`). pi
-    /// waits for an `extension_ui_response` with `request_id`.
-    ExtensionDialog {
-        request_id: String,
-        method: String,
-        raw: Value,
-        /// How it ended, once it has: how we answered (`cancelled`,
-        /// `confirmed: true`, `answered: <value>`), `closed` (its run
-        /// settled or the session ended, so pi no longer waits) or `timed
-        /// out`. `None` while it is pending.
-        response: Option<String>,
-        /// Asked inside a run (after its `agent_start`, before its
-        /// `agent_settled`): that run settles only once pi no longer waits
-        /// for it. A dialog of an extension command (which runs outside any
-        /// run) is not.
-        in_run: bool,
-        /// A dialog with a `timeout`: the latest time (milliseconds since
-        /// the epoch, by the app's clock) at which pi has resolved it on its
-        /// own: its timeout, less the time known to have passed since it
-        /// (`elapsed`), after the app saw it ([`Transcript::stamp_dialogs`]).
-        /// pi's own timestamps are never compared with the app's clock.
-        expires_at: Option<u64>,
-        /// The `timestamp` of the first `message_start` after it (pi's
-        /// clock), and the time (milliseconds) known to have passed since
-        /// it: the latest such timestamp less the first. A dialog whose
-        /// `elapsed` reaches its timeout has timed out.
-        followed_at: Option<u64>,
-        elapsed: u64,
-    },
-    /// Records shown as JSON. Consecutive unknown records of the same type
-    /// are grouped: `records` holds all of them, in order.
-    Raw {
-        records: Vec<Value>,
-        reason: String,
-    },
-    Text {
-        text: String,
-    },
-    Notice {
-        level: NoticeLevel,
-        text: String,
-        /// An info `notify` from an extension, shown as pi's status line:
-        /// the next one replaces it while it is the last item.
-        status: bool,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolItem {
-    /// Empty while unknown (a tool-call block seen mid-stream without its
-    /// `toolcall_start`).
-    pub tool_call_id: String,
-    pub tool_name: String,
-    /// Key of the assistant item and content index of the tool-call block
-    /// this item was created from.
-    pub block: Option<(u64, usize)>,
-    /// Argument JSON text as streamed (`toolcall_delta`).
-    pub args_stream: String,
-    /// Final arguments (`toolcall_end`, the final message, or the execution
-    /// events); `Null` while only streamed text is known.
-    pub args: Value,
-    pub phase: ToolPhase,
-    pub partial: Option<Value>,
-    pub result: Option<Value>,
-    pub is_error: bool,
-    pub duration_ms: Option<u64>,
-    /// The links of the latest result (partial or final) that carried
-    /// `details.links` (see [`result_links`]).
-    pub links: Vec<ToolLink>,
-}
-
-/// A link a tool result carries in `details.links`: `{text, url}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct ToolLink {
-    /// What to show (one line).
-    pub text: String,
-    /// What a click opens.
-    pub url: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolPhase {
-    /// The assistant is streaming the arguments.
-    Streaming,
-    /// Arguments complete, execution not started.
-    Pending,
-    Running,
-    Done,
-    /// The run ended (abort, exit) before the tool finished or started.
-    Interrupted,
-}
-
-impl ToolPhase {
-    pub fn is_finished(self) -> bool {
-        matches!(self, ToolPhase::Done | ToolPhase::Interrupted)
-    }
-}
-
-pub use crate::driver::NoticeLevel;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Block {
-    Text(String),
-    Thinking(String),
-    ToolCall {
-        id: String,
-        name: String,
-        /// Streamed argument JSON text, or the final arguments serialized.
-        arguments: String,
-    },
-    Other(Value),
-}
+use crate::pi::state::{Queue, Widget};
+use crate::transcript::{
+    Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, next_rev,
+};
 
 /// A streamed change to a tool-call block, applied to its tool item.
 struct ToolBlockChange {
@@ -270,68 +42,6 @@ struct ToolBlockChange {
 }
 
 impl Transcript {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets what the keys of the next new items derive from: `source`
-    /// (shifted left by [`SUB_BITS`]) plus a count of the items created from
-    /// it. Callers use an odd `2 * offset + 1` for the line starting at
-    /// `offset`, and even numbers for updates between lines, so the same
-    /// line keys its items the same in every rebuild. Without calls the keys
-    /// are 0, 1, 2, ... A source must not be revisited after another one
-    /// created items. A source that keyed `SUB_MASK + 1` items goes on as
-    /// the next source (a deck transcript, which never sets one, keys every
-    /// item from source 0 and counts on; one line never makes that many).
-    pub fn set_source(&mut self, source: u64) {
-        if source != self.source {
-            self.source = source;
-            self.sub = 0;
-        }
-    }
-
-    /// The lines applied next start inside the output, where whether a run
-    /// is active is not known (a read-only replay of its end). The first run
-    /// boundary tells, as [`scan_dialogs`] infers it: an `agent_start`
-    /// means none was, an `agent_settled` that one was, so the dialogs
-    /// asked before it were that run's and close with it.
-    pub fn run_state_unknown(&mut self) {
-        self.run_unknown = true;
-    }
-
-    /// The current key source (see [`Transcript::set_source`]).
-    pub fn source(&self) -> u64 {
-        self.source
-    }
-
-    fn push(&mut self, body: ItemBody) -> usize {
-        if self.sub > SUB_MASK {
-            self.source += 1;
-            self.sub = 0;
-        }
-        let key = (self.source << SUB_BITS) | self.sub;
-        self.sub += 1;
-        self.items.push(Item {
-            key,
-            body,
-            rev: next_rev(),
-        });
-        self.items.len() - 1
-    }
-
-    /// The item at `idx` changed (see [`Item::rev`]).
-    fn touch(&mut self, idx: usize) {
-        self.items[idx].rev = next_rev();
-    }
-
-    pub fn push_notice(&mut self, level: NoticeLevel, text: impl Into<String>) {
-        self.push(ItemBody::Notice {
-            level,
-            text: text.into(),
-            status: false,
-        });
-    }
-
     /// An info `notify`, as pi's interactive mode shows it (`showStatus`):
     /// a quiet line in the transcript that the next one replaces while
     /// nothing came after it.
@@ -388,35 +98,13 @@ impl Transcript {
         if let Some(s) = state.get("isStreaming").and_then(Value::as_bool) {
             self.streaming = s;
         }
-        self.state = Some(state);
+        self.pi_mut().state = Some(state);
     }
 
-    /// The run is over (`agent_settled`, or the session ended): nothing
-    /// streams any more and unfinished tools are marked interrupted.
-    pub fn settle(&mut self) {
-        self.streaming = false;
-        self.in_flight = None;
-        self.open_assistant = None;
-        for item in &mut self.items {
-            match &mut item.body {
-                ItemBody::Tool(t) if !t.phase.is_finished() => {
-                    t.phase = ToolPhase::Interrupted;
-                    item.rev = next_rev();
-                }
-                ItemBody::Assistant { streaming, .. } if *streaming => {
-                    *streaming = false;
-                    item.rev = next_rev();
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// The session is gone: settle, nothing is queued any more, and no
-    /// dialog waits.
-    pub fn session_ended(&mut self) {
-        self.settle();
-        self.queue = Queue::default();
+    /// The session ended (see [`Transcript::session_ended`]): nothing is
+    /// queued any more, and no dialog waits.
+    pub(crate) fn pi_session_ended(&mut self) {
+        self.pi_mut().queue = Queue::default();
         self.close_dialogs(|_| true);
     }
 
@@ -657,10 +345,10 @@ impl Transcript {
         let body = message_body(msg, raw, true);
         if msg.role != "assistant" {
             let idx = self.push(body);
-            self.in_flight = Some(idx);
+            self.pi_mut().in_flight = Some(idx);
             return;
         }
-        if let Some(i) = self.open_assistant {
+        if let Some(i) = self.pi().open_assistant {
             if let ItemBody::Assistant {
                 placeholder: placeholder @ true,
                 ..
@@ -676,7 +364,7 @@ impl Transcript {
             self.stop_streaming(i);
         }
         let idx = self.push(body);
-        self.open_assistant = Some(idx);
+        self.pi_mut().open_assistant = Some(idx);
     }
 
     /// The assistant item at `idx` no longer streams.
@@ -691,9 +379,9 @@ impl Transcript {
 
     fn message_end(&mut self, msg: &Message, raw: &Value) {
         match msg.role.as_str() {
-            "assistant" => self.observed.assistant(raw),
+            "assistant" => self.pi_mut().observed.assistant(raw),
             // The first message after a compaction.
-            "compactionSummary" => self.observed.compacted(),
+            "compactionSummary" => self.pi_mut().observed.compacted(),
             _ => {}
         }
         if msg.role == "toolResult"
@@ -719,11 +407,11 @@ impl Transcript {
         // message synced mid-run, its placeholder). A message of another
         // role that is open stays open.
         let target = if msg.role == "assistant" {
-            self.open_assistant.take()
+            self.pi_mut().open_assistant.take()
         } else {
-            match self.in_flight {
+            match self.pi().in_flight {
                 Some(i) if item_role(&self.items[i].body) == Some(msg.role.as_str()) => {
-                    self.in_flight.take()
+                    self.pi_mut().in_flight.take()
                 }
                 _ => None,
             }
@@ -763,7 +451,7 @@ impl Transcript {
     /// The assistant message currently streaming, creating a placeholder if
     /// the run was already streaming when we synced.
     fn streaming_assistant(&mut self) -> usize {
-        if let Some(i) = self.open_assistant {
+        if let Some(i) = self.pi().open_assistant {
             return i;
         }
         let idx = self.push(ItemBody::Assistant {
@@ -773,7 +461,7 @@ impl Transcript {
             stop_reason: None,
             error: None,
         });
-        self.open_assistant = Some(idx);
+        self.pi_mut().open_assistant = Some(idx);
         idx
     }
 
@@ -984,10 +672,13 @@ impl Transcript {
                 let key = s("statusKey").unwrap_or("").to_owned();
                 match s("statusText") {
                     Some(text) => {
-                        self.extension.statuses.insert(key, text.to_owned());
+                        self.pi_mut()
+                            .extension
+                            .statuses
+                            .insert(key, text.to_owned());
                     }
                     None => {
-                        self.extension.statuses.remove(&key);
+                        self.pi_mut().extension.statuses.remove(&key);
                     }
                 }
             }
@@ -1000,10 +691,13 @@ impl Transcript {
                             .map(|l| l.as_str().map_or_else(|| l.to_string(), str::to_owned))
                             .collect();
                         let below = s("widgetPlacement") == Some("belowEditor");
-                        self.extension.widgets.insert(key, Widget { lines, below });
+                        self.pi_mut()
+                            .extension
+                            .widgets
+                            .insert(key, Widget { lines, below });
                     }
                     None => {
-                        self.extension.widgets.remove(&key);
+                        self.pi_mut().extension.widgets.remove(&key);
                     }
                 }
             }
@@ -1013,7 +707,7 @@ impl Transcript {
                     NoticeLevel::Info,
                     format!("extension set the title: {title}"),
                 );
-                self.extension.title = Some(title);
+                self.pi_mut().extension.title = Some(title);
             }
             "set_editor_text" => {
                 self.push_notice(
@@ -1041,7 +735,7 @@ impl Transcript {
     }
 
     fn queue_update(&mut self, q: &QueueUpdate) {
-        self.queue = Queue {
+        self.pi_mut().queue = Queue {
             steering: q.steering.clone(),
             follow_up: q.follow_up.clone(),
         };
@@ -1108,14 +802,6 @@ fn message_body(msg: &Message, raw: &Value, streaming: bool) -> ItemBody {
     }
 }
 
-fn block_value(b: &ContentBlock) -> Value {
-    match b {
-        ContentBlock::Image { mime_type } => json!({"type": "image", "mimeType": mime_type}),
-        ContentBlock::Other(v) => v.clone(),
-        _ => Value::Null,
-    }
-}
-
 /// Applies one line to the transcript.
 pub fn apply(t: &mut Transcript, line: &Line) {
     let record = match line {
@@ -1130,7 +816,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             if r.command.as_deref() == Some("get_session_stats") {
                 // A pi without the command: no status line (and no
                 // notice after every turn).
-                t.session_stats = r.data.clone().filter(|d| r.success && d.is_object());
+                t.pi_mut().session_stats = r.data.clone().filter(|d| r.success && d.is_object());
             } else if !r.success {
                 t.push_notice(
                     NoticeLevel::Error,
@@ -1148,7 +834,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         }
         Kind::AgentStart => {
             t.streaming = true;
-            t.run_unknown = false;
+            t.pi_mut().run_unknown = false;
         }
         Kind::AgentSettled { aborted } => {
             // pi settles a run once nothing of it waits, its extensions'
@@ -1157,7 +843,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             // outside it (an extension command's) may still wait. The first
             // boundary of a transcript that started inside the output was
             // a run's end: every dialog before it was that run's.
-            let all = std::mem::take(&mut t.run_unknown);
+            let all = std::mem::take(&mut t.pi_mut().run_unknown);
             t.settle();
             t.close_dialogs(|in_run| in_run || all);
             if *aborted {
@@ -1185,7 +871,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         Kind::QueueUpdate(q) => t.queue_update(q),
         Kind::Unknown => {
             if is_compaction(&record.raw) {
-                t.observed.compacted();
+                t.pi_mut().observed.compacted();
             }
             t.push_unknown(record.raw.clone())
         }
@@ -1336,33 +1022,6 @@ fn is_compaction(raw: &Value) -> bool {
     raw.get("type").and_then(Value::as_str) == Some("compaction_end")
         && raw.get("aborted").and_then(Value::as_bool) != Some(true)
         && raw.get("result").is_some_and(Value::is_object)
-}
-
-/// The first non-empty line of `s`, trimmed, at most `max` characters
-/// (`…` marks a cut or further lines).
-pub fn one_line(s: &str, max: usize) -> String {
-    let mut lines = s.lines().map(str::trim).filter(|l| !l.is_empty());
-    let first = lines.next().unwrap_or("");
-    let more = lines.next().is_some();
-    let mut out: String = first.chars().take(max).collect();
-    if first.chars().count() > max || more {
-        out.push('…');
-    }
-    out
-}
-
-/// Bits of an item key that count the items of one key source (see
-/// [`Transcript::set_source`]).
-const SUB_BITS: u32 = 20;
-const SUB_MASK: u64 = (1 << SUB_BITS) - 1;
-
-/// The purpose a tool call states in its arguments: a `description`
-/// string, trimmed, when it is not empty. Any tool's call can have one.
-fn tool_description(args: &Value) -> Option<&str> {
-    args.get("description")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
 }
 
 /// The links a tool result (partial or final) carries: its

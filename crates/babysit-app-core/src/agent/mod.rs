@@ -39,16 +39,19 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use schemars::JsonSchema;
+use serde::Serialize;
 use serde_json::Value;
 
 pub use self::detect::detect;
 use crate::driver::EndSignal;
 use crate::framing::Frame;
-use crate::pi::reducer::Transcript;
 pub use crate::pi::reducer::{DialogScan, OpenDialog};
 pub use crate::pi::rpc::DialogAnswer;
+use crate::pi::state::{ExtensionData, FooterData, PiState, QueueData};
 pub use crate::pi::sync::Command;
 use crate::pi::sync::{Start, SyncState};
+use crate::transcript::Transcript;
 use crate::transport::{SessionRef, Transport};
 use crate::update::Update;
 use crate::wake::Wake;
@@ -390,6 +393,95 @@ impl AgentId {
             AgentId::Pi => crate::pi::agent::queue_taken(resp),
         }
     }
+}
+
+/// What only a transcript's agent keeps besides its items (see
+/// [`crate::transcript`]): pi's status line data, extension state, queue
+/// and its reducer's bookkeeping.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentState {
+    Pi(PiState),
+}
+
+/// A transcript of pi's format, the only agent so far (see
+/// [`Transcript::new`]).
+impl Default for AgentState {
+    fn default() -> Self {
+        AgentState::new(AgentId::Pi)
+    }
+}
+
+impl AgentState {
+    /// The state of an empty transcript of `agent`'s format.
+    pub fn new(agent: AgentId) -> Self {
+        match agent {
+            AgentId::Pi => AgentState::Pi(PiState::default()),
+        }
+    }
+
+    pub fn agent(&self) -> AgentId {
+        match self {
+            AgentState::Pi(_) => AgentId::Pi,
+        }
+    }
+
+    /// The run is over (see [`Transcript::settle`]).
+    pub(crate) fn settle(&mut self) {
+        match self {
+            AgentState::Pi(p) => p.settle(),
+        }
+    }
+
+    /// The lines applied next start inside the output (see
+    /// [`Transcript::run_state_unknown`]).
+    pub(crate) fn run_state_unknown(&mut self) {
+        match self {
+            AgentState::Pi(p) => p.run_unknown = true,
+        }
+    }
+
+    /// Keeps what `old` knows from the answers to commands when this state
+    /// read none: a controlled transcript's earlier output is read without
+    /// them, and the lines that had them may have gone for the history's
+    /// bound (pi: the status line's `get_state` and `get_session_stats`).
+    pub(crate) fn keep_status_of(&mut self, old: &AgentState) {
+        match (self, old) {
+            (AgentState::Pi(p), AgentState::Pi(old)) => p.keep_status_of(old),
+        }
+    }
+
+    /// The `$.current` sections made from it.
+    pub(crate) fn sections(&self) -> AgentSections<'_> {
+        match self {
+            AgentState::Pi(p) => p.sections(),
+        }
+    }
+}
+
+/// What a transcript's agent keeps of a session that runs goes when it
+/// ended (see [`Transcript::session_ended`]).
+pub(crate) fn session_ended(t: &mut Transcript) {
+    match t.agent() {
+        AgentId::Pi => t.pi_session_ended(),
+    }
+}
+
+/// The sections of `$.current` a backend makes from its agent state. Their
+/// shape is pi's (the only backend so far); for pi the JSON is the one the
+/// transcript always had.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AgentSections<'a> {
+    /// Last `get_state` data from pi.
+    pub state: &'a Value,
+    /// pi's footer status line (tokens, cache, cost, context, model).
+    pub stats: crate::pi::stats::StatsData,
+    /// What extensions set with setStatus / setWidget / setTitle.
+    pub extension: ExtensionData<'a>,
+    /// The status line under the composer: pi's stats, then the
+    /// extensions' statuses (with their links).
+    pub footer: FooterData,
+    /// Pending steering and follow-up messages (`queue_update`).
+    pub queue: QueueData<'a>,
 }
 
 /// A controlled session's attached driver state ([`ControlPath::Attached`]):

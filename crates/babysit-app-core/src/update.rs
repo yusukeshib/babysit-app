@@ -10,8 +10,8 @@
 
 use crate::driver::{ConnState, Event as DriverEvent, NoticeLevel, exit_text};
 use crate::framing::Frame;
-use crate::pi::reducer::{DialogScan, Transcript, apply};
-use crate::pi::rpc::Line;
+use crate::pi::reducer::DialogScan;
+use crate::transcript::Transcript;
 
 impl From<DriverEvent> for Update {
     fn from(e: DriverEvent) -> Self {
@@ -104,7 +104,7 @@ impl Update {
             Update::Dialogs(scan) => t.add_open_dialogs(&scan.open),
             Update::Frame { bytes, start, .. } => {
                 t.set_source(line_source(*start));
-                apply(t, &Line::parse(bytes));
+                t.apply_line(bytes);
             }
             Update::Notice { level, text } => t.push_notice(*level, text.clone()),
             // The connection's state shows in the header; the session's
