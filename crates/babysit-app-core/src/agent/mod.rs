@@ -24,7 +24,8 @@
 //! Dispatch is a closed enum ([`AgentId`]) matched in the functions here:
 //! no trait objects and no generic parameters on the engine. The
 //! implementations live with the agent's own code (pi's in [`crate::pi`],
-//! e.g. [`crate::pi::agent`]).
+//! e.g. [`crate::pi::agent`]; the Claude Code example's in
+//! [`crate::claude`]).
 //!
 //! Still pi-only: extension dialogs (their items, their lifecycle in the
 //! engine, the store, mirrors and the outbox, gated by
@@ -44,6 +45,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use self::detect::detect;
+use crate::claude::ClaudeState;
 use crate::driver::EndSignal;
 use crate::framing::Frame;
 pub use crate::pi::reducer::{DialogScan, OpenDialog};
@@ -61,6 +63,9 @@ use crate::wake::Wake;
 pub enum AgentId {
     /// `pi --mode rpc` ([`crate::pi`]).
     Pi,
+    /// Claude Code in stream-json mode ([`crate::claude`]), an example
+    /// backend.
+    Claude,
 }
 
 /// Who may write to an agent's session.
@@ -176,8 +181,8 @@ pub enum ControlPath {
     /// Keyed sends only: the output is followed with the read-only driver
     /// ([`crate::tail`]) and input goes only through the outbox
     /// (`babysit send --key`), an entry leaving once written. No live
-    /// path. No backend uses it yet: a session of such an agent opens
-    /// read-only.
+    /// path: no interrupt, no queue commands, no raw commands, and no
+    /// prompt longer than the outbox takes. Claude's.
     KeyedSend,
 }
 
@@ -277,6 +282,7 @@ pub struct LineFacts {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentLine {
     Pi(crate::pi::rpc::Line),
+    Claude(crate::claude::Line),
 }
 
 impl AgentLine {
@@ -284,6 +290,7 @@ impl AgentLine {
     pub fn agent(&self) -> AgentId {
         match self {
             AgentLine::Pi(_) => AgentId::Pi,
+            AgentLine::Claude(_) => AgentId::Claude,
         }
     }
 
@@ -292,6 +299,7 @@ impl AgentLine {
     pub fn facts(&self, controlled: bool) -> LineFacts {
         match self {
             AgentLine::Pi(line) => crate::pi::agent::facts(line, controlled),
+            AgentLine::Claude(line) => crate::claude::agent::facts(line),
         }
     }
 
@@ -299,59 +307,87 @@ impl AgentLine {
     pub fn keep(&self, controlled: bool) -> Keep {
         match self {
             AgentLine::Pi(line) => crate::pi::agent::keep(line, controlled),
+            AgentLine::Claude(line) => crate::claude::agent::keep(line),
         }
     }
 
-    /// Applies it to `t` (the reducer of its agent).
+    /// Applies it to `t` (the reducer of its agent; `t` is a transcript of
+    /// that agent's format).
     pub fn apply(&self, t: &mut Transcript) {
         match self {
             AgentLine::Pi(line) => crate::pi::reducer::apply(t, line),
+            AgentLine::Claude(line) => crate::claude::reducer::apply(t, line),
         }
     }
 }
 
 impl AgentId {
+    /// Every agent.
+    pub const ALL: [AgentId; 2] = [AgentId::Pi, AgentId::Claude];
+
+    /// The agent's name where it is stored (`outbox.json`): `pi`,
+    /// `claude`.
+    pub fn name(self) -> &'static str {
+        match self {
+            AgentId::Pi => "pi",
+            AgentId::Claude => "claude",
+        }
+    }
+
+    /// The agent named `name` ([`Self::name`]).
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.name() == name)
+    }
+
     /// `$.session.kind_label`.
     pub fn label(self) -> &'static str {
         match self {
             AgentId::Pi => crate::pi::agent::LABEL,
+            AgentId::Claude => crate::claude::agent::LABEL,
         }
     }
 
     pub fn capabilities(self) -> Capabilities {
         match self {
             AgentId::Pi => crate::pi::agent::CAPABILITIES,
+            AgentId::Claude => crate::claude::agent::CAPABILITIES,
         }
     }
 
     pub fn control_path(self) -> ControlPath {
         match self {
             AgentId::Pi => ControlPath::Attached,
+            AgentId::Claude => ControlPath::KeyedSend,
         }
     }
 
     /// The lines a read-only transcript leaves out when it reads the output
-    /// ([`crate::transport::LogFilter::skip`]).
+    /// ([`crate::transport::LogFilter::skip`]); also a controlled one on the
+    /// [`ControlPath::KeyedSend`] path, which is read the same way.
     pub fn transcript_skip(self) -> &'static [&'static str] {
         match self {
             AgentId::Pi => crate::pi::TRANSCRIPT_SKIP,
+            AgentId::Claude => crate::claude::TRANSCRIPT_SKIP,
         }
     }
 
-    /// The lines a controlled transcript leaves out when it reads earlier
+    /// The lines an attached transcript leaves out when it reads earlier
     /// output (its live lines leave out other clients' answers).
     pub fn controlled_skip(self) -> &'static [&'static str] {
         match self {
             AgentId::Pi => crate::pi::DECK_SKIP,
+            AgentId::Claude => crate::claude::TRANSCRIPT_SKIP,
         }
     }
 
-    /// Earlier output of a controlled transcript, without what
+    /// Earlier output of an attached transcript, without what
     /// [`Self::controlled_skip`] could not leave out (a babysit that leaves
     /// out nothing).
     pub fn without_responses(self, frames: Vec<Frame>) -> Vec<Frame> {
         match self {
             AgentId::Pi => crate::pi::sync::without_responses(frames),
+            // Claude answers no command.
+            AgentId::Claude => frames,
         }
     }
 
@@ -359,6 +395,7 @@ impl AgentId {
     pub fn parse(self, bytes: &[u8]) -> AgentLine {
         match self {
             AgentId::Pi => AgentLine::Pi(crate::pi::rpc::Line::parse(bytes)),
+            AgentId::Claude => AgentLine::Claude(crate::claude::Line::parse(bytes)),
         }
     }
 
@@ -368,6 +405,7 @@ impl AgentId {
     pub fn is_failed_response(self, line: &[u8]) -> bool {
         match self {
             AgentId::Pi => crate::pi::agent::is_failed_response(line),
+            AgentId::Claude => false,
         }
     }
 
@@ -376,6 +414,7 @@ impl AgentId {
     pub fn encode(self, cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupported> {
         match self {
             AgentId::Pi => Ok(crate::pi::agent::encode(cmd, id)),
+            AgentId::Claude => crate::claude::agent::encode(cmd),
         }
     }
 
@@ -383,6 +422,7 @@ impl AgentId {
     pub fn describe(self, raw: &Value) -> RawKind {
         match self {
             AgentId::Pi => crate::pi::agent::describe(raw),
+            AgentId::Claude => crate::claude::agent::describe(raw),
         }
     }
 
@@ -390,6 +430,7 @@ impl AgentId {
     pub fn command_name(self, cmd: &Value) -> String {
         match self {
             AgentId::Pi => crate::pi::agent::command_name(cmd),
+            AgentId::Claude => crate::claude::agent::command_name(cmd),
         }
     }
 
@@ -398,6 +439,8 @@ impl AgentId {
     pub fn queue_taken(self, resp: &CommandResponse) -> (Vec<String>, Vec<String>) {
         match self {
             AgentId::Pi => crate::pi::agent::queue_taken(resp),
+            // Claude has no queue command.
+            AgentId::Claude => (Vec::new(), Vec::new()),
         }
     }
 }
@@ -405,13 +448,16 @@ impl AgentId {
 /// What only a transcript's agent keeps besides its items (see
 /// [`crate::transcript`]): pi's status line data, extension state, queue
 /// and its reducer's bookkeeping.
+// One per transcript (a few at a time): not worth boxing pi's.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentState {
     Pi(PiState),
+    Claude(ClaudeState),
 }
 
-/// A transcript of pi's format, the only agent so far (see
-/// [`Transcript::new`]).
+/// A transcript of pi's format (see [`Transcript::new`]), also that of a
+/// process, whose transcript holds only notices.
 impl Default for AgentState {
     fn default() -> Self {
         AgentState::new(AgentId::Pi)
@@ -423,12 +469,14 @@ impl AgentState {
     pub fn new(agent: AgentId) -> Self {
         match agent {
             AgentId::Pi => AgentState::Pi(PiState::default()),
+            AgentId::Claude => AgentState::Claude(ClaudeState::default()),
         }
     }
 
     pub fn agent(&self) -> AgentId {
         match self {
             AgentState::Pi(_) => AgentId::Pi,
+            AgentState::Claude(_) => AgentId::Claude,
         }
     }
 
@@ -436,6 +484,7 @@ impl AgentState {
     pub(crate) fn settle(&mut self) {
         match self {
             AgentState::Pi(p) => p.settle(),
+            AgentState::Claude(c) => c.settle(),
         }
     }
 
@@ -444,6 +493,10 @@ impl AgentState {
     pub(crate) fn run_state_unknown(&mut self) {
         match self {
             AgentState::Pi(p) => p.run_unknown = true,
+            // Claude's runs start and end with lines of their own: the
+            // first `assistant` or `user` line starts one, a `result` ends
+            // it.
+            AgentState::Claude(_) => {}
         }
     }
 
@@ -452,8 +505,10 @@ impl AgentState {
     /// them, and the lines that had them may have gone for the history's
     /// bound (pi: the status line's `get_state` and `get_session_stats`).
     pub(crate) fn keep_status_of(&mut self, old: &AgentState) {
-        match (self, old) {
-            (AgentState::Pi(p), AgentState::Pi(old)) => p.keep_status_of(old),
+        // Claude answers no command; another agent's state has nothing for
+        // this one.
+        if let (AgentState::Pi(p), AgentState::Pi(old)) = (self, old) {
+            p.keep_status_of(old);
         }
     }
 
@@ -461,6 +516,7 @@ impl AgentState {
     pub(crate) fn sections(&self) -> AgentSections<'_> {
         match self {
             AgentState::Pi(p) => p.sections(),
+            AgentState::Claude(c) => c.sections(),
         }
     }
 }
@@ -470,12 +526,15 @@ impl AgentState {
 pub(crate) fn session_ended(t: &mut Transcript) {
     match t.agent() {
         AgentId::Pi => t.pi_session_ended(),
+        // Nothing beyond the settling: no queue, no dialogs.
+        AgentId::Claude => {}
     }
 }
 
 /// The sections of `$.current` a backend makes from its agent state. Their
-/// shape is pi's (the only backend so far); for pi the JSON is the one the
-/// transcript always had.
+/// shape is pi's; for pi the JSON is the one the transcript always had,
+/// and Claude fills what it has (the status line) and leaves the rest
+/// empty.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AgentSections<'a> {
     /// Last `get_state` data from pi.
@@ -508,10 +567,13 @@ pub enum Kept {
 
 impl Controller {
     /// A new one, for a transcript that opens afresh (or resumes from its
-    /// mirror, with new command ids).
+    /// mirror, with new command ids). Only for an agent on the
+    /// [`ControlPath::Attached`] path: panics for another (the engine opens
+    /// none attached).
     pub fn new(agent: AgentId) -> Self {
         match agent {
             AgentId::Pi => Controller::Pi(Rc::default()),
+            AgentId::Claude => panic!("Claude sessions have no attached driver"),
         }
     }
 

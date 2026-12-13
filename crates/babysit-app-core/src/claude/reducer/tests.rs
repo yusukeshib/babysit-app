@@ -1,0 +1,336 @@
+//! The Claude reducer on the hand-written stream-json fixture
+//! (`tests/fixtures/claude-session.jsonl`, see its README: not captured
+//! from a real CLI) and on single lines.
+
+use serde_json::{Value, json};
+
+use crate::agent::AgentId;
+use crate::driver::NoticeLevel;
+use crate::transcript::{Block, ItemBody, ToolPhase, Transcript};
+
+const SESSION: &str = include_str!("../../../tests/fixtures/claude-session.jsonl");
+
+fn transcript(lines: &[&str]) -> Transcript {
+    let mut t = Transcript::for_agent(AgentId::Claude);
+    for l in lines {
+        t.apply_line(l.as_bytes());
+    }
+    t
+}
+
+fn session() -> Transcript {
+    transcript(&SESSION.lines().collect::<Vec<_>>())
+}
+
+fn apply(t: &mut Transcript, v: Value) {
+    t.apply_line(v.to_string().as_bytes());
+}
+
+/// A short description of each item, to compare in order.
+fn shape(t: &Transcript) -> Vec<String> {
+    t.items
+        .iter()
+        .map(|i| match &i.body {
+            ItemBody::User { text } => format!("user: {text}"),
+            ItemBody::Assistant { blocks, .. } => {
+                let parts: Vec<String> = blocks
+                    .iter()
+                    .map(|b| match b {
+                        Block::Text(t) => format!("text {t}"),
+                        Block::Thinking(t) => format!("thinking {t}"),
+                        Block::ToolCall { name, .. } => format!("call {name}"),
+                        Block::Other(v) => format!("other {}", v["type"]),
+                    })
+                    .collect();
+                format!("assistant: {}", parts.join(" | "))
+            }
+            ItemBody::Tool(t) => format!(
+                "tool {} {}: {:?}{}",
+                t.tool_name,
+                t.tool_call_id,
+                t.phase,
+                if t.is_error { " error" } else { "" }
+            ),
+            ItemBody::Raw { records, .. } => format!("raw {}", records[0]["type"]),
+            ItemBody::Text { text } => format!("text: {text}"),
+            ItemBody::Notice { level, text, .. } => format!("{level:?}: {text}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// The recorded turns: replayed prompts as user items, the lines of one
+/// message in one assistant item until a tool call comes between, tool
+/// items finished by their results (an error when `is_error`), a tool
+/// still running when an error result ends the run interrupted, the
+/// ignored lines left out, another `system` line raw, and the error
+/// result as a notice.
+#[test]
+fn the_fixture_becomes_the_common_transcript() {
+    let t = session();
+    assert_eq!(
+        shape(&t),
+        [
+            "user: List the files and read README.md",
+            "assistant: thinking The user wants the files first. | text I'll list the files first.",
+            "tool Bash toolu_01: Done",
+            "tool Read toolu_02: Done",
+            "assistant: text There are two entries, README.md and src. README.md says: A small example.",
+            "user: Delete src",
+            "tool Bash toolu_03: Done error",
+            "assistant: text I could not delete src: the permission was denied.",
+            "raw \"system\"",
+            "user: Keep going",
+            "tool Bash toolu_04: Interrupted",
+            "Error: the run failed: error_max_turns",
+        ]
+    );
+    assert!(!t.streaming);
+    // The model of the last `init`, the cost of the last result.
+    assert_eq!(t.claude().model.as_deref(), Some("claude-opus-4-1"));
+    assert_eq!(t.claude().cost_usd, Some(0.0342));
+}
+
+/// Tool items show their arguments and results as pi's do: the input as
+/// the arguments, the result's text (a string or text blocks).
+#[test]
+fn tool_items_have_their_input_and_result() {
+    let t = session();
+    let tool = |id: &str| {
+        t.items
+            .iter()
+            .find(|i| matches!(&i.body, ItemBody::Tool(x) if x.tool_call_id == id))
+            .unwrap()
+            .to_value()
+    };
+    let ls = tool("toolu_01");
+    assert_eq!(ls["kind"], "tool");
+    assert_eq!(ls["tool_name"], "Bash");
+    assert_eq!(
+        ls["args"],
+        json!({"command": "ls", "description": "List files"})
+    );
+    assert_eq!(ls["summary"], "List files");
+    assert_eq!(ls["result_text"], "README.md\nsrc");
+    assert_eq!(ls["status"], "done");
+    let read = tool("toolu_02");
+    assert_eq!(read["file"], "/home/u/proj/README.md");
+    assert_eq!(
+        read["result_text"],
+        "     1\t# Project\n     2\tA small example."
+    );
+    let rm = tool("toolu_03");
+    assert_eq!(rm["is_error"], true);
+    assert_eq!(rm["status"], "error");
+    assert_eq!(
+        rm["result"],
+        json!({"content": [{"type": "text",
+            "text": "Claude requested permissions to use Bash, but you haven't granted it yet."}]})
+    );
+    assert_eq!(tool("toolu_04")["status"], "interrupted");
+    // The raw item's `type` is the line's (what a template's
+    // `match.type` compares).
+    let raw = t
+        .items
+        .iter()
+        .find(|i| matches!(i.body, ItemBody::Raw { .. }))
+        .unwrap()
+        .to_value();
+    assert_eq!(raw["type"], "system");
+    assert_eq!(raw["record"]["subtype"], "compact_boundary");
+}
+
+/// What a babysit that leaves out the ignored lines (`TRANSCRIPT_SKIP`)
+/// sends gives the same transcript.
+#[test]
+fn the_ignored_lines_change_nothing() {
+    let all = session();
+    let kept: Vec<&str> = SESSION
+        .lines()
+        .filter(|l| !l.contains("\"type\":\"stream_event\"") && !l.contains("rate_limit_event"))
+        .collect();
+    assert!(kept.len() < SESSION.lines().count());
+    assert_eq!(transcript(&kept).items, all.items);
+}
+
+/// A run starts with the first prompt or assistant line after the last
+/// one ended, and ends with a `result`; `init` starts none.
+#[test]
+fn runs_start_with_their_first_line_and_end_with_the_result() {
+    let mut t = Transcript::for_agent(AgentId::Claude);
+    apply(
+        &mut t,
+        json!({"type": "system", "subtype": "init", "model": "m1"}),
+    );
+    assert!(!t.streaming);
+    assert!(t.items.is_empty(), "init adds no item");
+    apply(
+        &mut t,
+        json!({"type": "user", "isReplay": true,
+            "message": {"role": "user", "content": [{"type": "text", "text": "hi"}]}}),
+    );
+    assert!(t.streaming);
+    apply(
+        &mut t,
+        json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "done", "total_cost_usd": 0.5}),
+    );
+    assert!(!t.streaming);
+    // Without `--replay-user-messages` the first assistant line starts it.
+    apply(
+        &mut t,
+        json!({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "a"}]}}),
+    );
+    assert!(t.streaming);
+    // A string content is a user item too.
+    apply(
+        &mut t,
+        json!({"type": "user", "message": {"role": "user", "content": "plain"}}),
+    );
+    assert_eq!(shape(&t), ["user: hi", "assistant: text a", "user: plain"]);
+}
+
+/// The lines of one message share an item only while it is the last one:
+/// after a tool call, its next block starts another, so items keep the
+/// order of the output. Another message starts its own.
+#[test]
+fn lines_of_one_message_share_an_item_while_it_is_last() {
+    let mut t = Transcript::for_agent(AgentId::Claude);
+    let block =
+        |id: &str, b: Value| json!({"type": "assistant", "message": {"id": id, "content": [b]}});
+    apply(&mut t, block("m1", json!({"type": "text", "text": "one"})));
+    apply(&mut t, block("m1", json!({"type": "text", "text": "two"})));
+    apply(
+        &mut t,
+        block(
+            "m1",
+            json!({"type": "tool_use", "id": "t1", "name": "Read", "input": {}}),
+        ),
+    );
+    apply(
+        &mut t,
+        block("m1", json!({"type": "text", "text": "three"})),
+    );
+    apply(&mut t, block("m2", json!({"type": "text", "text": "four"})));
+    apply(
+        &mut t,
+        block("m2", json!({"type": "redacted_thinking", "data": "x"})),
+    );
+    assert_eq!(
+        shape(&t),
+        [
+            "assistant: text one | text two",
+            "tool Read t1: Running",
+            "assistant: text three",
+            "assistant: text four | other \"redacted_thinking\"",
+        ]
+    );
+    assert_eq!(t.items[0].to_value()["text"], "one\n\ntwo");
+}
+
+/// A result whose tool call came before the transcript's start gets a tool
+/// item of its own; an image block becomes the common image block.
+#[test]
+fn results_without_their_call_and_images() {
+    let mut t = Transcript::for_agent(AgentId::Claude);
+    apply(
+        &mut t,
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "early", "content": [
+                {"type": "text", "text": "a screenshot"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBO"}}
+            ]}
+        ]}}),
+    );
+    let ItemBody::Tool(tool) = &t.items[0].body else {
+        panic!("{:?}", t.items)
+    };
+    assert_eq!(tool.tool_call_id, "early");
+    assert_eq!(tool.phase, ToolPhase::Done);
+    assert_eq!(
+        tool.result,
+        Some(json!({"content": [
+            {"type": "text", "text": "a screenshot"},
+            {"type": "image", "data": "iVBO", "mimeType": "image/png"}
+        ]}))
+    );
+    let v = t.items[0].to_value();
+    assert_eq!(v["result_text"], "a screenshot\n[image image/png]");
+    assert_eq!(v["has_images"], true);
+}
+
+/// Unknown lines show raw, grouped by type as pi's unknown records are;
+/// a line that is not JSON is text; an error result without a text says
+/// its subtype.
+#[test]
+fn unknown_lines_text_and_error_results() {
+    let mut t = Transcript::for_agent(AgentId::Claude);
+    apply(
+        &mut t,
+        json!({"type": "control_request", "request_id": "1"}),
+    );
+    apply(
+        &mut t,
+        json!({"type": "control_request", "request_id": "2"}),
+    );
+    apply(&mut t, json!({"no_type": true}));
+    t.apply_line(b"Warning: something on stderr");
+    apply(
+        &mut t,
+        json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+            "errors": ["API Error: 500"]}),
+    );
+    apply(
+        &mut t,
+        json!({"type": "result", "subtype": "error_max_turns", "is_error": true}),
+    );
+    assert_eq!(
+        shape(&t),
+        [
+            "raw \"control_request\"",
+            "raw null",
+            "text: Warning: something on stderr",
+            "Error: the run failed: API Error: 500",
+            "Error: the run failed: error_max_turns",
+        ]
+    );
+    let ItemBody::Raw { records, .. } = &t.items[0].body else {
+        unreachable!()
+    };
+    assert_eq!(records.len(), 2, "grouped");
+    assert!(matches!(
+        t.items[3].body,
+        ItemBody::Notice {
+            level: NoticeLevel::Error,
+            ..
+        }
+    ));
+}
+
+/// The `$.current` sections keep pi's shape: the status line has the
+/// model and the cost; no state, extension or queue.
+#[test]
+fn the_sections_have_the_model_and_the_cost() {
+    let v = session().to_value();
+    assert_eq!(v["state"], Value::Null);
+    assert_eq!(v["stats"]["available"], true);
+    assert_eq!(v["stats"]["model_text"], "claude-opus-4-1");
+    assert_eq!(v["stats"]["cost_text"], "$0.034");
+    assert_eq!(v["stats"]["line"], "$0.034  claude-opus-4-1");
+    assert_eq!(v["stats"]["context_text"], "");
+    assert_eq!(v["footer"]["text"], "$0.034");
+    assert_eq!(v["queue"]["pending"], false);
+    assert_eq!(v["extension"]["visible"], false);
+    assert_eq!(v["streaming"], false);
+    // An empty transcript has no status line.
+    let empty = Transcript::for_agent(AgentId::Claude).to_value();
+    assert_eq!(empty["stats"]["available"], false);
+    assert_eq!(empty["footer"]["text"], "");
+    // The same keys as a pi transcript's.
+    let pi = Transcript::new().to_value();
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&v), keys(&pi));
+    for k in ["stats", "extension", "footer", "queue"] {
+        assert_eq!(keys(&v[k]), keys(&pi[k]), "{k}");
+    }
+}

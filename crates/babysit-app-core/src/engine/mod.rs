@@ -61,6 +61,11 @@
 //!   `pi --mode rpc`): read-only transcript replayed from `babysit log`
 //!   (with load earlier); the driver has no command channel at all
 //!   ([`open::Body::Replay`]);
+//! - `claude` (Claude Code in stream-json mode): its transcript replayed
+//!   as a read-only one is; a Claude session the app controls (babysit
+//!   runs `claude` itself with stream-json input) that runs also takes
+//!   prompts, through the outbox only
+//!   ([`crate::agent::ControlPath::KeyedSend`]);
 //! - `process` (anything else, and sessions not in the list): read-only Log
 //!   view, and a Screen view refreshed from `babysit screenshot` while shown
 //!   (once the process ended, taken once) ([`open::Body::Process`]).

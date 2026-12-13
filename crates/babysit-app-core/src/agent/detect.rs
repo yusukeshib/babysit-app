@@ -3,22 +3,28 @@
 //! is started: directly, as the arguments of a wrapper, or as a command of
 //! a shell's `-c` script ([`runs_program`]). A backend brings only the
 //! predicates of its own program and arguments (pi's:
-//! [`crate::pi::detect`]).
+//! [`crate::pi::detect`], Claude's: [`crate::claude::detect`]).
 
 use super::{AgentId, SessionClass};
 use crate::transport::SessionInfo;
 
+/// A backend's detection: who may write to a row that runs its agent
+/// (`None`: it does not).
+type Detect = fn(&SessionInfo) -> Option<super::Access>;
+
 /// The class of a list row: the first backend that recognises its command
-/// line decides the agent and who may write to it; anything else is a
-/// process.
+/// line decides the agent and who may write to it (pi's first, so a
+/// command line that runs pi is pi's whatever else it runs); anything
+/// else is a process.
 pub fn detect(row: &SessionInfo) -> SessionClass {
-    if let Some(access) = crate::pi::detect::detect(row) {
-        return SessionClass::Agent {
-            agent: AgentId::Pi,
-            access,
-        };
-    }
-    SessionClass::Process
+    let backends: [(AgentId, Detect); 2] = [
+        (AgentId::Pi, crate::pi::detect::detect),
+        (AgentId::Claude, crate::claude::detect::detect),
+    ];
+    backends
+        .into_iter()
+        .find_map(|(agent, detect)| detect(row).map(|access| SessionClass::Agent { agent, access }))
+        .unwrap_or(SessionClass::Process)
 }
 
 /// Whether a command line runs a program `program` accepts (by its word)

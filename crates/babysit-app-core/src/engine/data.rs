@@ -19,7 +19,7 @@ use super::open::{Body, OpenSession, ProcessView};
 pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
 use super::protocol::{EngineNotice, Status};
 use super::{Connection, Engine, Options, SessionHeader, View};
-use crate::agent::AgentSections;
+use crate::agent::{AgentSections, SessionClass};
 use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::screen::Screen;
 use crate::sessions::{self, SessionKind};
@@ -74,9 +74,9 @@ pub struct SessionData {
     open: bool,
     /// The host as the sidebar names it (`This Mac`, node name, ...).
     host_label: String,
-    /// `pi` (deck and pi_rpc sessions alike: the header looks the same
-    /// whether the app controls the session or only reads it; the
-    /// composer area says which) or `process`.
+    /// The agent's name: `pi` (deck and pi_rpc sessions alike: the header
+    /// looks the same whether the app controls the session or only reads
+    /// it; the composer area says which), `Claude`, or `process`.
     kind_label: &'static str,
     /// The transcript view is shown and its history has loaded.
     show_transcript: bool,
@@ -85,7 +85,8 @@ pub struct SessionData {
     /// The open session has not exited (connecting, live or reconnecting).
     running: bool,
     /// Synced and attached to a deck session that runs: commands can be
-    /// sent (status `live`).
+    /// sent (status `live`). A controlled Claude session (keyed sends
+    /// only) is connected while its output is read live.
     connected: bool,
     /// `writable` but not `connected` (connecting, reconnecting, or an
     /// engine that only observes): the composer shows; prompts and dialog
@@ -93,8 +94,8 @@ pub struct SessionData {
     /// (Interrupt) cannot be sent.
     disconnected: bool,
     /// Prompts and dialog answers can be sent: a `writable` session opened
-    /// with control takes them into the outbox, connected or not (they go
-    /// once the network lets them).
+    /// with control (attached, or taking keyed sends) takes them into the
+    /// outbox, connected or not (they go once the network lets them).
     can_send: bool,
     /// The output stream is attached (any kind; `connected` also needs
     /// `writable`).
@@ -105,23 +106,30 @@ pub struct SessionData {
     loading: bool,
     reconnecting: bool,
     exited: bool,
-    /// Connected and pi is streaming (Abort makes sense).
+    /// Connected and pi is streaming (Abort makes sense); never for an
+    /// agent without interrupts (Claude).
     can_abort: bool,
     /// Connected and an extension dialog waits for the user's answer
     /// (its session row's `needs_attention`).
     needs_attention: bool,
-    /// deck, pi_rpc or process (empty when none is open).
+    /// deck, pi_rpc, claude or process (empty when none is open).
     kind: &'static str,
-    /// A deck session (the kind the app controls) that has not ended:
-    /// prompts, abort, dialogs, while `connected`. False once it exited or
-    /// its row says it ended (killed, dead): such a session is replayed
-    /// from its output, never `connected`, and shows no composer.
+    /// A session the app controls (a deck session, or a Claude session
+    /// babysit runs directly with stream-json input) that has not ended:
+    /// prompts, and what else its agent takes (abort, dialogs), while
+    /// `connected`. False once it exited or its row says it ended
+    /// (killed, dead): such a session is replayed from its output, never
+    /// `connected`, and shows no composer.
     writable: bool,
-    /// The app only reads this session (kinds pi_rpc and process).
+    /// The app only reads this session (kinds pi_rpc and process, and a
+    /// Claude session it does not control).
     read_only: bool,
     /// The open session is a process (Log and Screen views).
     is_process: bool,
-    /// transcript (deck, pi_rpc), log or screen (process).
+    /// The open session is a Claude session (kind claude), controlled or
+    /// not: the texts that would name pi name Claude instead.
+    is_claude: bool,
+    /// transcript (deck, pi_rpc, claude), log or screen (process).
     view: View,
     /// One flag per view.
     view_transcript: bool,
@@ -210,6 +218,7 @@ impl SessionData {
             writable: false,
             read_only: false,
             is_process: false,
+            is_claude: false,
             view: View::Transcript,
             view_transcript: true,
             view_log: false,
@@ -267,14 +276,15 @@ impl Connection {
         };
         let live = self.is_live();
         let exited = status == Status::Exited;
-        // The kind the app controls, while it runs. Commands can be sent
+        // A session the app controls, while it runs. Commands can be sent
         // only while it is `connected` (the composer shows why it is
         // disabled while connecting or reconnecting); a deck session that
-        // no longer runs is replayed read-only and has no composer.
-        let writable = !self.kind.is_read_only() && !exited && !ended;
-        let connected = writable && live && self.control;
+        // no longer runs is replayed read-only and has no composer. One
+        // taking keyed sends only is connected while its output is read.
+        let class = self.class;
+        let writable = class.controlled() && !exited && !ended;
+        let connected = writable && live && (self.control || self.keyed);
         // What the session's agent takes (nothing for a process).
-        let class = self.kind.class();
         let caps = class.capabilities();
         SessionData {
             open: true,
@@ -285,7 +295,7 @@ impl Connection {
             running: !exited,
             connected,
             disconnected: writable && !connected,
-            can_send: writable && self.control && caps.prompt,
+            can_send: writable && (self.control || self.keyed) && caps.prompt,
             live,
             connecting: status == Status::Connecting,
             loading: status == Status::Loading,
@@ -293,10 +303,11 @@ impl Connection {
             exited,
             can_abort: connected && streaming && caps.abort,
             needs_attention: false,
-            kind: self.kind.as_str(),
+            kind: self.kind().as_str(),
             writable,
-            read_only: self.kind.is_read_only(),
-            is_process: self.kind == SessionKind::Process,
+            read_only: !class.controlled(),
+            is_process: class == SessionClass::Process,
+            is_claude: class.agent() == Some(crate::agent::AgentId::Claude),
             view,
             view_transcript: view == View::Transcript,
             view_log: view == View::Log,
@@ -470,10 +481,10 @@ pub struct ConfirmStopData<'a> {
     id: &'a str,
     /// The session's title, else its id.
     label: &'a str,
-    /// deck, pi_rpc or process.
+    /// deck, pi_rpc, claude or process.
     kind: SessionKind,
-    /// The app did not start it and only reads it (not a deck session):
-    /// its owner may still need it.
+    /// The app only reads it (not a deck session, nor a Claude session it
+    /// controls): its owner may still need it.
     read_only: bool,
 }
 
@@ -691,7 +702,7 @@ impl Engine {
     /// it waits for the user's answer (`$.session.needs_attention`).
     pub(super) fn attention(&self) -> Option<&SessionRef> {
         let open = self.open.as_ref()?;
-        let dialogs = open.conn.kind.class().capabilities().dialogs;
+        let dialogs = open.conn.class.capabilities().dialogs;
         (open.conn.control
             && open.conn.is_live()
             && dialogs
@@ -866,8 +877,8 @@ impl Engine {
                 host_label: sessions::host_label(&p.session.host),
                 id: &p.session.id,
                 label: self.list.title_of(&p.session).unwrap_or(&p.session.id),
-                kind: self.kind_of(&p.session),
-                read_only: self.kind_of(&p.session).is_read_only(),
+                kind: SessionKind::from(self.class_of(&p.session)),
+                read_only: !self.class_of(&p.session).controlled(),
             }),
         })
     }

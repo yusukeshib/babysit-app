@@ -22,7 +22,8 @@
 //!   window (the session restarted, or the output ran more than
 //!   `MAX_CATCH_UP` of pi's driver past the offset) starts the mirror
 //!   anew. A session that ended drops it (it opens as a replay).
-//! - **A read-only transcript** (`pi_rpc`, a deck session that ended):
+//! - **A read-only transcript** (`pi_rpc`, a deck session that ended, and
+//!   every Claude session, which has no attachment offsets):
 //!   where its output starts and every line read from there that its
 //!   [`History`] keeps, with the offsets of each. Its replay reads on from
 //!   the end of the last line ([`crate::tail::run_tail`]'s `resume`), or,

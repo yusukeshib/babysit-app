@@ -151,6 +151,7 @@
                   { "header": "Show" },
                   { "label": "pi Sessions", "checked": "$.filter.kind_deck", "action": { "name": "toggle_filter", "field": "kinds", "value": "deck" } },
                   { "label": "pi Subagents", "checked": "$.filter.kind_pi_rpc", "action": { "name": "toggle_filter", "field": "kinds", "value": "pi_rpc" } },
+                  { "label": "Claude Sessions", "checked": "$.filter.kind_claude", "action": { "name": "toggle_filter", "field": "kinds", "value": "claude" } },
                   { "label": "Processes", "checked": "$.filter.kind_process", "action": { "name": "toggle_filter", "field": "kinds", "value": "process" } },
                   { "separator": true },
                   { "label": "Running Only", "checked": "$.filter.running_only", "action": { "name": "toggle_filter", "field": "running_only" } },
@@ -445,6 +446,7 @@
                         "children": [
                           { "id": "child-agent", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.deck" },
                           { "id": "child-subagent", "type": "icon", "symbol": "subagent", "style": "secondary", "visible": "item.pi_rpc" },
+                          { "id": "child-claude", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.claude" },
                           { "id": "child-process", "type": "icon", "symbol": "terminal", "style": "secondary", "visible": "item.process" },
                           { "id": "child-label", "type": "text", "text": "{{ item.label }}", "style": "body", "truncate": true, "grow": true },
                           { "id": "child-id", "type": "text", "text": "{{ item.short_id }}", "style": "caption", "url": "{{ item.url }}" },
@@ -525,7 +527,7 @@
                       {
                         "id": "input",
                         "type": "textarea",
-                        "placeholder": "Message pi",
+                        "placeholder": "Message the agent",
                         "submit": "send_prompt",
                         "max_rows": 8,
                         "grow": true,
@@ -566,7 +568,15 @@
                         "type": "row",
                         "visible": "$.session.read_only",
                         "children": [
-                          { "id": "read-only-pi", "type": "text", "text": "Read-only: this subagent is driven by its parent session.", "style": "tertiary", "visible": "!$.session.is_process" },
+                          {
+                            "id": "read-only-pi-slot",
+                            "type": "row",
+                            "visible": "!$.session.is_claude",
+                            "children": [
+                              { "id": "read-only-pi", "type": "text", "text": "Read-only: this subagent is driven by its parent session.", "style": "tertiary", "visible": "!$.session.is_process" }
+                            ]
+                          },
+                          { "id": "read-only-claude", "type": "text", "text": "Read-only: the app writes only to Claude sessions babysit runs directly with stream-json input.", "style": "tertiary", "visible": "$.session.is_claude" },
                           { "id": "read-only-process", "type": "text", "text": "Read-only: the app did not start this process.", "style": "tertiary", "visible": "$.session.is_process" }
                         ]
                       },
@@ -857,6 +867,7 @@
         "children": [
           { "id": "session-agent", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.deck" },
           { "id": "session-subagent", "type": "icon", "symbol": "subagent", "style": "secondary", "visible": "item.pi_rpc" },
+          { "id": "session-claude", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.claude" },
           { "id": "session-process", "type": "icon", "symbol": "terminal", "style": "secondary", "visible": "item.process" },
           { "id": "session-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
           { "id": "session-tag-slot", "type": "row", "visible": "!$.view.touch", "children": [{ "id": "session-tag", "type": "tag", "value": "item.tag" }] },

@@ -20,7 +20,7 @@ use serde_json::json;
 use super::{Engine, Reply};
 use crate::agent::{Access, AgentId, SessionClass};
 use crate::driver::NoticeLevel;
-use crate::sessions::{self, SessionKind};
+use crate::sessions;
 use crate::transport::{
     ProcessFailed, RunSpec, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
@@ -266,7 +266,7 @@ impl Engine {
                     e.pending_open = None;
                     // `pi --mode rpc` in namespace pi-rpc: a deck session.
                     // Its row comes with the host's next list event.
-                    e.open_session_as(s, SessionKind::from(class));
+                    e.open_session_as(s, class);
                     Ok(json!({"session": started}))
                 }
                 Err(err) => e

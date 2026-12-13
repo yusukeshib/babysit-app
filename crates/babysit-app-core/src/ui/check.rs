@@ -2709,7 +2709,7 @@ mod tests {
             &at(7, "/value"),
             e,
             "unknown session kind `robot`",
-            "deck, pi_rpc, process",
+            "deck, pi_rpc, claude, process",
         );
         has(&at(8, "/session"), e, "must be a string", "Session id");
         has(&at(9, ""), e, "needs a string `name`", "send_prompt");

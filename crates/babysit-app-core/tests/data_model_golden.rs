@@ -28,7 +28,10 @@
 //! instead of `$.deck.notice`, a refused command no longer a transcript
 //! notice, `$.session.connection_note`), and for the ended sessions read
 //! when needed (`$.deck.ended_loading`), and for every Stop asking first
-//! (`$.deck.confirm_stop.read_only`), and a session row's `info`.
+//! (`$.deck.confirm_stop.read_only`), and a session row's `info`, and
+//! for Claude sessions (`$.session.is_claude`, `$.filter.kind_claude`,
+//! `claude` in the default filter's kinds, and the `claude` flag of the
+//! rows of `$.sessions` and `$.children`; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 
