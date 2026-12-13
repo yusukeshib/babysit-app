@@ -47,6 +47,10 @@ Decide details from these.
   remembered across restarts.
 - Translucent sidebar unified with the titlebar; 28 pt rows; the selection
   is a rounded accent highlight.
+- Menus, context menus and a button's (the filter's) alike, look like the
+  system's: menu material, 6 pt corners, a hairline border and a soft
+  shadow, 13 pt items 22 pt high, a rounded accent highlight with white
+  text. A button's menu opens on mouse down, against the button's edge.
 - Standard keys: ⌘N new session, ⌘F filter, Esc closes a sheet, a menu or the
   image preview, and otherwise, in the composer during a run, interrupts
   it (as ⌘. does), ⌥↑ in the composer takes the queued messages back, ⌘C

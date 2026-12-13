@@ -1,5 +1,5 @@
-//! A row's context menu (a `pressable`'s `context_menu`), drawn as a macOS
-//! menu: menu material, 6 pt corners, a hairline border and a soft shadow,
+//! The app's menus, a row's context menu (a `pressable`'s `context_menu`)
+//! and a `menu_button`'s menu, drawn as a macOS menu: menu material, 6 pt corners, a hairline border and a soft shadow,
 //! 13 pt items 22 pt high whose highlight is a rounded accent band with
 //! white text, inset separators, and Finder's row of color dots.
 //!
@@ -7,7 +7,8 @@
 //!
 //! gpui 0.3 has no native context menu (its platform layer builds only the
 //! application and Dock menus), and GPUI Kit's popup menu has its own
-//! look, so the app draws the menu itself.
+//! look (its theme's popover colors, not the system's menu), so the app
+//! draws every menu itself.
 
 use std::rc::Rc;
 

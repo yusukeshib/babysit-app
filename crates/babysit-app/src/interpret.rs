@@ -3,6 +3,7 @@
 //! Every concrete look comes from the design system ([`crate::style`]);
 //! nodes only name roles.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,14 +12,12 @@ use babysit_app_core::tags::TagColor;
 use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, ContainerProps, Direction, Edge, Justify, MenuButtonProps,
-    MenuEntry, Node, NodeKind, PressStyle, Resizable, SheetProps, Surface, Symbol, Template,
-    TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps, markdown, select_template,
+    Node, NodeKind, PressStyle, Resizable, SheetProps, Surface, Symbol, Template, TextStyle,
+    TextareaVariant, Tint, ToastProps, ToastStackProps, markdown, select_template,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
@@ -1175,18 +1174,15 @@ fn button(
     keep_mouse_down(d)
 }
 
+/// A button that opens a menu: the app's own menu (see [`crate::menu`]),
+/// the one a row's context menu is, so both look the same.
 fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElement {
     let pal = Palette::global(cx);
     let active = env.condition(&p.active);
     let color = if active { pal.accent } else { pal.secondary };
-    // A touch screen: a 44 pt button opening the app's own menu, which
-    // takes iOS's sizes (GPUI Kit's popup menu keeps desktop sizes).
-    if env.touch
-        && let Some(view) = env.view.clone()
-    {
-        let entries = p.items.clone();
-        let item = env.item.clone();
-        let upward = p.upward;
+    let touch = env.touch;
+    let b = if touch {
+        // A 44 pt button in tint.
         let b = button(
             env.element_id(&node.id),
             None,
@@ -1197,162 +1193,91 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             None::<fn(&ClickEvent, &mut Window, &mut App)>,
             true,
             cx,
-        )
-        .on_mouse_down(MouseButton::Left, move |e, window, cx| {
-            cx.stop_propagation();
-            // An iOS pull-down menu opens from its button, aligned with it:
-            // below it (above it in the lower half of the window), its
-            // trailing edge at the button's in the right half.
-            let size = window.viewport_size();
-            let half = touch::TARGET / 2.;
-            let right = e.position.x > size.width / 2.;
-            let below = !upward && e.position.y < size.height / 2.;
-            let x = if right {
-                e.position.x + px(half)
-            } else {
-                e.position.x - px(half)
-            };
-            let y = if below {
-                e.position.y + px(half)
-            } else {
-                e.position.y - px(half)
-            };
-            let corner = match (below, right) {
-                (true, false) => Anchor::TopLeft,
-                (true, true) => Anchor::TopRight,
-                (false, false) => Anchor::BottomLeft,
-                (false, true) => Anchor::BottomRight,
-            };
-            let (entries, item) = (entries.clone(), item.clone());
-            let _ = view.update(cx, |v, cx| {
-                v.open_menu_at(point(x, y), corner, entries, item, cx)
-            });
-        });
-        let b = if active { b.text_color(color) } else { b };
-        return keep_mouse_down(div().flex_none().child(b)).into_any_element();
-    }
-    let mut b = Button::new(env.element_id(&node.id))
-        .ghost()
-        .small()
-        .icon(icon_el(p.icon, color, 14.));
-    if let Some(t) = &p.tooltip {
-        b = b.tooltip(env.text(t));
-    }
-    let anchor = if p.upward {
-        Anchor::BottomLeft
+        );
+        if active { b.text_color(color) } else { b }
     } else {
-        Anchor::TopLeft
-    };
-    let entries = p.items.clone();
-    let env = env.clone();
-    let menu = b.dropdown_menu_with_anchor(anchor, move |menu: PopupMenu, _, _| {
-        fill_menu(menu, &entries, &env)
-    });
-    keep_mouse_down(div().flex_none().child(menu)).into_any_element()
-}
-
-/// Adds the menu entries of a `menu_button` or a `context_menu` to `menu`.
-fn fill_menu(mut menu: PopupMenu, entries: &[MenuEntry], env: &Env) -> PopupMenu {
-    // Separators only between shown items (entries can be hidden).
-    let mut pending_separator = false;
-    let mut any = false;
-    for e in entries {
-        let elements: Vec<Option<Rc<Value>>> = match &e.for_each {
-            Some(f) => path::eval(f, env.scope())
-                .as_array()
-                .map(|a| a.iter().map(|v| Some(Rc::new(v.clone()))).collect())
-                .unwrap_or_default(),
-            None => vec![env.item.clone()],
-        };
-        for item in elements {
-            let mut scoped = env.clone();
-            scoped.item = item.clone();
-            if e.visible.is_some() && !scoped.condition(&e.visible) {
-                continue;
-            }
-            if e.separator {
-                pending_separator = any;
-                continue;
-            }
-            if std::mem::take(&mut pending_separator) {
-                menu = menu.separator();
-            }
-            any = true;
-            if let Some(h) = &e.header {
-                menu = menu.label(scoped.text(h));
-            } else if let Some(tag) = &e.tag {
-                let set = path::eval(tag, scoped.scope())
-                    .as_str()
-                    .and_then(TagColor::parse);
-                let action = e.action.clone();
-                let scoped = scoped.clone();
-                menu = menu.item(PopupMenuItem::element(move |_, cx| {
-                    tag_dots_row(set, action.as_ref(), &scoped, item.clone(), cx)
-                }));
-            } else if let Some(l) = &e.label {
-                let mut it =
-                    PopupMenuItem::new(scoped.text(l)).checked(scoped.condition(&e.checked));
-                if let Some(a) = &e.action
-                    && let Some(h) = scoped.handler_for(a, item)
-                {
-                    it = it.on_click(h);
-                }
-                menu = menu.item(it);
-            }
-        }
-    }
-    menu
-}
-
-/// Finder's row of color dots in a context menu: one dot per color, the
-/// one `set` checked; clicking a dot runs `action` with that color as its
-/// `value` (the menu then closes).
-fn tag_dots_row(
-    set: Option<TagColor>,
-    action: Option<&ActionProp>,
-    env: &Env,
-    item: Option<Rc<Value>>,
-    cx: &App,
-) -> AnyElement {
-    let pal = Palette::global(cx);
-    let dots = TagColor::ALL.into_iter().map(|c| {
-        let on = set == Some(c);
-        let color = pal.tag(c);
-        let mut dot = div()
-            .id(SharedString::from(format!("tag-{}", c.as_str())))
-            .size(px(16.))
+        // A borderless toolbar button: its symbol in secondary (in accent
+        // while the menu's choice is not the default), a fill on hover.
+        let mut b = div()
+            .id(env.element_id(&node.id))
             .flex()
+            .flex_none()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .bg(color)
-            .cursor_pointer()
-            .hover(move |s| s.border_2().border_color(pal.label.opacity(0.35)))
-            .tooltip(move |window, cx| Tooltip::new(c.label()).build(window, cx));
-        if on {
-            dot = dot.child(
-                Icon::new(IconName::Check)
-                    .with_size(px(11.))
-                    .text_color(pal.on_accent),
-            );
+            .w(px(26.))
+            .h(px(24.))
+            .rounded(px(RADIUS - 1.))
+            .hover(move |s| s.bg(pal.hover))
+            .child(icon_el(p.icon, color, 14.));
+        if let Some(t) = &p.tooltip {
+            let t = env.text(t);
+            b = b.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx));
         }
-        if let Some(a) = action {
-            let a = a.with_value(c.as_str());
-            if let Some(h) = env.handler_for(&a, item.clone()) {
-                dot = dot.on_click(h);
-            }
-        }
-        // Observed, so in-process drivers and tests can find it by id.
-        dot.test_support().into_any_element()
-    });
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.))
-        .py(px(2.))
-        .children(dots.collect::<Vec<_>>())
-        .into_any_element()
+        b
+    };
+    let Some(view) = env.view.clone() else {
+        return keep_mouse_down(b).into_any_element();
+    };
+    // The button's bounds (window coordinates), taken as it is painted, to
+    // open the menu against its edges.
+    let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+    let painted = bounds.clone();
+    let entries = p.items.clone();
+    let item = env.item.clone();
+    let upward = p.upward;
+    let b = b
+        .relative()
+        .child(
+            canvas(move |b, _, _| painted.set(Some(b)), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        // Menus open on mouse down, as the system's do.
+        .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+            cx.stop_propagation();
+            let b = bounds
+                .get()
+                .unwrap_or_else(|| Bounds::new(e.position, Size::default()));
+            let (at, corner) = menu_placement(b, window.viewport_size(), upward, touch);
+            let (entries, item) = (entries.clone(), item.clone());
+            let _ = view.update(cx, |v, cx| v.open_menu_at(at, corner, entries, item, cx));
+        });
+    b.into_any_element()
+}
+
+/// Where a menu button's menu opens: the point and the menu's corner at it.
+///
+/// On the Mac, a pull-down menu: under the button (over it when `upward`),
+/// its leading edge at the button's, a little apart. On a touch screen, an
+/// iOS pull-down menu, aligned with the button: below it (above it when
+/// `upward` or in the lower half of the window), its trailing edge at the
+/// button's in the right half.
+fn menu_placement(
+    button: Bounds<Pixels>,
+    window: Size<Pixels>,
+    upward: bool,
+    touch: bool,
+) -> (Point<Pixels>, Anchor) {
+    if !touch {
+        let gap = px(4.);
+        return if upward {
+            (point(button.left(), button.top() - gap), Anchor::BottomLeft)
+        } else {
+            (point(button.left(), button.bottom() + gap), Anchor::TopLeft)
+        };
+    }
+    let center = button.center();
+    let right = center.x > window.width / 2.;
+    let below = !upward && center.y < window.height / 2.;
+    let x = if right { button.right() } else { button.left() };
+    let y = if below { button.bottom() } else { button.top() };
+    let corner = match (below, right) {
+        (true, false) => Anchor::TopLeft,
+        (true, true) => Anchor::TopRight,
+        (false, false) => Anchor::BottomLeft,
+        (false, true) => Anchor::BottomRight,
+    };
+    (point(x, y), corner)
 }
 
 /// A `spans` node: one line of runs, cut at the end, with the node's
@@ -2101,5 +2026,47 @@ mod image_cache_tests {
         let kept = cache.get(ImageFormat::Png, a).unwrap();
         assert!(Arc::ptr_eq(&first.0, &kept.0));
         assert!(cache.entries.iter().all(|e| e.data != b));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Anchor, Bounds, point, px, size};
+
+    use super::menu_placement;
+
+    #[test]
+    fn a_mac_menu_opens_against_its_button() {
+        let b = Bounds::new(point(px(10.), px(500.)), size(px(26.), px(24.)));
+        let window = size(px(800.), px(600.));
+        assert_eq!(
+            menu_placement(b, window, true, false),
+            (point(px(10.), px(496.)), Anchor::BottomLeft)
+        );
+        assert_eq!(
+            menu_placement(b, window, false, false),
+            (point(px(10.), px(528.)), Anchor::TopLeft)
+        );
+    }
+
+    #[test]
+    fn a_touch_menu_aligns_with_its_button() {
+        let window = size(px(400.), px(800.));
+        let top_right = Bounds::new(point(px(340.), px(50.)), size(px(44.), px(44.)));
+        assert_eq!(
+            menu_placement(top_right, window, false, true),
+            (point(px(384.), px(94.)), Anchor::TopRight)
+        );
+        let bottom_left = Bounds::new(point(px(10.), px(700.)), size(px(44.), px(44.)));
+        assert_eq!(
+            menu_placement(bottom_left, window, false, true),
+            (point(px(10.), px(700.)), Anchor::BottomLeft)
+        );
+        // Upward opens above even in the top half.
+        let top_left = Bounds::new(point(px(10.), px(50.)), size(px(44.), px(44.)));
+        assert_eq!(
+            menu_placement(top_left, window, true, true),
+            (point(px(10.), px(50.)), Anchor::BottomLeft)
+        );
     }
 }
