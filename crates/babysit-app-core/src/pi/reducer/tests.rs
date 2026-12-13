@@ -110,18 +110,6 @@ fn fixture_full_stream() {
     assert!(t.extension.statuses.is_empty());
 }
 
-fn get_messages(lines: &[Line]) -> Vec<Value> {
-    lines
-        .iter()
-        .find_map(|l| match l {
-            Line::Json(r) if r.raw["command"] == "get_messages" => {
-                Some(r.raw["data"]["messages"].as_array().unwrap().clone())
-            }
-            _ => None,
-        })
-        .unwrap()
-}
-
 #[test]
 fn tools_fixture_tool_calls_errors_steering_and_abort() {
     let lines = lines_of(TOOLS_FIXTURE);
@@ -239,29 +227,6 @@ fn tools_fixture_queue_while_steering() {
 }
 
 #[test]
-fn tools_fixture_snapshot_matches_stream() {
-    let lines = lines_of(TOOLS_FIXTURE);
-    let mut snap = Transcript::new();
-    snap.reset_from_messages(&get_messages(&lines));
-    let live = replay(&lines);
-    assert_eq!(assistants(&snap), assistants(&live));
-    // The snapshot has no execution events: no durations, and the result is
-    // rebuilt from the toolResult message; otherwise equal.
-    let strip = |v: Vec<Value>| -> Vec<Value> {
-        v.into_iter()
-            .map(|mut t| {
-                let o = t.as_object_mut().unwrap();
-                for k in ["key", "duration_ms", "duration", "status_text", "result"] {
-                    o.remove(k);
-                }
-                t
-            })
-            .collect()
-    };
-    assert_eq!(strip(tools(&snap)), strip(tools(&live)));
-}
-
-#[test]
 fn tool_item_follows_the_streamed_tool_call() {
     let lines = fixture_lines();
     let at = |ty: &str| {
@@ -317,37 +282,6 @@ fn streaming_text_accumulates_before_end() {
             .starts_with("I'm checking whether 391")
     );
     assert!(t.streaming);
-}
-
-#[test]
-fn get_messages_snapshot_matches_stream() {
-    let lines = fixture_lines();
-    let messages = lines
-        .iter()
-        .find_map(|l| match l {
-            Line::Json(r) if r.raw["command"] == "get_messages" => {
-                Some(r.raw["data"]["messages"].as_array().unwrap().clone())
-            }
-            _ => None,
-        })
-        .unwrap();
-    let mut snap = Transcript::new();
-    snap.reset_from_messages(&messages);
-    let live = replay(&lines);
-    assert_eq!(assistants(&snap), assistants(&live));
-    // The snapshot's tool item has the arguments and the result too.
-    let strip = |v: Vec<Value>| -> Vec<Value> {
-        v.into_iter()
-            .map(|mut t| {
-                let o = t.as_object_mut().unwrap();
-                for k in ["key", "duration_ms", "duration", "status_text", "result"] {
-                    o.remove(k);
-                }
-                t
-            })
-            .collect()
-    };
-    assert_eq!(strip(tools(&snap)), strip(tools(&live)));
 }
 
 #[test]
@@ -813,7 +747,7 @@ fn tool_links_come_from_a_partial_result() {
 }
 
 #[test]
-fn tool_links_come_from_a_snapshot_tool_result() {
+fn tool_links_come_from_a_tool_result_message() {
     let messages = vec![
         json!({"role": "user", "content": "x"}),
         json!({"role": "assistant", "content": [
@@ -823,7 +757,9 @@ fn tool_links_come_from_a_snapshot_tool_result() {
             "details": {"links": [{"text": "one", "url": "https://example.com/1"}]}}),
     ];
     let mut t = Transcript::new();
-    t.reset_from_messages(&messages);
+    for m in messages {
+        apply(&mut t, &line(json!({"type": "message_end", "message": m})));
+    }
     let tool = tools(&t).pop().unwrap();
     assert_eq!(tool["status"], "done");
     assert_eq!(
@@ -1019,27 +955,6 @@ fn one_tool_link_is_the_summary_and_more_are_shown_apart() {
 }
 
 #[test]
-fn snapshot_marks_unanswered_history_tools_interrupted() {
-    let messages = vec![
-        json!({"role": "user", "content": "x"}),
-        json!({"role": "assistant", "content": [
-            {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "a"}}]}),
-        json!({"role": "user", "content": "y"}),
-        json!({"role": "assistant", "content": [
-            {"type": "toolCall", "id": "c2", "name": "bash", "arguments": {"command": "b"}}]}),
-    ];
-    let mut t = Transcript::new();
-    t.set_state(json!({"isStreaming": true}));
-    t.reset_from_messages(&messages);
-    let st: Vec<_> = tools(&t).iter().map(|v| v["status"].clone()).collect();
-    assert_eq!(st, [json!("interrupted"), json!("pending")]);
-    let mut t = Transcript::new();
-    t.reset_from_messages(&messages);
-    let st: Vec<_> = tools(&t).iter().map(|v| v["status"].clone()).collect();
-    assert_eq!(st, [json!("interrupted"), json!("interrupted")]);
-}
-
-#[test]
 fn one_line_and_caps() {
     assert_eq!(one_line("\n  first  \nsecond", 10), "first…");
     assert_eq!(one_line("abcdef", 3), "abc…");
@@ -1101,16 +1016,7 @@ fn unchanged_revisions_mean_unchanged_items() {
         for (n, l) in lines_of(fixture).iter().enumerate() {
             check_revisions(&mut t, &format!("{name} line {n}"), |t| apply(t, l));
         }
-        let messages: Vec<Value> = t
-            .items
-            .iter()
-            .filter_map(|i| match &i.body {
-                ItemBody::Message { raw, .. } => Some(raw.clone()),
-                _ => None,
-            })
-            .collect();
         check_revisions(&mut t, "settle", Transcript::settle);
-        check_revisions(&mut t, "reset", |t| t.reset_from_messages(&messages));
     }
     let mut t = Transcript::new();
     let records = [
@@ -1260,9 +1166,8 @@ fn status_line_from_stats_state_and_the_latest_usage() {
 }
 
 /// Before any `get_session_stats` answer the status line has the context
-/// usage and the model of the latest assistant message, from a snapshot
-/// (`get_messages`, a deck session) or from events (a replayed one) alike;
-/// a compaction makes the context unknown until the next message.
+/// usage and the model of the latest assistant message; a compaction makes
+/// the context unknown until the next message.
 #[test]
 fn status_line_from_the_latest_assistant_usage() {
     let assistant = |model: &str, tokens: u64| {
@@ -1272,12 +1177,6 @@ fn status_line_from_the_latest_assistant_usage() {
     let footer = |t: &Transcript| t.to_value()["footer"]["text"].clone();
     let model = |t: &Transcript| t.to_value()["stats"]["model_text"].clone();
 
-    let mut snapshot = Transcript::new();
-    snapshot.reset_from_messages(&[
-        json!({"role": "user", "content": "hi"}),
-        assistant("m1", 1_000),
-        assistant("m2", 45_995),
-    ]);
     let mut events = Transcript::new();
     for m in [assistant("m1", 1_000), assistant("m2", 45_995)] {
         apply(
@@ -1285,10 +1184,8 @@ fn status_line_from_the_latest_assistant_usage() {
             &line(json!({"type": "message_end", "message": m})),
         );
     }
-    for t in [&snapshot, &events] {
-        assert_eq!(footer(t), "46k context (auto)");
-        assert_eq!(model(t), "m2");
-    }
+    assert_eq!(footer(&events), "46k context (auto)");
+    assert_eq!(model(&events), "m2");
 
     apply(
         &mut events,
@@ -1298,10 +1195,6 @@ fn status_line_from_the_latest_assistant_usage() {
         ),
     );
     assert_eq!(footer(&events), "? context (auto)");
-    snapshot.reset_from_messages(&[
-        json!({"role": "compactionSummary", "summary": "s", "tokensBefore": 46_000}),
-    ]);
-    assert_eq!(footer(&snapshot), "? context (auto)");
     apply(
         &mut events,
         &line(json!({"type": "message_end", "message": assistant("m2", 9_995)})),
@@ -1509,8 +1402,8 @@ fn a_replay_that_starts_inside_a_run_closes_its_dialogs() {
     assert_eq!(pending(&t, "d"), Some(true));
 }
 
-/// [`scan_dialogs`] applies the same rules to the output before a
-/// snapshot, [`Transcript::add_open_dialogs`] adds each one once, and
+/// [`scan_dialogs`] applies the same rules to the output before a deck
+/// session's window, [`Transcript::add_open_dialogs`] adds each one once, and
 /// [`DialogScan::restore`] adds those kept from an earlier visit unless the
 /// scan decides or closes them.
 #[test]
@@ -1732,13 +1625,15 @@ fn unended_assistant_message_stops_streaming_when_the_next_starts() {
 }
 
 #[test]
-fn mid_run_snapshot_then_stream_leaves_one_streaming_message() {
+fn mid_run_window_then_stream_leaves_one_streaming_message() {
     let mut t = Transcript::new();
     t.streaming = true;
-    t.reset_from_messages(&[
+    for m in [
         json!({"role": "user", "content": "hi"}),
         json!({"role": "assistant", "content": [{"type": "text", "text": "earlier"}]}),
-    ]);
+    ] {
+        apply(&mut t, &line(json!({"type": "message_end", "message": m})));
+    }
     for r in [text_delta("Hel"), text_delta("lo")] {
         apply(&mut t, &line(r));
     }
@@ -1780,4 +1675,78 @@ fn streaming_tool_call_only_message_shows_no_lone_ellipsis() {
             {"type": "toolcall_start", "contentIndex": 1, "id": "c1", "toolName": "bash"}}),
     ]);
     assert_eq!(t.items[0].to_value()["has_content"], true);
+}
+
+/// Recorded (pi 1.9.0, its text scrubbed: letters replaced, structure,
+/// ids and numbers kept; the image replaced by a 1x1 PNG): a shell tool
+/// call whose result has links, one that failed (`isError`), and a read
+/// of an image file, each with its `tool_execution_*` events and its
+/// `toolResult` message.
+const TOOL_RESULTS_FIXTURE: &[u8] =
+    include_bytes!("../../../tests/fixtures/pi-session-tool-results.jsonl");
+
+/// The skip rules of the `toolResult` messages in
+/// [`crate::pi::TRANSCRIPT_SKIP`] and [`crate::pi::DECK_SKIP`].
+const TOOL_RESULT_RULES: &[&str] = &[
+    "type=message_start,message.role=toolResult",
+    "type=message_end,message.role=toolResult",
+];
+
+/// A transcript read without the `toolResult` messages (babysit 0.34.0
+/// leaves them out, see [`crate::pi::TRANSCRIPT_SKIP`]) has the same
+/// items as one read with them: `tool_execution_end` carries the result,
+/// its links, images and `isError`, and the duration. Recorded sessions
+/// with tool errors, links and an image.
+#[test]
+fn tool_result_messages_add_nothing_to_the_items() {
+    for rule in TOOL_RESULT_RULES {
+        assert!(crate::pi::TRANSCRIPT_SKIP.contains(rule));
+        assert!(crate::pi::DECK_SKIP.contains(rule));
+    }
+    for (name, fixture) in [
+        ("pi-session", FIXTURE),
+        ("pi-session-tools", TOOLS_FIXTURE),
+        ("pi-session-tool-results", TOOL_RESULTS_FIXTURE),
+    ] {
+        let mut f = Framer::new(0);
+        let frames = f.push(fixture);
+        let all: Vec<Line> = frames.iter().map(|fr| Line::parse(&fr.bytes)).collect();
+        let kept: Vec<Line> = frames
+            .iter()
+            .filter(|fr| !crate::tail::testing::skipped(&fr.bytes, TOOL_RESULT_RULES))
+            .map(|fr| Line::parse(&fr.bytes))
+            .collect();
+        let left_out = all.len() - kept.len();
+        assert!(left_out >= 2, "{name}: {left_out} left out");
+        let (with, without) = (replay(&all), replay(&kept));
+        let items = |t: &Transcript| -> Vec<Value> {
+            t.items
+                .iter()
+                .map(|i| serde_json::to_value(i.data(DataUses::ALL)).unwrap())
+                .collect()
+        };
+        assert_eq!(items(&with), items(&without), "{name}");
+        assert_eq!(with.to_value(), without.to_value(), "{name}");
+    }
+    // What the recorded tool results show.
+    let t = replay(&lines_of(TOOL_RESULTS_FIXTURE));
+    let tools: Vec<&ToolItem> = t
+        .items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::Tool(tool) => Some(&**tool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools.len(), 3);
+    assert!(tools.iter().all(|t| t.phase == ToolPhase::Done));
+    assert!(tools.iter().all(|t| t.duration_ms.is_some()));
+    assert!(!tools[0].links.is_empty() && !tools[0].is_error);
+    assert!(!tools[1].links.is_empty() && tools[1].is_error);
+    let image = tools[2].result.as_ref().unwrap()["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["type"] == "image");
+    assert!(image);
 }

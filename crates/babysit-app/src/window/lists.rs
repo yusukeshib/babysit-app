@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use babysit_app_core::engine::{Op, SessionHeader};
+use babysit_app_core::engine::Op;
 use babysit_app_core::ui::ActionProp;
 use babysit_app_core::ui::action::{self as ui_action, Resolved};
 use babysit_app_core::ui::data::ViewNotice;
@@ -169,9 +169,9 @@ impl WindowView {
     }
 
     /// Updates the list states after `ops` (all of them from the data when
-    /// `full`). The items of the header's list ([`SessionHeader::ITEMS`])
+    /// `full`). The items of the header's list ([`babysit_app_core::engine::SessionHeader::items`])
     /// moved down by `added` (earlier output was loaded; negative when only
-    /// its `earlier` row went). `new_session`: the header's session changed.
+    /// its earlier row went). `new_session`: the header's session changed.
     pub(super) fn sync_lists(&mut self, ops: &[Op], full: bool, added: i64, new_session: bool) {
         let data = self.data.clone();
         let eval = |items_path: &str| {
@@ -180,7 +180,7 @@ impl WindowView {
                 .cloned()
                 .unwrap_or_default()
         };
-        let header_list = list_pointer(SessionHeader::ITEMS);
+        let header_list = list_pointer(self.header.items());
         for entry in self.lists.values_mut() {
             let pointer = list_pointer(&entry.items_path);
             let is_header_list = pointer.is_some() && pointer == header_list;

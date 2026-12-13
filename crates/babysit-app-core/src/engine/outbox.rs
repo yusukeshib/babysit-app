@@ -19,8 +19,9 @@
 //! (the response to its id says `success`, and pi's own user message
 //! replaces it in the transcript), when it is cancelled, or, written, when
 //! that can no longer be seen: a dialog answer (pi does not answer one),
-//! and a prompt of a session that is not open (or that syncs again from a
-//! snapshot, which may start after the response). Responses come through
+//! and a prompt of a session that is not open (or that starts over from
+//! a window at the end of its output, which may start after the
+//! response). Responses come through
 //! the open session's driver, which takes them as its own
 //! ([`SyncState::expect_response`](crate::pi::sync::SyncState::expect_response)).
 //!
@@ -550,9 +551,9 @@ impl Engine {
             .retain(|e| !(e.session == *session && e.state == EntryState::Written));
     }
 
-    /// The open session syncs (again) from a snapshot, which may start
-    /// after the responses to its written prompts: they leave the outbox
-    /// (the snapshot shows what pi took).
+    /// The open session starts over from a window at the end of its
+    /// output, which may start after the responses to its written prompts:
+    /// they leave the outbox (the window shows what pi took).
     pub(super) fn outbox_resync(&mut self, session: &SessionRef) {
         self.outbox_left(session);
     }
@@ -869,9 +870,9 @@ impl Engine {
         if e.uncertain
             && let Some(open) = self.open.as_mut().filter(|o| o.session == e.session)
         {
-            open.transcript.push_notice(
+            open.push_notice(
                 NoticeLevel::Warning,
-                "cancelled, but an earlier try may have sent it",
+                "cancelled, but an earlier try may have sent it".into(),
             );
         }
         let text = (e.kind == EntryKind::Prompt).then_some(e.text);

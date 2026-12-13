@@ -401,7 +401,7 @@ pub enum ActionSpec {
     /// version is offered, the app restarts or Check for Updates… finds
     /// it again. The update stays offered (`$.view.update`).
     DismissUpdate {},
-    /// Load the output before what the open read-only transcript shows
+    /// Load the output before what the open transcript shows
     /// (its `earlier` row), e.g. as the transcript list's
     /// `on_reach_start`. Does nothing when there is none, or while it
     /// loads.

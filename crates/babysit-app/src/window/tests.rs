@@ -41,8 +41,8 @@ struct Log {
 
 type Upload = (SessionRef, String, Vec<u8>);
 
-/// A transport without processes. A deck session's attachment answers
-/// `get_messages` when told to ([`Fake::sync`]); the open session (deck or
+/// A transport without processes. A deck session's attachment answers its
+/// `get_state` when told to ([`Fake::sync`]); the open session (deck or
 /// read-only) prints what [`Fake::output`] gives it. Each host's `babysit
 /// events` stream sends `hello` and a snapshot, and a new snapshot whenever
 /// its rows change.
@@ -101,19 +101,21 @@ impl Fake {
     fn log<R>(&self, f: impl FnOnce(&Log) -> R) -> R {
         f(&self.log.lock().unwrap())
     }
-    /// The open attachment answers its `get_messages`: the session is live.
+    /// The open attachment answers its `get_state`: the attachment works,
+    /// and the session (whose output is empty: its window, at once) is
+    /// live.
     fn sync(&self) {
         let id = self.log(|l| {
             l.writes
                 .iter()
                 .rev()
-                .find(|w| w["type"] == "get_messages")
+                .find(|w| w["type"] == "get_state")
                 .map(|w| w["id"].clone())
                 .unwrap()
         });
         self.output(
-            &json!({"type": "response", "command": "get_messages", "id": id,
-            "success": true, "data": {"messages": []}}),
+            &json!({"type": "response", "command": "get_state", "id": id,
+            "success": true, "data": {"isStreaming": false}}),
         );
     }
     /// The open attachment prints `line`.
@@ -401,7 +403,7 @@ fn lists_follow_the_engine(cx: &mut TestAppContext) {
     action(cx, &view, json!("open_session"), Some(row));
     settle(cx, &view, "s1 open", |v, _| {
         v.data()["session"]["id"] == "s1"
-            && fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_messages"))
+            && fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_state"))
     });
     fake.sync();
     fake.output(&json!({"type": "message_end", "message": {"role": "user",
@@ -435,7 +437,7 @@ fn composer_clears_only_what_was_sent(cx: &mut TestAppContext) {
         None,
     );
     settle(cx, &view, "connecting", |_, _| {
-        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_messages"))
+        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_state"))
     });
     // Not connected: Enter queues it in the outbox and clears the text.
     // (This fake's babysit has no keyed send: it waits for the attachment.)
@@ -867,7 +869,7 @@ fn a_local_link_in_a_remote_transcript_opens_on_that_host(cx: &mut TestAppContex
         None,
     );
     settle(cx, &view, "connecting", |_, _| {
-        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_messages"))
+        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_state"))
     });
     fake.sync();
     settle(cx, &view, "live", |v, _| {
@@ -1678,7 +1680,7 @@ fn live_s1(cx: &mut VisualTestContext, view: &Entity<WindowView>, fake: &Fake) {
         None,
     );
     settle(cx, view, "connecting", |_, _| {
-        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_messages"))
+        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_state"))
     });
     fake.sync();
     settle(cx, view, "live", |v, _| {
@@ -1933,7 +1935,7 @@ fn files_dropped_for_another_host_are_uploaded_there(cx: &mut TestAppContext) {
         None,
     );
     settle(cx, &view, "connecting", |_, _| {
-        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_messages"))
+        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_state"))
     });
     fake.sync();
     settle(cx, &view, "live", |v, _| {
@@ -2400,14 +2402,7 @@ fn reaching_the_start_runs_the_lists_action(cx: &mut TestAppContext) {
 
 /// Opens deck session `id` and makes it live: its composer is enabled.
 fn live(cx: &mut VisualTestContext, view: &Entity<WindowView>, fake: &Fake, id: &str) {
-    let syncs = || {
-        fake.log(|l| {
-            l.writes
-                .iter()
-                .filter(|w| w["type"] == "get_messages")
-                .count()
-        })
-    };
+    let syncs = || fake.log(|l| l.writes.iter().filter(|w| w["type"] == "get_state").count());
     let before = syncs();
     action(
         cx,
@@ -2617,7 +2612,7 @@ fn dialogs_answer_with_their_own_fields(cx: &mut TestAppContext) {
         None,
     );
     settle(cx, &view, "connecting", |_, _| {
-        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_messages"))
+        fake.log(|l| l.writes.iter().any(|w| w["type"] == "get_state"))
     });
     fake.sync();
     for request in [
@@ -3080,6 +3075,47 @@ fn the_transcript_keeps_its_position(cx: &mut TestAppContext) {
             *v.data()["current"]["items"].as_array().unwrap()
         );
     });
+}
+
+/// A process's Log view keeps its reading position when earlier output
+/// loads above it (`$.log.prepended`, the header's list being the log's);
+/// the transcript list does not move for it.
+#[gpui_kit::test]
+fn the_log_keeps_its_position(cx: &mut TestAppContext) {
+    let (view, cx) = bare_window(cx, None);
+    let earlier = json!({"key": "log_earlier", "kind": "log_earlier", "loading": false,
+        "more": true, "kept_all": false});
+    let mut lines = vec![earlier.clone()];
+    lines.extend(rows(100..400, "l"));
+    let data = json!({"sessions": [], "current": {"items": rows(0..300, "t")},
+        "log": {"lines": lines}});
+    events(cx, &view, vec![snapshot(data, "p1")]);
+    let log_patch = |ops, prepended| {
+        let header = babysit_app_core::engine::SessionHeader {
+            session: Some(SessionRef::new("local", "p1")),
+            log_view: true,
+            prepended,
+            ..Default::default()
+        };
+        babysit_app_core::engine::Event::Patch {
+            rev: 2,
+            ops,
+            header,
+        }
+    };
+    // The header says the log is shown, before anything loads.
+    events(cx, &view, vec![log_patch(vec![], 0)]);
+    scroll(cx, &view, "log", 50, 2.);
+    scroll(cx, &view, "transcript", 100, 3.);
+    let mut loaded = vec![earlier];
+    loaded.extend(rows(0..7, "e"));
+    events(
+        cx,
+        &view,
+        vec![log_patch(vec![splice("/log/lines", 0, 1, loaded)], 7)],
+    );
+    assert_eq!(scroll_top(cx, &view, "log"), (57, 2.));
+    assert_eq!(scroll_top(cx, &view, "transcript"), (100, 3.));
 }
 
 /// Another session's lists start anew (the transcript at its end, a log

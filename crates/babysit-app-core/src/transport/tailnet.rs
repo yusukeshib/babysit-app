@@ -697,12 +697,12 @@ impl Transport for TailnetTransport {
         })
     }
 
-    fn log_filter_unsupported(&self, host: &str) -> bool {
-        self.filterless.contains(host)
+    fn log_flags(&self, host: &str) -> super::LogFlags {
+        self.filterless.get(host)
     }
 
-    fn set_log_filter_unsupported(&self, host: &str) {
-        self.filterless.insert(host);
+    fn set_log_flags(&self, host: &str, flags: super::LogFlags) {
+        self.filterless.set(host, flags);
     }
 
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {

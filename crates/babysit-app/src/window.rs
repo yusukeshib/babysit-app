@@ -448,7 +448,7 @@ impl WindowView {
     /// Applies engine events to the data and the list states.
     fn apply_events(&mut self, events: Vec<Event>, window: &mut Window, cx: &mut Context<Self>) {
         let session_before = self.current_session();
-        let prepended_before = self.header.prepended;
+        let (prepended_before, log_view_before) = (self.header.prepended, self.header.log_view);
         let notice_before = self.header.notice.clone();
         // A push or pop to the session these events show slides from the
         // page shown now: keep what it shows.
@@ -508,8 +508,10 @@ impl WindowView {
                 self.history.shown(s);
             }
         }
-        // Earlier output prepended: keep showing what was shown.
-        let added = if session == session_before {
+        // Earlier output prepended: keep showing what was shown (counted
+        // for the same list: the view did not switch between a process's
+        // Log view and anything else).
+        let added = if session == session_before && self.header.log_view == log_view_before {
             self.header.prepended - prepended_before
         } else {
             0

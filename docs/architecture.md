@@ -102,8 +102,11 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     protocol, unrelated to `engine::protocol`), `pi::sync` (opening a deck
     session that runs), `pi::reducer` (turns pi RPC records into
     transcript items; pure and tested against recorded sessions) and
-    `pi::stats` (pi's footer status line). `tail` replays read-only
-    sessions (transcripts and process logs) and `watch` keeps the session
+    `pi::stats` (pi's footer status line), and `pi::TRANSCRIPT_SKIP` (the
+    lines a pi transcript leaves out). `tail` reads output from its end,
+    loads earlier output and follows it, for every kind (it knows no
+    agent's format: see Agent formats below), and replays read-only
+    sessions (transcripts and process logs); `watch` keeps the session
     list current.
   - `ui`: the UI definition model (`model`), validation (`check`, which
     resolves every binding path against the data model), the data model's
@@ -256,49 +259,62 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   have it), and its outbox entries go or fail. Showing (the sidebar, the
   composer or the ended note) follows the stored row, with the list's
   age (see How old what is shown is).
-- **Opening a deck session that runs**: `status` gives the output size O,
-  `attach --since O` streams from there, then `get_state` and
-  `get_messages` give the snapshot (sent again on every attach until it
-  arrives). The snapshot holds the whole conversation (megabytes with
-  images) and nothing shows before it arrives, so a first open also reads
-  the last 256 KiB before O alongside the attach, as a read-only
-  transcript does (below), and shows its items until the snapshot
-  replaces them (`Update::Preview`): only shown, never written to, kept
-  or cached, without an `earlier` row; the header still says connecting,
-  the composer stays disabled, and the state, status line and dialogs
-  are the real transcript's. Nobody answers in the preview: its dialogs
-  still pending there end as `closed` when it is built (as a session's
-  end closes them), so they show without answer controls (an answer
-  would be checked against the real transcript, whose notices do not
-  show meanwhile); those pi waits for come with the snapshot and the
-  scan (below). The preview is read only filtered: a host whose babysit
-  cannot leave out what a transcript does not show (older than 0.30.0,
-  known or rejecting the flags) gets none, since its plain last 256 KiB
-  can be megabytes of `get_messages` responses competing with the
-  snapshot. A preview read after the snapshot is dropped, and so is one
-  that cannot be read. It belongs to the first sync of a first open:
-  whenever the driver says it syncs again (`Connecting`, after a
-  reconnect or a resync) the engine drops a preview it shows and the
-  driver one it still reads, and when the driver ends before the
-  snapshot (the session exited, or the driver failed: every end the
-  open session sees is reported as one of those) the engine drops it,
-  so the transcript's notices show. An answer to `get_messages` without messages does not sync:
-  it is asked again, and after three such answers the driver fails. Every
-  later attach starts with `get_state` as a probe (a resumed transcript
-  with `get_state` and `get_session_stats`). A watchdog guards every
+- **Opening a deck session that runs**: the transcript is built from the
+  session's babysit output only, exactly as a read-only transcript is
+  (below): the output is the one source of truth, and pi's RPC is spoken
+  only to render that output and to send the user's input (plus
+  `get_state` and `get_session_stats` for the status line). A
+  conversation pi holds but never printed (one it loaded at start with
+  `--continue` or `--resume`) is not shown; at the output's start there is
+  simply nothing earlier, as for a read-only transcript. `status` gives
+  the output size O, which can be inside a line pi is still writing:
+  `attach --since O-1` streams from one byte before it and drops
+  everything through the first LF (only that LF when a line ends at O),
+  so its first line starts at E. Alongside, about 256 KiB of the lines
+  that start before O are read (`babysit log`, read-only, leaving out
+  what a transcript does not show and every command response when
+  babysit can, `pi::DECK_SKIP`; sized by the lines kept, see below): the
+  window, which starts the transcript
+  (`Update::Window`). It holds the line through E once that line is
+  complete; when it was not yet, the gap up to E is read once the attach
+  found E. Lines the attach reads before the window was sent are held
+  and applied right after it, in order: the window ends where the
+  attach's first line starts, so nothing is lost or read twice, and no
+  fragment of a line shows. The window and the dialog scan are read
+  while the driver waits to attach again, too, and a failed attach does
+  not keep the window from showing (between attaches, with E not known
+  yet, the next attach starts at the window's end). Scrolling to the top loads earlier
+  output, as for a read-only transcript (an `earlier` row, about 256 KiB
+  of lines kept per step, the scroll position kept); the transcript is rebuilt from what it
+  was built from, the lines read on the attach, notices, reported dialogs
+  and the dialogs the app answered included (it keeps only what a rebuild
+  needs, at most 4 MiB of lines, see below). A window that cannot be read
+  starts the transcript at E with a notice (scrolling up reads it again);
+  when only the gap after it cannot be read, the window shows, followed by
+  a notice that the output from its end to E is missing (the dialogs
+  asked in the window are in it).
+  The header says connecting until the window was applied and an attach
+  works (`Update::Synced`); the window shows as soon as it is read (the
+  composer takes prompts into the outbox meanwhile, see The outbox). Every attach until one has worked starts
+  with `get_state` and `get_session_stats`, every later one with
+  `get_state` as a probe. A watchdog guards every
   attach: when none of the commands it started with is answered within
   1.5 s (input to the attach can get lost), they are written again on the
   same attach, and when they still go unanswered 6 s after that the
   driver attaches again through the reconnect path: on a network whose
   round trip takes seconds an attach still proves itself, rather than
   being replaced again and again (the transport ends a connection that
-  is gone: the tailnet's keepalive gives up after 10 s of silence). An attach counts as working only once it read
-  something (pi answers the probe); until then the session stays
+  is gone: the tailnet's keepalive gives up after 10 s of silence). An
+  attach counts as working only once it read
+  something after its first line's start (pi answers the probe; the byte
+  before O it starts with does not count); until then the session stays
   connecting or reconnecting. After a disconnect it re-attaches from the exact byte offset it
   has read, so nothing is lost or duplicated; attaches that read nothing
   back off up to 5 s. The first `status` is asked again for as long as
   the session is open (from 1 s, doubling up to 5 s), never given up on.
-  An outage adds one `reconnecting` notice (and the
+  When the output is shorter than the offset (the
+  session restarted), the driver starts over with a window at the new
+  end, keeping the transcript's notices. An outage adds one `reconnecting` notice (and the
   first failed `status` of it), however many attaches it takes; the attach
   that works ends it with `reconnected`. Prompts and dialog answers go
   through the outbox (below), connected or not. Every other command
@@ -310,8 +326,21 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   live-path prompt is also refused while the outbox has unsent entries
   for the session, which it would overtake. Command ids have a
   random per-client prefix, because every client of a session sees every
-  response; a long line that starts as another client's response is
-  skipped from its first keys without parsing it.
+  response; another client's responses are not shown, and a long line
+  that starts as one is skipped from its first keys without parsing it.
+- **Agent formats**: reading the end of the output, loading earlier
+  output, following and attaching from an offset, skip markers and their
+  filters, the `babysit log` flag levels, resuming from an offset,
+  reconnecting, pausing and reading a session's rest are generic (`tail`,
+  `driver`, `framing`, the transport) and know no agent: a driver reports
+  generic `driver::Event`s, which pi's `Update` is made from. What is
+  pi's lives in `pi`: which lines a transcript leaves out
+  (`pi::TRANSCRIPT_SKIP`, chosen by the engine for a read-only pi
+  transcript; `pi::DECK_SKIP` for a deck transcript; `pi::DIALOG_SCAN_SKIP`
+  for the dialog scan), the status commands, command ids, dialogs, and
+  parsing and rendering lines (`pi::reducer`). The generic code is given
+  the skip list and hands lines to its caller, so another agent's format
+  (e.g. Claude Code's) can plug in the same way.
 - **The outbox** (`engine::outbox`): `send_prompt` and `answer_dialog`
   queue an entry for the open deck session (one that runs: its row has
   not ended) and answer at once, so the composer empties whether or not
@@ -341,7 +370,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   id accepts it (pi's own user message replaces it), when it is
   cancelled, or, written, when that can no longer be seen: an answer (pi
   does not answer one), and a prompt of a session switched away from or
-  syncing again from a snapshot (which may start after the response). pi
+  starting over from a window (`Connecting`, which may start after the
+  response). pi
   refusing it (`success: false`) fails it with pi's error. The open
   session's driver takes the responses to the outbox's ids as its own
   (`SyncState::expect_response`). A send that may have been partly
@@ -381,17 +411,21 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   through the outbox, and is refused for a dialog that no longer waits,
   or while an answer to it is queued or being sent (a double click: pi
   takes only the first). Once written, the dialog shows how it was
-  answered. The
-  snapshot has no dialogs, so while the deck driver attaches it also
-  reads the output before O (`babysit log`, read-only) backwards in
-  growing chunks until it holds 128 KiB of lines other than command
-  responses (at most 16 MiB of output covered in all; babysit leaves out
-  responses, `agent_end` and `turn_end` when it can, see below): every
-  client's open adds a
-  `get_messages` response, one line holding the whole conversation
-  (megabytes), after any dialog asked before. What those lines, the lines
-  dropped before the snapshot and the lines after it until then say about
-  dialogs follows the snapshot (`Update::Dialogs`). pi says nothing when a
+  answered. A dialog
+  asked inside the window is in the transcript; for those asked before
+  it, the deck driver also reads the output before the window
+  (`babysit log`, read-only; up to the window's first line, or up to O
+  when the window could not be read) backwards in growing chunks. Only
+  `extension_ui_request`, `agent_start`, `agent_settled` and
+  `message_start` lines decide dialogs, so babysit leaves out every other
+  heavy kind when it can (`pi::DIALOG_SCAN_SKIP`). It reads until the
+  lines count 128 KiB: a line read counts whole, a line left out (or a
+  command response on a host that leaves out nothing) at most 4 KiB, so
+  a multi-megabyte response (older versions of the app asked for pi's
+  whole conversation on every open) does not use the budget up; at most
+  16 MiB of output are covered in all. What those lines, the window and the lines
+  read since say about dialogs is reported once the window was applied and
+  pi answered `get_state` (whether a run is active; `Update::Dialogs`). pi says nothing when a
   dialog is answered or resolved, so the transcript decides by rules: a
   dialog asked inside a run (after its `agent_start`) closes when that run
   settles (pi settles a run only once nothing of it waits); one asked
@@ -417,55 +451,126 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   left with one waiting until it times out, the session ends or, opened
   again, its dialogs are reported: the session list does not say whether
   other sessions wait.
-- **Switching back to a deck session**: the synced transcript of a deck
-  session switched away from is kept in memory with its offset and command
-  ids, for the last 8 sessions (least recently used dropped), or, when the
-  engine keeps a store, the last 2 (its mirrors keep the rest, see
-  Mirrors), once the dialogs
-  found before its snapshot were reported (left before, it is not kept,
-  and the next open loads a snapshot and reads the output before it
+- **Switching back to a deck session**: the transcript of a deck session
+  switched away from is kept in memory with its offset, command ids and
+  what it was built from (to load earlier output), for the last 8
+  sessions (least recently used dropped), or, when the engine keeps a
+  store, the last 2 (its mirrors keep the rest, see Mirrors), once the
+  dialogs found before its window were reported (left before, it is not
+  kept, and the next open reads a window and the output before it
   again). Reopened while its
   row still runs and has the same start, it shows that transcript at once
   (reconnecting), attaches from the offset without waiting for `status`,
-  and applies the lines since then; no `get_messages`. A `status` running
+  and applies the lines since then; no window is read. A `status` running
   alongside checks the offset: when the output is shorter (restarted) or
-  more than 8 MB longer, the driver loads a snapshot at the end instead,
+  more than 8 MB longer, the driver starts over with a window at the end,
   as on a first open. Its dialogs are in the kept transcript, so no
   output before the offset is read (those kept apart from it, see above,
-  join them). Whenever a snapshot replaces a transcript, its pending
+  join them). Whenever a window replaces a transcript, its pending
   dialogs are kept apart first and restored with the reported ones. A
   deck session not kept in memory (also after a restart) resumes the same
-  way from the transcript its mirror rebuilds, with new command ids (the
+  way from the transcript its mirror rebuilds (with what it was built
+  from, so it loads earlier output as before), with new command ids (the
   answers to commands sent before it are another client's then; the
   resume asks for the state and the stats again).
 - **Opening a read-only session** (`pi_rpc`, and deck sessions that no
-  longer run, which are replayed the same way): `babysit log --raw` from
-  the last 256 KiB (`--follow` while it runs), so even multi-megabyte
-  subagents open in about a second. Scrolling to the top reads the
-  previous 256 KiB (without `--follow`, so it ends even when no line
+  longer run, which are replayed the same way; a deck session that runs
+  starts its transcript the same way, above): a window of the lines
+  before the output's end O, read with `babysit log --raw` from 256 KiB
+  before O (without `--follow`), then, while the session runs, followed
+  (`--follow`) from where the window's last line ends, so nothing is
+  lost or read twice at the join; even multi-megabyte subagents open in
+  about a second. Scrolling to the top reads the
+  previous step the same way (without `--follow`, so it ends even when no line
   starts after what is shown, and stops reading at the first line that
   starts after it, or once a long line it skips runs past it; babysit
   0.30.0 stops there itself with `--until`) and keeps
-  the position. Transcripts are read with `--skip-json` (babysit
+  the position (`tail::read_window`). When no line starts in those 256 KiB (one longer line
+  holds them), it reads from twice as far back, until a line starts or
+  the output's start. When babysit leaves lines out (`--skip-json`),
+  a step is sized by the lines kept, not by the output it covers: it
+  reads further back, the range from its end twice as long each time
+  (reading only the part not read yet), until the lines kept hold
+  256 KiB, the output's start, or the range covers 64 MiB
+  (`tail::MAX_WINDOW_SPAN`, which bounds what reading markers costs). An
+  output whose end is mostly lines left out (older apps wrote
+  multi-megabyte `get_messages` responses on every open) would otherwise
+  show almost nothing, and fill a screen only after dozens of steps.
+  babysit 0.34.0 does this in one read (`--last-kept 256KiB` over the
+  64 MiB before the step's end, from one byte early as any such read):
+  scanning backwards, it finds the latest line start S from which the
+  lines kept hold 256 KiB and sends everything before S as one marker,
+  then the lines from S; the step starts at S (what is before it is
+  earlier output, loaded as such), or, when the lines never hold that
+  much, where reading started. The growing steps above are what a host
+  with an older babysit (0.31.0 to 0.33.0) gets. A
+  process's Log view reads from 256 KiB before O and is never filtered.
+  Every read that starts inside a line and drops it
+  (the first read of a view, load earlier, the window, the dialog scan)
+  asks babysit 0.31.0 for `--skip-partial`: that partial line comes as
+  one marker instead of its bytes (never for a stream that resumes inside
+  a line it continues). Transcripts are read with `--skip-json` (babysit
   0.30.0) for the records the reducer ignores (`agent_end`, `turn_end`
-  and `get_messages` responses, about half of a pi session's output; a
-  failed `get_messages` adds only a notice, which a replay does without):
+  and other clients' `get_messages` responses, about half of a pi
+  session's output; a failed one adds only a notice, which a replay does
+  without), and, by a dotted key (babysit 0.34.0; an older one never
+  matches it and sends them), the `toolResult` messages
+  (`message_start` and `message_end` whose `message.role` is
+  `toolResult`, a fifth to a third of a session's output): each repeats
+  its tool's `tool_execution_end` (the result with its images and links,
+  `isError`; that one also has the duration), so the tool items are the
+  same without them. Only their times go: a dialog's timeout is judged by
+  the times of pi's other messages, so a dialog with a timeout can show
+  as pending until the next assistant or user message (or its run
+  settling) instead of the next tool result:
   babysit sends a marker line (`ESC _ babysit-skip:N ESC \`) in place of
   each, N the bytes of the line it stands for, so offsets stay those of
   the output (`Framer::with_markers`). A resumed stream never starts
   inside a marker: a partial line that starts with ESC is not counted
-  and is read again. A babysit older than 0.30.0 rejects these flags
-  (clap's usage error, before any output): the same is read again
-  without them at once, and the host is read plain from then on (per
-  transport). A process's Log view is never filtered. The transcript is
+  and is read again. A babysit that does not know a flag rejects it
+  (clap's usage error, before any output): the same is read again at
+  once with the flags of the level below, which the host keeps from then
+  on (per transport; the read itself steps down too, so a transport that
+  keeps nothing still ends at a plain `babysit log`): all flags (0.34.0),
+  all but `--last-kept` (0.31.0; a step is then read in growing steps,
+  above), `--until` and `--skip-json` only (0.30.0), or none (older). A process's Log view is never filtered. The transcript is
   rebuilt from what it was built from: the raw lines read so far, which
   the engine keeps as bytes (not parsed), and the notices and the
-  session's end; its dialogs keep the expiry they had (when the app saw
-  them is not in the output). Items are keyed by the offset of the line that made
+  session's end. Only what a rebuild needs is kept: not the lines the
+  reducer ignores (`agent_end`, `turn_start`, `turn_end`), nor the
+  `message_update` lines of a message without tool calls once its
+  `message_end` is kept (which replaces the item with the whole message);
+  beyond 4 MiB of lines the oldest go (in batches, down to 3 MiB) and the
+  transcript shown is rebuilt at once to start at the first line kept
+  (its `earlier` row loads them from the output again), with
+  `$.current.prepended` moved so the view stays where it was. After
+  earlier output was loaded the bound allows another 4 MiB of live lines
+  first, so what the user just loaded does not vanish under the view; a
+  transcript kept for switching back is cut back to 4 MiB. Notices,
+  connection states and reported dialogs are placed by output offset (not
+  by a count of lines), so dropping or loading lines never moves them or
+  changes their keys. A deck transcript reads earlier output without
+  command responses, so the failed responses to its own commands (error
+  notices) among the lines that went are kept apart (at most 64 KiB) and
+  put back when that output is loaded again; the status line those
+  responses set (`get_state`, `get_session_stats`) carries over the
+  rebuild, and dialogs still pending whose request went stay pending. Its
+  dialogs keep the expiry they had (when the app saw them is not in the
+  output). Items are keyed by the offset of the line that made
   them, so they keep their keys (and expanded blocks) across the rebuild,
   and `$.current.prepended` says exactly how far the shown items moved. A
-  process's Log view reads the last 1 MiB and keeps at most 64 KiB of a
-  line. A `babysit log` that failed is an error, not the end of the
+  process's Log view is read the same way, with the same functions: the
+  last 256 KiB first, the previous 256 KiB when it is scrolled to the top
+  (its first row, of kind `log_earlier`; `$.log.prepended` says how far
+  the lines moved, and the header's list is then `$.log.lines`), never
+  filtered, at most 64 KiB of a line kept, escapes stripped. Its lines are
+  keyed by where they start in the output. It keeps at most 8 MiB of text
+  (`tail::LOG_MAX_BYTES`, about 50,000 lines of a typical log): lines
+  read at the end push the first ones out (their row comes back), and of
+  earlier output only the newest lines that fit are put in front, so what
+  goes is never the end it follows; once lines were left out for the
+  bound, at either end, its first row says it keeps all it can and
+  scrolling up loads nothing more, even when later lines push more out. A `babysit log` that failed is an error, not the end of the
   output. After a disconnect the stream follows again from one byte before
   its offset (that byte is dropped), so a stream that works shows it at
   once, even without new output; outages are reported, and the first
@@ -524,8 +629,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   published again only then. The default definition shows them after the
   session's subtitle (the Mac's header, the iPhone's navigation bar) and
   above the list's errors.
-- **Status line**: the deck driver sends `get_state`, `get_messages` and
-  `get_session_stats` when it syncs, `get_session_stats` after each
+- **Status line**: the deck driver sends `get_state` and
+  `get_session_stats` when an attach starts (until one has worked), `get_session_stats` after each
   assistant `message_end`, and `get_state` and `get_session_stats` after
   each `agent_settled`; never on a timer. At most one of each is
   unanswered at a time: what more lines ask for meanwhile is sent once it
@@ -592,17 +697,35 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   transcript at once, with how old it is, and reads on from where it
   stopped. Never the transcript itself: it is rebuilt through the
   reducer, so a newer app with another reducer reads an older app's
-  mirrors. A deck session's mirror holds the lines applied before its
-  snapshot (the answers to the driver's commands), the snapshot's
-  messages, every line applied after it (a JSON record serialized again,
-  which gives the same value, or a text line's text, never parsed again),
-  the dialogs added apart from the output (found before the snapshot,
-  kept from an earlier visit) and the offset the transcript covers after
-  them; it is written once those dialogs were added (as a transcript is
-  kept in memory only then), a snapshot loaded again starts it anew, and
-  a session that ends drops it (it opens as a replay). A read-only
+  mirrors. Like the transcript, it holds only what came from the
+  session's output. A deck session's mirror holds what its transcript
+  was built from: where its output starts, its window's lines and every
+  line read after it that its history keeps, each as read with its
+  offsets, the dialogs added
+  apart from the output (found before the window, kept from an earlier
+  visit), each where it was added, and the offset the transcript covers
+  after them; it is written once those dialogs were added (as a
+  transcript is kept in memory only then), a new window (the session
+  restarted, or the transcript was too far behind) starts it anew, and a
+  session that ends drops it (it opens as a replay). A read-only
   transcript's mirror holds where its output starts and every line read
-  with its offsets; loading earlier output writes it anew. Both keep when
+  that its history keeps, with its offsets. Both are rebuilt as the
+  transcript was built, into its history too, so a transcript opened
+  from its mirror loads earlier output as before. A mirror is bounded as
+  the history is: a line the history does not keep (`agent_end`,
+  `turn_start`, `turn_end`; in a deck transcript also pi's `toolResult`
+  messages, which give the same items) is not recorded; dropping the
+  first lines for the history's bound (4 MiB of lines), or holding more
+  than twice the history's bytes of lines (the `message_update` lines of
+  messages that ended, which the history drops at their `message_end`),
+  writes the mirror anew from what the history holds. Loading earlier
+  output writes it anew only when it lacks some of the history's newest
+  3 MiB of lines, and then with those only (from the first of them):
+  scrolling up does not rewrite the whole mirror at each step, a
+  transcript opened from it after a restart is not cut at its next line,
+  and earlier output loaded past those is read again when needed. A
+  mirror of an earlier version of the app (which held pi's
+  `get_messages` snapshot) is not read, and dropped. Both keep when
   the app first saw each pending dialog (its expiry by the app's clock,
   which the output does not have), and the dialogs the app answered show
   answered (from `dialogs.json`). Notices (the connection's, the
@@ -622,8 +745,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   records to an old one's), and a mirror whose write failed is dropped. A
   mirror is read on the engine thread when its session opens (after what
   was handed to the writer for it is on disk): one file, as large as the
-  transcript, whose parsing costs what applying its snapshot and lines
-  live did, which the driver does on that thread too. `mirrors.json`
+  transcript, whose parsing costs what applying its lines live did,
+  which the driver does on that thread too. `mirrors.json`
   lists them, least recently opened first, with when each session's
   connection was last known to work: at most 20 sessions and 200 MB in
   all, the least recently opened dropped first, never the open session's.

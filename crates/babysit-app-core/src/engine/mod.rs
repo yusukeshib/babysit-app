@@ -44,7 +44,7 @@
 //! One session driver at a time: opening a session drops the previous
 //! driver (its command channel and task), which ends `run_session` (or
 //! `run_tail`) and kills its attach (or log) process. The session itself
-//! keeps running. A synced deck transcript switched away from once its
+//! keeps running. A deck transcript switched away from once its
 //! dialogs were reported is kept ([`cache`]), and resumes from its offset
 //! when the session is reopened. With a store, the transcripts' sources
 //! are kept on disk too ([`mirror`]): a session opened again without a
@@ -54,8 +54,9 @@
 //! How a session opens depends on its kind and liveness, both taken from
 //! its list row (babysit's `status`; `babysit status` says `running` for a
 //! dead session):
-//! - `deck` (`pi --mode rpc` in namespace `pi-rpc`) that runs: attach, sync
-//!   and full control ([`open::Body::Deck`]);
+//! - `deck` (`pi --mode rpc` in namespace `pi-rpc`) that runs: the end of
+//!   its output, then attach and full control (with load earlier;
+//!   [`open::Body::Deck`]);
 //! - `deck` that does not run (exited, killed, dead), and `pi_rpc` (another
 //!   `pi --mode rpc`): read-only transcript replayed from `babysit log`
 //!   (with load earlier); the driver has no command channel at all

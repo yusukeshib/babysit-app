@@ -83,9 +83,8 @@ struct Fake {
     /// `babysit log` without `--follow` (reading earlier output) waits
     /// forever instead of reading.
     hold_reads: Arc<AtomicBool>,
-    /// Attachments answer the sync commands (`get_state`, `get_messages`
-    /// with an empty conversation, `get_session_stats`) as pi does, after
-    /// the session's output.
+    /// Attachments answer the status commands (`get_state`,
+    /// `get_session_stats`) as pi does, after the session's output.
     answer_sync: Arc<AtomicBool>,
     /// `babysit list` fails on every host (the network is down).
     fail_lists: Arc<AtomicBool>,
@@ -299,7 +298,6 @@ impl AsyncWrite for Recorder {
             let v: Value = serde_json::from_slice(&line).unwrap();
             if let Some(answers) = &self.answers {
                 let data = match v["type"].as_str() {
-                    Some("get_messages") => Some(json!({"messages": []})),
                     Some("get_state") => Some(json!({"isStreaming": false})),
                     Some("get_session_stats") => Some(json!({})),
                     _ => None,
@@ -364,6 +362,13 @@ impl Drop for OpenGuard {
 }
 
 impl Transport for Fake {
+    /// Its `log` reads the plain output, as a babysit older than 0.30.0:
+    /// no flags are given to it, and windows and steps are sized by the
+    /// output they cover (the filtered reads are tested in `tail` and
+    /// `pi::sync`).
+    fn log_flags(&self, _: &str) -> crate::transport::LogFlags {
+        crate::transport::LogFlags::Plain
+    }
     /// The babysit `state` of the session's row (running when it has
     /// none), and the size of its output.
     async fn status(&self, s: &SessionRef) -> Result<SessionStatus> {
@@ -716,6 +721,18 @@ impl Deck {
     fn wait(&self, what: &str, f: impl Fn(&Fake) -> bool) {
         wait_for(what, || f(&self.fake));
     }
+    /// Waits until the open deck session's transcript holds its window
+    /// (the driver read it): what is injected after it is not replaced by
+    /// it.
+    fn wait_window(&self) {
+        wait_for("the window", || {
+            self.h.with(|e| {
+                e.open
+                    .as_ref()
+                    .is_some_and(|o| matches!(o.body, Body::Deck { synced: true, .. }))
+            })
+        });
+    }
     fn inject(&self, updates: Vec<Update>) {
         self.h.with(move |e| e.apply_updates(updates));
     }
@@ -735,15 +752,17 @@ impl Deck {
         self.wait("the driver", |f| {
             f.log(|l| l.attaches.len() + l.logs.len()) > before
         });
-        // A deck driver (a controlled session) has sent its sync commands.
+        // A deck driver (a controlled session) has sent its status
+        // commands, and its transcript holds its window.
         if self
             .h
             .with(|e| e.open.as_ref().is_some_and(|o| o.conn.control))
         {
             let s = SessionRef::new(host, id);
-            self.wait("the sync commands", |f| {
+            self.wait("the status commands", |f| {
                 f.log(|l| l.writes.iter().filter(|(w, _)| *w == s).count() >= 2)
             });
+            self.wait_window();
         }
     }
     /// Shows every session (all kinds, stopped ones too).
@@ -791,8 +810,19 @@ fn target(name: &str, r: &Value) -> Value {
     json!({"name": name, "host": r["host"], "id": r["id"]})
 }
 
+/// A line of the output, as the deck driver sends it: each at an offset
+/// after the last one's.
 fn line(v: Value) -> Update {
-    Update::Line(Line::parse(v.to_string().as_bytes()))
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 30);
+    let bytes = v.to_string().into_bytes();
+    let start = NEXT.fetch_add(bytes.len() as u64 + 1, Ordering::SeqCst);
+    let end = start + bytes.len() as u64 + 1;
+    Update::Frame { bytes, start, end }
+}
+
+/// The output line that ends message `m`.
+fn message(m: Value) -> Update {
+    line(json!({"type": "message_end", "message": m}))
 }
 
 fn row_by_kind(d: &Value, kind: &str, running: bool) -> Value {
@@ -917,22 +947,16 @@ fn open_switch_and_back_keeps_one_driver() {
     assert_eq!(d["session"]["id"], a["id"]);
     assert_eq!(d["session"]["open"], true);
     assert_eq!(row(&d, &a_ref.host, &a_ref.id)["selected"], true);
-    // Sync commands went to A.
+    // The status commands went to A.
     let types: Vec<Value> = fake.log(|l| l.writes.iter().map(|(_, v)| v["type"].clone()).collect());
-    assert_eq!(
-        types,
-        [
-            json!("get_state"),
-            json!("get_messages"),
-            json!("get_session_stats")
-        ]
-    );
+    assert_eq!(types, [json!("get_state"), json!("get_session_stats")]);
 
     // Feed A some output, then switch to B: A's driver ends, B starts with
     // an empty transcript.
-    deck.inject(vec![Update::Reset {
-        messages: vec![json!({"role": "user", "content": "from A"})],
-    }]);
+    deck.inject(vec![
+        Update::Synced,
+        message(json!({"role": "user", "content": "from A"})),
+    ]);
     deck.open(&b_ref.host, &b_ref.id);
     assert_eq!(fake.open(), 1, "the previous attachment must be dropped");
     assert_eq!(
@@ -951,11 +975,11 @@ fn open_switch_and_back_keeps_one_driver() {
     assert_eq!(deck.driver_session(), Some(b_ref.clone()));
 
     // Commands go to B only (once it is live).
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.inject(vec![Update::Synced]);
     deck.act(json!({"name": "send_rpc", "rpc": {"type": "get_state"}}))
         .unwrap();
-    // Three sync commands each for A and B, then this one.
-    deck.wait("the command", |f| f.log(|l| l.writes.len()) == 7);
+    // Two status commands each for A and B, then this one.
+    deck.wait("the command", |f| f.log(|l| l.writes.len()) == 5);
     let last = fake.log(|l| l.writes.last().cloned()).unwrap();
     assert_eq!(last.0, b_ref);
     assert_eq!(last.1["type"], "get_state");
@@ -1127,9 +1151,8 @@ fn feeding_records_updates_the_data_model() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset {
-            messages: vec![json!({"role": "user", "content": "hello"})],
-        },
+        Update::Synced,
+        message(json!({"role": "user", "content": "hello"})),
         line(json!({"type": "agent_start"})),
         line(json!({"type": "message_update", "assistantMessageEvent":
             {"type": "text_delta", "contentIndex": 0, "delta": "Hi "}})),
@@ -1224,7 +1247,7 @@ fn the_default_dialog_answers_each_method() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Synced,
         dialog_request(
             "c1",
             "confirm",
@@ -1349,7 +1372,7 @@ fn dialogs_close_when_pi_no_longer_waits() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Synced,
         line(json!({"type": "agent_start"})),
         dialog_request("r1", "confirm", json!({})),
         dialog_request("t1", "select", json!({"options": ["a"], "timeout": 300})),
@@ -1397,7 +1420,7 @@ fn dialogs_close_when_pi_no_longer_waits() {
     assert_eq!(d["session"]["needs_attention"], false);
 }
 
-/// A dialog request found before a snapshot (or kept): `in_run` says
+/// A dialog request found before a window (or kept): `in_run` says
 /// whether it was asked inside a run.
 fn earlier_dialog(id: &str, in_run: bool) -> OpenDialog {
     OpenDialog {
@@ -1409,7 +1432,33 @@ fn earlier_dialog(id: &str, in_run: bool) -> OpenDialog {
     }
 }
 
-/// What the scan of the output before a snapshot found: `open` dialogs,
+/// What the deck driver sends when it starts over (a kept transcript that
+/// cannot resume): connecting, then an empty window at the output's start,
+/// then live.
+fn starting_over() -> Vec<Update> {
+    vec![
+        Update::State(ConnState::Connecting),
+        Update::Window {
+            frames: Vec::new(),
+            from: 0,
+        },
+        Update::Synced,
+    ]
+}
+
+/// What the deck driver sends on a first open of an empty output: an
+/// empty window at its start, then live.
+fn synced() -> Vec<Update> {
+    vec![
+        Update::Window {
+            frames: Vec::new(),
+            from: 0,
+        },
+        Update::Synced,
+    ]
+}
+
+/// What the scan of the output before a window found: `open` dialogs,
 /// `asked` (and those open), a run `settled`.
 fn scanned(open: Vec<OpenDialog>, asked: &[&str], settled: bool) -> Update {
     let mut all: HashSet<String> = asked.iter().map(|s| s.to_string()).collect();
@@ -1421,11 +1470,11 @@ fn scanned(open: Vec<OpenDialog>, asked: &[&str], settled: bool) -> Update {
     })
 }
 
-/// Dialogs asked before the snapshot ([`Update::Dialogs`]) show as pending
+/// Dialogs asked before the window ([`Update::Dialogs`]) show as pending
 /// unless the app answered them already; a session left while a dialog
 /// waits keeps `needs_attention` on its row until it is opened again.
 #[test]
-fn dialogs_from_before_the_snapshot_and_sessions_left_waiting() {
+fn dialogs_from_before_the_window_and_sessions_left_waiting() {
     let fake = Fake::new();
     for r in fake.rows.lock().unwrap().iter_mut() {
         r.state = "running".into();
@@ -1437,7 +1486,7 @@ fn dialogs_from_before_the_snapshot_and_sessions_left_waiting() {
     let earlier = |id: &str| earlier_dialog(id, true);
     deck.open(&a.host, &a.id);
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Synced,
         scanned(vec![earlier("p1"), earlier("p2")], &[], false),
     ]);
     let d = deck.data();
@@ -1460,7 +1509,7 @@ fn dialogs_from_before_the_snapshot_and_sessions_left_waiting() {
     deck.open(&a.host, &a.id);
     assert_eq!(row(&deck.data(), &a.host, &a.id)["needs_attention"], true);
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Synced,
         scanned(vec![earlier("p1"), earlier("p2")], &[], false),
         // A dialog shown already is not added twice.
         scanned(vec![earlier("p2")], &[], false),
@@ -1484,8 +1533,8 @@ fn dialogs_from_before_the_snapshot_and_sessions_left_waiting() {
 }
 
 /// The dialogs a session left pending come back when it is opened again,
-/// also when the scan of the output before the snapshot misses them (one
-/// `get_messages` answer per open can push them out of it), unless what
+/// also when the scan of the output before the window misses them (a long
+/// run of output can push them out of it), unless what
 /// was read since closes them: a run settling closes those asked in a run.
 /// The row needs attention meanwhile. An ended session's are dropped.
 #[test]
@@ -1508,7 +1557,7 @@ fn dialogs_left_pending_come_back() {
     };
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Synced,
         scanned(vec![earlier_dialog("cmd", false)], &[], false),
         line(json!({"type": "agent_start"})),
         dialog_request("run", "confirm", json!({})),
@@ -1532,10 +1581,7 @@ fn dialogs_left_pending_come_back() {
         let d = deck.data();
         assert_eq!(d["session"]["needs_attention"], false, "not reported yet");
         assert_eq!(row(&d, "local", "s1")["needs_attention"], true);
-        deck.inject(vec![
-            Update::Reset { messages: vec![] },
-            scanned(vec![], &[], false),
-        ]);
+        deck.inject(vec![Update::Synced, scanned(vec![], &[], false)]);
         let d = deck.data();
         assert_eq!(
             kinds(&d),
@@ -1577,13 +1623,11 @@ fn dialogs_left_pending_come_back() {
 
     // A run settled since: the run's dialog is closed, the command's
     // stays. Whether the settling is in the scan or arrives live before
-    // the report. (A snapshot replacing a kept transcript keeps its
-    // pending dialogs apart first, so the same holds with it.)
+    // the report. (A window replacing a kept transcript, when the driver
+    // starts over, keeps its pending dialogs apart first, so the same holds
+    // with it.)
     deck.open("local", "s1");
-    deck.inject(vec![
-        Update::Reset { messages: vec![] },
-        scanned(vec![], &[], true),
-    ]);
+    deck.inject(vec![Update::Synced, scanned(vec![], &[], true)]);
     assert_eq!(kinds(&deck.data()), [("cmd".to_owned(), json!(true))]);
     deck.inject(vec![
         line(json!({"type": "agent_start"})),
@@ -1591,21 +1635,23 @@ fn dialogs_left_pending_come_back() {
     ]);
     deck.open("local", "s2");
     deck.open("local", "s1");
-    deck.inject(vec![
-        Update::Reset { messages: vec![] },
-        line(json!({"type": "agent_settled", "aborted": false})),
-        scanned(vec![], &[], false),
-    ]);
+    deck.inject(
+        [
+            starting_over(),
+            vec![
+                line(json!({"type": "agent_settled", "aborted": false})),
+                scanned(vec![], &[], false),
+            ],
+        ]
+        .concat(),
+    );
     assert_eq!(kinds(&deck.data()), [("cmd".to_owned(), json!(true))]);
 
     // The scan decides a dialog it read: answered meanwhile (its run
     // settled), it does not come back.
     deck.open("local", "s2");
     deck.open("local", "s1");
-    deck.inject(vec![
-        Update::Reset { messages: vec![] },
-        scanned(vec![], &["cmd"], false),
-    ]);
+    deck.inject([starting_over(), vec![scanned(vec![], &["cmd"], false)]].concat());
     assert!(kinds(&deck.data()).is_empty());
     assert_eq!(deck.data()["session"]["needs_attention"], false);
 
@@ -1634,19 +1680,20 @@ fn dialogs_left_pending_come_back() {
     let deck = Deck::new(&fake);
     deck.open("local", "s2");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Synced,
         scanned(vec![earlier_dialog("found", false)], &[], false),
     ]);
     assert_eq!(kinds(&deck.data()), [("found".to_owned(), json!(true))]);
 }
 
-/// A deck session left after its snapshot but before the scan of the output
-/// before it reported its dialogs is not kept: kept, it would resume without
-/// ever reading that output again. Opened again, it syncs from a snapshot
-/// and scans again, and shows the dialog pi waits for. Once its dialogs
-/// were reported, it is kept and resumes.
+/// A deck session left before its dialogs were reported (here: before its
+/// window and the scan before it were read) is not kept: kept, it would
+/// resume without ever reading that output again. Opened again, it reads
+/// its window and scans again, and shows the dialog pi waits for. Once its
+/// dialogs were reported, it is kept and resumes without reading the
+/// output before its offset.
 #[test]
-fn a_session_left_before_its_dialogs_were_reported_syncs_again() {
+fn a_session_left_before_its_dialogs_were_reported_opens_afresh() {
     let fake = Fake::new();
     fake.answer_sync.store(true, Ordering::SeqCst);
     let s1 = SessionRef::new("local", "s1");
@@ -1656,42 +1703,50 @@ fn a_session_left_before_its_dialogs_were_reported_syncs_again() {
     .into_bytes();
     out.push(b'\n');
     fake.set_output(&s1, out);
-    let snapshots = |s: &SessionRef| {
-        fake.log(|l| {
-            l.writes
-                .iter()
-                .filter(|(w, v)| w == s && v["type"] == "get_messages")
-                .count()
-        })
-    };
+    let reads = || fake.log(|l| l.logs.len());
     let deck = Deck::new(&fake);
 
-    // The scan's read of the output before the snapshot does not answer.
+    // The read of the output before the attach does not answer.
     fake.hold_reads.store(true, Ordering::SeqCst);
-    deck.open("local", "s1");
-    deck.wait_data("the snapshot", |d| d["session"]["status"] == "live");
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    deck.wait("the read", |_| reads() == 1);
+    assert_eq!(deck.data()["session"]["status"], "connecting");
     deck.open("local", "s2");
     fake.hold_reads.store(false, Ordering::SeqCst);
     assert_eq!(row(&deck.data(), "local", "s1")["needs_attention"], false);
+    assert!(deck.h.with(|e| e.cache.sessions().is_empty()), "not kept");
 
     deck.open("local", "s1");
-    let d = deck.wait_data("the dialog asked before the snapshot", |d| {
+    let d = deck.wait_data("the dialog asked before the attach", |d| {
         d["session"]["needs_attention"] == true
     });
     assert_eq!(dialog_item(&d, "before")["pending"], true);
-    assert_eq!(snapshots(&s1), 2, "synced from a snapshot again");
+    deck.wait("the dialogs reported", |_| {
+        deck.h.with(|e| {
+            e.open.as_ref().is_some_and(|o| {
+                matches!(
+                    o.body,
+                    Body::Deck {
+                        dialogs_reported: true,
+                        ..
+                    }
+                )
+            })
+        })
+    });
 
-    // Reported: kept, and resumed without a snapshot.
+    // Reported: kept, and resumed without reading the output again.
     let states = || writes_of(&fake, "get_state").len();
     deck.open("local", "s2");
-    let before = states();
+    let (before, read) = (states(), reads());
     deck.open("local", "s1");
     deck.wait("the resumed transcript's get_state", |_| states() > before);
     let d = deck.wait_data("the resumed transcript", |d| {
         d["session"]["status"] == "live"
     });
     assert_eq!(dialog_item(&d, "before")["pending"], true);
-    assert_eq!(snapshots(&s1), 2, "resumed");
+    assert_eq!(reads(), read, "resumed");
 }
 
 /// Two answers to one dialog before the first is written (a double click
@@ -1703,7 +1758,7 @@ fn a_dialog_takes_one_answer_at_a_time() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Synced,
         dialog_request("q", "select", json!({"options": ["a", "b"]})),
     ]);
     let (first, second) = deck.h.with(|e| {
@@ -1760,8 +1815,8 @@ fn a_dialog_takes_one_answer_at_a_time() {
 }
 
 /// The output before a session's offset is read backwards for dialogs:
-/// `get_messages` answers (one per open, holding the whole conversation)
-/// do not count towards how much is read, so a dialog before several large
+/// command responses (another client's `get_messages` answer holds the
+/// whole conversation) do not count towards how much is read, so a dialog before several large
 /// ones is found; other output does, so reading is bounded.
 #[test]
 fn the_scan_before_the_offset_reads_past_large_responses() {
@@ -1846,10 +1901,7 @@ fn interrupt_clears_the_queue_then_aborts() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
-    deck.inject(vec![
-        Update::Reset { messages: vec![] },
-        line(json!({"type": "agent_start"})),
-    ]);
+    deck.inject(vec![Update::Synced, line(json!({"type": "agent_start"}))]);
     assert_eq!(deck.data()["session"]["can_abort"], true);
 
     let r = deck
@@ -1897,7 +1949,7 @@ fn interrupt_clears_the_queue_then_aborts() {
     deck.wait("the attach after the failed write", |f| {
         f.log(|l| l.attaches.len()) == 2
     });
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.inject(vec![Update::Synced]);
 
     // Dequeue: clear_queue only.
     let r = deck
@@ -1931,8 +1983,8 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
-    // Connecting: the fake attachment never answers get_messages. The
-    // composer works anyway, and says the messages wait.
+    // Connecting: the fake attachment never answers (it never works).
+    // The composer works anyway, and says the messages wait.
     let d = deck.data();
     assert_eq!(d["session"]["status"], "connecting");
     assert_eq!(d["session"]["connected"], false);
@@ -1967,7 +2019,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     assert_eq!(item["can_cancel"], false);
     assert!(shown(&d, "outbox-state"));
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Synced,
         line(json!({"type": "response", "id": id, "command": "prompt", "success": true})),
     ]);
     assert_eq!(deck.data()["session"]["outbox"], json!([]));
@@ -2259,8 +2311,14 @@ fn read_only_kinds_never_attach_or_write() {
             start: 0,
             output_bytes: 4,
         },
-        Update::LogLine("one".into()),
-        Update::LogLine("two".into()),
+        Update::LogLine {
+            text: "one".into(),
+            start: 0,
+        },
+        Update::LogLine {
+            text: "two".into(),
+            start: 4,
+        },
         Update::Offset(4),
     ]);
     let d = deck.data();
@@ -2811,7 +2869,7 @@ fn events_carry_the_session_header() {
     assert_eq!(h.status, super::Status::Connecting);
     assert!(!h.status.settled());
     // Readiness (`ui render --live` waits for it) is typed too.
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.inject(vec![Update::Synced]);
     wait_for("the live session", || {
         last_header(&mut rx, &mut header);
         header.as_ref().unwrap().status == super::Status::Live
@@ -2865,7 +2923,7 @@ fn subscribers_get_a_snapshot_then_coalesced_patches() {
 
     // A burst of updates: fewer patches than updates, same end state.
     deck.open("local", "s1");
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.inject(vec![Update::Synced]);
     let before = patches;
     for i in 0..200 {
         deck.inject(vec![Update::Notice {
@@ -3035,7 +3093,11 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
             .collect();
         assert!(deck.h.with(move |e| {
             let open = e.open.as_ref().unwrap();
-            open.transcript == parsed && open.replay().is_some_and(|r| r.history.bytes == all_bytes)
+            // The history keeps what a rebuild needs, no more.
+            open.transcript == parsed
+                && open
+                    .replay()
+                    .is_some_and(|r| r.history.bytes.len() <= all_bytes.len())
         }));
         // Items change in place (settle), the filter and the list change.
         step(&deck, &mut rx, &mut client, |e| {
@@ -3116,13 +3178,22 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
                 start: 0,
                 output_bytes: 8,
             },
-            Update::LogLine("one".into()),
+            Update::LogLine {
+                text: "one".into(),
+                start: 0,
+            },
             Update::Offset(4),
         ])
     });
     assert_eq!(deck.data()["log"]["lines"], json!([]), "still reading");
     step(&deck, &mut rx, &mut client, |e| {
-        e.apply_updates(vec![Update::LogLine("two".into()), Update::Offset(8)])
+        e.apply_updates(vec![
+            Update::LogLine {
+                text: "two".into(),
+                start: 4,
+            },
+            Update::Offset(8),
+        ])
     });
     assert_eq!(deck.data()["log"]["count"], 2);
     step(&deck, &mut rx, &mut client, |e| {
@@ -3210,10 +3281,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
         e.close_session();
     });
     step(&deck, &mut rx, &mut client, |e| {
-        e.apply_updates(vec![
-            Update::Reset { messages: vec![] },
-            line(json!({"type": "agent_start"})),
-        ])
+        e.apply_updates(vec![Update::Synced, line(json!({"type": "agent_start"}))])
     });
     assert_eq!(deck.data()["session"]["connected"], true);
     step(&deck, &mut rx, &mut client, |e| e.close_session());
@@ -3442,7 +3510,8 @@ fn dead_sessions_are_replayed_not_followed() {
     deck.act(json!({"name": "open_session", "host": "local", "id": "dead1"}))
         .unwrap();
     let d = deck.wait_data("exited", |d| d["session"]["status"] == "exited");
-    assert_eq!(fake.log(|l| l.follows.clone()), [false]);
+    // Its window, then the rest after it.
+    assert_eq!(fake.log(|l| l.follows.clone()), [false, false]);
     assert_eq!(fake.log(|l| l.attaches.len()), 0);
     assert_eq!(d["session"]["kind"], "deck");
     assert_eq!(d["session"]["exit_state"], "dead");
@@ -3496,17 +3565,18 @@ fn a_session_whose_row_dies_stops_being_followed() {
     let deck = Deck::new(&fake);
     deck.open("local", "sub");
     deck.wait_data("the transcript", |d| has_text(d, "working"));
-    assert_eq!(fake.log(|l| l.follows.clone()), [true]);
+    // Its window, then following after it.
+    assert_eq!(fake.log(|l| l.follows.clone()), [false, true]);
     // Its owner dies; `babysit status` still says running.
     fake.put_row(row_json("sub", "pi/parent", PI, "running", "dead"));
     let d = deck.wait_data("exited", |d| d["session"]["status"] == "exited");
     assert_eq!(d["session"]["exit_state"], "dead");
     // The rest is read without following.
-    assert_eq!(fake.log(|l| l.follows.clone()), [true, false]);
+    assert_eq!(fake.log(|l| l.follows.clone()), [false, true, false]);
 
     // A controlled deck session: its driver ends too.
     deck.open("local", "s1");
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.inject(vec![Update::Synced]);
     assert_eq!(deck.data()["session"]["connected"], true);
     fake.put_row(row_json("s1", "pi-rpc", PI, "running", "dead"));
     let d = deck.wait_data("s1 exited", |d| d["session"]["status"] == "exited");
@@ -3543,10 +3613,7 @@ fn session_actions_must_name_the_open_session() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
-    deck.inject(vec![
-        Update::Reset { messages: vec![] },
-        line(json!({"type": "agent_start"})),
-    ]);
+    deck.inject(vec![Update::Synced, line(json!({"type": "agent_start"}))]);
     for a in [
         json!({"name": "abort", "host": "local", "id": "s2"}),
         json!({"name": "send_prompt", "host": "local", "id": "s2", "text": "hi"}),
@@ -3568,13 +3635,14 @@ fn session_actions_must_name_the_open_session() {
 /// A session whose worker predates `send --key` has its outbox entries
 /// written over the attachment: a failed write fails the entry (never
 /// written again on its own; it can be retried), and the driver attaches
-/// again, sending the sync commands again while it is not synced.
+/// again, sending the status commands again while no attachment has
+/// worked.
 #[test]
-fn failed_writes_are_reported_and_sync_is_sent_again() {
+fn failed_writes_are_reported_and_the_driver_attaches_again() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.inject(vec![Update::Synced]);
     fake.script(&[SendHow::Unsupported]);
     fake.fail_writes.store(true, Ordering::SeqCst);
     deck.act(json!({"name": "send_prompt", "text": "lost?"}))
@@ -3593,8 +3661,8 @@ fn failed_writes_are_reported_and_sync_is_sent_again() {
     assert!(fake.log(|l| l.titles.is_empty()));
     fake.fail_writes.store(false, Ordering::SeqCst);
     deck.wait("a second attach", |f| f.log(|l| l.attaches.len()) == 2);
-    deck.wait("the sync commands again", |f| {
-        writes_of(f, "get_messages").len() == 2
+    deck.wait("the status commands again", |f| {
+        writes_of(f, "get_session_stats").len() == 2
     });
     assert!(writes_of(&fake, "prompt").is_empty());
     assert_eq!(fake.keyed_calls().len(), 1);
@@ -3969,6 +4037,75 @@ fn load_earlier_keeps_keys_notices_and_the_end() {
     assert_eq!(after["current"]["prepended"], json!(first as i64 - 1));
 }
 
+/// Live lines that take a transcript's history past its bound go from the
+/// transcript shown at once, not later with a jump: it starts at the first
+/// line kept (an `earlier` row first), and `$.current.prepended` moves by
+/// exactly how far the items still shown moved.
+#[test]
+fn live_lines_past_the_bound_keep_the_view_where_it_was() {
+    let fake = Fake::new();
+    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    let sub = SessionRef::new("local", "sub");
+    let out = user_rec("first question");
+    let mut start = out.len() as u64;
+    fake.set_output(&sub, out);
+    let deck = Deck::new(&fake);
+    deck.open("local", "sub");
+    deck.wait_data("the tail", |d| {
+        d["session"]["status"] == "live" && has_text(d, "first question")
+    });
+    let pad = "x".repeat(100 * 1024);
+    let mut lines = |range: std::ops::Range<usize>| -> Vec<Update> {
+        range
+            .map(|i| {
+                let mut bytes = user_rec(&format!("live {i} {pad}"));
+                bytes.pop();
+                let u = Update::Frame {
+                    start,
+                    end: start + bytes.len() as u64 + 1,
+                    bytes: bytes.clone(),
+                };
+                start += bytes.len() as u64 + 1;
+                u
+            })
+            .collect()
+    };
+    let rows = |d: &Value| -> std::collections::HashMap<u64, i64> {
+        items(d)
+            .iter()
+            .enumerate()
+            .filter_map(|(row, i)| Some((i["key"].as_u64()?, row as i64)))
+            .collect()
+    };
+    // Within the bound.
+    deck.inject(lines(0..30));
+    let before = deck.data();
+    assert_ne!(items(&before)[0]["kind"], "earlier");
+    assert!(has_text(&before, "first question"));
+    // Past it: the oldest lines go.
+    deck.inject(lines(30..45));
+    let after = deck.data();
+    let shown = items(&after);
+    assert_eq!(shown[0]["kind"], "earlier");
+    assert!(!has_text(&after, "first question"));
+    let (old, new) = (rows(&before), rows(&after));
+    assert_eq!(new.len(), shown.len() - 1, "unique keys");
+    let moved = after["current"]["prepended"].as_i64().unwrap()
+        - before["current"]["prepended"].as_i64().unwrap();
+    let kept: Vec<_> = old
+        .iter()
+        .filter_map(|(k, row)| Some((*row, *new.get(k)?)))
+        .collect();
+    assert!(!kept.is_empty() && kept.len() < old.len());
+    for (old_row, new_row) in kept {
+        assert_eq!(new_row - old_row, moved);
+    }
+    assert!(deck.h.with(|e| {
+        let r = e.open.as_ref().unwrap().replay().unwrap();
+        r.history.bytes.len() <= super::open::HISTORY_MAX_BYTES && r.from.is_some()
+    }));
+}
+
 /// Loading earlier output keeps when the app saw a dialog: one that timed
 /// out (by the app's clock, pi writing nothing while it waits) stays timed
 /// out instead of waiting again with a fresh timeout.
@@ -4034,8 +4171,9 @@ fn a_replay_from_inside_a_run_closes_its_dialogs() {
     assert_eq!(dialog_item(&d, "q")["response"], "closed");
 }
 
-/// Loading earlier output of a running session ends even when no line
-/// starts after the start of what is shown (one long last line).
+/// The window of a running session whose last line is longer than a step
+/// reads earlier until a line starts: the long line shows whole, and
+/// loading earlier output goes on before it.
 #[test]
 fn load_earlier_ends_without_a_later_line() {
     let fake = Fake::new();
@@ -4053,22 +4191,24 @@ fn load_earlier_ends_without_a_later_line() {
     fake.set_output(&sub, out);
     let deck = Deck::new(&fake);
     deck.open("local", "sub");
+    let big = |d: &Value| {
+        items(d)
+            .iter()
+            .any(|i| i["text"].as_str().is_some_and(|t| t.starts_with("big ")))
+    };
     let d = deck.wait_data("the tail", |d| {
         d["session"]["status"] == "live" && items(d).first().is_some_and(|i| i["kind"] == "earlier")
     });
-    assert_eq!(items(&d).len(), 1, "the cut line is not shown");
+    assert!(big(&d), "the long line is shown");
+    let shown = items(&d).len();
     act_within(
         &deck,
         json!({"name": "load_earlier", "host": "local", "id": "sub"}),
     )
     .unwrap();
     let d = deck.data();
-    assert!(
-        items(&d)
-            .iter()
-            .any(|i| i["text"].as_str().is_some_and(|t| t.starts_with("big "))),
-        "the long line is shown"
-    );
+    assert!(big(&d));
+    assert!(items(&d).len() > shown, "earlier lines are put in front");
     // The earlier output was read to its end, not followed.
     assert_eq!(fake.log(|l| l.follows.last().copied()), Some(false));
 }
@@ -4113,11 +4253,15 @@ fn load_earlier_of_a_session_no_longer_open_is_dropped_silently() {
     // A load in flight when another session opens.
     fake.hold_reads.store(true, Ordering::SeqCst);
     let reads = || fake.log(|l| l.follows.iter().filter(|f| !**f).count());
+    let windows = reads();
     let in_flight = deck.h.action(load_long());
-    deck.wait("the earlier read", |_| reads() == 1);
+    deck.wait("the earlier read", |_| reads() == windows + 1);
+    // Short's window reads.
+    fake.hold_reads.store(false, Ordering::SeqCst);
     deck.open("local", "short");
     let before = deck.wait_data("the tail of short", |d| has_text(d, "short question"));
     assert_eq!(before["session"]["id"], "short");
+    let read = reads();
     // Its answer, if any, is not an error notice.
     let _ = futures::executor::block_on(in_flight);
     assert_eq!(deck.data()["deck"]["notice"], Value::Null);
@@ -4129,7 +4273,7 @@ fn load_earlier_of_a_session_no_longer_open_is_dropped_silently() {
     assert_eq!(after["deck"]["notice"], Value::Null, "no error is shown");
     assert_eq!(after["current"], before["current"], "short is unchanged");
     assert_eq!(after["session"], before["session"]);
-    assert_eq!(reads(), 1, "nothing more was read");
+    assert_eq!(reads(), read, "nothing more was read");
 }
 
 /// A host whose `babysit events` ends before `hello` (an older babysit) has
@@ -4201,7 +4345,7 @@ fn output_len(fake: &Fake, session: &SessionRef) -> u64 {
 }
 
 /// Opens `local/s1` with output `before`, synced with one user message
-/// `from A` at its end (as its snapshot would be) and its dialogs reported
+/// `from A` at its end and its dialogs reported
 /// (none), then switches to `local/s2`.
 fn sync_s1_then_open_s2(deck: &Deck, before: Vec<u8>) -> u64 {
     let a = SessionRef::new("local", "s1");
@@ -4209,9 +4353,8 @@ fn sync_s1_then_open_s2(deck: &Deck, before: Vec<u8>) -> u64 {
     deck.open("local", "s1");
     let offset = output_len(&deck.fake, &a);
     deck.inject(vec![
-        Update::Reset {
-            messages: vec![json!({"role": "user", "content": "from A"})],
-        },
+        Update::Synced,
+        message(json!({"role": "user", "content": "from A"})),
         scanned(vec![], &[], false),
         Update::Offset(offset),
     ]);
@@ -4221,7 +4364,7 @@ fn sync_s1_then_open_s2(deck: &Deck, before: Vec<u8>) -> u64 {
 
 /// A deck session switched away from shows its transcript again at once
 /// when reopened, attaches from where it stopped, applies what came since
-/// and asks for no snapshot.
+/// and reads no window.
 #[test]
 fn switching_back_shows_the_kept_transcript_and_resumes_it() {
     let fake = Fake::new();
@@ -4247,7 +4390,8 @@ fn switching_back_shows_the_kept_transcript_and_resumes_it() {
     assert_eq!(d["session"]["connected"], true);
     assert_eq!(fake.log(|l| *l.attach_since.last().unwrap()), offset);
     // The state and the stats (the status line), and the stats again
-    // after the assistant message read since; no snapshot.
+    // after the assistant message read since; nothing asks for pi's
+    // conversation.
     let types = types_since(&fake, &a, writes);
     assert_eq!(types[..2], ["get_state", "get_session_stats"]);
     assert!(!types.contains(&"get_messages".to_owned()), "{types:?}");
@@ -4272,10 +4416,10 @@ fn switching_back_shows_the_kept_transcript_and_resumes_it() {
 }
 
 /// A session that started again since it was kept, or whose output is too
-/// far ahead of the kept transcript or shorter than its offset, loads a
-/// snapshot as a first open does.
+/// far ahead of the kept transcript or shorter than its offset, starts over
+/// from the end of its output (a window) as a first open does.
 #[test]
-fn switching_back_loads_a_snapshot_when_the_kept_transcript_cannot_resume() {
+fn switching_back_starts_over_when_the_kept_transcript_cannot_resume() {
     let a = SessionRef::new("local", "s1");
     let restarted = |fake: &Fake| {
         fake.put_row(json!({"id": "s1", "host": "local", "namespace": "pi-rpc",
@@ -4322,25 +4466,25 @@ fn switching_back_loads_a_snapshot_when_the_kept_transcript_cannot_resume() {
         let attaches = fake.log(|l| l.attaches.len());
         deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
             .unwrap();
-        deck.wait(case, |f| {
-            types_since(f, &a, writes).contains(&"get_messages".to_owned())
-        });
         let end = output_len(&fake, &a);
-        deck.wait(case, |f| f.log(|l| *l.attach_since.last().unwrap()) == end);
-        let d = deck.data();
+        // Attached a byte before the end.
+        deck.wait(case, |f| {
+            f.log(|l| *l.attach_since.last().unwrap()) == end - 1
+        });
+        // The window at the end replaces the transcript.
+        let d = deck.wait_data(case, |d| !has_text(d, "from A"));
+        if case == "restarted" {
+            assert!(has_text(&d, "new run"), "{case}");
+        }
         assert_eq!(d["session"]["status"], "connecting", "{case}");
         assert_eq!(d["session"]["connected"], false, "{case}");
         assert!(fake.log(|l| l.attaches.len()) > attaches, "{case}");
-        // The snapshot replaces the transcript.
-        deck.inject(vec![Update::Reset {
-            messages: vec![json!({"role": "user", "content": "snapshot"})],
-        }]);
-        let d = deck.data();
         assert!(
-            has_text(&d, "snapshot") && !has_text(&d, "from A"),
+            types_since(&fake, &a, writes).contains(&"get_session_stats".to_owned()),
             "{case}"
         );
-        assert_eq!(d["session"]["status"], "live", "{case}");
+        deck.inject(vec![Update::Synced]);
+        assert_eq!(deck.data()["session"]["status"], "live", "{case}");
     }
 }
 
@@ -4416,7 +4560,7 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
 
     deck.open("local", "s1");
     deck.inject(
-        std::iter::once(Update::Reset { messages: vec![] })
+        std::iter::once(Update::Synced)
             .chain(records.iter().map(|r| line(r.clone())))
             .collect(),
     );
@@ -4785,7 +4929,7 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     // Connecting for the first time: nothing shown is old.
     assert_eq!(deck.data()["session"]["status"], "connecting");
     assert_eq!(stale(&deck.data()), "");
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.inject(synced());
     assert_eq!(deck.data()["session"]["status"], "live");
     assert_eq!(stale(&deck.data()), "");
     deck.inject(vec![Update::State(ConnState::Reconnecting { offset: 0 })]);
@@ -4854,7 +4998,11 @@ fn a_kept_transcript_is_as_old_as_when_it_was_left() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Window {
+            frames: Vec::new(),
+            from: 0,
+        },
+        Update::Synced,
         Update::Dialogs(DialogScan::default()),
     ]);
     let left = deck.h.with(|e| {
@@ -4970,17 +5118,151 @@ fn children_are_the_running_sessions_started_from_the_open_one() {
     assert_eq!(deck.data()["children_summary"], "1 process running");
 }
 
-/// Until a deck session's snapshot comes, `$.current.items` shows the
-/// preview of the output before the attach (replayed as a read-only
-/// transcript, without an `earlier` row); the snapshot replaces it, and a
-/// preview that arrives after it is ignored. The preview is only shown:
-/// the transcript (its dialogs, what is kept for switching back) does not
-/// get its lines, and the session still says connecting.
+/// A deck session that runs opens from the end of its output, as a
+/// read-only transcript does: the window shows with an `earlier` row, the
+/// session is live once pi answers on the attach, and nothing asks pi for
+/// its conversation. Scrolling up loads the output before the window and
+/// rebuilds the transcript with it, keeping the lines read since, notices
+/// and the dialogs the app answered. Switched away from and back, it shows
+/// the same transcript and still loads earlier output.
 #[test]
-fn a_deck_session_previews_its_output_until_the_snapshot() {
+fn a_deck_session_opens_from_the_end_of_its_output_and_loads_earlier() {
+    let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let mut output = Vec::new();
+    for i in 0..3000 {
+        let l = json!({"type": "message_end", "message": {"role": "user",
+            "content": [{"type": "text", "text": format!("line {i:04} {}", "x".repeat(60))}]}});
+        output.extend(l.to_string().into_bytes());
+        output.push(b'\n');
+    }
+    let dialog = json!({"type": "extension_ui_request", "id": "d1", "method": "confirm",
+        "title": "?"});
+    output.extend(dialog.to_string().into_bytes());
+    output.push(b'\n');
+    let o = output.len() as u64;
+    let step = crate::tail::TRANSCRIPT_STEP_BYTES;
+    assert!(o > step && o < 2 * step);
+    fake.set_output(&s1, output);
+    fake.answer_sync.store(true, Ordering::SeqCst);
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let d = deck.wait_data("live", |d| d["session"]["status"] == "live");
+    let items = d["current"]["items"].as_array().unwrap();
+    assert_eq!(items[0]["kind"], "earlier", "{:#?}", &items[..2]);
+    let text = d["current"]["items"].to_string();
+    assert!(text.contains("line 2999") && !text.contains("line 0000"));
+    assert_eq!(
+        fake.log(|l| l.attach_since.clone()),
+        [o - 1],
+        "a byte early"
+    );
+    // The window, then the dialogs before it (none: nothing asked there).
+    assert!(
+        fake.log(|l| l.logs.iter().all(|(s, since)| *s == s1 && *since < o)),
+        "only the output before the attach is read"
+    );
+    let written: Vec<Value> =
+        fake.log(|l| l.writes.iter().map(|(_, v)| v["type"].clone()).collect());
+    assert_eq!(written, [json!("get_state"), json!("get_session_stats")]);
+
+    // A line read since, a notice and an answered dialog.
+    deck.inject(vec![message(
+        json!({"role": "user", "content": "live line"}),
+    )]);
+    deck.act(json!({"name": "answer_dialog", "host": "local", "id": "s1",
+        "request_id": "d1", "answer": {"confirmed": true}}))
+        .unwrap();
+    let answered = |d: &Value| dialog_item(d, "d1")["pending"] == false;
+    deck.wait_data("answered", answered);
+    deck.h.with(|e| {
+        let open = e.open.as_mut().unwrap();
+        open.push_notice(NoticeLevel::Info, "a notice".into());
+        e.mark();
+    });
+
+    deck.act(json!({"name": "load_earlier"})).unwrap();
+    let d = deck.wait_data("earlier output", |d| {
+        d["current"]["items"].to_string().contains("line 0000")
+    });
+    let items = d["current"]["items"].as_array().unwrap();
+    assert_ne!(items[0]["kind"], "earlier", "the output's start");
+    assert!(d["current"]["prepended"].as_i64().unwrap() > 0);
+    let text = d["current"]["items"].to_string();
+    for s in ["line 2999", "live line", "a notice"] {
+        assert!(text.contains(s), "{s}");
+    }
+    assert!(answered(&d), "{:#}", dialog_item(&d, "d1"));
+    // The keys of the items shown before stay: one item per line.
+    let keys: HashSet<String> = items.iter().map(|i| i["key"].to_string()).collect();
+    assert_eq!(keys.len(), items.len());
+
+    // Switched away and back: the kept transcript, from where it starts.
+    deck.open("local", "s2");
+    deck.open("local", "s1");
+    let d = deck.wait_data("resumed", |d| d["session"]["status"] == "live");
+    assert!(d["current"]["items"].to_string().contains("line 0000"));
+    assert_eq!(fake.log(|l| l.attach_since.len()), 3);
+    let written: Vec<Value> =
+        fake.log(|l| l.writes.iter().map(|(_, v)| v["type"].clone()).collect());
+    assert!(!written.contains(&json!("get_messages")), "{written:?}");
+}
+
+/// A kept transcript resumed from the cache still loads earlier output.
+#[test]
+fn a_resumed_deck_transcript_loads_earlier_output() {
+    let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let mut output = Vec::new();
+    for i in 0..3000 {
+        let l = json!({"type": "message_end", "message": {"role": "user",
+            "content": [{"type": "text", "text": format!("line {i:04} {}", "x".repeat(60))}]}});
+        output.extend(l.to_string().into_bytes());
+        output.push(b'\n');
+    }
+    fake.set_output(&s1, output);
+    fake.answer_sync.store(true, Ordering::SeqCst);
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.wait_data("dialogs reported", |d| d["session"]["status"] == "live");
+    deck.wait("the dialogs", |_| {
+        deck.h.with(|e| {
+            e.open.as_ref().is_some_and(|o| {
+                matches!(
+                    o.body,
+                    Body::Deck {
+                        dialogs_reported: true,
+                        ..
+                    }
+                )
+            })
+        })
+    });
+    deck.open("local", "s2");
+    deck.open("local", "s1");
+    let d = deck.wait_data("resumed", |d| d["session"]["status"] == "live");
+    assert_eq!(d["current"]["items"][0]["kind"], "earlier");
+    deck.act(json!({"name": "load_earlier"})).unwrap();
+    deck.wait_data("earlier output", |d| {
+        d["current"]["items"].to_string().contains("line 0000")
+    });
+}
+
+/// A deck session that starts over (it restarted, or a kept transcript was
+/// too far behind) gets a new window: it replaces the transcript, keeping
+/// its notices; the dialogs pending in it are kept apart and restored with
+/// the ones the scan reports.
+#[test]
+fn a_new_window_replaces_the_deck_transcript() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
+    deck.inject(vec![
+        Update::Synced,
+        message(json!({"role": "user", "content": "before the restart"})),
+        dialog_request("old", "confirm", json!({})),
+        Update::Dialogs(DialogScan::default()),
+    ]);
     let frame = |v: Value, start: u64| {
         let bytes = v.to_string().into_bytes();
         crate::framing::Frame {
@@ -4990,164 +5272,153 @@ fn a_deck_session_previews_its_output_until_the_snapshot() {
             marker: false,
         }
     };
-    let preview = Update::Preview {
-        frames: vec![
-            frame(
-                json!({"type": "message_end", "message": {"role": "user",
-                    "content": [{"type": "text", "text": "from the preview"}]}}),
-                100,
-            ),
-            frame(
-                json!({"type": "extension_ui_request", "id": "d1", "method": "confirm",
-                    "title": "?"}),
-                200,
-            ),
-        ],
-        from: 50,
-    };
-    deck.inject(vec![preview.clone()]);
-    let d = deck.wait_data("the preview", |d| {
-        d["current"]["items"]
-            .to_string()
-            .contains("from the preview")
-    });
-    let items = d["current"]["items"].as_array().unwrap();
-    assert!(items.iter().any(|i| i["kind"] == "user"), "{items:#?}");
-    assert!(!items.iter().any(|i| i["kind"] == "earlier"), "{items:#?}");
-    // Nobody answers in the preview: its dialog shows closed, without
-    // answer controls.
-    let dialog = items
-        .iter()
-        .find(|i| i["kind"] == "extension_ui")
-        .expect("the dialog");
-    assert_eq!(dialog["pending"], false, "{dialog:#}");
-    assert_eq!(dialog["response"], "closed", "{dialog:#}");
-    assert_eq!(d["session"]["status"], "connecting");
-    assert_eq!(d["session"]["connected"], false);
-    assert_eq!(d["session"]["needs_attention"], false);
-    let transcript_items = deck.h.with(|e| {
-        let open = e.open.as_ref().unwrap();
-        assert!(open.transcript.pending_dialogs().is_empty());
-        open.transcript.items.len()
-    });
-    assert_eq!(transcript_items, 0, "the transcript gets nothing");
-
-    // The snapshot replaces it.
     deck.inject(vec![
-        Update::Reset {
-            messages: vec![json!({"role": "user", "content": "from the snapshot"})],
+        Update::State(ConnState::Connecting),
+        Update::Notice {
+            level: NoticeLevel::Info,
+            text: "it restarted: loading the transcript again".into(),
         },
-        Update::Dialogs(DialogScan::default()),
+        Update::Window {
+            frames: vec![frame(
+                json!({"type": "message_end", "message": {"role": "user", "content": "after"}}),
+                0,
+            )],
+            from: 0,
+        },
     ]);
-    let d = deck.wait_data("the snapshot", |d| {
-        d["current"]["items"]
-            .to_string()
-            .contains("from the snapshot")
-    });
-    assert!(
-        !d["current"]["items"]
-            .to_string()
-            .contains("from the preview")
-    );
-    assert_eq!(d["session"]["needs_attention"], false);
-
-    // Late: ignored.
-    deck.inject(vec![preview]);
     let d = deck.data();
-    assert!(
-        !d["current"]["items"]
-            .to_string()
-            .contains("from the preview")
-    );
-    assert!(
-        d["current"]["items"]
-            .to_string()
-            .contains("from the snapshot")
-    );
-
-    // The transcript kept for switching back is the snapshot's.
-    deck.open("local", "s2");
-    let s1 = SessionRef::new("local", "s1");
-    let kept = deck.h.with(move |e| {
-        e.cache
-            .take(&s1)
-            .map(|c| serde_json::to_string(&c.transcript.to_value()).unwrap())
-    });
-    let kept = kept.expect("kept");
-    assert!(kept.contains("from the snapshot"));
-    assert!(!kept.contains("from the preview"));
+    let text = d["current"]["items"].to_string();
+    assert!(!text.contains("before the restart"), "{text}");
+    assert!(text.contains("after") && text.contains("loading the transcript again"));
+    assert_eq!(d["current"]["items"][0]["kind"], "notice", "notices first");
+    assert_eq!(d["session"]["status"], "connecting");
+    deck.inject(vec![Update::Synced, Update::Dialogs(DialogScan::default())]);
+    let d = deck.data();
+    assert_eq!(d["session"]["status"], "live");
+    assert_eq!(dialog_item(&d, "old")["pending"], true, "kept and restored");
 }
 
-/// A deck session's preview goes when its driver starts syncing again
-/// (connecting): it belonged to the attach before.
+/// A process's Log view reads the end of its output and loads earlier
+/// output on scrolling up, as a transcript does: a `log_earlier` row first,
+/// the header says its list is the log's and can load earlier, and the
+/// lines shown keep their keys (where they start) while `$.log.prepended`
+/// says how far they moved. New lines past the log's bound push the first
+/// ones out, which brings the row back, saying the log keeps all it can.
 #[test]
-fn a_deck_preview_goes_when_syncing_starts_again() {
+fn a_process_log_loads_earlier_output_and_keeps_its_end() {
+    let fake = Fake::all_kinds();
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    let proc_row = row_by_kind(&deck.data(), "process", true);
+    let s = item_ref(&proc_row);
+    let mut output = Vec::new();
+    let mut i = 0;
+    while (output.len() as u64) < crate::tail::LOG_STEP_BYTES * 3 / 2 {
+        output.extend(format!("\x1b[1mline {i:05}\x1b[0m {}\n", "y".repeat(50)).into_bytes());
+        i += 1;
+    }
+    let last = i - 1;
+    fake.set_output(&s, output);
+    deck.open(&s.host, &s.id);
+    let d = deck.wait_data("the end of the log", |d| {
+        d["log"]["lines"]
+            .to_string()
+            .contains(&format!("line {last:05}"))
+    });
+    let lines = d["log"]["lines"].as_array().unwrap();
+    assert_eq!(lines[0]["kind"], "log_earlier", "{:#}", lines[0]);
+    assert_eq!(lines[0]["more"], true);
+    assert!(!d["log"]["lines"].to_string().contains("line 00000"));
+    let header = deck.h.with(|e| e.header());
+    assert!(header.log_view && header.can_load_earlier);
+    assert_eq!(header.items(), "$.log.lines");
+    let first_key = lines[1]["key"].clone();
+
+    deck.act(json!({"name": "load_earlier"})).unwrap();
+    let d = deck.wait_data("earlier output", |d| {
+        d["log"]["lines"].to_string().contains("line 00000")
+    });
+    let lines = d["log"]["lines"].as_array().unwrap();
+    assert_eq!(lines[0]["text"], format!("line 00000 {}", "y".repeat(50)));
+    let moved = d["log"]["prepended"].as_i64().unwrap();
+    let at = lines.iter().position(|l| l["key"] == first_key).unwrap();
+    assert_eq!(
+        at as i64,
+        1 + moved,
+        "the line shown first moved by `prepended`"
+    );
+    let keys: HashSet<String> = lines.iter().map(|l| l["key"].to_string()).collect();
+    assert_eq!(keys.len(), lines.len());
+    let header = deck.h.with(|e| e.header());
+    assert!(!header.can_load_earlier, "the output's start");
+    assert_eq!(header.prepended, moved);
+
+    // Past the bound: the first lines go, and the row comes back.
+    let count = lines.len();
+    deck.h.with(|e| {
+        let p = match &mut e.open.as_mut().unwrap().body {
+            Body::Process(p) => p,
+            _ => unreachable!(),
+        };
+        let mut small = crate::tail::LogBuffer::new(80);
+        small.push("a".repeat(40), 0);
+        small.push("b".repeat(40), 41);
+        p.log = small;
+        p.log_prepended = 0;
+        e.mark();
+    });
+    deck.inject(vec![Update::LogLine {
+        text: "c".repeat(40),
+        start: 82,
+    }]);
+    let d = deck.data();
+    let lines = d["log"]["lines"].as_array().unwrap();
+    assert_eq!(lines[0]["kind"], "log_earlier");
+    assert_eq!(lines[0]["kept_all"], true);
+    assert_eq!(lines[1]["key"], 41);
+    // One line went, the row came: the others stay where they were.
+    assert_eq!(d["log"]["prepended"], 0);
+    assert!(!deck.h.with(|e| e.header()).can_load_earlier);
+    assert!(count > 3);
+}
+
+/// A new window (the session restarted) drops earlier output still being
+/// read for the old one, and answers its request first.
+#[test]
+fn a_new_window_answers_a_load_earlier_in_flight() {
     let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let mut output = Vec::new();
+    for i in 0..3000 {
+        let l = json!({"type": "message_end", "message": {"role": "user",
+            "content": [{"type": "text", "text": format!("line {i:04} {}", "x".repeat(60))}]}});
+        output.extend(l.to_string().into_bytes());
+        output.push(b'\n');
+    }
+    fake.set_output(&s1, output);
+    fake.answer_sync.store(true, Ordering::SeqCst);
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
-    let bytes = json!({"type": "message_end", "message": {"role": "user",
-        "content": [{"type": "text", "text": "previewed"}]}})
-    .to_string()
-    .into_bytes();
-    let preview = Update::Preview {
-        frames: vec![crate::framing::Frame {
-            start: 0,
-            end: bytes.len() as u64 + 1,
-            bytes,
-            marker: false,
-        }],
-        from: 0,
-    };
-    deck.inject(vec![preview]);
-    deck.wait_data("the preview", |d| {
-        d["current"]["items"].to_string().contains("previewed")
+    deck.wait_data("live", |d| d["session"]["status"] == "live");
+    fake.hold_reads.store(true, Ordering::SeqCst);
+    let reads = || fake.log(|l| l.follows.iter().filter(|f| !**f).count());
+    let before = reads();
+    let action: Action =
+        serde_json::from_value(json!({"name": "load_earlier", "host": "local", "id": "s1"}))
+            .unwrap();
+    let in_flight = deck.h.action(action);
+    deck.wait("the earlier read", |_| reads() > before);
+    deck.h.with(|e| {
+        e.apply_updates(vec![Update::Window {
+            frames: Vec::new(),
+            from: 10,
+        }])
     });
-    deck.inject(vec![Update::State(ConnState::Connecting)]);
-    let d = deck.data();
-    assert!(!d["current"]["items"].to_string().contains("previewed"));
-}
-
-/// A deck session that exits, or whose driver fails, before its snapshot
-/// comes drops its preview: no snapshot will replace it, and the
-/// transcript's notices (how it ended) show.
-#[test]
-fn a_deck_preview_goes_when_the_driver_ends() {
-    let ends = [
-        (
-            ConnState::Exited(SessionStatus {
-                state: SessionState::Stopped("exited".into()),
-                output_bytes: 0,
-                exit_code: Some(0),
-            }),
-            "session exited",
-        ),
-        (ConnState::Error("attach failed".into()), "attach failed"),
-    ];
-    for (end, notice) in ends {
-        let fake = Fake::new();
-        let deck = Deck::new(&fake);
-        deck.open("local", "s1");
-        let bytes = json!({"type": "message_end", "message": {"role": "user",
-            "content": [{"type": "text", "text": "previewed"}]}})
-        .to_string()
-        .into_bytes();
-        deck.inject(vec![Update::Preview {
-            frames: vec![crate::framing::Frame {
-                start: 0,
-                end: bytes.len() as u64 + 1,
-                bytes,
-                marker: false,
-            }],
-            from: 0,
-        }]);
-        deck.wait_data("the preview", |d| {
-            d["current"]["items"].to_string().contains("previewed")
-        });
-        deck.inject(vec![Update::State(end)]);
-        let items = deck.data()["current"]["items"].to_string();
-        assert!(!items.contains("previewed"), "{items}");
-        assert!(items.contains(notice), "{items}");
-    }
+    assert!(futures::executor::block_on(in_flight).is_ok());
+    assert!(
+        deck.h
+            .with(|e| e.open.as_ref().unwrap().replay().unwrap().loading.is_none())
+    );
 }
 
 // -- The outbox --------------------------------------------------------
@@ -5416,7 +5687,7 @@ fn without_keyed_sends_entries_wait_for_the_attachment() {
         });
         assert_eq!(d["session"]["status"], "connecting");
         assert!(prompt_texts(&fake).is_empty());
-        deck.inject(vec![Update::Reset { messages: vec![] }]);
+        deck.inject(synced());
         deck.wait("the write", |f| prompt_texts(f) == ["old host"]);
         deck.wait_data("sent", |d| {
             outbox(d).first().is_some_and(|e| e["sent"] == true)
@@ -5466,7 +5737,7 @@ fn long_prompts_take_the_live_path() {
         .act(json!({"name": "send_prompt", "text": long}))
         .unwrap_err();
     assert!(e.starts_with("not connected"), "{e}");
-    deck.inject(vec![Update::Reset { messages: vec![] }]);
+    deck.inject(synced());
     deck.act(json!({"name": "send_prompt", "text": long}))
         .unwrap();
     assert_eq!(prompt_texts(&fake), std::slice::from_ref(&long));
@@ -5497,7 +5768,11 @@ fn dialog_answers_go_through_the_outbox() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Window {
+            frames: Vec::new(),
+            from: 0,
+        },
+        Update::Synced,
         dialog_request("q", "confirm", json!({})),
         Update::State(ConnState::Reconnecting { offset: 1 }),
     ]);
@@ -5779,7 +6054,11 @@ fn dialog_state_survives_a_restart() {
     deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Window {
+            frames: Vec::new(),
+            from: 0,
+        },
+        Update::Synced,
         scanned(vec![], &[], false),
         line(json!({"type": "agent_start"})),
         dialog_request("asked", "confirm", json!({})),
@@ -5819,7 +6098,11 @@ fn dialog_state_survives_a_restart() {
     // Opened again, the scan finds the answered one: shown answered.
     deck.open("local", "s1");
     deck.inject(vec![
-        Update::Reset { messages: vec![] },
+        Update::Window {
+            frames: Vec::new(),
+            from: 0,
+        },
+        Update::Synced,
         scanned(vec![earlier_dialog("asked", true)], &[], false),
     ]);
     let d = deck.data();
@@ -6070,19 +6353,32 @@ fn items_with(d: &Value, text: &str) -> usize {
         .count()
 }
 
-/// What a deck transcript is built from: a state answered before the
-/// snapshot, the snapshot, the dialogs found before it (one kept), a run
-/// with a dialog (with a timeout) and a message, up to offset 500.
+/// What a deck transcript is built from: its window (a message, from
+/// offset 0), a state answered after it, the dialogs found before it (one
+/// kept), a run with a dialog (with a timeout) and a message, up to offset
+/// 500.
 fn deck_sources() -> Vec<Update> {
+    let hello = json!({"type": "message_end", "message": {"role": "user",
+        "content": "hello", "timestamp": 1}})
+    .to_string()
+    .into_bytes();
+    let end = hello.len() as u64 + 1;
     vec![
+        Update::Window {
+            frames: vec![crate::framing::Frame {
+                bytes: hello,
+                start: 0,
+                end,
+                marker: false,
+            }],
+            from: 0,
+        },
         line(
             json!({"type": "response", "id": "x-1", "command": "get_state", "success": true,
             "data": {"isStreaming": false, "thinkingLevel": "high",
                 "model": {"id": "m1", "provider": "p"}}}),
         ),
-        Update::Reset {
-            messages: vec![json!({"role": "user", "content": "hello", "timestamp": 1})],
-        },
+        Update::Synced,
         scanned(vec![earlier_dialog("before", false)], &[], false),
         line(json!({"type": "agent_start"})),
         dialog_request("asked", "confirm", json!({"timeout": 600_000})),
@@ -6096,7 +6392,7 @@ fn deck_sources() -> Vec<Update> {
 
 /// A deck transcript's mirror shows it after a restart at once, as it was
 /// (`$.current` the same), with how old it is, and the driver resumes
-/// exactly where it ends: from its offset, without a snapshot; the lines
+/// exactly where it ends: from its offset, without a window; the lines
 /// after it show once.
 #[test]
 fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset() {
@@ -6118,7 +6414,7 @@ fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset(
     let deck = with_store(&fake, &dir);
     deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
     let attaches = fake.log(|l| l.attaches.len());
-    let snapshots = writes_of(&fake, "get_messages").len();
+    let logs = fake.log(|l| l.logs.len());
     deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
         .unwrap();
     let d = deck.data();
@@ -6130,12 +6426,9 @@ fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset(
     deck.wait("the resume commands", |f| {
         writes_of(f, "get_session_stats").len() > 1
     });
-    assert_eq!(
-        writes_of(&fake, "get_messages").len(),
-        snapshots,
-        "no snapshot"
-    );
+    assert!(writes_of(&fake, "get_messages").is_empty());
     std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(fake.log(|l| l.logs.len()), logs, "no window");
     assert_eq!(deck.data()["current"], live["current"]);
     stop(deck, &dir);
 
@@ -6155,6 +6448,64 @@ fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset(
     let n = live["current"]["items"].as_array().unwrap().len();
     // Only the message is new.
     assert_eq!(d["current"]["items"].as_array().unwrap().len(), n + 1);
+    drop(deck);
+    clean(&dir);
+}
+
+/// A deck transcript's mirror records only the lines its history keeps:
+/// not those the reducer ignores (`turn_start`, `turn_end`, `agent_end`)
+/// nor the `toolResult` messages (they give the same items). After a
+/// restart it shows the same transcript.
+#[test]
+fn a_deck_mirror_records_only_what_its_history_keeps() {
+    let dir = scratch_store("mirror-kept");
+    let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    let mut sources = deck_sources();
+    let offset = sources.pop().unwrap();
+    let tool_result = json!({"role": "toolResult", "toolCallId": "c1", "toolName": "job",
+        "content": [{"type": "text", "text": "tool output"}], "isError": false,
+        "timestamp": 3});
+    sources.extend([
+        line(json!({"type": "turn_start"})),
+        message(json!({"role": "assistant", "timestamp": 2,
+            "content": [{"type": "toolCall", "id": "c1", "name": "job",
+                "arguments": {"command": "a"}}]})),
+        line(
+            json!({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "job",
+            "args": {"command": "a"}}),
+        ),
+        line(
+            json!({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "job",
+            "result": {"content": [{"type": "text", "text": "tool output"}]},
+            "isError": false}),
+        ),
+        line(json!({"type": "message_start", "message": tool_result})),
+        line(json!({"type": "message_end", "message": tool_result})),
+        line(json!({"type": "turn_end"})),
+        line(json!({"type": "agent_end"})),
+        offset,
+    ]);
+    deck.inject(sources);
+    let live = deck.data();
+    assert_eq!(items_with(&live, "tool output"), 1);
+    stop(deck, &dir);
+    let file = std::fs::read(mirror_file(&dir, "local", "s1")).unwrap();
+    let has = |s: &str| file.windows(s.len()).any(|w| w == s.as_bytes());
+    assert!(has("first answer") && has("tool_execution_end"));
+    for s in ["turn_start", "turn_end", "agent_end", "toolResult"] {
+        assert!(!has(s), "{s} recorded");
+    }
+
+    fake.set_output(&s1, filler(500));
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    assert_eq!(deck.data()["current"], live["current"]);
     drop(deck);
     clean(&dir);
 }
@@ -6189,9 +6540,10 @@ fn a_replay_mirror_shows_its_transcript_and_reads_on_from_its_end() {
         .unwrap();
     assert_eq!(deck.data()["current"], live["current"]);
     deck.wait("the log", |f| f.log(|l| l.logs.len()) > logs);
+    // From a byte before it: the end of its last line.
     assert_eq!(
         fake.log(|l| l.logs.last().unwrap().clone()),
-        (r1.clone(), end)
+        (r1.clone(), end - 1)
     );
     deck.wait_data("live", |d| d["session"]["live"] == true);
     assert_eq!(deck.data()["current"], live["current"]);
@@ -6231,7 +6583,11 @@ fn a_mirror_cut_off_in_its_last_record_is_read_up_to_it() {
     let mut out = filler(500);
     out.extend(&next);
     deck.inject(vec![
-        Update::Line(Line::parse(&next[..next.len() - 1])),
+        Update::Frame {
+            bytes: next[..next.len() - 1].to_vec(),
+            start: 500,
+            end: out.len() as u64,
+        },
         Update::Offset(out.len() as u64),
     ]);
     assert_eq!(items_with(&deck.data(), "cut off"), 1);
@@ -6293,10 +6649,11 @@ fn a_mirror_of_another_start_is_dropped() {
 }
 
 /// A resumed deck session whose output ran more than `MAX_CATCH_UP` past
-/// its mirror's offset loads a snapshot instead, showing the mirror's
-/// transcript until then; the new snapshot replaces the mirror.
+/// its mirror's offset starts over from a window at the end of the output,
+/// showing the mirror's transcript until then; the new window replaces the
+/// mirror.
 #[test]
-fn a_deck_mirror_too_far_behind_is_replaced_by_a_new_snapshot() {
+fn a_deck_mirror_too_far_behind_is_replaced_by_a_new_window() {
     let dir = scratch_store("mirror-gap");
     let fake = Fake::new();
     let s1 = SessionRef::new("local", "s1");
@@ -6306,29 +6663,36 @@ fn a_deck_mirror_too_far_behind_is_replaced_by_a_new_snapshot() {
     deck.inject(deck_sources());
     stop(deck, &dir);
 
-    let far = 500 + crate::pi::sync::MAX_CATCH_UP as usize + 1000;
-    fake.set_output(&s1, filler(far));
+    // pi answers, so the dialogs before the new window are reported and
+    // its mirror is written.
+    fake.answer_sync.store(true, Ordering::SeqCst);
+    let mut out = filler(500 + crate::pi::sync::MAX_CATCH_UP as usize + 1000);
+    out.extend(message_line("user", "a new window"));
+    let far = out.len() as u64;
+    fake.set_output(&s1, out);
     let deck = with_store(&fake, &dir);
     deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
     deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
         .unwrap();
-    deck.wait("the snapshot asked for", |f| {
-        !writes_of(f, "get_messages").is_empty()
-    });
-    // Still the mirror's transcript until the snapshot comes.
-    assert_eq!(items_with(&deck.data(), "first answer"), 1);
-    deck.inject(vec![
-        Update::Reset {
-            messages: vec![json!({"role": "user", "content": "a new snapshot", "timestamp": 9})],
-        },
-        scanned(vec![], &[], false),
-        Update::Offset(far as u64),
-    ]);
-    let d = deck.data();
+    let d = deck.wait_data("the new window", |d| items_with(d, "a new window") == 1);
     assert_eq!(items_with(&d, "first answer"), 0);
-    assert_eq!(items_with(&d, "a new snapshot"), 1);
+    assert!(writes_of(&fake, "get_messages").is_empty());
+    deck.wait("the dialogs reported", |_| {
+        deck.h.with(|e| {
+            e.open.as_ref().is_some_and(|o| {
+                matches!(
+                    o.body,
+                    Body::Deck {
+                        dialogs_reported: true,
+                        ..
+                    }
+                )
+            })
+        })
+    });
     stop(deck, &dir);
 
+    fake.answer_sync.store(false, Ordering::SeqCst);
     let deck = with_store(&fake, &dir);
     deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
     let attaches = fake.log(|l| l.attaches.len());
@@ -6336,9 +6700,10 @@ fn a_deck_mirror_too_far_behind_is_replaced_by_a_new_snapshot() {
         .unwrap();
     let d = deck.data();
     assert_eq!(items_with(&d, "first answer"), 0);
-    assert_eq!(items_with(&d, "a new snapshot"), 1);
+    assert_eq!(items_with(&d, "a new window"), 1);
     deck.wait("the attach", |f| f.log(|l| l.attaches.len()) > attaches);
-    assert_eq!(fake.log(|l| *l.attach_since.last().unwrap()), far as u64);
+    // The answers pi wrote after the window are covered too.
+    assert!(fake.log(|l| *l.attach_since.last().unwrap()) >= far);
     drop(deck);
     clean(&dir);
 }
@@ -6419,10 +6784,10 @@ fn a_replay_mirror_too_far_behind_is_replaced_by_the_end_of_the_output() {
     let d = deck.wait_data("the end of the output", |d| items_with(d, "the end") == 1);
     assert_eq!(items_with(&d, "question one"), 0);
     assert_eq!(d["current"]["items"][0]["kind"], "earlier");
-    let since = len - crate::tail::TRANSCRIPT_STEP_BYTES - 1;
+    // Followed from the end of the window, the output's end.
     assert_eq!(
         fake.log(|l| l.logs.last().unwrap().clone()),
-        (r1.clone(), since)
+        (r1.clone(), len - 1)
     );
     stop(deck, &dir);
 
@@ -6433,7 +6798,9 @@ fn a_replay_mirror_too_far_behind_is_replaced_by_the_end_of_the_output() {
     let d = deck.data();
     assert_eq!(items_with(&d, "the end"), 1);
     assert_eq!(items_with(&d, "question one"), 0);
-    deck.wait("the log", |f| f.log(|l| l.logs.last().unwrap().1 == len));
+    deck.wait("the log", |f| {
+        f.log(|l| l.logs.last().unwrap().1 == len - 1)
+    });
     drop(deck);
     clean(&dir);
 }
@@ -6489,7 +6856,7 @@ fn sessions_switched_away_from_come_back_from_their_mirrors() {
     deck.wait("the log", |f| f.log(|l| l.logs.len()) > logs);
     assert_eq!(
         fake.log(|l| l.logs.last().unwrap().clone()),
-        (r1, out.len() as u64)
+        (r1, out.len() as u64 - 1)
     );
     drop(deck);
     clean(&dir);

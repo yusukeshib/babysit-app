@@ -390,9 +390,6 @@ pub mod command {
     pub fn get_state() -> Value {
         json!({"type": "get_state"})
     }
-    pub fn get_messages() -> Value {
-        json!({"type": "get_messages"})
-    }
     pub fn get_session_stats() -> Value {
         json!({"type": "get_session_stats"})
     }

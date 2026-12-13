@@ -62,7 +62,8 @@ pub(crate) mod args {
     }
 
     /// [`log`] with `filter` (babysit 0.30.0): `--until N` when it has an
-    /// end, and one `--skip-json` per skip rule.
+    /// end, one `--skip-json` per skip rule, `--skip-partial` (0.31.0) and
+    /// `--last-kept N` (0.34.0).
     pub fn log_with(s: &SessionRef, since: u64, follow: bool, filter: &LogFilter) -> Vec<String> {
         let mut a = log(s, since, follow);
         if let Some(until) = filter.until {
@@ -70,6 +71,12 @@ pub(crate) mod args {
         }
         for rule in filter.skip {
             a.extend(owned(&["--skip-json", rule]));
+        }
+        if filter.skip_partial {
+            a.push("--skip-partial".to_owned());
+        }
+        if let Some(bytes) = filter.last_kept {
+            a.extend(owned(&["--last-kept", &bytes.to_string()]));
         }
         a
     }
@@ -488,12 +495,77 @@ pub struct LogFilter {
     /// `K=V` of one rule is replaced by a marker line
     /// ([`crate::framing::skip_marker`]) that says how long it was.
     pub skip: &'static [&'static str],
+    /// `--skip-partial` (babysit 0.31.0): when the first line read starts
+    /// before `since` (byte `since - 1` is not a LF), it is replaced by one
+    /// skip marker for its bytes from `since` through its LF. Only for a
+    /// read that drops that partial line anyway, never for one that
+    /// resumes inside a line it continues.
+    pub skip_partial: bool,
+    /// `--last-kept BYTES` (babysit 0.34.0, with `until`): only the end of
+    /// the range is sent, from the latest line start `S` from which the
+    /// lines not skipped hold `BYTES` (or the first line start when they
+    /// never do); the bytes from `since` to `S` come as one skip marker
+    /// first, so offsets stay exact. One round trip for what a reader that
+    /// wants that many bytes of lines shown would otherwise read in growing
+    /// steps (see [`crate::tail::read_window`]).
+    pub last_kept: Option<u64>,
 }
 
 impl LogFilter {
     /// Leaves out nothing: a plain `babysit log`.
     pub fn is_empty(&self) -> bool {
-        self.until.is_none() && self.skip.is_empty()
+        self.until.is_none()
+            && self.skip.is_empty()
+            && !self.skip_partial
+            && self.last_kept.is_none()
+    }
+
+    /// What of this filter a babysit taking `flags` is given.
+    pub fn within(&self, flags: LogFlags) -> LogFilter {
+        match flags {
+            LogFlags::Plain => LogFilter::default(),
+            LogFlags::Filters => LogFilter {
+                skip_partial: false,
+                last_kept: None,
+                ..*self
+            },
+            LogFlags::SkipPartial => LogFilter {
+                last_kept: None,
+                ..*self
+            },
+            LogFlags::LastKept => *self,
+        }
+    }
+}
+
+/// Which `babysit log` flags a host's babysit takes. Ordered: each level
+/// takes those of the levels below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogFlags {
+    /// None of them (older than 0.30.0): a plain `babysit log`.
+    Plain,
+    /// `--until` and `--skip-json` (0.30.0).
+    Filters,
+    /// Also `--skip-partial` (0.31.0).
+    SkipPartial,
+    /// Also `--last-kept` (0.34.0).
+    LastKept,
+}
+
+impl LogFlags {
+    /// The newest level, assumed until a host rejects it.
+    pub const NEWEST: LogFlags = LogFlags::LastKept;
+
+    /// The level to try after a babysit rejected `filter` (given at its
+    /// level): the one below what it used.
+    pub fn below(filter: &LogFilter) -> LogFlags {
+        if filter.last_kept.is_some() {
+            LogFlags::SkipPartial
+        } else if filter.skip_partial {
+            LogFlags::Filters
+        } else {
+            LogFlags::Plain
+        }
     }
 }
 
@@ -587,16 +659,17 @@ pub trait Transport: Send + Sync + 'static {
         let _ = filter;
         self.log(session, since, follow)
     }
-    /// `host` rejected [`Self::log_with`]'s flags before (see
-    /// [`Self::set_log_filter_unsupported`]): read it with [`Self::log`].
-    fn log_filter_unsupported(&self, host: &str) -> bool {
+    /// Which of [`Self::log_with`]'s flags `host`'s babysit takes, as far as
+    /// known (see [`Self::set_log_flags`]): the newest until it rejected
+    /// some.
+    fn log_flags(&self, host: &str) -> LogFlags {
         let _ = host;
-        false
+        LogFlags::NEWEST
     }
-    /// Remembers that `host`'s babysit rejected [`Self::log_with`]'s flags,
-    /// for as long as this transport (and its clones) lives.
-    fn set_log_filter_unsupported(&self, host: &str) {
-        let _ = host;
+    /// Remembers that `host`'s babysit takes only `flags` (it rejected
+    /// more), for as long as this transport (and its clones) lives.
+    fn set_log_flags(&self, host: &str, flags: LogFlags) {
+        let _ = (host, flags);
     }
     /// The session's current rendered terminal screen.
     fn screenshot(&self, session: &SessionRef) -> impl Future<Output = Result<Screen>> + Send;
@@ -711,8 +784,8 @@ trait DynTransport: Send + Sync + 'static {
         follow: bool,
         filter: &LogFilter,
     ) -> Result<LogStream>;
-    fn dyn_log_filter_unsupported(&self, host: &str) -> bool;
-    fn dyn_set_log_filter_unsupported(&self, host: &str);
+    fn dyn_log_flags(&self, host: &str) -> LogFlags;
+    fn dyn_set_log_flags(&self, host: &str, flags: LogFlags);
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream>;
     fn dyn_write_file<'a>(
         &'a self,
@@ -764,11 +837,11 @@ impl<T: Transport> DynTransport for T {
     ) -> Result<LogStream> {
         self.log_with(session, since, follow, filter)
     }
-    fn dyn_log_filter_unsupported(&self, host: &str) -> bool {
-        self.log_filter_unsupported(host)
+    fn dyn_log_flags(&self, host: &str) -> LogFlags {
+        self.log_flags(host)
     }
-    fn dyn_set_log_filter_unsupported(&self, host: &str) {
-        self.set_log_filter_unsupported(host)
+    fn dyn_set_log_flags(&self, host: &str, flags: LogFlags) {
+        self.set_log_flags(host, flags)
     }
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.read_file(session, path)
@@ -861,11 +934,11 @@ impl Transport for SharedTransport {
     ) -> Result<LogStream> {
         self.0.dyn_log_with(session, since, follow, filter)
     }
-    fn log_filter_unsupported(&self, host: &str) -> bool {
-        self.0.dyn_log_filter_unsupported(host)
+    fn log_flags(&self, host: &str) -> LogFlags {
+        self.0.dyn_log_flags(host)
     }
-    fn set_log_filter_unsupported(&self, host: &str) {
-        self.0.dyn_set_log_filter_unsupported(host)
+    fn set_log_flags(&self, host: &str, flags: LogFlags) {
+        self.0.dyn_set_log_flags(host, flags)
     }
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.0.dyn_read_file(session, path)
@@ -931,21 +1004,26 @@ pub struct CliTransport {
     filterless: FilterlessHosts,
 }
 
-/// The hosts of a transport (and its clones) whose babysit rejected
-/// [`Transport::log_with`]'s flags (older than 0.30.0).
+/// The [`LogFlags`] of the hosts of a transport (and its clones) whose
+/// babysit rejected some of [`Transport::log_with`]'s flags.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FilterlessHosts(Arc<Mutex<std::collections::HashSet<String>>>);
+pub(crate) struct FilterlessHosts(Arc<Mutex<std::collections::HashMap<String, LogFlags>>>);
 
 impl FilterlessHosts {
-    /// `host` rejected the flags.
-    pub(crate) fn contains(&self, host: &str) -> bool {
-        self.0.lock().is_ok_and(|h| h.contains(host))
+    /// The flags `host` takes: the newest unless it rejected some.
+    pub(crate) fn get(&self, host: &str) -> LogFlags {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|h| h.get(host).copied())
+            .unwrap_or(LogFlags::NEWEST)
     }
 
-    /// Remembers that `host` rejected the flags.
-    pub(crate) fn insert(&self, host: &str) {
+    /// Remembers that `host` takes only `flags`.
+    pub(crate) fn set(&self, host: &str, flags: LogFlags) {
         if let Ok(mut h) = self.0.lock() {
-            h.insert(host.to_owned());
+            let e = h.entry(host.to_owned()).or_insert(flags);
+            *e = (*e).min(flags);
         }
     }
 }
@@ -1408,12 +1486,12 @@ impl Transport for CliTransport {
         })
     }
 
-    fn log_filter_unsupported(&self, host: &str) -> bool {
-        self.filterless.contains(host)
+    fn log_flags(&self, host: &str) -> LogFlags {
+        self.filterless.get(host)
     }
 
-    fn set_log_filter_unsupported(&self, host: &str) {
-        self.filterless.insert(host);
+    fn set_log_flags(&self, host: &str, flags: LogFlags) {
+        self.filterless.set(host, flags);
     }
 
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
@@ -1708,6 +1786,8 @@ mod tests {
         let filter = LogFilter {
             until: Some(9),
             skip: &["type=a", "type=b,command=c"],
+            skip_partial: false,
+            last_kept: None,
         };
         assert!(!filter.is_empty());
         assert_eq!(
@@ -1731,11 +1811,55 @@ mod tests {
         let skip_only = LogFilter {
             until: None,
             skip: &["type=a"],
+            skip_partial: false,
+            last_kept: None,
         };
         assert_eq!(
             args::log_with(&s, 0, false, &skip_only)[4..],
             ["--since", "0", "--skip-json", "type=a"]
         );
+        let partial = LogFilter {
+            skip_partial: true,
+            ..skip_only
+        };
+        assert_eq!(
+            args::log_with(&s, 4, false, &partial)[4..],
+            ["--since", "4", "--skip-json", "type=a", "--skip-partial"]
+        );
+        let last = LogFilter {
+            until: Some(9),
+            last_kept: Some(3),
+            ..partial
+        };
+        assert_eq!(
+            args::log_with(&s, 4, false, &last)[4..],
+            [
+                "--since",
+                "4",
+                "--until",
+                "9",
+                "--skip-json",
+                "type=a",
+                "--skip-partial",
+                "--last-kept",
+                "3"
+            ]
+        );
+        // What a host is given at each level.
+        assert_eq!(last.within(LogFlags::LastKept), last);
+        assert_eq!(
+            last.within(LogFlags::SkipPartial),
+            LogFilter {
+                until: Some(9),
+                ..partial
+            }
+        );
+        assert_eq!(partial.within(LogFlags::SkipPartial), partial);
+        assert_eq!(partial.within(LogFlags::Filters), skip_only);
+        assert!(partial.within(LogFlags::Plain).is_empty());
+        assert_eq!(LogFlags::below(&last), LogFlags::SkipPartial);
+        assert_eq!(LogFlags::below(&partial), LogFlags::Filters);
+        assert_eq!(LogFlags::below(&skip_only), LogFlags::Plain);
     }
 
     #[test]

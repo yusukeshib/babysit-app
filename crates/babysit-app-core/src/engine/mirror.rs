@@ -7,28 +7,45 @@
 //! itself: it is rebuilt through the reducer, so a reducer that changed
 //! (a newer app) reads mirrors written by an older one.
 //!
-//! - **A deck session** that runs: the lines applied before its snapshot
-//!   (the answers to the driver's own commands), the snapshot it was reset
-//!   from (`get_messages`' messages), then every line applied after it
-//!   (each as the reducer read it: a JSON record, or a text line, which is
-//!   never parsed again), the dialogs added apart from the output (those
-//!   found before the snapshot, those kept from an earlier visit), and the
-//!   offset the transcript covers after them: the driver resumes there
-//!   ([`crate::pi::sync::Start::resume`]), so nothing is skipped or
-//!   applied twice. Written once the dialogs found before the snapshot
+//! - **A deck session** that runs: as a read-only transcript (below), the
+//!   output's lines it was built from (its window, then every line read
+//!   after it) that its [`History`] keeps, each with its offsets, and
+//!   where that output starts; also
+//!   the dialogs added apart from the output (those found before its
+//!   window, those kept from an earlier visit), each where it was added,
+//!   and the offset the transcript covers after them: the driver resumes
+//!   there ([`crate::pi::sync::Start::resume`]), so nothing is skipped or
+//!   applied twice. The output is the only source: nothing comes from pi
+//!   but what it printed. Written once the dialogs found before the window
 //!   were added (as [`super::cache`] keeps a transcript only then: a
-//!   resumed transcript never reads the output before its offset). A
-//!   snapshot loaded again (the session restarted, or the output ran more
-//!   than [`crate::pi::sync::MAX_CATCH_UP`] past the offset) starts the
-//!   mirror anew; a session that ended drops it (it opens as a replay).
+//!   resumed transcript never reads the output before its offset). A new
+//!   window (the session restarted, or the output ran more than
+//!   [`crate::pi::sync::MAX_CATCH_UP`] past the offset) starts the mirror
+//!   anew. A session that ended drops it (it opens as a replay).
 //! - **A read-only transcript** (`pi_rpc`, a deck session that ended):
-//!   where its output starts and every line read from there, with the
-//!   offsets of each, as [`super::open::History`] keeps them. Its replay
-//!   reads on from the end of the last line ([`crate::tail::run_tail`]'s
-//!   `resume`), or, more than [`crate::tail::RESUME_MAX_BYTES`] behind,
-//!   reads the end of the output as a first open does, showing the mirror's
-//!   transcript until that replay has caught up. Loading earlier output
-//!   writes the mirror anew.
+//!   where its output starts and every line read from there that its
+//!   [`History`] keeps, with the offsets of each. Its replay reads on from
+//!   the end of the last line ([`crate::tail::run_tail`]'s `resume`), or,
+//!   more than [`crate::tail::RESUME_MAX_BYTES`] behind, reads the end of
+//!   the output as a first open does, showing the mirror's transcript
+//!   until that replay has caught up.
+//!
+//! **Bounded as its history is.** A line the history does not keep (see
+//! [`History::push_line`]) is not recorded. Lines the history drops after
+//! they were recorded (the `message_update` lines of a message that
+//! ended) stay in the file until it holds more than twice the history's
+//! bytes of lines ([`Recorder::outgrew`]): then it is written anew from
+//! the history. So is it when the first lines went for the history's
+//! bound ([`super::open::HISTORY_MAX_BYTES`]). Loading earlier output
+//! writes it anew only when it lacks some of the history's newest
+//! [`HISTORY_CUT_BYTES`] of lines, and then with those only
+//! ([`Recorder::prepended`]): scrolling up does not rewrite the whole
+//! mirror at each step, and earlier output loaded past that is read
+//! again after the session is opened again.
+//!
+//! Both are rebuilt as their transcript was built: the lines kept in a
+//! [`History`] (so loading earlier output works again) and applied with
+//! their offsets' keys, the dialogs where they were added.
 //!
 //! Left out: notices (the connection's, the commands'), which belong to
 //! one visit, and a process's Log. Besides the sources, a mirror keeps when
@@ -65,11 +82,12 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::Engine;
-use super::open::{History, replay_from};
+use super::open::{HISTORY_CUT_BYTES, History, HistorySource, apply_frame, replay_from};
 use super::stale::Seen;
 use super::store::{dialog_value, parse_dialog};
-use crate::pi::reducer::{OpenDialog, Transcript, apply};
-use crate::pi::rpc::{Line, Record};
+use crate::pi::reducer::{DialogScan, OpenDialog, Transcript};
+use crate::pi::rpc::Line;
+use crate::pi::sync::Update;
 use crate::transport::SessionRef;
 
 /// The most sessions mirrored.
@@ -84,7 +102,7 @@ pub(super) const INDEX_FILE: &str = "mirrors.json";
 /// What a mirror is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// A deck session that runs: snapshot, lines, offsets.
+    /// A deck session that runs: lines, dialogs, offsets.
     Deck,
     /// A read-only transcript: lines with their offsets.
     Replay,
@@ -101,24 +119,23 @@ impl Kind {
 
 // -- Records -------------------------------------------------------------
 
-/// A record's kind: its first byte.
+/// A record's kind: its first byte. (2 to 4 held a deck session's
+/// `get_messages` snapshot and the lines applied to it, in mirrors of
+/// earlier versions: unknown now, so such a mirror is not read, and
+/// dropped.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tag {
-    /// JSON: `host`, `id`, `started_at`, `kind`, `from` (a replay's start).
+    /// JSON: `host`, `id`, `started_at`, `kind`, `from` (where the
+    /// transcript's output starts).
     Header = 1,
-    /// JSON: the messages of a deck session's snapshot.
-    Snapshot = 2,
-    /// A JSON record applied to a deck transcript (serialized).
-    Json = 3,
-    /// A text line applied to a deck transcript (UTF-8).
-    Text = 4,
     /// JSON: dialogs added apart from the output.
     Dialogs = 5,
     /// JSON: `[request id, expiry]` pairs.
     Stamps = 6,
     /// The offset a deck transcript covers (8 bytes).
     Offset = 7,
-    /// A replay's line: its start and end (8 bytes each), then its bytes.
+    /// A line of the output: its start and end (8 bytes each), then its
+    /// bytes.
     Frame = 8,
 }
 
@@ -126,9 +143,6 @@ impl Tag {
     fn from_byte(b: u8) -> Option<Self> {
         Some(match b {
             1 => Tag::Header,
-            2 => Tag::Snapshot,
-            3 => Tag::Json,
-            4 => Tag::Text,
             5 => Tag::Dialogs,
             6 => Tag::Stamps,
             7 => Tag::Offset,
@@ -259,6 +273,10 @@ pub(super) struct Mirrored {
 pub(super) enum Source {
     Deck {
         transcript: Transcript,
+        /// What it was built from (to load earlier output).
+        history: History,
+        /// Where its output starts.
+        from: u64,
         /// Every line before it is applied, none after.
         offset: u64,
     },
@@ -274,8 +292,8 @@ pub(super) enum Source {
 
 /// Reads the mirror of `session` of `kind` from `bytes` (a file's), and
 /// rebuilds its transcript. `None` when it is not one: not this session's,
-/// another kind, or without what it needs (a deck mirror's snapshot and
-/// offset, a replay's lines).
+/// another kind, or without what it needs (a deck mirror's offset, a
+/// replay's lines).
 pub(super) fn read(bytes: &[u8], session: &SessionRef, kind: Kind) -> Option<Mirrored> {
     let recs = records(bytes);
     let (first, rest) = recs.split_first()?;
@@ -295,73 +313,57 @@ pub(super) fn read(bytes: &[u8], session: &SessionRef, kind: Kind) -> Option<Mir
     };
     let from = h.get("from")?.as_u64()?;
     let mut stamps: HashMap<String, u64> = HashMap::new();
-    let (source, len) = match kind {
-        Kind::Deck => {
-            // Up to the last offset: the lines after it are not covered.
-            let last = rest.iter().rposition(|r| r.tag == Tag::Offset)?;
-            let rest = &rest[..=last];
-            let mut t = Transcript::new();
-            let mut offset = None;
-            let mut snapshot = false;
-            for r in rest {
-                match r.tag {
-                    Tag::Snapshot => {
-                        let messages: Vec<Value> = serde_json::from_slice(r.payload).ok()?;
-                        t.reset_from_messages(&messages);
-                        snapshot = true;
-                    }
-                    Tag::Json => {
-                        let v: Value = serde_json::from_slice(r.payload).ok()?;
-                        apply(&mut t, &Line::Json(Box::new(Record::from_value(v))));
-                    }
-                    Tag::Text => {
-                        let text = std::str::from_utf8(r.payload).ok()?;
-                        apply(&mut t, &Line::Text(text.to_owned()));
-                    }
-                    Tag::Dialogs => t.add_open_dialogs(&parse_dialogs(r.payload)?),
-                    Tag::Stamps => stamps.extend(parse_stamps(r.payload)?),
-                    Tag::Offset => offset = Some(read_u64(r.payload)?),
-                    Tag::Header | Tag::Frame => return None,
-                }
+    // A deck mirror is read up to its last offset: the lines after it are
+    // not covered.
+    let rest = match kind {
+        Kind::Deck => &rest[..=rest.iter().rposition(|r| r.tag == Tag::Offset)?],
+        Kind::Replay => rest,
+    };
+    // Rebuilt as it was built: each line kept and applied with the key of
+    // its offset, each dialog where it was added.
+    let mut history = History::starting_at(from);
+    let mut t = replay_from(from);
+    let mut offset = None;
+    let mut end = None;
+    for r in rest {
+        match (r.tag, kind) {
+            (Tag::Frame, _) => {
+                let start = read_u64(r.payload)?;
+                let line_end = read_u64(r.payload.get(8..)?)?;
+                let bytes = r.payload.get(16..)?;
+                let line = Line::parse(bytes);
+                let _ = history.push_line(bytes, start, line_end, &line, kind == Kind::Deck);
+                apply_frame(&mut t, bytes, start);
+                end = Some(line_end);
             }
-            if !snapshot {
-                return None;
+            (Tag::Dialogs, Kind::Deck) => {
+                let open = parse_dialogs(r.payload)?;
+                let scan = DialogScan {
+                    open: open.clone(),
+                    ..DialogScan::default()
+                };
+                history.push_other(t.source(), Update::Dialogs(scan));
+                t.add_open_dialogs(&open);
             }
-            let offset = offset?;
-            (
-                Source::Deck {
-                    transcript: t,
-                    offset,
-                },
-                rest[last].end,
-            )
+            (Tag::Stamps, _) => stamps.extend(parse_stamps(r.payload)?),
+            (Tag::Offset, Kind::Deck) => offset = Some(read_u64(r.payload)?),
+            _ => return None,
         }
-        Kind::Replay => {
-            let mut history = History::default();
-            let mut end = None;
-            for r in rest {
-                match r.tag {
-                    Tag::Frame => {
-                        let start = read_u64(r.payload)?;
-                        let line_end = read_u64(r.payload.get(8..)?)?;
-                        history.push_line(r.payload.get(16..)?, start, line_end);
-                        end = Some(line_end);
-                    }
-                    Tag::Stamps => stamps.extend(parse_stamps(r.payload)?),
-                    _ => return None,
-                }
-            }
-            let mut t = replay_from(from);
-            history.replay(&mut t);
-            let len = rest.last().map_or(first.end, |r| r.end);
-            let source = Source::Replay {
-                transcript: t,
-                history,
-                from,
-                end: end?,
-            };
-            (source, len)
-        }
+    }
+    let len = rest.last().map_or(first.end, |r| r.end);
+    let source = match kind {
+        Kind::Deck => Source::Deck {
+            transcript: t,
+            history,
+            from,
+            offset: offset?,
+        },
+        Kind::Replay => Source::Replay {
+            transcript: t,
+            history,
+            from,
+            end: end?,
+        },
     };
     let mut source = source;
     let t = match &mut source {
@@ -460,25 +462,32 @@ pub(super) struct Recorder {
     started_at: Option<String>,
     kind: Kind,
     state: RecState,
-    /// Records not handed to the writer yet (the lines before the snapshot
-    /// while syncing).
+    /// Records not handed to the writer yet.
     pending: Vec<u8>,
     /// The dialogs whose expiry was recorded.
     stamped: HashSet<String>,
     /// The offset recorded last (a deck mirror's).
     offset: Option<u64>,
+    /// Where the output of the mirror being written starts (its header's
+    /// `from`), when known: from there on it holds every line its history
+    /// kept (see [`Self::prepended`]).
+    from: Option<u64>,
 }
+
+/// How many bytes more than twice its history's lines a mirror may hold
+/// before it is written anew ([`Recorder::outgrew`]).
+const OUTGROWN_SLACK: u64 = 256 * 1024;
 
 #[derive(Debug)]
 enum RecState {
-    /// Nothing is recorded: a deck mirror until the next snapshot, a
+    /// Nothing is recorded: a deck mirror until the next window, a
     /// replay's until it starts reading.
     Off,
-    /// A deck session syncs from a snapshot: `pending` holds the lines
-    /// applied before it.
+    /// A deck session starts (again) from a window: nothing is recorded
+    /// until it comes.
     Prelude,
     /// A new file of `base` and `pending`, written whole once `ready` (a
-    /// deck mirror: once the dialogs before its snapshot were added).
+    /// deck mirror: once the dialogs before its window were added).
     New { base: Vec<u8>, ready: bool },
     /// The file holds `len` bytes; `pending` is appended to it.
     Appending { len: u64 },
@@ -486,13 +495,15 @@ enum RecState {
 
 impl Recorder {
     /// A recorder of `session`'s mirror of `kind`: appending to a file of
-    /// `len` bytes, or (`None`) a deck session that syncs from a snapshot,
-    /// or a replay that has not started reading.
+    /// `len` bytes whose output starts at `from` (when known), or (`None`)
+    /// a deck session that starts from a window, or a replay that has not
+    /// started reading.
     pub(super) fn new(
         session: SessionRef,
         started_at: Option<String>,
         kind: Kind,
         len: Option<u64>,
+        from: Option<u64>,
     ) -> Self {
         let state = match (len, kind) {
             (Some(len), _) => RecState::Appending { len },
@@ -507,23 +518,20 @@ impl Recorder {
             pending: Vec::new(),
             stamped: HashSet::new(),
             offset: None,
+            from: len.and(from),
         }
     }
 
-    /// A deck recorder that records nothing until the next snapshot (a
+    /// A deck recorder that records nothing until the next window (a
     /// kept transcript whose mirror is gone).
     pub(super) fn off(session: SessionRef, started_at: Option<String>) -> Self {
         Self {
             state: RecState::Off,
-            ..Self::new(session, started_at, Kind::Deck, None)
+            ..Self::new(session, started_at, Kind::Deck, None, None)
         }
     }
 
-    fn recording(&self) -> bool {
-        !matches!(self.state, RecState::Off)
-    }
-
-    /// A deck session syncs (again) from a snapshot.
+    /// A deck session starts over from a window.
     pub(super) fn connecting(&mut self) {
         if self.kind == Kind::Deck {
             self.state = RecState::Prelude;
@@ -531,40 +539,46 @@ impl Recorder {
         }
     }
 
-    /// The deck transcript was reset from `messages`: a new mirror, of the
-    /// lines applied before them (while syncing) and them.
-    pub(super) fn reset(&mut self, messages: &[Value]) {
+    /// The deck transcript starts with its window (the output from
+    /// `from`), whose lines `history` kept: a new mirror of them, written
+    /// once the dialogs before them were added ([`Self::dialogs`]).
+    pub(super) fn window(&mut self, history: &History, from: u64) {
         if self.kind != Kind::Deck {
             return;
         }
-        let mut base = header(&self.session, self.started_at.as_deref(), Kind::Deck, 0);
-        if matches!(self.state, RecState::Prelude) {
-            base.append(&mut self.pending);
-        }
+        let (base, _) = self.base(history, from);
         self.pending.clear();
-        put(
-            &mut base,
-            Tag::Snapshot,
-            &serde_json::to_vec(messages).expect("serializable"),
-        );
         self.state = RecState::New { base, ready: false };
         self.stamped.clear();
         self.offset = None;
+        self.from = Some(from);
     }
 
-    /// A line was applied to the deck transcript.
-    pub(super) fn line(&mut self, line: &Line) {
-        if self.kind != Kind::Deck || !self.recording() {
-            return;
+    /// A new file's first records: the header (its output from `from`),
+    /// then what `history` keeps (see [`History::sources`]) but the lines
+    /// that start before `from`; and whether it has a line.
+    fn base(&self, history: &History, from: u64) -> (Vec<u8>, bool) {
+        let mut base = header(&self.session, self.started_at.as_deref(), self.kind, from);
+        let mut lines = false;
+        for source in history.sources() {
+            match source {
+                HistorySource::Line(_, start, _) if start < from => {}
+                HistorySource::Line(bytes, start, end) => {
+                    put(&mut base, Tag::Frame, &frame_payload(bytes, start, end));
+                    lines = true;
+                }
+                HistorySource::Dialogs(dialogs) if self.kind == Kind::Deck => {
+                    let v = Value::from(dialogs.iter().map(dialog_value).collect::<Vec<_>>());
+                    put_json(&mut base, Tag::Dialogs, &v);
+                }
+                HistorySource::Dialogs(_) => {}
+            }
         }
-        match line {
-            Line::Json(r) => put_json(&mut self.pending, Tag::Json, &r.raw),
-            Line::Text(t) => put(&mut self.pending, Tag::Text, t.as_bytes()),
-        }
+        (base, lines)
     }
 
     /// Dialogs were added to the deck transcript apart from its lines (the
-    /// scan before its snapshot, or kept ones): a new mirror is complete.
+    /// scan before its window, or kept ones): a new mirror is complete.
     pub(super) fn dialogs(&mut self, dialogs: &[OpenDialog]) {
         if self.kind != Kind::Deck || matches!(self.state, RecState::Off | RecState::Prelude) {
             return;
@@ -594,11 +608,14 @@ impl Recorder {
         self.pending.clear();
         self.stamped.clear();
         self.state = RecState::New { base, ready: false };
+        self.from = Some(start);
     }
 
-    /// A replay's line, from `start` to `end`.
+    /// A line applied to the transcript (and kept in its history, see
+    /// [`History::push_line`]), from `start` to `end`. A replay's new
+    /// mirror is written once it has one (to read on after).
     pub(super) fn frame(&mut self, bytes: &[u8], start: u64, end: u64) {
-        if self.kind != Kind::Replay || !self.recording() {
+        if matches!(self.state, RecState::Off | RecState::Prelude) {
             return;
         }
         put(
@@ -606,31 +623,72 @@ impl Recorder {
             Tag::Frame,
             &frame_payload(bytes, start, end),
         );
-        if let RecState::New { ready, .. } = &mut self.state {
+        if let (Kind::Replay, RecState::New { ready, .. }) = (self.kind, &mut self.state) {
             *ready = true;
         }
     }
 
-    /// A replay was rebuilt with earlier output (from `from`): a new mirror
-    /// of all of `history`.
+    /// The transcript's `history`, whose output starts at `from` now, was
+    /// cut (the first lines went for the bound) or the mirror outgrew it
+    /// ([`Self::outgrew`]): a new mirror of what it holds. A deck mirror
+    /// is written as soon as the one it replaces would have been (once
+    /// the dialogs before its window were added); one that records
+    /// nothing (until its next window) stays so. A replay's is written
+    /// once it has a line, also when it recorded nothing since a write
+    /// failed: it reads on after its last line.
     pub(super) fn rebase(&mut self, history: &History, from: u64) {
-        if self.kind != Kind::Replay {
-            return;
-        }
-        let mut base = header(
-            &self.session,
-            self.started_at.as_deref(),
-            Kind::Replay,
-            from,
-        );
-        let mut lines = false;
-        for (bytes, start, end) in history.lines() {
-            put(&mut base, Tag::Frame, &frame_payload(bytes, start, end));
-            lines = true;
-        }
+        let ready = match (&self.state, self.kind) {
+            (RecState::Off | RecState::Prelude, Kind::Deck) => return,
+            (RecState::New { ready, .. }, Kind::Deck) => *ready,
+            (RecState::Appending { .. }, Kind::Deck) => true,
+            (_, Kind::Replay) => false,
+        };
+        let (base, lines) = self.base(history, from);
         self.pending.clear();
         self.stamped.clear();
-        self.state = RecState::New { base, ready: lines };
+        self.offset = None;
+        self.from = Some(from);
+        let ready = ready || (self.kind == Kind::Replay && lines);
+        self.state = RecState::New { base, ready };
+    }
+
+    /// Earlier output was put in front of the transcript's `history`,
+    /// whose output starts at `from` now: the mirror keeps the newest
+    /// lines, at most [`HISTORY_CUT_BYTES`] of them (one line at least),
+    /// as a history read from it holds after it was cut back for the
+    /// bound. When it holds every one of them already (it starts at or
+    /// before the first), it stays as it is (nothing is written);
+    /// otherwise it is written anew from them ([`Self::rebase`]), its
+    /// output starting at the first. So scrolling up past what the
+    /// mirror keeps writes nothing more, and a transcript read from it
+    /// (after a restart, when nothing loaded counts for the bound) is not
+    /// cut at its next line.
+    pub(super) fn prepended(&mut self, history: &History, from: u64) {
+        let start = history.newest_start(HISTORY_CUT_BYTES).unwrap_or(from);
+        let recording = matches!(
+            self.state,
+            RecState::New { .. } | RecState::Appending { .. }
+        );
+        if recording && self.from.is_some_and(|f| f <= start) {
+            return;
+        }
+        self.rebase(history, start);
+    }
+
+    /// The mirror (what was handed to the writer, and what was not yet)
+    /// holds more than twice the bytes of lines `history` holds, and more
+    /// than [`OUTGROWN_SLACK`] beyond: lines the history dropped since
+    /// they were recorded (the `message_update` lines of messages that
+    /// ended, see [`History`]). Written anew from it then
+    /// ([`Self::rebase`]), so the mirror stays bounded as its history is.
+    pub(super) fn outgrew(&self, history: &History) -> bool {
+        let file = match &self.state {
+            RecState::Off | RecState::Prelude => return false,
+            RecState::New { base, .. } => base.len() as u64,
+            RecState::Appending { len } => *len,
+        };
+        let lines = history.bytes.len() as u64;
+        file + self.pending.len() as u64 > lines.saturating_mul(2) + OUTGROWN_SLACK
     }
 
     /// Something to hand to the writer.
@@ -831,7 +889,7 @@ impl Engine {
     /// recently opened one now. One that cannot be read, of another kind
     /// (a deck session that ended) or of another start is dropped. Read on
     /// the engine thread: one file, as large as the transcript it shows,
-    /// whose parsing costs what applying its snapshot and lines live did
+    /// whose parsing costs what applying its lines live did
     /// (the driver parses on this thread too).
     pub(super) fn load_mirror(
         &mut self,
@@ -1017,7 +1075,7 @@ impl Engine {
 
     /// Writing these mirror files failed: their mirrors are dropped (a
     /// mirror is only a copy), and the open session's records nothing
-    /// until its next snapshot or read.
+    /// until its next window or read.
     pub(super) fn mirrors_failed(&mut self, names: &[String]) {
         let failed: Vec<SessionRef> = self
             .mirrors
@@ -1103,7 +1161,7 @@ pub(super) fn write_op(dir: &Path, op: &Op, failed: &mut HashSet<String>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pi::sync::{Update, line_source};
+    use crate::framing::Frame;
 
     fn s(i: usize) -> SessionRef {
         SessionRef::new("local", format!("s{i}"))
@@ -1120,10 +1178,10 @@ mod tests {
     #[test]
     fn records_cut_off_or_not_whole_are_dropped_with_what_follows() {
         let mut bytes = Vec::new();
-        put(&mut bytes, Tag::Text, b"one");
-        put(&mut bytes, Tag::Text, b"two");
+        put(&mut bytes, Tag::Stamps, b"one");
+        put(&mut bytes, Tag::Stamps, b"two");
         let whole = bytes.len();
-        put(&mut bytes, Tag::Text, b"three");
+        put(&mut bytes, Tag::Stamps, b"three");
         assert_eq!(records(&bytes).len(), 3);
         // Cut anywhere in the last record: the first two are read.
         for cut in whole..bytes.len() {
@@ -1142,28 +1200,69 @@ mod tests {
         assert_eq!(records(&zeros).len(), 2);
     }
 
-    /// A deck mirror rebuilds the transcript its sources built, read up to
-    /// its last offset; one of another session or kind is not read.
+    fn frame(v: Value, start: u64) -> Frame {
+        let bytes = v.to_string().into_bytes();
+        let end = start + bytes.len() as u64 + 1;
+        Frame {
+            bytes,
+            start,
+            end,
+            marker: false,
+        }
+    }
+
+    /// The history of a deck window of `frames` (the output from `from`).
+    fn window_history(frames: &[Frame], from: u64) -> History {
+        let mut h = History::starting_at(from);
+        for f in frames {
+            let _ = h.push_line(&f.bytes, f.start, f.end, &Line::parse(&f.bytes), true);
+        }
+        h
+    }
+
+    /// Applies `f` to `t` as the engine does ([`Update::Frame`]).
+    fn apply_to(t: &mut Transcript, f: &Frame) {
+        Update::Frame {
+            bytes: f.bytes.clone(),
+            start: f.start,
+            end: f.end,
+        }
+        .apply_to(t);
+    }
+
+    /// A deck mirror rebuilds the transcript its window, lines and dialogs
+    /// built, with the history to load earlier output, read up to its last
+    /// offset; one of another session or kind is not read, nor one of an
+    /// earlier version (a `get_messages` snapshot).
     #[test]
     fn a_deck_mirror_rebuilds_its_transcript_up_to_its_last_offset() {
         let session = s(1);
-        let line = |v: Value| Line::parse(v.to_string().as_bytes());
-        let messages = vec![json!({"role": "user", "content": "hi", "timestamp": 1})];
-        let state = line(
+        let window = vec![
+            frame(json!({"type": "agent_start"}), 1000),
+            frame(
+                json!({"type": "message_end", "message": {"role": "user", "content": "hi"}}),
+                1023,
+            ),
+        ];
+        let state = frame(
             json!({"type": "response", "id": "x-1", "command": "get_state",
-            "success": true, "data": {"isStreaming": false, "model": {"id": "m"}}}),
+                "success": true, "data": {"isStreaming": false, "model": {"id": "m"}}}),
+            window[1].end,
         );
-        let start = line(json!({"type": "agent_start"}));
-        let text = Line::Text("not json {".into());
-        let mut rec = Recorder::new(session.clone(), Some("t0".into()), Kind::Deck, None);
-        let mut live = Transcript::new();
-        rec.line(&state);
-        apply(&mut live, &state);
-        rec.reset(&messages);
-        live.reset_from_messages(&messages);
-        rec.line(&start);
-        apply(&mut live, &start);
-        assert!(rec.take(&live, 10).is_none(), "not before its dialogs");
+        let mut rec = Recorder::new(session.clone(), Some("t0".into()), Kind::Deck, None, None);
+        rec.connecting();
+        rec.frame(b"nothing before the window", 0, 26);
+        let mut live = replay_from(1000);
+        rec.window(&window_history(&window, 1000), 1000);
+        for f in &window {
+            apply_to(&mut live, f);
+        }
+        rec.frame(&state.bytes, state.start, state.end);
+        apply_to(&mut live, &state);
+        assert!(
+            rec.take(&live, state.end).is_none(),
+            "not before its dialogs"
+        );
         let dialog = OpenDialog {
             record: json!({"type": "extension_ui_request", "id": "q", "method": "confirm",
                 "title": "ok?"}),
@@ -1178,15 +1277,22 @@ mod tests {
                 bytes: mut file, ..
             },
             len,
-        ) = rec.take(&live, 100).unwrap()
+        ) = rec.take(&live, state.end).unwrap()
         else {
             panic!("a new file");
         };
         assert_eq!(len, file.len() as u64);
-        rec.line(&text);
-        apply(&mut live, &text);
+        let text = Frame {
+            bytes: b"not json {".to_vec(),
+            start: state.end,
+            end: state.end + 11,
+            marker: false,
+        };
+        rec.frame(&text.bytes, text.start, text.end);
+        apply_to(&mut live, &text);
         live.stamp_dialogs(5_000);
-        let (Op::Append { at, bytes, .. }, _) = rec.take(&live, 120).unwrap() else {
+        // The offset covers a line left out after it too.
+        let (Op::Append { at, bytes, .. }, _) = rec.take(&live, text.end + 40).unwrap() else {
             panic!("an append");
         };
         assert_eq!(at, len);
@@ -1194,19 +1300,63 @@ mod tests {
         let m = read(&file, &session, Kind::Deck).unwrap();
         assert_eq!(m.started_at.as_deref(), Some("t0"));
         assert_eq!(m.len, file.len() as u64);
-        let Source::Deck { transcript, offset } = m.source else {
+        let Source::Deck {
+            transcript,
+            history,
+            from,
+            offset,
+        } = m.source
+        else {
             panic!("deck");
         };
-        assert_eq!(offset, 120);
+        assert_eq!((from, offset), (1000, text.end + 40));
         assert_eq!(transcript, live);
+        let lines = |h: &History| {
+            h.sources()
+                .iter()
+                .filter(|s| matches!(s, HistorySource::Line(..)))
+                .count()
+        };
+        assert_eq!(lines(&history), 4);
+        assert!(
+            history
+                .sources()
+                .iter()
+                .any(|s| matches!(s, HistorySource::Dialogs(d) if d[0].id() == "q"))
+        );
         // A line after the last offset (its batch cut off) is not read.
         let mut more = file.clone();
-        put(&mut more, Tag::Text, b"later");
+        put(&mut more, Tag::Frame, &frame_payload(b"later", 5000, 5006));
         let m = read(&more, &session, Kind::Deck).unwrap();
         assert_eq!(m.len, file.len() as u64);
         assert!(matches!(m.source, Source::Deck { transcript, .. } if transcript == live));
         assert!(read(&file, &s(2), Kind::Deck).is_none());
         assert!(read(&file, &session, Kind::Replay).is_none());
+
+        // Written anew from its history (earlier output loaded, or the
+        // first lines gone): the same transcript, from its new start.
+        rec.rebase(&history, 1000);
+        let (Op::Write { bytes: file, .. }, _) = rec.take(&live, text.end + 40).unwrap() else {
+            panic!("a new file");
+        };
+        let m = read(&file, &session, Kind::Deck).unwrap();
+        let Source::Deck { transcript, .. } = m.source else {
+            panic!("deck");
+        };
+        assert_eq!(transcript, live);
+
+        // A mirror of an earlier version (a snapshot) is not read.
+        let mut old = header(&session, Some("t0"), Kind::Deck, 0);
+        put(&mut old, Tag::Frame, &frame_payload(b"{}", 0, 3));
+        let snapshot_tag = 2;
+        let at = old.len();
+        old.push(snapshot_tag);
+        old.extend(2u64.to_le_bytes());
+        old.extend(b"[]");
+        old.extend(checksum(&[&[snapshot_tag], &2u64.to_le_bytes(), b"[]"]).to_le_bytes());
+        put_u64(&mut old, Tag::Offset, 3);
+        assert_eq!(records(&old).last().unwrap().end, at);
+        assert!(read(&old, &session, Kind::Deck).is_none());
     }
 
     /// A replay's mirror rebuilds its transcript and history, and ends
@@ -1222,7 +1372,7 @@ mod tests {
                 190,
             ),
         ];
-        let mut rec = Recorder::new(session.clone(), None, Kind::Replay, None);
+        let mut rec = Recorder::new(session.clone(), None, Kind::Replay, None, None);
         rec.frame(b"ignored before reading", 0, 1);
         rec.tail(90);
         let mut live = replay_from(90);
@@ -1233,8 +1383,7 @@ mod tests {
         .apply_to(&mut live);
         for (bytes, start, end) in &lines {
             rec.frame(bytes, *start, *end);
-            live.set_source(line_source(*start));
-            apply(&mut live, &Line::parse(bytes));
+            apply_frame(&mut live, bytes, *start);
         }
         let (Op::Write { bytes: file, .. }, _) = rec.take(&live, 0).unwrap() else {
             panic!("a new file");
@@ -1251,14 +1400,199 @@ mod tests {
         };
         assert_eq!((from, end), (90, 190));
         assert_eq!(transcript, live);
-        assert_eq!(history.lines().count(), 2);
+        assert_eq!(history.sources().len(), 2);
         // A replay that read no line yet has nowhere to go on from: not
         // written, and not read.
-        let mut rec = Recorder::new(session.clone(), None, Kind::Replay, None);
+        let mut rec = Recorder::new(session.clone(), None, Kind::Replay, None, None);
         rec.tail(90);
         assert!(rec.take(&live, 0).is_none());
         let file = header(&session, None, Kind::Replay, 90);
         assert!(read(&file, &session, Kind::Replay).is_none());
+    }
+
+    /// `n` user messages of about `size` bytes each, one after the other
+    /// from byte `from`.
+    fn messages(n: usize, size: usize, from: u64) -> Vec<Frame> {
+        let mut out: Vec<Frame> = Vec::new();
+        for i in 0..n {
+            let start = out.last().map_or(from, |f| f.end);
+            let text = format!("{i} {}", "x".repeat(size));
+            out.push(frame(
+                json!({"type": "message_end", "message": {"role": "user", "content": text}}),
+                start,
+            ));
+        }
+        out
+    }
+
+    /// A history of `frames` (a read-only transcript's) from `from`.
+    fn history_of(frames: &[Frame], from: u64) -> History {
+        let mut h = History::starting_at(from);
+        for f in frames {
+            assert!(h.push_line(&f.bytes, f.start, f.end, &Line::parse(&f.bytes), false));
+        }
+        h
+    }
+
+    /// The lines of a mirror file (of `kind`): its start, and the start of
+    /// each line.
+    fn file_lines(file: &[u8], kind: Kind) -> (u64, Vec<u64>) {
+        let m = read(file, &s(1), kind).unwrap();
+        let (Source::Deck { history, from, .. } | Source::Replay { history, from, .. }) = m.source;
+        let starts = history
+            .sources()
+            .iter()
+            .filter_map(|s| match s {
+                HistorySource::Line(_, start, _) => Some(*start),
+                HistorySource::Dialogs(_) => None,
+            })
+            .collect();
+        (from, starts)
+    }
+
+    /// A mirror that holds much more than its history (lines the history
+    /// dropped after they were recorded: the `message_update` lines of
+    /// messages that ended) is written anew from the history, and holds
+    /// what it holds.
+    #[test]
+    fn a_mirror_that_outgrew_its_history_is_written_anew() {
+        let session = s(1);
+        let mut rec = Recorder::new(session.clone(), None, Kind::Replay, None, None);
+        rec.tail(0);
+        let mut h = History::starting_at(0);
+        let mut live = replay_from(0);
+        let mut start = 0;
+        let mut rebased = 0;
+        let pad = "p".repeat(4096);
+        let mut push = |v: Value, rec: &mut Recorder, h: &mut History, live: &mut Transcript| {
+            let f = frame(v, start);
+            start = f.end;
+            apply_to(live, &f);
+            if h.push_line(&f.bytes, f.start, f.end, &Line::parse(&f.bytes), false) {
+                rec.frame(&f.bytes, f.start, f.end);
+                if rec.outgrew(h) {
+                    rec.rebase(h, 0);
+                    rebased += 1;
+                }
+            }
+        };
+        for i in 0..20 {
+            let text = format!("answer {i}");
+            push(
+                json!({"type": "message_start", "message": {"role": "assistant", "content": []}}),
+                &mut rec,
+                &mut h,
+                &mut live,
+            );
+            for _ in 0..10 {
+                push(
+                    json!({"type": "message_update", "pad": pad, "assistantMessageEvent":
+                        {"type": "text_delta", "contentIndex": 0, "delta": "a"}}),
+                    &mut rec,
+                    &mut h,
+                    &mut live,
+                );
+            }
+            push(
+                json!({"type": "message_end", "message": {"role": "assistant",
+                    "content": [{"type": "text", "text": text}]}}),
+                &mut rec,
+                &mut h,
+                &mut live,
+            );
+            assert!(!rec.outgrew(&h));
+        }
+        assert!(rebased > 0);
+        let (Op::Write { bytes: file, .. }, len) = rec.take(&live, 0).unwrap() else {
+            panic!("a new file");
+        };
+        assert!(len <= 2 * h.bytes.len() as u64 + OUTGROWN_SLACK);
+        let m = read(&file, &session, Kind::Replay).unwrap();
+        let Source::Replay {
+            transcript,
+            history,
+            ..
+        } = m.source
+        else {
+            panic!("replay");
+        };
+        assert_eq!(transcript.to_value(), live.to_value());
+        assert_eq!(history.bytes, h.bytes);
+    }
+
+    /// Earlier output loaded: the mirror is written anew with the newest
+    /// [`HISTORY_CUT_BYTES`] of the history's lines only when it lacks
+    /// some of them, starting at the first; loading more writes nothing.
+    /// A replay's recorder that records nothing since a write failed is
+    /// written anew too; a deck one stays off until its next window.
+    #[test]
+    fn loading_earlier_output_writes_only_the_newest_lines() {
+        let session = s(1);
+        let all = messages(68, 64 * 1024, 0);
+        let live = Transcript::new();
+        // The mirror holds the last 8 lines; all but the first 4 were
+        // loaded.
+        let at = all[60].start;
+        let h = history_of(&all[4..], all[4].start);
+        let total: u64 = all[4..].iter().map(|f| f.end - f.start).sum();
+        assert!(total > HISTORY_CUT_BYTES as u64);
+        let first = h.newest_start(HISTORY_CUT_BYTES).unwrap();
+        assert!(first > all[4].start && first < at);
+        let mut rec = Recorder::new(session.clone(), None, Kind::Replay, Some(100), Some(at));
+        rec.prepended(&h, all[4].start);
+        let (Op::Write { bytes: file, .. }, _) = rec.take(&live, 0).unwrap() else {
+            panic!("a new file");
+        };
+        let (from, starts) = file_lines(&file, Kind::Replay);
+        assert_eq!(from, first);
+        assert_eq!(starts.first(), Some(&first));
+        assert_eq!(starts.last(), Some(&all[67].start));
+        let kept: u64 = all
+            .iter()
+            .filter(|f| f.start >= first)
+            .map(|f| f.end - f.start)
+            .sum();
+        assert!(kept <= HISTORY_CUT_BYTES as u64);
+        // More earlier output: it holds the newest lines already.
+        let bigger = history_of(&all, 0);
+        assert_eq!(bigger.newest_start(HISTORY_CUT_BYTES), Some(first));
+        rec.prepended(&bigger, 0);
+        assert!(rec.take(&live, 0).is_none());
+        // A history that fits whole: written whole, from its start.
+        let small = history_of(&all[64..], all[63].start);
+        let mut rec = Recorder::new(
+            session.clone(),
+            None,
+            Kind::Replay,
+            Some(100),
+            Some(all[66].start),
+        );
+        rec.prepended(&small, all[63].start);
+        let (Op::Write { bytes: file, .. }, _) = rec.take(&live, 0).unwrap() else {
+            panic!("a new file");
+        };
+        let tail: Vec<u64> = all[64..].iter().map(|f| f.start).collect();
+        assert_eq!(file_lines(&file, Kind::Replay), (all[63].start, tail));
+
+        // Off since a write failed: a replay's is written anew (also when
+        // it held every line), a deck's is not.
+        let mut rec = Recorder::new(session.clone(), None, Kind::Replay, Some(100), Some(0));
+        rec.state = RecState::Off;
+        rec.prepended(&small, all[63].start);
+        assert!(matches!(rec.take(&live, 0), Some((Op::Write { .. }, _))));
+        let mut rec = Recorder::new(session.clone(), None, Kind::Replay, Some(100), Some(0));
+        rec.state = RecState::Off;
+        rec.rebase(&small, all[63].start);
+        assert!(matches!(rec.take(&live, 0), Some((Op::Write { .. }, _))));
+        let mut rec = Recorder::new(session.clone(), None, Kind::Deck, Some(100), Some(0));
+        rec.state = RecState::Off;
+        rec.prepended(&small, all[63].start);
+        rec.rebase(&small, all[63].start);
+        assert!(rec.take(&live, 0).is_none());
+        let mut rec = Recorder::new(session, None, Kind::Deck, None, None);
+        rec.connecting();
+        rec.rebase(&small, all[63].start);
+        assert!(rec.take(&live, 0).is_none());
     }
 
     #[test]

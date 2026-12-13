@@ -249,7 +249,7 @@ pub enum Action {
         id: String,
         view: View,
     },
-    /// Load the output before what a read-only transcript shows.
+    /// Load the output before what a transcript shows.
     LoadEarlier {
         host: String,
         id: String,
@@ -355,12 +355,17 @@ pub struct SessionHeader {
     pub list_loaded: bool,
     /// Its title (`$.session.title`).
     pub title: Option<String>,
-    /// How far the items of [`Self::ITEMS`] moved down since the session
-    /// opened, by loading earlier output (`$.current.prepended`): a client
-    /// keeps its scroll position with it.
+    /// The session shows a process's Log view (`$.session.view_log`): the
+    /// list of [`Self::items`] is `$.log.lines`, else `$.current.items`.
+    pub log_view: bool,
+    /// How far the items of [`Self::items`] moved down since the session
+    /// opened, by loading earlier output (`$.current.prepended`, or
+    /// `$.log.prepended` in a Log view): a client keeps its scroll position
+    /// with it.
     pub prepended: i64,
     /// Earlier output can be loaded now ([`Action::LoadEarlier`]): the
-    /// transcript starts with its `earlier` row, which is not loading.
+    /// list of [`Self::items`] starts with its earlier row, which is not
+    /// loading (and, in a Log view, the log can keep more).
     pub can_load_earlier: bool,
     /// The engine's notice (`$.deck.notice`).
     pub notice: Option<(NoticeLevel, String)>,
@@ -371,8 +376,16 @@ pub struct SessionHeader {
 }
 
 impl SessionHeader {
-    /// The list whose items [`Self::prepended`] counts.
-    pub const ITEMS: &'static str = "$.current.items";
+    /// The list whose items [`Self::prepended`] counts and whose earlier
+    /// row [`Self::can_load_earlier`] is about: the transcript's, or a
+    /// process's Log view's.
+    pub fn items(&self) -> &'static str {
+        if self.log_view {
+            "$.log.lines"
+        } else {
+            "$.current.items"
+        }
+    }
 }
 
 /// The open session's status (`$.session.status`).
@@ -696,6 +709,7 @@ mod tests {
                 status: Status::Live,
                 list_loaded: true,
                 title: Some("Fix".into()),
+                log_view: false,
                 prepended: 3,
                 can_load_earlier: true,
                 notice: Some((NoticeLevel::Error, "failed".into())),
@@ -715,7 +729,7 @@ mod tests {
                 {"op": "set", "path": "/session", "value": {"open": true}},
                 {"op": "splice", "path": "/sessions", "start": 1, "delete": 0, "insert": [{"key": "a"}]},
             ], "header": {"session": {"host": "local", "id": "s1"}, "status": "live",
-                "list_loaded": true, "title": "Fix",
+                "list_loaded": true, "title": "Fix", "log_view": false,
                 "prepended": 3, "can_load_earlier": true, "notice": ["error", "failed"],
                 "listed": [{"host": "local", "id": "s1"}, {"host": "ts://a", "id": "s2"}]}})
         );
@@ -729,7 +743,7 @@ mod tests {
             serde_json::to_value(&snap).unwrap(),
             json!({"event": "snapshot", "rev": 0, "data": {}, "header": {"session": null,
                 "status": "none", "list_loaded": false,
-                "title": null, "prepended": 0, "can_load_earlier": false, "notice": null,
+                "title": null, "log_view": false, "prepended": 0, "can_load_earlier": false, "notice": null,
                 "listed": []}})
         );
     }

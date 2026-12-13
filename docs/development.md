@@ -121,8 +121,9 @@ cargo test
 
 The core integration test (`crates/babysit-app-core/tests/session.rs`) runs a
 fake pi RPC server (`tests/fake_pi.py`, needs `python3`) under local babysit
-and covers open, sync from `get_messages`, and resume by offset after the
-connection drops mid-line. Without `babysit` on `PATH` it is skipped, unless
+and covers opening from the end of the output (and joining earlier output
+to it), commands, dialogs, and resume by offset after the connection drops
+mid-line. Without `babysit` on `PATH` it is skipped, unless
 `BABYSIT_APP_REQUIRE_BABYSIT` is set (as in CI).
 
 CI (GitHub Actions, ubuntu): fmt, clippy, core tests (with babysit installed),

@@ -24,7 +24,8 @@ use super::mirror::{self, Mirrored, Recorder, Source};
 use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
 use crate::framing::Frame;
-use crate::pi::reducer::{NoticeLevel, OpenDialog, Transcript, apply};
+use crate::pi::TRANSCRIPT_SKIP;
+use crate::pi::reducer::{DialogScan, NoticeLevel, OpenDialog, Transcript, apply};
 use crate::pi::rpc::{DialogAnswer, Kind, Line, Response, command};
 use crate::pi::sync::{
     Command, ConnState, Start, SyncState, Update, client_prefix, gap_source, line_source,
@@ -32,7 +33,10 @@ use crate::pi::sync::{
 };
 use crate::screen::Screen;
 use crate::sessions::{SessionKind, classify};
-use crate::tail::{LogBuffer, TRANSCRIPT_STEP_BYTES, TailMode, fetch_earlier, run_tail};
+use crate::tail::{
+    LOG_STEP_BYTES, LogBuffer, TRANSCRIPT_STEP_BYTES, TailMode, fetch_earlier, fetch_earlier_log,
+    run_tail, strip_ansi,
+};
 use crate::transport::{SessionInfo, SessionRef, SessionStatus, Transport as _};
 
 /// Now, in milliseconds since the epoch (the clock of dialog timeouts:
@@ -167,29 +171,24 @@ pub(super) enum Body {
         /// Commands whose response the engine waits for (`clear_queue`),
         /// by id. Dropped with the session: the waiters then give up.
         awaiting: HashMap<String, oneshot::Sender<Response>>,
-        /// The driver's command ids and sync phase, kept with the
-        /// transcript when the session is switched away from.
+        /// The driver's command ids and what decides the dialogs, kept with
+        /// the transcript when the session is switched away from.
         sync: Rc<RefCell<SyncState>>,
-        /// The transcript is synced: every line before `conn.offset` is
-        /// applied to it and none after (from a snapshot, or resumed from
-        /// the cache).
+        /// The transcript holds its window and every line read since: every
+        /// line before `conn.offset` is applied to it and none after (from
+        /// [`Update::Window`], or resumed from the cache).
         synced: bool,
         /// The dialogs pi may still wait for are in the transcript: those
-        /// the scan of the output before the snapshot found were applied
+        /// the scan of the output before the window found were applied
         /// (`Update::Dialogs`), or it resumed a kept transcript, which has
         /// them. Only then can it be kept and resumed: a resumed transcript
         /// never reads the output before its offset, so dialogs not reported
         /// before it was kept would never show.
         dialogs_reported: bool,
-        /// Until the transcript syncs: the last output before the attach,
-        /// replayed as a read-only transcript would show it
-        /// ([`Update::Preview`]), whose items `$.current.items` shows
-        /// meanwhile. Only shown: never written to, kept or cached, and
-        /// without an `earlier` row; everything else (state, stats,
-        /// dialogs) is the transcript's, and its pending dialogs show as
-        /// closed (nobody answers in it). Dropped whenever `synced` changes
-        /// and when the driver ends (exited, or failed).
-        preview: Option<Box<Transcript>>,
+        /// What the transcript was built from (its window, the lines since,
+        /// notices and dialogs), to rebuild it with earlier output in front,
+        /// as a read-only transcript does.
+        replay: Replay,
     },
     /// A read-only transcript replayed from the session's output, with
     /// load earlier: `pi_rpc` sessions, and deck sessions that do not run
@@ -199,17 +198,19 @@ pub(super) enum Body {
     Process(Process),
 }
 
-/// See [`Body::Replay`].
+/// A transcript built from the output, which can load earlier output: see
+/// [`Body::Replay`] and [`Body::Deck`].
 #[derive(Default)]
 pub(super) struct Replay {
-    /// What the transcript was built from, to rebuild it (notices and the
-    /// session's end included) when earlier output is loaded.
+    /// What the transcript was built from, to rebuild it (notices, dialogs
+    /// and the session's end included) when earlier output is loaded.
     pub(super) history: History,
     /// Where the transcript's output starts, when it does not start at
     /// byte 0 (`$.current.items` has an `earlier` row first).
     pub(super) from: Option<u64>,
-    /// Earlier output being read.
-    pub(super) loading: Option<Task<()>>,
+    /// Earlier output being read, and the request to answer when it is
+    /// shown (taken by whoever answers it first).
+    pub(super) loading: Option<Loading>,
     /// How far the items of `$.current.items` moved down by loading earlier
     /// output since the session opened (`$.current.prepended`; negative
     /// when only the `earlier` row went): clients keep their scroll
@@ -225,12 +226,30 @@ pub(super) struct Replay {
     /// instead: shown (with how old it is) until that replay has caught
     /// up.
     pub(super) stored: Option<Box<Transcript>>,
+    /// The bytes of lines the history held right after earlier output was
+    /// last loaded (0 once lines went for the bound): the bound allows that
+    /// much more (see [`Replay::push_line_within`]).
+    loaded: usize,
 }
+
+/// Earlier output being read ([`Replay::loading`]): the task, and the
+/// request it answers unless something else answered it first.
+pub(super) type Loading = (Task<()>, Rc<RefCell<Option<Reply>>>);
 
 /// See [`Body::Process`].
 pub(super) struct Process {
     pub(super) view: ProcessView,
+    /// The Log view's lines.
     pub(super) log: LogBuffer,
+    /// Where the Log view's lines start, when not at byte 0 of the output
+    /// (`$.log.lines` has a `log_earlier` row first): reading started
+    /// there, or the first lines went to keep within the log's bound.
+    pub(super) log_from: Option<u64>,
+    /// Earlier output being read for the Log view.
+    pub(super) log_loading: Option<Task<()>>,
+    /// How far the lines of `$.log.lines` moved down since the session
+    /// opened (`$.log.prepended`; see [`Replay::prepended`]).
+    pub(super) log_prepended: i64,
     pub(super) screen: Option<Screen>,
     pub(super) screen_error: Option<String>,
     /// Takes screenshots while the Screen view is shown, until one is
@@ -248,8 +267,13 @@ pub(super) enum ProcessView {
 
 impl Body {
     /// The body of a session opened with `conn` (its driver's `commands`
-    /// and `start` for a deck session).
-    fn new(conn: &Connection, deck: Option<(mpsc::UnboundedSender<Command>, &Start)>) -> Self {
+    /// and `start` for a deck session), whose transcript was built from
+    /// `replay` (a kept one's, or none yet).
+    fn new(
+        conn: &Connection,
+        deck: Option<(mpsc::UnboundedSender<Command>, &Start)>,
+        replay: Replay,
+    ) -> Self {
         if conn.control {
             // Without a driver (`ui render`): nothing reads the commands.
             let (commands, sync, resumed) = match deck {
@@ -262,18 +286,21 @@ impl Body {
                 sync,
                 synced: resumed,
                 dialogs_reported: resumed,
-                preview: None,
+                replay,
             }
         } else if conn.kind == SessionKind::Process {
             Body::Process(Process {
                 view: ProcessView::Log,
                 log: LogBuffer::default(),
+                log_from: None,
+                log_loading: None,
+                log_prepended: 0,
                 screen: None,
                 screen_error: None,
                 poller: None,
             })
         } else {
-            Body::Replay(Replay::default())
+            Body::Replay(replay)
         }
     }
 
@@ -295,7 +322,7 @@ impl OpenSession {
     pub(super) fn detached(conn: Connection, transcript: Transcript) -> Self {
         Self {
             session: conn.session_ref(),
-            body: Body::new(&conn, None),
+            body: Body::new(&conn, None, Replay::default()),
             conn,
             driver: None,
             transcript,
@@ -314,21 +341,19 @@ impl OpenSession {
         }
         tasks.extend(self.expiry.map(|(_, t)| t));
         match self.body {
-            Body::Replay(r) => tasks.extend(r.loading),
-            Body::Process(p) => tasks.extend(p.poller),
-            Body::Deck { .. } => {}
+            Body::Replay(r) | Body::Deck { replay: r, .. } => {
+                tasks.extend(r.loading.map(|(task, _)| task))
+            }
+            Body::Process(p) => tasks.extend(p.poller.into_iter().chain(p.log_loading)),
         }
         tasks
     }
 
-    /// The transcript whose items `$.current.items` shows: a deck session's
-    /// preview while it has one ([`Body::Deck`]), a replay's mirror while
-    /// it catches up without it ([`Replay::stored`]), else the transcript.
+    /// The transcript whose items `$.current.items` shows: a replay's
+    /// mirror while it catches up without it ([`Replay::stored`]), else the
+    /// transcript.
     pub(super) fn shown_transcript(&self) -> &Transcript {
         match &self.body {
-            Body::Deck {
-                preview: Some(p), ..
-            } => p,
             Body::Replay(Replay {
                 stored: Some(t), ..
             }) => t,
@@ -342,18 +367,32 @@ impl OpenSession {
         self.replay().is_some_and(|r| r.stored.is_some())
     }
 
+    /// What a transcript built from the output was built from (a read-only
+    /// replay's, or a deck session's).
     pub(super) fn replay(&self) -> Option<&Replay> {
         match &self.body {
-            Body::Replay(r) => Some(r),
-            _ => None,
+            Body::Replay(r) | Body::Deck { replay: r, .. } => Some(r),
+            Body::Process(_) => None,
         }
     }
 
     fn replay_mut(&mut self) -> Option<&mut Replay> {
         match &mut self.body {
-            Body::Replay(r) => Some(r),
-            _ => None,
+            Body::Replay(r) | Body::Deck { replay: r, .. } => Some(r),
+            Body::Process(_) => None,
         }
+    }
+
+    /// Adds a notice to the transcript, kept when it is rebuilt.
+    pub(super) fn push_notice(&mut self, level: NoticeLevel, text: String) {
+        if let Body::Replay(r) | Body::Deck { replay: r, .. } = &mut self.body {
+            let notice = Update::Notice {
+                level,
+                text: text.clone(),
+            };
+            r.history.push_other(self.transcript.source(), notice);
+        }
+        self.transcript.push_notice(level, text);
     }
 
     pub(super) fn process(&self) -> Option<&Process> {
@@ -679,23 +718,34 @@ impl Engine {
         if deferred {
             // Its mirror shows (as old as it is) until the driver starts.
             let mirrored = self.load_mirror(&session, mirror::Kind::Deck, started_at.as_deref());
-            let (transcript, seen) = match mirrored {
+            let (transcript, replay, seen) = match mirrored {
                 Some((
                     Mirrored {
-                        source: Source::Deck { transcript, offset },
+                        source:
+                            Source::Deck {
+                                transcript,
+                                history,
+                                from,
+                                offset,
+                            },
                         ..
                     },
                     seen,
                 )) => {
                     conn.offset = offset;
-                    (transcript, seen)
+                    let replay = Replay {
+                        history,
+                        from: (from > 0).then_some(from),
+                        ..Replay::default()
+                    };
+                    (transcript, replay, seen)
                 }
-                _ => (Transcript::new(), host_seen),
+                _ => (Transcript::new(), Replay::default(), host_seen),
             };
             self.mirror_opened(&session, None);
             self.open = Some(OpenSession {
                 session,
-                body: Body::new(&conn, None),
+                body: Body::new(&conn, None, replay),
                 conn,
                 driver: None,
                 transcript,
@@ -726,11 +776,13 @@ impl Engine {
             _ => None,
         };
         let from_cache = cached.is_some();
-        // A replay rebuilt from its mirror, and where it reads on.
-        let mut replay = Replay::default();
-        // How long the mirror file is that the recorder appends to.
+        // How long the mirror file is that the recorder appends to, and
+        // where its output starts (when known).
         let mut mirror_len = None;
-        let (transcript, start, seen) = match (cached, mirrored) {
+        let mut mirror_from = None;
+        // The transcript, how its driver starts, what it was built from (to
+        // load earlier output) and how old it is.
+        let (transcript, start, replay, seen) = match (cached, mirrored) {
             (Some(c), _) => {
                 // Shown as it was, reconnecting until attached. Its mirror
                 // (when it has one) was recorded up to its offset.
@@ -741,21 +793,41 @@ impl Engine {
                     resume: Some(c.offset),
                 };
                 mirror_len = self.mirror_len(&session);
-                (c.transcript, start, c.seen)
+                // It loads earlier output as it did.
+                let replay = Replay {
+                    history: c.history,
+                    from: c.from,
+                    ..Replay::default()
+                };
+                (c.transcript, start, replay, c.seen)
             }
             (None, Some((m, seen))) => {
                 mirror_len = Some(m.len);
+                mirror_from = Some(match &m.source {
+                    Source::Deck { from, .. } | Source::Replay { from, .. } => *from,
+                });
                 match m.source {
                     // As a kept transcript resumes, with new command ids.
-                    Source::Deck { transcript, offset } => {
+                    Source::Deck {
+                        transcript,
+                        history,
+                        from,
+                        offset,
+                    } => {
                         conn.offset = offset;
                         conn.state = ConnState::Reconnecting { offset };
                         let start = Start {
                             sync: Rc::default(),
                             resume: Some(offset),
                         };
-                        (transcript, start, seen)
+                        let replay = Replay {
+                            history,
+                            from: (from > 0).then_some(from),
+                            ..Replay::default()
+                        };
+                        (transcript, start, replay, seen)
                     }
+                    // Its driver reads on from where it ends.
                     Source::Replay {
                         transcript,
                         history,
@@ -763,26 +835,30 @@ impl Engine {
                         end,
                     } => {
                         conn.offset = end;
-                        replay.history = history;
-                        replay.from = (from > 0).then_some(from);
-                        replay.resume = Some(end);
-                        (transcript, Start::default(), seen)
+                        let replay = Replay {
+                            history,
+                            from: (from > 0).then_some(from),
+                            resume: Some(end),
+                            ..Replay::default()
+                        };
+                        (transcript, Start::default(), replay, seen)
                     }
                 }
             }
             (None, None) => (
                 Transcript::new(),
                 Start::default(),
+                Replay::default(),
                 unconfirmed_seen.unwrap_or_default(),
             ),
         };
         let rec = mirror_kind.map(|k| match (k, mirror_len) {
             // A kept transcript whose mirror is gone: until its next
-            // snapshot.
+            // window.
             (mirror::Kind::Deck, None) if from_cache => {
                 Recorder::off(session.clone(), started_at.clone())
             }
-            (k, len) => Recorder::new(session.clone(), started_at.clone(), k, len),
+            (k, len) => Recorder::new(session.clone(), started_at.clone(), k, len, mirror_from),
         });
         self.mirror_opened(&session, rec);
         let resume_tail = replay.resume;
@@ -824,7 +900,9 @@ impl Engine {
             let mode = if kind == SessionKind::Process {
                 TailMode::Log
             } else {
-                TailMode::Transcript
+                TailMode::Transcript {
+                    skip: TRANSCRIPT_SKIP,
+                }
             };
             let run = self.ex.spawn(async move {
                 let r = run_tail(&transport, target, mode, resume_tail, end_rx, up_tx, wake).await;
@@ -846,13 +924,9 @@ impl Engine {
                 e.borrow_mut().apply_updates(batch);
             }
         });
-        let mut body = Body::new(&conn, commands.map(|c| (c, &start)));
-        if let Body::Replay(r) = &mut body {
-            *r = replay;
-        }
         self.open = Some(OpenSession {
             session,
-            body,
+            body: Body::new(&conn, commands.map(|c| (c, &start)), replay),
             conn,
             driver: Some(Driver {
                 end,
@@ -874,8 +948,8 @@ impl Engine {
 
     /// Keeps the open session's transcript in the cache when it can resume
     /// later: a synced deck session whose dialogs were reported and that
-    /// has not exited. Left before, the next open syncs from a snapshot and
-    /// scans again (the dialogs pending in it are kept apart by
+    /// has not exited. Left before, the next open reads a window and scans
+    /// again (the dialogs pending in it are kept apart by
     /// `leave_open_session`).
     fn keep_open_transcript(&mut self) {
         // Its mirror gets what was recorded, whether or not it is kept.
@@ -887,8 +961,9 @@ impl Engine {
             sync,
             synced: true,
             dialogs_reported: true,
+            replay,
             ..
-        } = &open.body
+        } = &mut open.body
         else {
             return;
         };
@@ -898,8 +973,12 @@ impl Engine {
         {
             return;
         }
+        // Within the bound: earlier output loaded may have taken it past.
+        replay.trim(HISTORY_MAX_BYTES, &mut open.transcript, &self.answered);
         let cached = Cached {
             transcript: std::mem::take(&mut open.transcript),
+            history: std::mem::take(&mut replay.history),
+            from: replay.from,
             offset: open.conn.offset,
             sync: sync.borrow().clone(),
             started_at: self
@@ -958,7 +1037,18 @@ impl Engine {
         let mut waiting_changed = false;
         // Responses to the outbox's prompts are looked for after the batch.
         let mut responses = Vec::new();
+        // Load-earlier requests a new window dropped: answered after.
+        let mut unanswered = Vec::new();
         for u in &updates {
+            // The oldest lines went for the bound: the earlier row was
+            // shown before (see `Replay::push_line_within`).
+            let mut trimmed = None;
+            // A line is parsed once, here.
+            let line = match u {
+                Update::Frame { bytes, .. } => Some(Line::parse(bytes)),
+                _ => None,
+            };
+            let deck = matches!(body, Body::Deck { .. });
             match (u, &mut *body) {
                 (
                     Update::Tail {
@@ -969,16 +1059,15 @@ impl Engine {
                 ) => {
                     conn.state = ConnState::Live;
                     conn.catch_up = (*output_bytes > *start).then_some((*start, *output_bytes));
-                    if let Body::Replay(r) = body {
-                        match r.resume.take() {
-                            // Reads on from the transcript rebuilt from
-                            // its mirror, shown as it grows.
+                    match body {
+                        Body::Replay(r) => match r.resume.take() {
+                            // Reads on from the transcript rebuilt from its
+                            // mirror, shown as it grows.
                             Some(at) if at == *start => conn.catch_up = None,
                             resumed => {
-                                // Too far behind its mirror: the end of
-                                // the output replays into a new
-                                // transcript, and the mirror's shows
-                                // until it has caught up.
+                                // Too far behind its mirror: the end of the
+                                // output replays into a new transcript, and
+                                // the mirror's shows until it has caught up.
                                 if resumed.is_some() {
                                     let old = std::mem::take(transcript);
                                     r.history = History::default();
@@ -987,6 +1076,9 @@ impl Engine {
                                     }
                                 }
                                 r.from = (*start > 0).then_some(*start);
+                                // Notices before the first line come after
+                                // the output before it.
+                                r.history.next = r.history.next.max(*start);
                                 if *start > 0 {
                                     transcript.run_state_unknown();
                                 }
@@ -994,30 +1086,63 @@ impl Engine {
                                     rec.tail(*start);
                                 }
                             }
+                        },
+                        Body::Process(p) => p.log_from = (*start > 0).then_some(*start),
+                        Body::Deck { .. } => {}
+                    }
+                }
+                (
+                    Update::Frame { bytes, start, end },
+                    Body::Replay(r) | Body::Deck { replay: r, .. },
+                ) => {
+                    let had_row = r.from.is_some();
+                    let line = line.as_ref().expect("parsed above");
+                    let pushed = r.push_line(bytes, *start, *end, line, deck);
+                    if pushed.trimmed {
+                        trimmed = Some(had_row);
+                    }
+                    // The mirror holds what the history holds: a line a
+                    // rebuild does not need is not recorded. Written anew
+                    // when it holds much more (the `message_update` lines
+                    // of messages that ended).
+                    if pushed.kept
+                        && let Some(rec) = self.mirrors.rec.as_mut()
+                    {
+                        rec.frame(bytes, *start, *end);
+                        if !pushed.trimmed && rec.outgrew(&r.history) {
+                            rec.rebase(&r.history, r.from.unwrap_or(0));
                         }
                     }
                 }
-                (Update::Frame { bytes, start, end }, Body::Replay(r)) => {
-                    r.history.push_line(bytes, *start, *end);
-                    if let Some(rec) = self.mirrors.rec.as_mut() {
-                        rec.frame(bytes, *start, *end);
-                    }
-                }
-                (Update::Notice { .. } | Update::State(_), Body::Replay(r)) => {
+                (
+                    Update::Notice { .. } | Update::State(_),
+                    Body::Replay(r) | Body::Deck { replay: r, .. },
+                ) => {
                     r.history.push_other(transcript.source(), u.clone());
                 }
-                (Update::Reset { .. } | Update::Resumed, _) => conn.state = ConnState::Live,
+                (Update::Synced | Update::Resumed, _) => conn.state = ConnState::Live,
                 (Update::Offset(o), _) => conn.offset = *o,
-                (Update::LogLine(text), Body::Process(p)) => p.log.push(text.clone()),
-                (Update::Line(Line::Json(r)), Body::Deck { awaiting, .. }) => {
-                    if let Kind::Response(resp) = &r.kind {
-                        if let Some(tx) = resp.id.as_ref().and_then(|id| awaiting.remove(id)) {
-                            let _ = tx.send(resp.clone());
-                        }
-                        responses.push(resp.clone());
+                (Update::LogLine { text, start }, Body::Process(p)) => {
+                    // The first lines went to keep within the bound: they
+                    // load again on scrolling up (once there is room).
+                    let dropped = p.log.push(text.clone(), *start);
+                    if dropped > 0 {
+                        let earlier_row = i64::from(p.log_from.is_none());
+                        p.log_from = p.log.first_start();
+                        p.log_prepended += earlier_row - dropped as i64;
                     }
                 }
                 _ => {}
+            }
+            // A response the engine waits for (`clear_queue`), and those
+            // the outbox looks for after the batch.
+            if let (Some(Line::Json(r)), Body::Deck { awaiting, .. }) = (&line, &mut *body)
+                && let Kind::Response(resp) = &r.kind
+            {
+                if let Some(tx) = resp.id.as_ref().and_then(|id| awaiting.remove(id)) {
+                    let _ = tx.send(resp.clone());
+                }
+                responses.push(resp.clone());
             }
             if let Update::State(s) = u {
                 conn.state = s.clone();
@@ -1025,52 +1150,34 @@ impl Engine {
             if let Body::Deck {
                 synced,
                 dialogs_reported,
-                preview,
                 ..
             } = &mut *body
             {
                 match u {
-                    // A snapshot has no dialogs: the scan reports them.
-                    Update::Reset { .. } => {
-                        (*synced, *dialogs_reported) = (true, false);
-                        *preview = None;
-                    }
+                    // The scan of the output before the window reports the
+                    // dialogs asked before it.
+                    Update::Window { .. } => (*synced, *dialogs_reported) = (true, false),
                     Update::Dialogs(_) => *dialogs_reported = true,
-                    Update::Resumed => {
-                        (*synced, *dialogs_reported) = (true, true);
-                        *preview = None;
-                    }
-                    // Syncing (again) from a snapshot.
+                    Update::Resumed => (*synced, *dialogs_reported) = (true, true),
+                    // Starting over (the session restarted, or a kept
+                    // transcript was too far behind): a window comes.
                     Update::State(ConnState::Connecting) => {
-                        (*synced, *dialogs_reported) = (false, false);
-                        *preview = None;
-                    }
-                    // The driver ended (every end the open session sees
-                    // says so): no snapshot will supersede the preview,
-                    // and the transcript shows its notices.
-                    Update::State(ConnState::Exited(_) | ConnState::Error(_)) => {
-                        *preview = None;
-                    }
-                    // Shown until the snapshot comes, which supersedes it.
-                    // Nobody answers in it: its pending dialogs show as
-                    // closed (those pi waits for come with the snapshot).
-                    Update::Preview { frames, from } if !*synced => {
-                        let mut t = replay_from(*from);
-                        for f in frames {
-                            apply_frame(&mut t, &f.bytes, f.start);
-                        }
-                        t.close_pending_dialogs();
-                        *preview = Some(Box::new(t));
+                        (*synced, *dialogs_reported) = (false, false)
                     }
                     _ => {}
                 }
             }
             match u {
-                Update::Reset { .. } if conn.control => {
-                    // The snapshot has no dialogs: those pending are kept
-                    // and restored with the ones the scan reports.
+                Update::Window { frames, from } => {
+                    let Body::Deck { replay, .. } = &mut *body else {
+                        continue;
+                    };
+                    // It replaces what the transcript showed (notices
+                    // before it, or the transcript of the session before
+                    // it restarted): those dialogs that are pending are
+                    // kept and restored with the ones the scan reports.
                     let pending = transcript.pending_dialogs();
-                    if !pending.is_empty() {
+                    if conn.control && !pending.is_empty() {
                         let kept = self.waiting.entry(session.clone()).or_default();
                         for d in pending {
                             if !kept.iter().any(|k| k.id() == d.id()) {
@@ -1079,13 +1186,26 @@ impl Engine {
                         }
                         waiting_changed = true;
                     }
-                    u.apply_to(transcript);
+                    unanswered.extend(replay.start_window(frames, *from));
+                    *transcript = rebuilt(replay, transcript, &self.answered);
+                    // A new mirror starts with it (the lines its history
+                    // kept).
+                    if let Some(rec) = self.mirrors.rec.as_mut() {
+                        rec.window(&replay.history, *from);
+                    }
                 }
                 Update::Resumed if conn.control => {
                     // A kept transcript continues: its dialogs are in it,
                     // and the lines since its offset follow. Those kept
                     // apart (left before they were reported) join them.
                     if let Some(kept) = self.waiting.remove(&*session) {
+                        if let Body::Deck { replay, .. } = &mut *body {
+                            let restored = Update::Dialogs(DialogScan {
+                                open: kept.clone(),
+                                ..DialogScan::default()
+                            });
+                            replay.history.push_other(transcript.source(), restored);
+                        }
                         transcript.add_open_dialogs(&kept);
                         mark_answered(transcript, &kept, &self.answered);
                         if let Some(rec) = self.mirrors.rec.as_mut() {
@@ -1093,16 +1213,20 @@ impl Engine {
                         }
                         waiting_changed = true;
                     }
-                    u.apply_to(transcript);
                 }
                 Update::Dialogs(scan) => {
                     // The dialogs this session left pending in an earlier
-                    // visit join those found before the snapshot, unless
-                    // what was read since closes them.
+                    // visit join those found before the window, unless what
+                    // was read since closes them.
                     let mut scan = scan.clone();
                     if conn.control {
                         scan.restore(self.waiting.remove(&*session).unwrap_or_default());
                         waiting_changed = true;
+                    }
+                    // Kept as reported, for a rebuild.
+                    if let Body::Replay(r) | Body::Deck { replay: r, .. } = &mut *body {
+                        let source = transcript.source();
+                        r.history.push_other(source, Update::Dialogs(scan.clone()));
                     }
                     transcript.add_open_dialogs(&scan.open);
                     // Those the app answered already (e.g. before it
@@ -1117,25 +1241,40 @@ impl Engine {
                     waiting_changed |= self.waiting.remove(&*session).is_some();
                     u.apply_to(transcript);
                 }
-                Update::Line(Line::Json(r)) if matches!(r.kind, Kind::AgentSettled { .. }) => {
+                Update::Frame { start, .. } => {
+                    let line = line.as_ref().expect("parsed above");
                     // Before the kept dialogs are restored: a run settling
                     // now settles theirs.
-                    if let Some(kept) = self.waiting.get_mut(&*session) {
+                    if conn.control
+                        && matches!(line, Line::Json(r) if matches!(r.kind, Kind::AgentSettled { .. }))
+                        && let Some(kept) = self.waiting.get_mut(&*session)
+                    {
                         kept.retain(|d| !d.in_run);
                         waiting_changed = true;
                     }
-                    u.apply_to(transcript);
+                    transcript.set_source(line_source(*start));
+                    apply(transcript, line);
                 }
                 _ => u.apply_to(transcript),
             }
-            // The sources of a deck transcript (the dialogs above).
-            if let Some(rec) = self.mirrors.rec.as_mut() {
-                match u {
-                    Update::State(ConnState::Connecting) => rec.connecting(),
-                    Update::Reset { messages } => rec.reset(messages),
-                    Update::Line(line) => rec.line(line),
-                    _ => {}
+            // After the line was applied: the transcript shown starts at
+            // the first line kept now, its items before go, and the view
+            // keeps its scroll position (`$.current.prepended`). Its mirror
+            // is written anew from what is kept.
+            if let Some(had_row) = trimmed
+                && let Body::Replay(r) | Body::Deck { replay: r, .. } = &mut *body
+            {
+                rebuild_shown(r, transcript, &self.answered, had_row, true);
+                if let Some(rec) = self.mirrors.rec.as_mut() {
+                    rec.rebase(&r.history, r.from.unwrap_or(0));
                 }
+            }
+            // A deck transcript starts over: nothing is recorded until its
+            // window.
+            if let (Update::State(ConnState::Connecting), Some(rec)) =
+                (u, self.mirrors.rec.as_mut())
+            {
+                rec.connecting();
             }
         }
         // A deck session that ended opens as a replay: its mirror goes.
@@ -1157,9 +1296,9 @@ impl Engine {
         {
             self.wake.notify();
         }
-        // The outbox: responses to its prompts, the session's end, a sync
-        // from a snapshot (which may start after the responses to what it
-        // wrote), and a live attachment for a session it writes over it.
+        // The outbox: responses to its prompts, the session's end, a start
+        // over from a window (which may start after the responses to what
+        // it wrote), and a live attachment for a session it writes over it.
         if let Some(session) = self.current_ref() {
             for resp in &responses {
                 self.outbox_response(resp);
@@ -1174,7 +1313,7 @@ impl Engine {
             if updates.iter().any(|u| {
                 matches!(
                     u,
-                    Update::Reset { .. } | Update::Resumed | Update::State(ConnState::Live)
+                    Update::Synced | Update::Resumed | Update::State(ConnState::Live)
                 )
             }) {
                 self.pump_outbox(&session);
@@ -1182,6 +1321,9 @@ impl Engine {
         }
         if waiting_changed {
             self.track_waiting();
+        }
+        for reply in unanswered {
+            self.done(reply, Ok(json!({})));
         }
         self.track_dialogs();
         let Some(OpenSession {
@@ -1235,13 +1377,18 @@ impl Engine {
         self.mark();
     }
 
-    /// Reads the output before what a read-only transcript shows (one
-    /// [`TRANSCRIPT_STEP_BYTES`] step) and rebuilds the transcript with it.
+    /// Reads the output before what a transcript built from the output
+    /// shows (one step: about [`TRANSCRIPT_STEP_BYTES`] of the lines it
+    /// shows, see [`fetch_earlier`]; a read-only replay's or a deck
+    /// session's) and rebuilds the transcript with it.
     /// The reply comes when it is shown (or failed, or not possible).
     pub(super) fn load_earlier(&mut self, reply: Reply) {
         let (Some(transport), Some(open)) = (self.transport.clone(), self.open.as_ref()) else {
             return self.done(reply, Ok(json!({})));
         };
+        if open.process().is_some() {
+            return self.load_earlier_log(reply);
+        }
         let (Some(until), None) = (
             open.replay().and_then(|r| r.from),
             open.replay().and_then(|r| r.loading.as_ref()),
@@ -1252,11 +1399,34 @@ impl Engine {
             return self.done(reply, Ok(json!({})));
         }
         let session = open.session.clone();
-        let from = until.saturating_sub(TRANSCRIPT_STEP_BYTES);
+        // A deck transcript leaves out every command response, as its live
+        // lines do (other clients'); a read-only one shows them.
+        let deck = matches!(open.body, Body::Deck { .. });
+        let skip = if deck {
+            crate::pi::DECK_SKIP
+        } else {
+            TRANSCRIPT_SKIP
+        };
+        // Answered by the task, or first by a new window that drops it
+        // (see `apply_updates`).
+        let slot = Rc::new(RefCell::new(Some(reply)));
+        let answer = slot.clone();
         let task = self.spawn_task(|weak| async move {
-            let r = fetch_earlier(&transport, &session, from, until).await;
+            let r = fetch_earlier(&transport, &session, until, TRANSCRIPT_STEP_BYTES, skip)
+                .await
+                .map(|(frames, from)| {
+                    let frames = if deck {
+                        crate::pi::sync::without_responses(frames)
+                    } else {
+                        frames
+                    };
+                    (frames, from)
+                });
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
+            let Some(reply) = answer.borrow_mut().take() else {
+                return;
+            };
             // The task belongs to the open session's replay: another
             // session opened meanwhile would have dropped it.
             let Some(replay) = e
@@ -1272,7 +1442,7 @@ impl Engine {
                 return e.done(reply, Ok(json!({})));
             }
             let result = match r {
-                Ok(frames) => {
+                Ok((frames, from)) => {
                     e.prepend_history(frames, from);
                     Ok(json!({}))
                 }
@@ -1285,18 +1455,99 @@ impl Engine {
             e.done(reply, result);
         });
         if let Some(replay) = self.open.as_mut().and_then(OpenSession::replay_mut) {
-            replay.loading = Some(task);
+            replay.loading = Some((task, slot));
         }
         self.mark();
     }
 
-    /// Rebuilds a replayed transcript with the lines of `frames` (the output
-    /// from `from`) in front: the earlier lines, then every update it was
-    /// built from, so notices and the session's end stay, and the dialogs
-    /// keep their expiry (when the app saw them is not in the output).
-    /// Items keep their keys (they derive from the offsets of their lines),
+    /// Reads the output before a process's Log view (one [`LOG_STEP_BYTES`]
+    /// step) and puts its lines in front, keeping the lines shown where
+    /// they are (`$.log.prepended`). Nothing while the log holds all it can
+    /// keep ([`LogBuffer::kept_all`]). The reply comes when they are shown
+    /// (or failed, or not possible).
+    fn load_earlier_log(&mut self, reply: Reply) {
+        let (Some(transport), Some(open)) = (self.transport.clone(), self.open.as_ref()) else {
+            return self.done(reply, Ok(json!({})));
+        };
+        let Some(p) = open.process() else {
+            return self.done(reply, Ok(json!({})));
+        };
+        let (Some(until), None, false, None) = (
+            p.log_from,
+            p.log_loading.as_ref(),
+            p.log.kept_all(),
+            open.conn.catch_up,
+        ) else {
+            return self.done(reply, Ok(json!({})));
+        };
+        let session = open.session.clone();
+        let from = until.saturating_sub(LOG_STEP_BYTES);
+        let task = self.spawn_task(|weak| async move {
+            let r = fetch_earlier_log(&transport, &session, from, until).await;
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            // The task belongs to the open process: another session opened
+            // meanwhile would have dropped it.
+            let Some(p) = e
+                .open
+                .as_mut()
+                .filter(|o| o.session == session)
+                .and_then(OpenSession::process_mut)
+            else {
+                return e.done(reply, Ok(json!({})));
+            };
+            p.log_loading = None;
+            if p.log_from != Some(until) {
+                return e.done(reply, Ok(json!({})));
+            }
+            let result = match r {
+                Ok(frames) => {
+                    let lines: Vec<(u64, String)> = frames
+                        .iter()
+                        .map(|f| (f.start, strip_ansi(&f.bytes)))
+                        .collect();
+                    let all = lines.len();
+                    let added = p.log.prepend(lines);
+                    if added > 0 || all == 0 {
+                        // Not all fit: the log starts at its first line
+                        // kept, and keeps all it can.
+                        p.log_from = if added < all {
+                            p.log.first_start()
+                        } else {
+                            (from > 0).then_some(from)
+                        };
+                        // The `log_earlier` row stays first, or goes.
+                        let added = i64::try_from(added).unwrap_or(i64::MAX);
+                        p.log_prepended += added + i64::from(p.log_from.is_some()) - 1;
+                    }
+                    e.mark();
+                    Ok(json!({}))
+                }
+                Err(err) => {
+                    let text = format!("loading earlier output failed: {err:#}");
+                    e.notify(NoticeLevel::Error, text.clone());
+                    Err(text)
+                }
+            };
+            e.done(reply, result);
+        });
+        if let Some(p) = self.open.as_mut().and_then(OpenSession::process_mut) {
+            p.log_loading = Some(task);
+        }
+        self.mark();
+    }
+
+    /// Rebuilds a transcript built from the output (a read-only replay's or
+    /// a deck session's) with the lines of `frames` (the output from
+    /// `from`) in front: the earlier lines, then every update it was built
+    /// from, so live lines, notices, reported dialogs and the session's end
+    /// stay, the dialogs keep their expiry (when the app saw them is not in
+    /// the output) and those the app answered stay answered.
+    /// Items keep their keys (they derive from the offsets of their lines,
+    /// and the other updates keep their place by offset, see [`History`]),
     /// and `$.current.prepended` grows by exactly how far the items shown
-    /// before moved in `$.current.items`.
+    /// before moved in `$.current.items`. The history may hold more than
+    /// [`HISTORY_MAX_BYTES`] now (see [`Replay::push_line_within`]).
     pub(super) fn prepend_history(&mut self, frames: Vec<Frame>, from: u64) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -1304,35 +1555,20 @@ impl Engine {
         let OpenSession {
             transcript, body, ..
         } = open;
-        let Body::Replay(replay) = body else {
+        let (Body::Replay(replay) | Body::Deck { replay, .. }) = body else {
             return;
         };
-        // `$.current.items` had the `earlier` row first.
-        let old_keys: Vec<u64> = transcript.items.iter().map(|i| i.key).collect();
-        replay.history.prepend(&frames);
-        let mut t = replay_from(from);
-        replay.history.replay(&mut t);
+        replay.history.prepend(&frames, from);
         replay.from = (from > 0).then_some(from);
-        let new_first = i64::from(replay.from.is_some());
-        let new_index: HashMap<u64, usize> = t
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| (item.key, i))
-            .collect();
-        let row = |i: usize| i64::try_from(i).unwrap_or(i64::MAX);
-        let shift = old_keys
-            .iter()
-            .enumerate()
-            .find_map(|(i, k)| Some(row(*new_index.get(k)?) + new_first - (row(i) + 1)))
-            .unwrap_or(row(t.items.len()) + new_first - (row(old_keys.len()) + 1));
-        replay.prepended += shift;
-        if let Some(rec) = self.mirrors.rec.as_mut() {
-            rec.rebase(&replay.history, from);
-        }
+        replay.loaded = replay.history.bytes.len();
         // Before `track_dialogs` stamps the dialogs it does not know.
-        t.carry_dialog_stamps(transcript);
-        *transcript = t;
+        // `$.current.items` had the `earlier` row first.
+        rebuild_shown(replay, transcript, &self.answered, true, false);
+        // Its mirror gets the newest lines it lacks (see
+        // `Recorder::prepended`).
+        if let Some(rec) = self.mirrors.rec.as_mut() {
+            rec.prepended(&replay.history, from);
+        }
         self.track_dialogs();
         if self.mirror_has_news() {
             self.store_touched();
@@ -1355,8 +1591,7 @@ impl Engine {
         // Behind the outbox's prompts, never before them.
         if let Some(text) = self.overtakes_outbox(&cmd) {
             if let Some(open) = self.open.as_mut() {
-                open.transcript
-                    .push_notice(NoticeLevel::Warning, text.clone());
+                open.push_notice(NoticeLevel::Warning, text.clone());
             }
             self.mark();
             return self.done(reply, Err(text));
@@ -1392,8 +1627,7 @@ impl Engine {
         };
         if let Some(text) = refused {
             if let Some(open) = self.open.as_mut() {
-                open.transcript
-                    .push_notice(NoticeLevel::Warning, text.clone());
+                open.push_notice(NoticeLevel::Warning, text.clone());
             }
             self.mark();
             return self.done(reply, Err(text));
@@ -1542,8 +1776,7 @@ impl Engine {
             }
             Body::Replay(_) | Body::Process(_) => format!("not connected: {ty} not sent"),
         };
-        open.transcript
-            .push_notice(NoticeLevel::Warning, refused.clone());
+        open.push_notice(NoticeLevel::Warning, refused.clone());
         Err(refused)
     }
 
@@ -1603,7 +1836,7 @@ impl Engine {
                     awaiting.remove(&id);
                 }
                 for text in notices {
-                    open.transcript.push_notice(NoticeLevel::Warning, text);
+                    open.push_notice(NoticeLevel::Warning, text);
                 }
             }
             // The texts taken from the queue go back to the client even
@@ -1652,18 +1885,16 @@ impl Engine {
             // Another session was opened meanwhile: its transcript is not
             // this one's.
             let still_open = e.current_ref() == session;
-            let transcript = e
-                .open
-                .as_mut()
-                .filter(|_| still_open)
-                .map(|o| &mut o.transcript);
+            let open = e.open.as_mut().filter(|_| still_open);
             let result = match r {
                 Ok(()) => {
                     if ty == "extension_ui_response"
                         && let Some(id) = cmd.get("id").and_then(Value::as_str)
                     {
-                        if let Some(t) = transcript {
-                            t.extension_ui_responded(id, &cmd);
+                        // Kept answered when the transcript is rebuilt
+                        // (`answered`).
+                        if let Some(o) = open {
+                            o.transcript.extension_ui_responded(id, &cmd);
                         }
                         e.answered.insert(id.to_owned(), cmd.clone());
                     }
@@ -1674,8 +1905,8 @@ impl Engine {
                 }
                 Err(why) => {
                     let text = format!("{ty} not sent: {why}");
-                    if let Some(t) = transcript {
-                        t.push_notice(NoticeLevel::Warning, text.clone());
+                    if let Some(o) = open {
+                        o.push_notice(NoticeLevel::Warning, text.clone());
                     }
                     Err(text)
                 }
@@ -1767,9 +1998,58 @@ impl Engine {
     }
 }
 
-/// What a replayed transcript was built from ([`Replay::history`]), in
-/// order, to rebuild it with earlier output in front.
-#[derive(Debug, Default)]
+/// The most bytes of lines a [`History`] keeps. Beyond it the oldest go
+/// ([`Replay::push_line_within`]): the transcript then starts later in the
+/// output (its `from` moves on to the first line kept) and is rebuilt from
+/// what is kept, and scrolling up reads what went from the session's output
+/// again, as for any earlier output. The output is the source of truth, so
+/// nothing is lost. Loading earlier output may take a history past it
+/// while the session is open (see [`Replay::push_line_within`]); a
+/// transcript kept in the cache ([`super::cache`], up to 8) is cut back to
+/// it when kept (`Engine::keep_open_transcript`).
+pub(super) const HISTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// What a history past [`HISTORY_MAX_BYTES`] is cut back to (three
+/// quarters of it: the oldest lines go in batches), and the most bytes of
+/// lines a mirror written after loading earlier output keeps
+/// ([`super::mirror::Recorder::prepended`]).
+pub(super) const HISTORY_CUT_BYTES: usize = HISTORY_MAX_BYTES * 3 / 4;
+
+/// What [`Replay::push_line`] did with a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub(super) struct Pushed {
+    /// The history kept it (see [`History::push_line`]).
+    pub(super) kept: bool,
+    /// The oldest lines went for the bound.
+    pub(super) trimmed: bool,
+}
+
+/// The most bytes of failed command responses a [`History`] keeps from
+/// the lines that went for its bound ([`History::responses`]).
+const KEPT_RESPONSES_MAX_BYTES: usize = 64 * 1024;
+
+/// What a transcript built from the output was built from
+/// ([`Replay::history`]), in order, to rebuild it with earlier output in
+/// front.
+///
+/// Only what a rebuild needs is kept: lines the reducer ignores
+/// (`agent_end`, `turn_start`, `turn_end`) are not, nor, in a deck
+/// transcript, the live lines pi's [`crate::pi::deck_history_skips`]
+/// names (they give the same items; its window and earlier output are
+/// read without them), and the `message_update` lines of a message go
+/// once its `message_end` is kept (that replaces the item its
+/// `message_start` made with the whole message, so the rebuilt transcript
+/// is the same) unless it calls tools: its tool items are made from those
+/// lines. At most
+/// [`HISTORY_MAX_BYTES`] of lines are kept (more for a while after earlier
+/// output was loaded).
+///
+/// Every update that is not a line is placed by an offset of the output
+/// ([`HistoryOther::at`]), never by a count of lines: putting earlier
+/// lines in front or dropping the first ones does not move it, so a
+/// rebuild applies it where it was applied, with the key source it had.
+#[derive(Debug, Default, Clone)]
 pub(super) struct History {
     /// The lines as read, each followed by a LF (see [`history_lines`]):
     /// parsed again to rebuild. Raw bytes take a fraction of the memory of
@@ -1778,85 +2058,498 @@ pub(super) struct History {
     /// Where each line starts in the output (its items' keys derive from
     /// it).
     starts: Vec<u64>,
-    /// Where each line ends (after its LF): the last one's is where a
-    /// replay of its mirror reads on.
+    /// Where each line ends in the output (after its LF): the last one's
+    /// is where a replay of its mirror reads on.
     ends: Vec<u64>,
-    /// The other updates (notices, connection states).
+    /// Where each line starts in `bytes`.
+    pos: Vec<usize>,
+    /// The other updates (notices, connection states, reported dialogs),
+    /// in order.
     others: Vec<HistoryOther>,
+    /// Where the next line starts at the earliest: past the start of the
+    /// last line read (kept or not), or where reading starts. The other
+    /// updates are placed here.
+    next: u64,
+    /// The failed command responses among the lines that went for the
+    /// bound (offset and bytes, in order, all before the first line): a
+    /// deck transcript reads earlier output again without any command
+    /// response (pi's [`crate::pi::DECK_SKIP`]), so the error notices of
+    /// this client's own commands would go from it for good. Put back in
+    /// place when that output is loaded again ([`Self::prepend`]). At most
+    /// [`KEPT_RESPONSES_MAX_BYTES`] (the oldest go). A successful response
+    /// changes only the status line (`get_state`, `get_session_stats`),
+    /// which a rebuild carries over instead ([`rebuilt_keeping_status`]).
+    responses: Vec<(u64, u64, Vec<u8>)>,
+    /// The `message_update` lines (indices) of the message whose
+    /// `message_start` was kept last, until its `message_end` (`None` once
+    /// it calls a tool).
+    streaming: Option<Vec<usize>>,
+}
+
+/// What a transcript's mirror keeps of its [`History`] (see
+/// [`History::sources`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum HistorySource<'a> {
+    /// A line's bytes, from offset `.1` to `.2` (after its LF).
+    Line(&'a [u8], u64, u64),
+    /// Dialogs reported apart from the output.
+    Dialogs(&'a [OpenDialog]),
 }
 
 /// An update of [`History`] that is not a line.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct HistoryOther {
-    /// Applied after this many lines.
-    lines: usize,
+    /// Applied after the lines that start before this offset and before
+    /// those that start at it or later.
+    at: u64,
     /// The transcript's key source when it was applied.
     source: u64,
     update: Update,
 }
 
 impl History {
-    /// A line, from `start` to `end`, as read.
-    pub(super) fn push_line(&mut self, bytes: &[u8], start: u64, end: u64) {
+    /// An empty history of a transcript whose output starts at byte
+    /// `from`: the updates kept before its first line are placed there.
+    pub(super) fn starting_at(from: u64) -> Self {
+        Self {
+            next: from,
+            ..Self::default()
+        }
+    }
+
+    /// Keeps a line read (`line` parsed) of a deck transcript (`deck`) or
+    /// a read-only one, unless a rebuild does not need it (see
+    /// [`History`]). True when it was kept (for now: the `message_update`
+    /// lines of a message may go at its `message_end`): what is not kept
+    /// is not recorded in the transcript's mirror either, which holds what
+    /// the history holds ([`super::mirror`]).
+    pub(super) fn push_line(
+        &mut self,
+        bytes: &[u8],
+        start: u64,
+        end: u64,
+        line: &Line,
+        deck: bool,
+    ) -> bool {
+        self.next = self.next.max(start.saturating_add(1));
+        if deck && crate::pi::deck_history_skips(line) {
+            return false;
+        }
+        let kind = match line {
+            Line::Json(r) => Some(&r.kind),
+            _ => None,
+        };
+        match kind {
+            Some(Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd) => return false,
+            Some(Kind::MessageStart(_)) => self.streaming = Some(Vec::new()),
+            Some(Kind::MessageUpdate(ev)) => {
+                if let Some(updates) = &mut self.streaming {
+                    if ev.kind.starts_with("toolcall") {
+                        // Its tool items come from these lines (keys,
+                        // streamed arguments): all are kept.
+                        self.streaming = None;
+                    } else {
+                        updates.push(self.starts.len());
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.add(bytes, start, end);
+        if let Some(Kind::MessageEnd(_)) = kind
+            && let Some(updates) = self.streaming.take()
+        {
+            self.remove(&updates);
+        }
+        true
+    }
+
+    /// Where the newest lines of at most `max` bytes start (one line at
+    /// least), when older lines are kept too: what a mirror written of
+    /// this history after earlier output was loaded starts with
+    /// ([`super::mirror::Recorder::prepended`]).
+    pub(super) fn newest_start(&self, max: usize) -> Option<u64> {
+        let k = self.first_within(max);
+        (k > 0).then(|| self.starts[k])
+    }
+
+    /// The first of the newest lines of at most `max` bytes (the last line
+    /// when it alone is more; 0 without lines).
+    fn first_within(&self, max: usize) -> usize {
+        let len = self.bytes.len();
+        self.pos
+            .iter()
+            .position(|&p| len - p <= max)
+            .unwrap_or(self.pos.len())
+            .min(self.pos.len().saturating_sub(1))
+    }
+
+    fn add(&mut self, bytes: &[u8], start: u64, end: u64) {
+        self.pos.push(self.bytes.len());
         self.bytes.extend_from_slice(bytes);
         self.bytes.push(b'\n');
         self.starts.push(start);
         self.ends.push(end);
     }
 
-    /// The lines, each with where it starts and ends.
-    pub(super) fn lines(&self) -> impl Iterator<Item = (&[u8], u64, u64)> {
-        history_lines(&self.bytes)
-            .zip(&self.starts)
-            .zip(&self.ends)
-            .map(|((line, start), end)| (line, *start, *end))
+    /// What the mirror of its transcript keeps ([`super::mirror`]), in
+    /// order: its lines, each with where it starts and ends, and the
+    /// dialogs reported apart from the output, each before the first line
+    /// that starts at or after its offset. Notices, connection states and
+    /// the failed responses kept from lines that went are left out.
+    pub(super) fn sources(&self) -> Vec<HistorySource<'_>> {
+        let mut out = Vec::new();
+        let mut others = self.others.iter().peekable();
+        let lines = history_lines(&self.bytes).zip(&self.starts).zip(&self.ends);
+        let lines = lines.map(Some).chain([None]);
+        for line in lines {
+            let upto = line.map_or(u64::MAX, |((_, start), _)| *start);
+            while let Some(o) = others.next_if(|o| o.at <= upto) {
+                if let Update::Dialogs(scan) = &o.update {
+                    out.push(HistorySource::Dialogs(&scan.open));
+                }
+            }
+            if let Some(((line, start), end)) = line {
+                out.push(HistorySource::Line(line, *start, *end));
+            }
+        }
+        out
     }
 
-    fn push_other(&mut self, source: u64, update: Update) {
+    /// The bytes of line `i` in `bytes`, its LF included.
+    fn span(&self, i: usize) -> std::ops::Range<usize> {
+        self.pos[i]..self.pos.get(i + 1).copied().unwrap_or(self.bytes.len())
+    }
+
+    /// Removes the lines at `indices` (ascending).
+    fn remove(&mut self, indices: &[usize]) {
+        let Some(&first) = indices.first() else {
+            return;
+        };
+        let cut = self.pos[first];
+        let mut tail = Vec::new();
+        let (mut starts, mut ends, mut pos) = (Vec::new(), Vec::new(), Vec::new());
+        for i in first..self.starts.len() {
+            if indices.binary_search(&i).is_ok() {
+                continue;
+            }
+            pos.push(cut + tail.len());
+            tail.extend_from_slice(&self.bytes[self.span(i)]);
+            starts.push(self.starts[i]);
+            ends.push(self.ends[i]);
+        }
+        self.bytes.truncate(cut);
+        self.bytes.append(&mut tail);
+        self.starts.truncate(first);
+        self.starts.append(&mut starts);
+        self.ends.truncate(first);
+        self.ends.append(&mut ends);
+        self.pos.truncate(first);
+        self.pos.append(&mut pos);
+    }
+
+    /// Drops the first lines until at most `max` bytes are left (keeping
+    /// one line at least): where the first line kept starts, when any
+    /// went. The other updates stay where they are (by offset): those of
+    /// the lines that went come first. The failed command responses among
+    /// the lines that went are kept apart ([`Self::responses`]).
+    fn drop_front(&mut self, max: usize) -> Option<u64> {
+        let k = self.first_within(max);
+        if k == 0 {
+            return None;
+        }
+        for i in 0..k {
+            let line = &self.bytes[self.span(i)];
+            let line = &line[..line.len() - 1];
+            if is_failed_response(line) {
+                let (start, end) = (self.starts[i], self.ends[i]);
+                self.responses.push((start, end, line.to_vec()));
+            }
+        }
+        let mut kept: usize = self.responses.iter().map(|(_, _, b)| b.len()).sum();
+        let mut gone = 0;
+        while kept > KEPT_RESPONSES_MAX_BYTES {
+            kept -= self.responses[gone].2.len();
+            gone += 1;
+        }
+        self.responses.drain(..gone);
+        let cut = self.pos[k];
+        self.bytes.drain(..cut);
+        self.starts.drain(..k);
+        self.ends.drain(..k);
+        self.pos.drain(..k);
+        for p in &mut self.pos {
+            *p -= cut;
+        }
+        if let Some(updates) = &mut self.streaming {
+            updates.retain(|&i| i >= k);
+            for i in updates.iter_mut() {
+                *i -= k;
+            }
+        }
+        self.starts.first().copied()
+    }
+
+    /// Keeps an update that is not a line, applied now (after every line
+    /// read so far) with the key source `source`.
+    pub(super) fn push_other(&mut self, source: u64, update: Update) {
         self.others.push(HistoryOther {
-            lines: self.starts.len(),
+            at: self.next,
             source,
             update,
         });
     }
 
-    /// Puts the lines of `frames` (earlier output) in front.
-    fn prepend(&mut self, frames: &[Frame]) {
-        let earlier: usize = frames.iter().map(|f| f.bytes.len() + 1).sum();
-        let mut bytes = Vec::with_capacity(earlier + self.bytes.len());
-        for f in frames {
-            bytes.extend_from_slice(&f.bytes);
-            bytes.push(b'\n');
+    /// Puts the lines of `frames` (earlier output, from byte `from`) in
+    /// front, with the failed command responses kept from that output
+    /// ([`Self::responses`]) in place, unless `frames` has them.
+    fn prepend(&mut self, frames: &[Frame], from: u64) {
+        let back = self
+            .responses
+            .partition_point(|(start, _, _)| *start < from);
+        let mut lines: Vec<(u64, u64, &[u8])> = frames
+            .iter()
+            .map(|f| (f.start, f.end, f.bytes.as_slice()))
+            .collect();
+        for (start, end, bytes) in &self.responses[back..] {
+            if let Err(i) = lines.binary_search_by_key(start, |(s, _, _)| *s) {
+                lines.insert(i, (*start, *end, bytes));
+            }
         }
-        bytes.append(&mut self.bytes);
-        self.bytes = bytes;
-        let mut starts: Vec<u64> = frames.iter().map(|f| f.start).collect();
-        starts.append(&mut self.starts);
-        self.starts = starts;
-        let mut ends: Vec<u64> = frames.iter().map(|f| f.end).collect();
-        ends.append(&mut self.ends);
-        self.ends = ends;
-        for o in &mut self.others {
-            o.lines += frames.len();
+        let mut earlier = History::default();
+        for (start, end, bytes) in &lines {
+            earlier.add(bytes, *start, *end);
+        }
+        let n = lines.len();
+        self.responses.truncate(back);
+        let shift = earlier.bytes.len();
+        earlier.bytes.append(&mut self.bytes);
+        earlier.starts.append(&mut self.starts);
+        earlier.ends.append(&mut self.ends);
+        earlier.pos.extend(self.pos.iter().map(|p| p + shift));
+        self.bytes = earlier.bytes;
+        self.starts = earlier.starts;
+        self.ends = earlier.ends;
+        self.pos = earlier.pos;
+        if let Some(updates) = &mut self.streaming {
+            for i in updates.iter_mut() {
+                *i += n;
+            }
         }
     }
 
     /// Applies every update to `t`, in order, each with the key source it
-    /// had.
+    /// had: the failed responses kept from before the first line, then the
+    /// lines, each other update before the first line that starts at or
+    /// after its offset.
     pub(super) fn replay(&self, t: &mut Transcript) {
         let mut others = self.others.iter().peekable();
-        let mut apply_others = |t: &mut Transcript, upto: usize| {
-            while let Some(o) = others.next_if(|o| o.lines <= upto) {
+        let mut apply_others = |t: &mut Transcript, upto: u64| {
+            while let Some(o) = others.next_if(|o| o.at <= upto) {
                 t.set_source(o.source);
                 o.update.apply_to(t);
             }
         };
-        for (i, (line, start)) in history_lines(&self.bytes).zip(&self.starts).enumerate() {
-            apply_others(t, i);
-            apply_frame(t, line, *start);
+        let kept = self.responses.iter().map(|(s, _, b)| (b.as_slice(), *s));
+        let lines = history_lines(&self.bytes).zip(self.starts.iter().copied());
+        for (line, start) in kept.chain(lines) {
+            apply_others(t, start);
+            apply_frame(t, line, start);
         }
-        apply_others(t, usize::MAX);
+        apply_others(t, u64::MAX);
     }
+}
+
+/// Whether `line` is a command response that failed (it shows as an
+/// error notice).
+fn is_failed_response(line: &[u8]) -> bool {
+    const RESPONSE: &[u8] = b"\"response\"";
+    line.windows(RESPONSE.len()).any(|w| w == RESPONSE)
+        && matches!(Line::parse(line), Line::Json(r) if matches!(&r.kind, Kind::Response(resp) if !resp.success))
+}
+
+impl Replay {
+    /// Keeps a line read (`line` parsed) of a deck transcript (`deck`) or
+    /// a read-only one for a rebuild, within [`HISTORY_MAX_BYTES`] (see
+    /// [`Self::push_line_within`]).
+    fn push_line(&mut self, bytes: &[u8], start: u64, end: u64, line: &Line, deck: bool) -> Pushed {
+        self.push_line_within(bytes, start, end, line, deck, HISTORY_MAX_BYTES)
+    }
+
+    /// [`Self::push_line`] keeping at most `max` bytes of lines more than
+    /// the history held after earlier output was last loaded
+    /// ([`Self::loaded`]); beyond, it is cut back to three quarters of
+    /// `max` (the oldest lines go in batches; [`HISTORY_CUT_BYTES`] for
+    /// [`HISTORY_MAX_BYTES`]). Says whether the line was kept (see
+    /// [`History::push_line`]) and whether lines went: then the caller
+    /// rebuilds the transcript shown (see [`Self::trim`]).
+    ///
+    /// The allowance keeps what the user just loaded by scrolling up: cut
+    /// at the next line, it would vanish under the view (which would load
+    /// it again, and so on) while the session prints.
+    pub(super) fn push_line_within(
+        &mut self,
+        bytes: &[u8],
+        start: u64,
+        end: u64,
+        line: &Line,
+        deck: bool,
+        max: usize,
+    ) -> Pushed {
+        let kept = self.history.push_line(bytes, start, end, line, deck);
+        let trimmed = self.history.bytes.len() > max.saturating_add(self.loaded)
+            && self.history.drop_front(max * 3 / 4).is_some_and(|first| {
+                self.from = Some(first);
+                self.loaded = 0;
+                true
+            });
+        Pushed { kept, trimmed }
+    }
+
+    /// Cuts the history back to at most `max` bytes of lines; when lines
+    /// went, the transcript starts at the first line kept (`from`) and `t`,
+    /// the transcript shown, is rebuilt from what is kept (see
+    /// [`rebuild_shown`]). True when lines went.
+    fn trim(&mut self, max: usize, t: &mut Transcript, answered: &Answered) -> bool {
+        if self.history.bytes.len() <= max {
+            return false;
+        }
+        let had_row = self.from.is_some();
+        let Some(first) = self.history.drop_front(max) else {
+            return false;
+        };
+        self.from = Some(first);
+        self.loaded = 0;
+        rebuild_shown(self, t, answered, had_row, true);
+        true
+    }
+
+    /// Starts over with a deck session's window ([`Update::Window`]): the
+    /// lines of `frames`, the output from `from`, after the notices the
+    /// history had. Those are keyed from the gap before the window: the
+    /// output's offsets need not follow the old ones (a restarted session's
+    /// start again from 0). Reported dialogs are not kept: the new scan
+    /// reports them. Earlier output still being read is dropped: returns
+    /// its request, for the caller to answer first.
+    #[must_use]
+    fn start_window(&mut self, frames: &[Frame], from: u64) -> Option<Reply> {
+        let pending = self
+            .loading
+            .take()
+            .and_then(|(_, reply)| reply.borrow_mut().take());
+        let others = std::mem::take(&mut self.history.others)
+            .into_iter()
+            .filter(|o| !matches!(o.update, Update::Dialogs(_)))
+            .map(|o| HistoryOther {
+                at: from,
+                source: gap_source(from),
+                update: o.update,
+            })
+            .collect();
+        self.history = History::starting_at(from);
+        for f in frames {
+            let line = Line::parse(&f.bytes);
+            let _ = self
+                .history
+                .push_line(&f.bytes, f.start, f.end, &line, true);
+        }
+        self.history.others = others;
+        self.from = (from > 0).then_some(from);
+        self.loaded = 0;
+        pending
+    }
+}
+
+/// The transcript `replay` was built from, rebuilt, keeping what `old`,
+/// the transcript it replaces, knows and the output does not: the dialogs'
+/// expiry (see [`Transcript::carry_dialog_stamps`]), and the dialogs the
+/// app answered (`answered`, by request id; pi says nothing when a dialog
+/// is answered).
+fn rebuilt(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript {
+    let mut t = replay_from(replay.from.unwrap_or(0));
+    replay.history.replay(&mut t);
+    t.carry_dialog_stamps(old);
+    let pending = t.pending_dialogs();
+    mark_answered(&mut t, &pending, answered);
+    t
+}
+
+/// [`rebuilt`] for the same output, more or less of it (`old` built from
+/// it too): the status line `old` had from command responses carries over
+/// when the rebuild read none (a deck transcript's earlier output is read
+/// without them, and the lines that had them may have gone for the bound).
+fn rebuilt_keeping_status(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript {
+    let mut t = rebuilt(replay, old, answered);
+    if t.state.is_none() {
+        t.state.clone_from(&old.state);
+    }
+    if t.session_stats.is_none() {
+        t.session_stats.clone_from(&old.session_stats);
+    }
+    t
+}
+
+/// Rebuilds `t`, the transcript `replay` shows, in place after its history
+/// changed (earlier output in front, or the oldest lines gone; see
+/// [`rebuilt_keeping_status`]), and moves `$.current.prepended` by exactly
+/// how far the items shown before moved in `$.current.items`, so a client
+/// keeps its scroll position. `had_row`: `$.current.items` had the
+/// `earlier` row first. With `keep_pending` (the oldest lines went), the
+/// dialogs still pending whose request went with them stay pending: they
+/// are kept as reported, before the first line (as the dialogs restored on
+/// resuming are), until the output that asked them is loaded again.
+fn rebuild_shown(
+    replay: &mut Replay,
+    t: &mut Transcript,
+    answered: &Answered,
+    had_row: bool,
+    keep_pending: bool,
+) {
+    let old_keys: Vec<u64> = t.items.iter().map(|i| i.key).collect();
+    let mut new = rebuilt_keeping_status(replay, t, answered);
+    let shown = if keep_pending {
+        new.pending_dialogs()
+    } else {
+        t.pending_dialogs()
+    };
+    let lost: Vec<OpenDialog> = t
+        .pending_dialogs()
+        .into_iter()
+        .filter(|d| !shown.iter().any(|s| s.id() == d.id()))
+        .collect();
+    if !lost.is_empty() {
+        let from = replay.from.unwrap_or(0);
+        let others = &mut replay.history.others;
+        let i = others.partition_point(|o| o.at <= from);
+        others.insert(
+            i,
+            HistoryOther {
+                at: from,
+                source: gap_source(from),
+                update: Update::Dialogs(DialogScan {
+                    open: lost,
+                    ..DialogScan::default()
+                }),
+            },
+        );
+        new = rebuilt_keeping_status(replay, t, answered);
+    }
+    let new_first = i64::from(replay.from.is_some());
+    let old_first = i64::from(had_row);
+    let new_index: HashMap<u64, usize> = new
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (item.key, i))
+        .collect();
+    let row = |i: usize| i64::try_from(i).unwrap_or(i64::MAX);
+    let shift = old_keys
+        .iter()
+        .enumerate()
+        .find_map(|(i, k)| Some(row(*new_index.get(k)?) + new_first - (row(i) + old_first)))
+        .unwrap_or(row(new.items.len()) + new_first - (row(old_keys.len()) + old_first));
+    replay.prepended += shift;
+    *t = new;
 }
 
 /// An empty transcript of a replay whose output starts at byte `from`,
@@ -1875,7 +2568,7 @@ pub(super) fn replay_from(from: u64) -> Transcript {
 /// Applies a replay's line (`bytes`, starting at byte `start` of the
 /// output) to `t`, as [`Update::Frame`] does: its items are keyed from
 /// its offset.
-fn apply_frame(t: &mut Transcript, bytes: &[u8], start: u64) {
+pub(super) fn apply_frame(t: &mut Transcript, bytes: &[u8], start: u64) {
     t.set_source(line_source(start));
     apply(t, &Line::parse(bytes));
 }
@@ -1992,5 +2685,427 @@ impl Answered {
         self.order
             .iter()
             .filter_map(|id| self.responses.get_key_value(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn rec(v: serde_json::Value) -> Vec<u8> {
+        v.to_string().into_bytes()
+    }
+
+    /// The transcript `replay`'s history rebuilds.
+    fn rebuild(replay: &Replay) -> Transcript {
+        let mut t = replay_from(replay.from.unwrap_or(0));
+        replay.history.replay(&mut t);
+        t
+    }
+
+    /// The history keeps only what a rebuild needs, and the rebuild is the
+    /// transcript the lines make.
+    #[test]
+    fn a_history_leaves_out_what_a_rebuild_does_not_need() {
+        let text = |kind: &str, delta: &str| json!({"type": "message_update", "assistantMessageEvent": {"type": kind, "contentIndex": 0, "delta": delta}});
+        let assistant =
+            json!({"role": "assistant", "content": [{"type": "text", "text": "hello"}]});
+        let records = [
+            json!({"type": "agent_start"}),
+            json!({"type": "turn_start"}),
+            json!({"type": "message_start", "message": {"role": "assistant", "content": []}}),
+            text("text_start", ""),
+            text("text_delta", "hel"),
+            text("text_delta", "lo"),
+            json!({"type": "message_end", "message": assistant}),
+            json!({"type": "turn_end"}),
+            json!({"type": "agent_end"}),
+            json!({"type": "agent_settled", "aborted": false}),
+        ];
+        let mut replay = Replay::default();
+        let mut plain = replay_from(0);
+        let mut start = 0u64;
+        let mut kept = Vec::new();
+        for r in &records {
+            let bytes = rec(r.clone());
+            let line = Line::parse(&bytes);
+            let end = start + bytes.len() as u64 + 1;
+            let pushed = replay.push_line(&bytes, start, end, &line, false);
+            assert!(!pushed.trimmed);
+            kept.push(pushed.kept);
+            plain.set_source(line_source(start));
+            apply(&mut plain, &line);
+            start += bytes.len() as u64 + 1;
+        }
+        // agent_start, message_start, message_end, agent_settled; the
+        // `message_update` lines were kept until the `message_end`.
+        assert_eq!(replay.history.starts.len(), 4);
+        assert_eq!(
+            kept,
+            [
+                true, false, true, true, true, true, true, false, false, true
+            ]
+        );
+        assert_eq!(rebuild(&replay).to_value(), plain.to_value());
+    }
+
+    /// A deck transcript's history leaves out the `toolResult` messages
+    /// (pi's [`crate::pi::deck_history_skips`]), and its rebuild shows the
+    /// same; a read-only one keeps them.
+    #[test]
+    fn a_deck_history_leaves_out_tool_result_messages() {
+        let result = json!({"content": [{"type": "text", "text": "ok"}], "details": {}});
+        let tool_result = json!({"role": "toolResult", "toolCallId": "c1", "toolName": "job",
+            "content": [{"type": "text", "text": "ok"}], "isError": false, "timestamp": 3});
+        let records = [
+            json!({"type": "agent_start"}),
+            json!({"type": "message_end", "message": {"role": "assistant", "timestamp": 2,
+                "content": [{"type": "toolCall", "id": "c1", "name": "job",
+                    "arguments": {"command": "a"}}]}}),
+            json!({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "job",
+                "args": {"command": "a"}}),
+            json!({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "job",
+                "result": result, "isError": false}),
+            json!({"type": "message_start", "message": tool_result}),
+            json!({"type": "message_end", "message": tool_result}),
+            json!({"type": "agent_settled", "aborted": false}),
+        ];
+        for deck in [true, false] {
+            let mut replay = Replay::default();
+            let mut plain = replay_from(0);
+            let mut start = 0u64;
+            let mut kept = Vec::new();
+            for r in &records {
+                let bytes = rec(r.clone());
+                let line = Line::parse(&bytes);
+                let end = start + bytes.len() as u64 + 1;
+                kept.push(replay.push_line(&bytes, start, end, &line, deck).kept);
+                plain.set_source(line_source(start));
+                apply(&mut plain, &line);
+                start = end;
+            }
+            assert_eq!(kept, [true, true, true, true, !deck, !deck, true]);
+            assert_eq!(
+                rebuild(&replay).to_value(),
+                plain.to_value(),
+                "deck: {deck}"
+            );
+        }
+    }
+
+    /// An empty history of output that starts later places the updates
+    /// kept before its first line there: earlier output put in front comes
+    /// before them.
+    #[test]
+    fn a_history_starting_later_places_its_first_updates_there() {
+        let early = rec(user("early"));
+        let late = rec(user("late"));
+        let from = early.len() as u64 + 1;
+        let mut h = History::starting_at(from);
+        h.push_other(
+            gap_source(from),
+            Update::Notice {
+                level: NoticeLevel::Info,
+                text: "before late".into(),
+            },
+        );
+        let end = from + late.len() as u64 + 1;
+        assert!(h.push_line(&late, from, end, &Line::parse(&late), false));
+        let frame = Frame {
+            bytes: early,
+            start: 0,
+            end: from,
+            marker: false,
+        };
+        h.prepend(&[frame], 0);
+        let mut t = replay_from(0);
+        h.replay(&mut t);
+        let texts: Vec<String> = t.items.iter().map(|i| i.to_value().to_string()).collect();
+        assert_eq!(texts.len(), 3, "{texts:#?}");
+        assert!(texts[0].contains("early"), "{texts:#?}");
+        assert!(texts[1].contains("before late"), "{texts:#?}");
+        assert!(texts[2].contains("late"), "{texts:#?}");
+    }
+
+    /// Beyond its bound the oldest lines go: the transcript then starts at
+    /// the first line kept, whose earlier output loads again.
+    #[test]
+    fn a_history_beyond_its_bound_starts_later() {
+        let mut replay = Replay::default();
+        let mut start = 0u64;
+        let mut starts = Vec::new();
+        for i in 0..100 {
+            let bytes = rec(json!({"type": "message_end",
+                "message": {"role": "user", "content": format!("{i} {}", "x".repeat(100))}}));
+            starts.push(start);
+            let end = start + bytes.len() as u64 + 1;
+            let _ = replay.push_line_within(&bytes, start, end, &Line::parse(&bytes), false, 2000);
+            start += bytes.len() as u64 + 1;
+        }
+        assert!(replay.history.bytes.len() <= 2000);
+        let first = replay.from.expect("starts later");
+        assert_eq!(replay.history.starts.first(), Some(&first));
+        assert!(starts.contains(&first));
+        let t = rebuild(&replay);
+        assert_eq!(t.items.len(), replay.history.starts.len());
+    }
+
+    fn user(text: &str) -> serde_json::Value {
+        json!({"type": "message_end", "message": {"role": "user", "content": text}})
+    }
+
+    /// A transcript built from the output as `apply_updates` builds it,
+    /// with its history bounded to `max` bytes, next to the same updates
+    /// applied plainly to one transcript (`plain`: what a rebuild from the
+    /// whole output must show).
+    struct Live {
+        replay: Replay,
+        t: Transcript,
+        plain: Transcript,
+        frames: Vec<Frame>,
+        start: u64,
+        max: usize,
+        trims: usize,
+    }
+
+    impl Live {
+        fn new(max: usize) -> Self {
+            Self {
+                replay: Replay::default(),
+                t: replay_from(0),
+                plain: replay_from(0),
+                frames: Vec::new(),
+                start: 0,
+                max,
+                trims: 0,
+            }
+        }
+
+        fn line(&mut self, v: serde_json::Value) -> u64 {
+            let bytes = rec(v);
+            let line = Line::parse(&bytes);
+            let start = self.start;
+            let had_row = self.replay.from.is_some();
+            let end = start + bytes.len() as u64 + 1;
+            let trimmed = self
+                .replay
+                .push_line_within(&bytes, start, end, &line, false, self.max)
+                .trimmed;
+            for t in [&mut self.t, &mut self.plain] {
+                t.set_source(line_source(start));
+                apply(t, &line);
+            }
+            if trimmed {
+                self.trims += 1;
+                rebuild_shown(
+                    &mut self.replay,
+                    &mut self.t,
+                    &Answered::default(),
+                    had_row,
+                    true,
+                );
+            }
+            self.start += bytes.len() as u64 + 1;
+            self.frames.push(Frame {
+                start,
+                end: self.start,
+                bytes,
+                marker: false,
+            });
+            start
+        }
+
+        fn other(&mut self, u: Update) {
+            self.replay.history.push_other(self.t.source(), u.clone());
+            u.apply_to(&mut self.t);
+            u.apply_to(&mut self.plain);
+        }
+
+        /// Loads the whole output before the transcript's start again, the
+        /// lines `keep` keeps (as `prepend_history` does).
+        fn load_all(&mut self, keep: impl Fn(&Frame) -> bool) {
+            let until = self.replay.from.expect("starts later");
+            let frames: Vec<Frame> = self
+                .frames
+                .iter()
+                .filter(|f| f.start < until && keep(f))
+                .cloned()
+                .collect();
+            self.replay.history.prepend(&frames, 0);
+            self.replay.from = None;
+            self.replay.loaded = self.replay.history.bytes.len();
+            rebuild_shown(
+                &mut self.replay,
+                &mut self.t,
+                &Answered::default(),
+                true,
+                false,
+            );
+        }
+
+        fn keys_unique(&self) -> bool {
+            let mut keys: Vec<u64> = self.t.items.iter().map(|i| i.key).collect();
+            let n = keys.len();
+            keys.sort_unstable();
+            keys.dedup();
+            keys.len() == n
+        }
+    }
+
+    /// A notice applied after a line that went for the bound keeps its
+    /// place by offset: when that line is read again, the notice follows
+    /// it, keyed as it was, never after the earlier lines with the key of
+    /// that line's first item.
+    #[test]
+    fn a_notice_of_a_line_that_went_keeps_its_place_and_key() {
+        let pad = "x".repeat(200);
+        let mut live = Live::new(1500);
+        live.line(user(&format!("a {pad}")));
+        let b = live.line(user(&format!("b {pad}")));
+        live.other(Update::Notice {
+            level: NoticeLevel::Info,
+            text: "after b".into(),
+        });
+        live.line(user(&format!("c {pad}")));
+        for i in 0..10 {
+            live.line(user(&format!("{i} {pad}")));
+        }
+        assert!(live.replay.from.is_some_and(|f| f > b), "b went");
+        assert!(live.trims > 0);
+        assert!(live.keys_unique());
+        // The notice is shown first, after the `earlier` row.
+        assert_eq!(live.t.items[0].to_value()["text"], "after b");
+        live.load_all(|_| true);
+        assert!(live.keys_unique(), "{:#?}", live.t.items);
+        assert_eq!(live.t.to_value(), live.plain.to_value());
+    }
+
+    /// A failed command response that went for the bound is kept: a deck
+    /// transcript reads the output again without responses, and its error
+    /// notice comes back in place; output read again with it (a read-only
+    /// replay) shows it once. The status line from a successful response
+    /// that went stays.
+    #[test]
+    fn a_failed_response_that_went_comes_back_in_place() {
+        let pad = "x".repeat(200);
+        let response = |cmd: &str, ok: bool| {
+            json!({"type": "response", "id": "babysit-app-1-1", "command": cmd, "success": ok,
+                "error": (!ok).then_some("nope"), "data": ok.then(|| json!({"model": "m"}))})
+        };
+        for deck in [true, false] {
+            let mut live = Live::new(1500);
+            live.line(user(&format!("a {pad}")));
+            live.line(response("get_state", true));
+            live.line(response("prompt", false));
+            live.line(user(&format!("b {pad}")));
+            for i in 0..10 {
+                live.line(user(&format!("{i} {pad}")));
+            }
+            assert!(live.trims > 0);
+            assert_eq!(live.replay.history.responses.len(), 1);
+            assert_eq!(live.t.state, Some(json!({"model": "m"})), "carried over");
+            assert!(
+                live.t
+                    .items
+                    .iter()
+                    .any(|i| i.to_value()["text"] == "prompt failed: nope"),
+                "{:#?}",
+                live.t.items
+            );
+            live.load_all(|f| !deck || !f.bytes.starts_with(b"{\"type\":\"response\""));
+            assert!(live.keys_unique(), "{:#?}", live.t.items);
+            assert!(live.replay.history.responses.is_empty());
+            assert_eq!(live.t.to_value(), live.plain.to_value(), "deck: {deck}");
+        }
+    }
+
+    /// A dialog still pending whose request went for the bound stays
+    /// pending, and shows once when that output is read again.
+    #[test]
+    fn a_pending_dialog_whose_request_went_stays() {
+        let pad = "x".repeat(200);
+        let mut live = Live::new(1500);
+        live.line(
+            json!({"type": "extension_ui_request", "id": "q1", "method": "confirm",
+            "title": "Proceed?", "message": ""}),
+        );
+        for i in 0..12 {
+            live.line(user(&format!("{i} {pad}")));
+        }
+        assert!(live.trims > 0);
+        let pending = |t: &Transcript| t.pending_dialogs().len();
+        assert_eq!(pending(&live.t), 1);
+        live.load_all(|_| true);
+        assert_eq!(pending(&live.t), 1);
+        assert!(live.keys_unique(), "{:#?}", live.t.items);
+        let dialogs = live
+            .t
+            .items
+            .iter()
+            .filter(|i| matches!(i.body, crate::pi::reducer::ItemBody::ExtensionDialog { .. }))
+            .count();
+        assert_eq!(dialogs, 1, "{:#?}", live.t.items);
+    }
+
+    /// When the oldest lines go, the transcript shown is rebuilt from the
+    /// first line kept, and `prepended` moves by exactly how far the items
+    /// still shown moved, the `earlier` row included.
+    #[test]
+    fn lines_that_go_for_the_bound_leave_the_view_where_it_was() {
+        let pad = "x".repeat(200);
+        let mut live = Live::new(1500);
+        // The rows of the items shown (the `earlier` row counts).
+        let rows = |live: &Live| -> HashMap<u64, i64> {
+            let first = i64::from(live.replay.from.is_some());
+            live.t
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (item.key, i as i64 + first))
+                .collect()
+        };
+        for i in 0..20 {
+            let (trims, old_rows, old_prepended) = (live.trims, rows(&live), live.replay.prepended);
+            live.line(user(&format!("{i} {pad}")));
+            // The transcript shown is what its history rebuilds.
+            assert_eq!(live.t.to_value(), rebuild(&live.replay).to_value());
+            if live.trims == trims {
+                assert_eq!(live.replay.prepended, old_prepended);
+                continue;
+            }
+            let new_rows = rows(&live);
+            let kept: Vec<(i64, i64)> = old_rows
+                .iter()
+                .filter_map(|(k, old)| Some((*old, *new_rows.get(k)?)))
+                .collect();
+            assert!(!kept.is_empty() && kept.len() < old_rows.len());
+            for (old, new) in kept {
+                assert_eq!(new - old, live.replay.prepended - old_prepended);
+            }
+        }
+        assert!(live.trims >= 2);
+    }
+
+    /// Kept in the cache, a history past its bound (earlier output loaded)
+    /// is cut back to it, and the transcript kept is rebuilt from it.
+    #[test]
+    fn a_history_is_cut_back_to_its_bound_when_kept() {
+        let pad = "x".repeat(200);
+        let mut live = Live::new(1500);
+        for i in 0..12 {
+            live.line(user(&format!("{i} {pad}")));
+        }
+        live.load_all(|_| true);
+        assert!(live.replay.history.bytes.len() > 1500);
+        assert!(live.replay.trim(1500, &mut live.t, &Answered::default()));
+        assert!(live.replay.history.bytes.len() <= 1500);
+        assert_eq!(
+            live.replay.history.starts.first().copied(),
+            live.replay.from
+        );
+        assert_eq!(live.t.to_value(), rebuild(&live.replay).to_value());
+        assert!(!live.replay.trim(1500, &mut live.t, &Answered::default()));
     }
 }
