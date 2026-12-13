@@ -1,6 +1,7 @@
-use super::data::{cap_lines, edit_diff, format_duration, tool_kind};
 use super::*;
 use crate::framing::Framer;
+use crate::transcript::data::{cap_lines, edit_diff, format_duration, tool_kind};
+use crate::transcript::{SUB_BITS, SUB_MASK, one_line};
 use crate::ui::DataUses;
 
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/pi-session.jsonl");
@@ -98,16 +99,16 @@ fn fixture_full_stream() {
             ..
         }
     )));
-    assert!(t.state.is_some());
+    assert!(t.pi().state.is_some());
     assert_eq!(
-        t.extension.widgets["process-uptime"],
+        t.pi().extension.widgets["process-uptime"],
         Widget {
             lines: vec!["Uptime: 0h 01m".into()],
             below: true
         }
     );
     // setStatus without statusText clears (nothing was set).
-    assert!(t.extension.statuses.is_empty());
+    assert!(t.pi().extension.statuses.is_empty());
 }
 
 #[test]
@@ -186,7 +187,7 @@ fn tools_fixture_tool_calls_errors_steering_and_abort() {
         &i.body,
         ItemBody::User { text } if text == "Also end your reply with the word STEERED."
     )));
-    assert_eq!(t.queue, Queue::default());
+    assert_eq!(t.pi().queue, Queue::default());
     // Nothing unknown in a normal session.
     assert!(
         !kinds(&t).iter().any(|k| k == "raw" || k == "text"),

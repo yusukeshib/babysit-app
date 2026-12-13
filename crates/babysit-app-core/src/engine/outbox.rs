@@ -23,7 +23,7 @@
 //! a window at the end of its output, which may start after the
 //! response). Responses come through
 //! the open session's driver, which takes them as its own
-//! ([`SyncState::expect_response`](crate::pi::sync::SyncState::expect_response)).
+//! ([`Controller::expect_response`](crate::agent::Controller::expect_response)).
 //!
 //! Every prompt says `streamingBehavior: "steer"`: pi 1.9.0 uses it only
 //! while a run streams (its `AgentSession.prompt` queues a steer then, and
@@ -78,9 +78,10 @@ use serde_json::{Value, json};
 
 use super::open::Body;
 use super::{Engine, Reply};
-use crate::pi::reducer::NoticeLevel;
-use crate::pi::rpc::{DialogAnswer, Response, StreamingBehavior, command};
-use crate::pi::sync::{Command, ConnState, client_prefix, exit_text};
+use crate::agent::{
+    AgentCommand, Command, CommandResponse, DialogAnswer, Encoded, RawKind, client_prefix,
+};
+use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::transport::{KeyedSend, SessionInfo, SessionRef, Transport as _, is_usage_error};
 
 /// The longest command (its JSON line) the outbox sends: `babysit send`
@@ -434,14 +435,22 @@ impl Engine {
         usable.then(|| open.session.clone())
     }
 
-    /// Whether a live-path command `cmd` (see [`Self::send`]) would
-    /// overtake the open session's unsent entries: a prompt (or steer,
-    /// follow-up) while it has some. Returns why it is refused.
-    pub(super) fn overtakes_outbox(&self, cmd: &Value) -> Option<String> {
-        let ty = cmd.get("type").and_then(Value::as_str)?;
+    /// Whether a live-path command of kind `kind` named `ty` (see
+    /// [`Self::send`]) would overtake the open session's unsent entries: a
+    /// prompt (or another message for the agent, as its backend describes
+    /// it) while it has some. Returns why it is refused.
+    pub(super) fn overtakes_outbox(&self, kind: &RawKind, ty: &str) -> Option<String> {
         let session = self.current_ref()?;
-        (matches!(ty, "prompt" | "steer" | "follow_up") && self.outbox.has_unsent(&session))
+        (matches!(kind, RawKind::Prompt { .. }) && self.outbox.has_unsent(&session))
             .then(|| format!("earlier messages are still being sent: {ty} not sent"))
+    }
+
+    /// A prompt to the open session may steer a run (its agent's
+    /// [`Capabilities::steer`](crate::agent::Capabilities::steer)).
+    fn steers(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.transcript.agent().capabilities().steer)
     }
 
     /// Sends a prompt to the open session through the outbox (see the
@@ -454,15 +463,21 @@ impl Engine {
             return self.done(reply, Err("send_prompt: empty prompt".into()));
         }
         let key = self.outbox.new_key();
-        let mut rpc = command::prompt(text, Some(StreamingBehavior::Steer));
-        rpc["id"] = json!(key);
-        if self.outbox_open().is_none() || line_of(&rpc).len() > MAX_COMMAND {
-            // A steer only while pi streams: the live path writes at once.
+        // Every outbox prompt may steer (pi reads that only while a run
+        // streams, so it decides when the prompt arrives).
+        let steer = self.steers();
+        let prompt = |steer| AgentCommand::Prompt { text, steer };
+        let encoded = match self.encode(prompt(steer), Some(&key)) {
+            Ok((_, e)) => e,
+            Err(text) => return self.done(reply, Err(text)),
+        };
+        if self.outbox_open().is_none() || line_of(&encoded.value).len() > MAX_COMMAND {
+            // A steer only while the agent streams: the live path writes at
+            // once.
             let streaming = self.open.as_ref().is_some_and(|o| o.transcript.streaming);
-            let behavior = streaming.then_some(StreamingBehavior::Steer);
-            return self.send(command::prompt(text, behavior), reply);
+            return self.send(prompt(steer && streaming), reply);
         }
-        self.queue(key, EntryKind::Prompt, rpc, text.to_owned());
+        self.queue(key, EntryKind::Prompt, encoded, text.to_owned());
         self.done(reply, Ok(json!({})));
     }
 
@@ -476,8 +491,12 @@ impl Engine {
         answer: &DialogAnswer,
         reply: Reply,
     ) -> Result<(), Reply> {
-        let rpc = command::extension_ui_response(request_id, answer);
-        if self.outbox_open().is_none() || line_of(&rpc).len() > MAX_COMMAND {
+        let cmd = AgentCommand::DialogAnswer { request_id, answer };
+        let Ok((_, encoded)) = self.encode(cmd, None) else {
+            // The live path says why.
+            return Err(reply);
+        };
+        if self.outbox_open().is_none() || line_of(&encoded.value).len() > MAX_COMMAND {
             return Err(reply);
         }
         // Until it is sent (or fails, or is cancelled), another answer is
@@ -487,19 +506,22 @@ impl Engine {
         let kind = EntryKind::Answer {
             request_id: request_id.to_owned(),
         };
-        self.queue(key, kind, rpc, answer_text(answer));
+        self.queue(key, kind, encoded, answer_text(answer));
         self.done(reply, Ok(json!({})));
         Ok(())
     }
 
-    /// Queues an entry for the open session and starts its delivery.
-    fn queue(&mut self, key: String, kind: EntryKind, rpc: Value, text: String) {
+    /// Queues an entry (`encoded`, its command) for the open session and
+    /// starts its delivery.
+    fn queue(&mut self, key: String, kind: EntryKind, encoded: Encoded, text: String) {
         let session = self.current_ref().expect("an open session");
         let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
-        // pi answers a prompt (by its id, the key), never a dialog answer.
-        if kind == EntryKind::Prompt {
+        // The agent answers a prompt by its id (the key); pi never answers
+        // a dialog answer.
+        if encoded.expects_response {
             self.expect_responses(&session, std::slice::from_ref(&key));
         }
+        let rpc = encoded.value;
         self.outbox.entries.push(Entry {
             key,
             session: session.clone(),
@@ -523,11 +545,10 @@ impl Engine {
     /// when `session` is open with one.
     fn expect_responses(&mut self, session: &SessionRef, keys: &[String]) {
         if let Some(open) = self.open.as_ref().filter(|o| o.session == *session)
-            && let Body::Deck { sync, .. } = &open.body
+            && let Body::Deck { controller, .. } = &open.body
         {
-            let mut sync = sync.borrow_mut();
             for key in keys {
-                sync.expect_response(key);
+                controller.expect_response(key);
             }
         }
     }
@@ -981,6 +1002,21 @@ impl Engine {
             return self.done(reply, Err(format!("retry_outbox: {why}")));
         }
         let new = self.outbox.new_key();
+        // A prompt is encoded again, with its new command id.
+        let prompt = match &self.outbox.entries[i].kind {
+            EntryKind::Prompt => {
+                let text = self.outbox.entries[i].text.clone();
+                let cmd = AgentCommand::Prompt {
+                    text: &text,
+                    steer: self.steers(),
+                };
+                match self.encode(cmd, Some(&new)) {
+                    Ok((_, e)) => Some(e.value),
+                    Err(why) => return self.done(reply, Err(format!("retry_outbox: {why}"))),
+                }
+            }
+            EntryKind::Answer { .. } => None,
+        };
         let e = &mut self.outbox.entries[i];
         e.key = new.clone();
         e.state = EntryState::Queued;
@@ -990,7 +1026,9 @@ impl Engine {
         let session = e.session.clone();
         match e.kind.clone() {
             EntryKind::Prompt => {
-                e.rpc["id"] = json!(new);
+                if let Some(rpc) = prompt {
+                    e.rpc = rpc;
+                }
                 self.expect_responses(&session, std::slice::from_ref(&new));
             }
             EntryKind::Answer { request_id } => {
@@ -1002,10 +1040,10 @@ impl Engine {
         self.done(reply, Ok(json!({})));
     }
 
-    /// A response the open session's driver read: one to an entry's
-    /// prompt accepts it (it leaves; pi's user message replaces it) or, on
-    /// failure, fails it with pi's error.
-    pub(super) fn outbox_response(&mut self, resp: &Response) {
+    /// An answer the open session's driver read: one to an entry's prompt
+    /// accepts it (it leaves; the agent's user message replaces it) or, on
+    /// failure, fails it with the agent's error.
+    pub(super) fn outbox_response(&mut self, resp: &CommandResponse) {
         let (Some(id), Some(session)) = (resp.id.as_deref(), self.current_ref()) else {
             return;
         };
@@ -1035,7 +1073,9 @@ impl Engine {
             }
         } else {
             let why = resp.error.clone().unwrap_or_else(|| "failed".into());
-            self.set_failed(i, format!("pi refused it: {why}"), false);
+            let agent = self.open.as_ref().map(|o| o.conn.kind.class().label());
+            let agent = agent.unwrap_or("the agent");
+            self.set_failed(i, format!("{agent} refused it: {why}"), false);
         }
         self.pump_outbox(&session);
         self.mark();

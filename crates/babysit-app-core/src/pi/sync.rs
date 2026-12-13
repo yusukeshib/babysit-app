@@ -46,7 +46,8 @@
 //!    say when another client answered a dialog outside a run, so such a
 //!    dialog shows as pending until it times out, is answered here or the
 //!    session ends. (The engine also keeps the dialogs a session left
-//!    pending, see [`DialogScan::restore`].)
+//!    pending, see
+//!    [`DialogScan::restore`](crate::pi::reducer::DialogScan::restore).)
 //! 5. A `message_update` for a run already streaming creates a placeholder
 //!    (see the reducer).
 //! 6. When the attach ends while the session still runs, attach again from
@@ -89,7 +90,6 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::future::Future;
-use std::hash::{BuildHasher as _, Hasher as _};
 use std::rc::Rc;
 use std::task::Poll;
 
@@ -100,163 +100,22 @@ use futures::future::{FutureExt as _, LocalBoxFuture};
 use futures::{AsyncWriteExt, StreamExt, pin_mut};
 use serde_json::Value;
 
+use crate::agent::client_prefix;
+use crate::driver::NoticeLevel;
 #[cfg(test)]
 use crate::driver::RETRY_MAX;
-pub use crate::driver::{ConnState, EndSignal};
+use crate::driver::{ConnState, EndSignal};
 use crate::driver::{
-    Event as DriverEvent, Link, Pause, Refuse, Timing, ended, exited, pause, read_rest,
-    rest_unread, status_with_retries,
+    Link, Pause, Refuse, Timing, ended, exited, pause, read_rest, rest_unread, status_with_retries,
 };
 use crate::framing::{Frame, Framer};
-use crate::pi::reducer::{DialogScan, NoticeLevel, Transcript, apply, dialog_mark, scan_dialogs};
+use crate::pi::reducer::{dialog_mark, scan_dialogs};
 use crate::pi::rpc::{Kind, Line, command};
 use crate::pi::{DECK_SKIP, DIALOG_SCAN_SKIP};
 use crate::tail::{Earlier, TRANSCRIPT_STEP_BYTES, read_earlier, read_window};
-use crate::transport::{LogFilter, SessionRef, SessionState, SessionStatus, Transport};
+use crate::transport::{LogFilter, SessionRef, SessionStatus, Transport};
+use crate::update::Update;
 use crate::wake::Wake;
-
-impl From<DriverEvent> for Update {
-    fn from(e: DriverEvent) -> Self {
-        match e {
-            DriverEvent::State(s) => Update::State(s),
-            DriverEvent::Notice { level, text } => Update::Notice { level, text },
-            DriverEvent::Status(text) => Update::Status(text),
-            DriverEvent::Tail {
-                start,
-                output_bytes,
-            } => Update::Tail {
-                start,
-                output_bytes,
-            },
-            DriverEvent::Line { bytes, start, end } => Update::Frame { bytes, start, end },
-            DriverEvent::LogLine { text, start } => Update::LogLine { text, start },
-            DriverEvent::Offset(o) => Update::Offset(o),
-        }
-    }
-}
-
-/// What the driver reports to the UI.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Update {
-    /// A deck transcript starts (again) with these lines of the output
-    /// before the attach (from byte `from`, 0 for the output's start; see
-    /// step 2 above), replayed as a read-only transcript would be: the
-    /// engine rebuilds the transcript from them, keeping its notices, and
-    /// every [`Update::Frame`] after it continues it. Changes no transcript
-    /// by itself ([`Update::apply_to`] ignores it).
-    Window {
-        frames: Vec<Frame>,
-        from: u64,
-    },
-    /// The deck transcript holds its window and every line read since, and
-    /// the attachment works: the connection is live from here on (step 3).
-    Synced,
-    /// Dialogs asked before the window that pi may still wait for (see
-    /// step 4 above; sent once, possibly empty); added unless the
-    /// transcript shows them already.
-    Dialogs(DialogScan),
-    /// A line as read (a [`crate::framing::Frame`]'s bytes, from offset
-    /// `start` of the output to `end`, after its LF), parsed when applied;
-    /// the engine keeps the bytes to rebuild the transcript when earlier
-    /// output is loaded, and its mirror reads on from `end`.
-    Frame {
-        bytes: Vec<u8>,
-        start: u64,
-        end: u64,
-    },
-    Notice {
-        level: NoticeLevel,
-        text: String,
-    },
-    /// The connection state changed: shown by the session's header
-    /// (`$.session.status_text`); only an exit goes in the transcript.
-    State(ConnState),
-    /// How the connection is doing while it does not work yet (see
-    /// [`crate::driver::Event::Status`]): `$.session.connection_note`
-    /// until it is live again; never in the transcript.
-    Status(String),
-    /// Stream offset after the bytes behind the preceding updates.
-    Offset(u64),
-    /// A read-only view started reading at byte `start` of `output_bytes`
-    /// (see [`crate::tail`]). The connection is live from here on.
-    Tail {
-        start: u64,
-        output_bytes: u64,
-    },
-    /// A plain-text line of a process's Log view (escapes stripped),
-    /// starting at offset `start` of the output.
-    LogLine {
-        text: String,
-        start: u64,
-    },
-    /// Attached again to resume a transcript kept before (see
-    /// [`Start::resume`]), and the attachment works: it continues with the
-    /// lines from its offset. The connection is live from here on.
-    Resumed,
-}
-
-impl Update {
-    /// Applies an update to a transcript. A line keys its items from its
-    /// offset, and a [`Update::Tail`] keys what comes before the first line
-    /// from the start of reading (see [`Transcript::set_source`]), so the
-    /// keys stay the same when the transcript is rebuilt with earlier
-    /// output.
-    pub fn apply_to(&self, t: &mut Transcript) {
-        match self {
-            Update::Dialogs(scan) => t.add_open_dialogs(&scan.open),
-            Update::Frame { bytes, start, .. } => {
-                t.set_source(line_source(*start));
-                apply(t, &Line::parse(bytes));
-            }
-            Update::Notice { level, text } => t.push_notice(*level, text.clone()),
-            // The connection's state shows in the header; the session's
-            // exit is the transcript's last line.
-            Update::State(s) => match s {
-                ConnState::Connecting | ConnState::Live | ConnState::Reconnecting { .. } => {}
-                ConnState::Exited(s) => {
-                    t.session_ended();
-                    t.push_notice(NoticeLevel::Warning, format!("session {}", exit_text(s)));
-                }
-                ConnState::Error(_) => t.settle(),
-            },
-            Update::Tail { start, .. } => t.set_source(gap_source(*start)),
-            // Where reading starts is shown by the view (an `earlier` row),
-            // not as a transcript notice; the engine rebuilds the
-            // transcript from a window.
-            Update::Window { .. }
-            | Update::Synced
-            | Update::Offset(_)
-            | Update::LogLine { .. }
-            | Update::Status(_)
-            | Update::Resumed => {}
-        }
-    }
-}
-
-/// The key source of the line starting at `offset` (see
-/// [`Transcript::set_source`]).
-pub fn line_source(offset: u64) -> u64 {
-    offset.saturating_mul(2).saturating_add(1)
-}
-
-/// The key source of what is applied before the line starting at
-/// `offset`, after the lines before it.
-pub fn gap_source(offset: u64) -> u64 {
-    offset.saturating_mul(2)
-}
-
-/// `exited, exit code 0`-style description of a stopped session.
-pub fn exit_text(s: &SessionStatus) -> String {
-    let state = match &s.state {
-        SessionState::Running => "running".to_owned(),
-        SessionState::Stopped(s) => s.clone(),
-    };
-    let code = s
-        .exit_code
-        .map(|c| format!(", exit code {c}"))
-        .unwrap_or_default();
-    format!("{state}{code}")
-}
 
 /// A pi command for the driver to write, and where to say whether it was
 /// written.
@@ -284,14 +143,6 @@ impl Command {
             let _ = tx.send(result);
         }
     }
-}
-
-/// A prefix for command ids that no other client uses: responses are
-/// matched by id, and every client of a session sees every response.
-pub(crate) fn client_prefix() -> String {
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u32(std::process::id());
-    format!("babysit-app-{:08x}", h.finish() as u32)
 }
 
 /// Command ids, whether the transcript holds its window, and what decides
@@ -1668,6 +1519,7 @@ async fn drive<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pi::reducer::DialogScan;
     use serde_json::json;
 
     fn line(v: Value) -> Line {

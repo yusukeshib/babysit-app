@@ -14,13 +14,13 @@
 //!   the dialogs added apart from the output (those found before its
 //!   window, those kept from an earlier visit), each where it was added,
 //!   and the offset the transcript covers after them: the driver resumes
-//!   there ([`crate::pi::sync::Start::resume`]), so nothing is skipped or
+//!   there ([`crate::agent::run_attached`] with its offset), so nothing is skipped or
 //!   applied twice. The output is the only source: nothing comes from pi
 //!   but what it printed. Written once the dialogs found before the window
 //!   were added (as [`super::cache`] keeps a transcript only then: a
 //!   resumed transcript never reads the output before its offset). A new
 //!   window (the session restarted, or the output ran more than
-//!   [`crate::pi::sync::MAX_CATCH_UP`] past the offset) starts the mirror
+//!   `MAX_CATCH_UP` of pi's driver past the offset) starts the mirror
 //!   anew. A session that ended drops it (it opens as a replay).
 //! - **A read-only transcript** (`pi_rpc`, a deck session that ended):
 //!   where its output starts and every line read from there that its
@@ -82,13 +82,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::Engine;
-use super::open::{HISTORY_CUT_BYTES, History, HistorySource, apply_frame, replay_from};
+use super::open::{HISTORY_CUT_BYTES, History, HistorySource, replay_from};
 use super::stale::Seen;
 use super::store::{dialog_value, parse_dialog};
-use crate::pi::reducer::{DialogScan, OpenDialog, Transcript};
-use crate::pi::rpc::Line;
-use crate::pi::sync::Update;
+use crate::agent::{AgentId, DialogScan, OpenDialog};
+use crate::transcript::Transcript;
 use crate::transport::SessionRef;
+use crate::update::{Update, line_source};
 
 /// The most sessions mirrored.
 pub(super) const MAX_MIRRORS: usize = 20;
@@ -300,10 +300,16 @@ pub(super) enum Source {
 }
 
 /// Reads the mirror of `session` of `kind` from `bytes` (a file's), and
-/// rebuilds its transcript. `None` when it is not one: of another
+/// rebuilds its transcript, whose lines are of `agent`'s format (the
+/// session's agent, from its row). `None` when it is not one: of another
 /// [`FORMAT`], not this session's, another kind, or without what it needs
 /// (a deck mirror's offset, a replay's lines).
-pub(super) fn read(bytes: &[u8], session: &SessionRef, kind: Kind) -> Option<Mirrored> {
+pub(super) fn read(
+    bytes: &[u8],
+    session: &SessionRef,
+    kind: Kind,
+    agent: AgentId,
+) -> Option<Mirrored> {
     let recs = records(bytes);
     let (first, rest) = recs.split_first()?;
     if first.tag != Tag::Header {
@@ -332,7 +338,7 @@ pub(super) fn read(bytes: &[u8], session: &SessionRef, kind: Kind) -> Option<Mir
     // Rebuilt as it was built: each line kept and applied with the key of
     // its offset, each dialog where it was added.
     let mut history = History::starting_at(from);
-    let mut t = replay_from(from);
+    let mut t = replay_from(from, agent);
     let mut offset = None;
     let mut end = None;
     for r in rest {
@@ -341,9 +347,10 @@ pub(super) fn read(bytes: &[u8], session: &SessionRef, kind: Kind) -> Option<Mir
                 let start = read_u64(r.payload)?;
                 let line_end = read_u64(r.payload.get(8..)?)?;
                 let bytes = r.payload.get(16..)?;
-                let line = Line::parse(bytes);
-                let _ = history.push_line(bytes, start, line_end, &line, kind == Kind::Deck);
-                apply_frame(&mut t, bytes, start);
+                let line = agent.parse(bytes);
+                let _ = history.push_line(bytes, start, line_end, line.keep(kind == Kind::Deck));
+                t.set_source(line_source(start));
+                line.apply(&mut t);
                 end = Some(line_end);
             }
             (Tag::Dialogs, Kind::Deck) => {
@@ -893,8 +900,8 @@ impl Engine {
         }
     }
 
-    /// Reads `session`'s mirror of `kind` for its start `started_at`, and
-    /// rebuilds its transcript (the dialogs the app answered shown so, and
+    /// Reads `session`'s mirror of `kind` for its start `started_at` (its
+    /// lines of `agent`'s format), and rebuilds its transcript (the dialogs the app answered shown so, and
     /// the expiry of the dialogs kept waiting); the mirror is the most
     /// recently opened one now. One that cannot be read, of another kind
     /// (a deck session that ended) or of another start is dropped. Read on
@@ -905,6 +912,7 @@ impl Engine {
         &mut self,
         session: &SessionRef,
         kind: Kind,
+        agent: AgentId,
         started_at: Option<&str>,
     ) -> Option<(Mirrored, Seen)> {
         let dir = self.mirror_dir()?;
@@ -922,7 +930,7 @@ impl Engine {
         let entry = self.mirrors.entry(session).cloned().unwrap_or(entry);
         let read = std::fs::read(dir.join(&name))
             .ok()
-            .and_then(|bytes| read(&bytes, session, kind))
+            .and_then(|bytes| read(&bytes, session, kind, agent))
             .filter(|m| m.started_at.as_deref() == started_at);
         let Some(mut m) = read else {
             self.mirrors.drop_mirror(session);
@@ -1171,6 +1179,7 @@ pub(super) fn write_op(dir: &Path, op: &Op, failed: &mut HashSet<String>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::open::apply_frame;
     use crate::framing::Frame;
 
     fn s(i: usize) -> SessionRef {
@@ -1225,7 +1234,12 @@ mod tests {
     fn window_history(frames: &[Frame], from: u64) -> History {
         let mut h = History::starting_at(from);
         for f in frames {
-            let _ = h.push_line(&f.bytes, f.start, f.end, &Line::parse(&f.bytes), true);
+            let _ = h.push_line(
+                &f.bytes,
+                f.start,
+                f.end,
+                AgentId::Pi.parse(&f.bytes).keep(true),
+            );
         }
         h
     }
@@ -1262,7 +1276,7 @@ mod tests {
         let mut rec = Recorder::new(session.clone(), Some("t0".into()), Kind::Deck, None, None);
         rec.connecting();
         rec.frame(b"nothing before the window", 0, 26);
-        let mut live = replay_from(1000);
+        let mut live = replay_from(1000, AgentId::Pi);
         rec.window(&window_history(&window, 1000), 1000);
         for f in &window {
             apply_to(&mut live, f);
@@ -1307,7 +1321,7 @@ mod tests {
         };
         assert_eq!(at, len);
         file.extend(&bytes);
-        let m = read(&file, &session, Kind::Deck).unwrap();
+        let m = read(&file, &session, Kind::Deck, AgentId::Pi).unwrap();
         assert_eq!(m.started_at.as_deref(), Some("t0"));
         assert_eq!(m.len, file.len() as u64);
         let Source::Deck {
@@ -1337,11 +1351,11 @@ mod tests {
         // A line after the last offset (its batch cut off) is not read.
         let mut more = file.clone();
         put(&mut more, Tag::Frame, &frame_payload(b"later", 5000, 5006));
-        let m = read(&more, &session, Kind::Deck).unwrap();
+        let m = read(&more, &session, Kind::Deck, AgentId::Pi).unwrap();
         assert_eq!(m.len, file.len() as u64);
         assert!(matches!(m.source, Source::Deck { transcript, .. } if transcript == live));
-        assert!(read(&file, &s(2), Kind::Deck).is_none());
-        assert!(read(&file, &session, Kind::Replay).is_none());
+        assert!(read(&file, &s(2), Kind::Deck, AgentId::Pi).is_none());
+        assert!(read(&file, &session, Kind::Replay, AgentId::Pi).is_none());
 
         // Written anew from its history (earlier output loaded, or the
         // first lines gone): the same transcript, from its new start.
@@ -1349,7 +1363,7 @@ mod tests {
         let (Op::Write { bytes: file, .. }, _) = rec.take(&live, text.end + 40).unwrap() else {
             panic!("a new file");
         };
-        let m = read(&file, &session, Kind::Deck).unwrap();
+        let m = read(&file, &session, Kind::Deck, AgentId::Pi).unwrap();
         let Source::Deck { transcript, .. } = m.source else {
             panic!("deck");
         };
@@ -1366,7 +1380,7 @@ mod tests {
         old.extend(checksum(&[&[snapshot_tag], &2u64.to_le_bytes(), b"[]"]).to_le_bytes());
         put_u64(&mut old, Tag::Offset, 3);
         assert_eq!(records(&old).last().unwrap().end, at);
-        assert!(read(&old, &session, Kind::Deck).is_none());
+        assert!(read(&old, &session, Kind::Deck, AgentId::Pi).is_none());
 
         // Nor one of an earlier format (whose `from` may be wrong).
         let mut unversioned = Vec::new();
@@ -1377,7 +1391,7 @@ mod tests {
                 "kind": "deck", "from": 1000}),
         );
         unversioned.extend(&file[records(&file)[0].end..]);
-        assert!(read(&unversioned, &session, Kind::Deck).is_none());
+        assert!(read(&unversioned, &session, Kind::Deck, AgentId::Pi).is_none());
     }
 
     /// A replay's mirror rebuilds its transcript and history, and ends
@@ -1396,7 +1410,7 @@ mod tests {
         let mut rec = Recorder::new(session.clone(), None, Kind::Replay, None, None);
         rec.frame(b"ignored before reading", 0, 1);
         rec.tail(90);
-        let mut live = replay_from(90);
+        let mut live = replay_from(90, AgentId::Pi);
         Update::Tail {
             start: 90,
             output_bytes: 190,
@@ -1409,7 +1423,7 @@ mod tests {
         let (Op::Write { bytes: file, .. }, _) = rec.take(&live, 0).unwrap() else {
             panic!("a new file");
         };
-        let m = read(&file, &session, Kind::Replay).unwrap();
+        let m = read(&file, &session, Kind::Replay, AgentId::Pi).unwrap();
         let Source::Replay {
             transcript,
             history,
@@ -1428,7 +1442,7 @@ mod tests {
         rec.tail(90);
         assert!(rec.take(&live, 0).is_none());
         let file = header(&session, None, Kind::Replay, 90);
-        assert!(read(&file, &session, Kind::Replay).is_none());
+        assert!(read(&file, &session, Kind::Replay, AgentId::Pi).is_none());
     }
 
     /// `n` user messages of about `size` bytes each, one after the other
@@ -1450,7 +1464,12 @@ mod tests {
     fn history_of(frames: &[Frame], from: u64) -> History {
         let mut h = History::starting_at(from);
         for f in frames {
-            assert!(h.push_line(&f.bytes, f.start, f.end, &Line::parse(&f.bytes), false));
+            assert!(h.push_line(
+                &f.bytes,
+                f.start,
+                f.end,
+                AgentId::Pi.parse(&f.bytes).keep(false)
+            ));
         }
         h
     }
@@ -1458,7 +1477,7 @@ mod tests {
     /// The lines of a mirror file (of `kind`): its start, and the start of
     /// each line.
     fn file_lines(file: &[u8], kind: Kind) -> (u64, Vec<u64>) {
-        let m = read(file, &s(1), kind).unwrap();
+        let m = read(file, &s(1), kind, AgentId::Pi).unwrap();
         let (Source::Deck { history, from, .. } | Source::Replay { history, from, .. }) = m.source;
         let starts = history
             .sources()
@@ -1481,7 +1500,7 @@ mod tests {
         let mut rec = Recorder::new(session.clone(), None, Kind::Replay, None, None);
         rec.tail(0);
         let mut h = History::starting_at(0);
-        let mut live = replay_from(0);
+        let mut live = replay_from(0, AgentId::Pi);
         let mut start = 0;
         let mut rebased = 0;
         let pad = "p".repeat(4096);
@@ -1489,7 +1508,12 @@ mod tests {
             let f = frame(v, start);
             start = f.end;
             apply_to(live, &f);
-            if h.push_line(&f.bytes, f.start, f.end, &Line::parse(&f.bytes), false) {
+            if h.push_line(
+                &f.bytes,
+                f.start,
+                f.end,
+                AgentId::Pi.parse(&f.bytes).keep(false),
+            ) {
                 rec.frame(&f.bytes, f.start, f.end);
                 if rec.outgrew(h) {
                     rec.rebase(h, 0);
@@ -1528,7 +1552,7 @@ mod tests {
             panic!("a new file");
         };
         assert!(len <= 2 * h.bytes.len() as u64 + OUTGROWN_SLACK);
-        let m = read(&file, &session, Kind::Replay).unwrap();
+        let m = read(&file, &session, Kind::Replay, AgentId::Pi).unwrap();
         let Source::Replay {
             transcript,
             history,

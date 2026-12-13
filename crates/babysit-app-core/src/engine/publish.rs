@@ -196,7 +196,7 @@ impl Engine {
     /// filter are rebuilt only when the list, the filter, the hosts, the
     /// collapsed hosts, the open session, the pending Stop or the fields
     /// in use changed; the log only when it changed; transcript items only
-    /// when the reducer changed them (see [`crate::pi::reducer::Item::rev`]).
+    /// when the reducer changed them (see [`crate::transcript::Item::rev`]).
     /// The other keys are small and are built and compared every time.
     fn changes(&mut self) -> Vec<Op> {
         let mut published = std::mem::take(&mut self.publishing.published);

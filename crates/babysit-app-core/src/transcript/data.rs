@@ -12,13 +12,14 @@ use serde_json::Value;
 
 use super::preview::tool_preview;
 use super::{
-    Block, ExtensionState, Item, ItemBody, NoticeLevel, Queue, ToolItem, ToolLink, ToolPhase,
-    Transcript, block_value, one_line, tool_description,
+    Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, one_line, tool_description,
 };
-use crate::ansi;
-use crate::pi::rpc::ContentBlock;
+use crate::agent::AgentSections;
+use crate::driver::NoticeLevel;
+// Tool results and content blocks are in pi's shape, which the common
+// model keeps (a backend of another agent converts into it).
+use crate::pi::rpc::{ContentBlock, block_value};
 use crate::ui::DataUses;
-use crate::ui::Tint;
 use crate::ui::data::const_str;
 
 /// `null`, for fields that borrow a value that may be absent.
@@ -205,7 +206,7 @@ pub struct ToolItemData<'a> {
     /// terminal interface does (bash: the last 5 output lines, write: the
     /// first 10 content lines, find / ls: the first 20 result lines, read,
     /// edit and grep: none, others: the first 10; a call with a
-    /// `description`: none; see `reducer::preview`). Empty: none.
+    /// `description`: none; see [`super::preview`]). Empty: none.
     preview_text: String,
     /// `... (N more lines)`, or `... (N earlier lines)` when
     /// `preview_tail`; empty when nothing was left out.
@@ -328,99 +329,17 @@ pub struct NoticeItem<'a> {
     text: &'a str,
 }
 
-/// What extensions set with setStatus / setWidget / setTitle.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct ExtensionData<'a> {
-    /// From setStatus.
-    statuses: Vec<StatusData<'a>>,
-    /// The status texts joined with ` · `.
-    status_text: String,
-    /// From setWidget.
-    widgets: Vec<WidgetData<'a>>,
-    /// Lines of the widgets placed above / below the editor.
-    widgets_above_text: String,
-    widgets_below_text: String,
-    /// Last setTitle.
-    title: Option<&'a str>,
-    /// There is a status or an above-editor widget to show.
-    visible: bool,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct StatusData<'a> {
-    key: &'a str,
-    text: &'a str,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct WidgetData<'a> {
-    key: &'a str,
-    lines: &'a [String],
-    /// aboveEditor or belowEditor.
-    placement: &'static str,
-}
-
-/// `$.current.footer`: the status line under the composer (see
-/// [`Transcript::footer_data`]).
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct FooterData {
-    /// The line's runs in order (show them with a `spans` node).
-    spans: Vec<SpanData>,
-    /// The line as plain text (empty: nothing to show).
-    text: String,
-}
-
-/// A run of a `spans` node's text.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct SpanData {
-    pub text: String,
-    /// A link: clicking the text opens it.
-    pub url: Option<String>,
-    /// A system color that means something (e.g. orange for a warning).
-    pub tint: Option<Tint>,
-    /// Less important (a separator): tertiary label.
-    pub quiet: bool,
-}
-
-/// Pending steering and follow-up messages (`queue_update`).
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct QueueData<'a> {
-    steering: &'a [String],
-    follow_up: &'a [String],
-    /// One line per message (first line of each).
-    steering_text: String,
-    follow_up_text: String,
-    /// Every queued message on a line of its own (its first line, cut at
-    /// 200 characters), as pi's TUI lists them: `Steering: …` lines, then
-    /// `Follow-up: …` lines.
-    text: String,
-    /// Something is queued.
-    pending: bool,
-}
-
 /// [`Transcript::to_value`]: the transcript without the engine's fields
 /// (`prepended`, the `earlier` row).
 #[derive(Serialize)]
 struct TranscriptData<'a> {
     items: Vec<ItemData<'a>>,
     streaming: bool,
-    state: &'a Value,
-    stats: crate::pi::stats::StatsData,
-    extension: ExtensionData<'a>,
-    footer: FooterData,
-    queue: QueueData<'a>,
+    #[serde(flatten)]
+    sections: AgentSections<'a>,
 }
 
 impl Transcript {
-    /// `$.current.stats`: pi's footer status line.
-    pub fn stats_data(&self) -> crate::pi::stats::StatsData {
-        crate::pi::stats::data(
-            self.session_stats.as_ref(),
-            self.state.as_ref(),
-            &self.observed,
-        )
-    }
-
     /// JSON view of the transcript for UI bindings (`$.current` without
     /// the engine's fields), with every optional field.
     pub fn to_value(&self) -> Value {
@@ -432,165 +351,9 @@ impl Transcript {
         let data = TranscriptData {
             items: self.items.iter().map(|i| i.data(uses)).collect(),
             streaming: self.streaming,
-            state: self.state_value(),
-            stats: self.stats_data(),
-            extension: self.extension_data(),
-            footer: self.footer_data(),
-            queue: self.queue_data(),
+            sections: self.agent_sections(),
         };
         serde_json::to_value(data).expect("the transcript serializes")
-    }
-
-    /// Last `get_state` data, `null` before any.
-    pub fn state_value(&self) -> &Value {
-        self.state.as_ref().unwrap_or(&NULL)
-    }
-
-    /// `$.current.extension`.
-    pub fn extension_data(&self) -> ExtensionData<'_> {
-        let ext: &ExtensionState = &self.extension;
-        // One-line below-editor widgets are on the footer line instead.
-        let widget_text = |below: bool| {
-            ext.widgets
-                .values()
-                .filter(|w| w.below == below && !(below && w.lines.len() == 1))
-                .flat_map(|w| w.lines.iter().map(|l| ansi::strip(l)))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let status_text = ext
-            .statuses
-            .values()
-            .map(|s| ansi::strip(s))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let above = widget_text(false);
-        let below = widget_text(true);
-        ExtensionData {
-            statuses: ext
-                .statuses
-                .iter()
-                .map(|(k, v)| StatusData { key: k, text: v })
-                .collect(),
-            visible: !status_text.is_empty() || !above.is_empty(),
-            status_text,
-            widgets: ext
-                .widgets
-                .iter()
-                .map(|(k, w)| WidgetData {
-                    key: k,
-                    lines: &w.lines,
-                    placement: if w.below {
-                        "belowEditor"
-                    } else {
-                        "aboveEditor"
-                    },
-                })
-                .collect(),
-            widgets_above_text: above,
-            widgets_below_text: below,
-            title: ext.title.as_deref(),
-        }
-    }
-
-    /// `$.current.footer`: the status line under the composer, as pi's
-    /// footer orders it: pi's stats (the context usage tinted orange over
-    /// 70 % and red over 90 %, as pi does), then the extensions' statuses
-    /// sorted by key and joined with a space (pi's order), then the
-    /// below-editor widgets of one line. The groups are separated by a
-    /// quiet ` · `. Escape sequences in extension texts are dropped;
-    /// OSC 8 hyperlinks keep their URL.
-    pub fn footer_data(&self) -> FooterData {
-        let stats = self.stats_data();
-        let mut spans: Vec<SpanData> = Vec::new();
-        let plain = |text: String| SpanData {
-            text,
-            url: None,
-            tint: None,
-            quiet: false,
-        };
-        if !stats.usage_text.is_empty() {
-            spans.push(plain(format!("{} ", stats.usage_text)));
-        }
-        if !stats.context_text.is_empty() {
-            spans.push(SpanData {
-                tint: if stats.context_error {
-                    Some(Tint::Red)
-                } else if stats.context_warning {
-                    Some(Tint::Orange)
-                } else {
-                    None
-                },
-                ..plain(stats.context_text.clone())
-            });
-        }
-        let ext = &self.extension;
-        let groups = [
-            ext.statuses.values().collect::<Vec<_>>(),
-            ext.widgets
-                .values()
-                .filter(|w| w.below && w.lines.len() == 1)
-                .map(|w| &w.lines[0])
-                .collect(),
-        ];
-        for group in groups {
-            let mut first = true;
-            for text in group {
-                // pi's sanitizeStatusText: one line.
-                let text = text.replace(['\r', '\n', '\t'], " ");
-                let runs = ansi::runs(&text);
-                if runs.iter().all(|r| r.text.trim().is_empty()) {
-                    continue;
-                }
-                if first && !spans.is_empty() {
-                    spans.push(SpanData {
-                        quiet: true,
-                        ..plain(" · ".into())
-                    });
-                } else if !first {
-                    spans.push(plain(" ".into()));
-                }
-                first = false;
-                spans.extend(runs.into_iter().map(|r| SpanData {
-                    url: r.url,
-                    ..plain(r.text)
-                }));
-            }
-        }
-        FooterData {
-            text: spans.iter().map(|s| s.text.as_str()).collect(),
-            spans,
-        }
-    }
-
-    /// `$.current.queue`.
-    pub fn queue_data(&self) -> QueueData<'_> {
-        let q: &Queue = &self.queue;
-        let lines = |q: &[String]| {
-            q.iter()
-                .map(|m| one_line(m, 200))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let text = q
-            .steering
-            .iter()
-            .map(|m| format!("Steering: {}", one_line(m, 200)))
-            .chain(
-                q.follow_up
-                    .iter()
-                    .map(|m| format!("Follow-up: {}", one_line(m, 200))),
-            )
-            .collect::<Vec<_>>()
-            .join("\n");
-        QueueData {
-            text,
-            steering: &q.steering,
-            follow_up: &q.follow_up,
-            steering_text: lines(&q.steering),
-            follow_up_text: lines(&q.follow_up),
-            pending: !q.steering.is_empty() || !q.follow_up.is_empty(),
-        }
     }
 }
 
@@ -892,7 +655,7 @@ impl Block {
 /// At most `max_lines` lines and about `max_chars` bytes of `s`, with a
 /// note on what was left out. A first line longer than `max_chars` is cut
 /// (`…`) rather than dropped.
-pub(super) fn cap_lines(s: &str, max_lines: usize, max_chars: usize) -> String {
+pub(crate) fn cap_lines(s: &str, max_lines: usize, max_chars: usize) -> String {
     let total = s.lines().count();
     let mut out = String::new();
     let mut shown = 0;
@@ -976,7 +739,7 @@ fn tool_summary<'a>(args: &'a Value, stream: &str) -> Summary<'a> {
     }
 }
 
-pub(super) fn format_duration(ms: u64) -> String {
+pub(crate) fn format_duration(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms} ms")
     } else {

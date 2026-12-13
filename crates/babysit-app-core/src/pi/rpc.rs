@@ -362,6 +362,16 @@ impl DialogAnswer {
     }
 }
 
+/// A content block that has no field of its own in a transcript item (an
+/// image, a block of an unknown type) as JSON (`null` for the others).
+pub fn block_value(b: &ContentBlock) -> Value {
+    match b {
+        ContentBlock::Image { mime_type } => json!({"type": "image", "mimeType": mime_type}),
+        ContentBlock::Other(v) => v.clone(),
+        _ => Value::Null,
+    }
+}
+
 /// How a prompt sent while the agent streams is delivered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

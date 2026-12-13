@@ -73,7 +73,8 @@ use super::list::ListSeed;
 use super::mirror;
 use super::stale::Seen;
 use super::{Engine, Reply};
-use crate::pi::reducer::{NoticeLevel, OpenDialog};
+use crate::agent::OpenDialog;
+use crate::driver::NoticeLevel;
 use crate::transport::{SessionInfo, SessionRef};
 
 /// The format of the store's files: a store of another one is dropped.

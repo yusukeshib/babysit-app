@@ -10,13 +10,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::pi::reducer::one_line;
+use crate::agent::detect::shell_c;
+use crate::agent::{Access, AgentId, SessionClass};
 use crate::tags::Tags;
+use crate::transcript::one_line;
 use crate::transport::{RunSpec, SessionInfo, SessionRef};
 use crate::ui::data::const_str;
-
-/// babysit namespace of the pi RPC sessions the app starts (and controls).
-pub const NAMESPACE: &str = "pi-rpc";
 
 /// What a session is, from its list row. Decides how the app opens it.
 #[derive(
@@ -51,196 +50,49 @@ impl SessionKind {
 
     /// The app never writes to sessions of this kind.
     pub fn is_read_only(self) -> bool {
-        self != SessionKind::Deck
+        !self.class().controlled()
     }
-}
 
-/// Whether a command line runs `pi --mode rpc`, however it is wrapped:
-///
-/// - an argument whose base name is `pi`, followed later by `--mode rpc`
-///   (two arguments) or `--mode=rpc` (e.g. `pi --mode rpc`, or a wrapper
-///   such as `sh -c '…exec "$0" "$@"' pi --mode rpc …`), or
-/// - a shell's `-c` script (the shell itself possibly started through
-///   `env`, `nohup`, `timeout`, `nice` or `exec`) with a simple command
-///   that runs `pi` with `--mode rpc` (see `program_index` for what may
-///   come before it, e.g. `sh -c 'cd x && exec pi --mode rpc'` or `if …;
-///   then pi --mode rpc; fi`).
-///
-/// A script that only passes `pi --mode rpc` to another program (e.g.
-/// `babysit run -- pi --mode rpc`) does not run pi itself, so it is not a
-/// pi RPC session.
-pub fn is_pi_rpc_command(cmd: &[String]) -> bool {
-    let words: Vec<&str> = cmd.iter().map(String::as_str).collect();
-    if runs_pi_rpc(&words, true) {
-        return true;
-    }
-    shell_c(cmd).is_some_and(|(script, _)| {
-        simple_commands(script).any(|c| {
-            let words: Vec<&str> = c.iter().map(String::as_str).collect();
-            runs_pi_rpc(&words, false)
-        })
-    })
-}
-
-/// A `pi` executable, by base name.
-fn is_pi(word: &str) -> bool {
-    word.rsplit('/').next() == Some("pi")
-}
-
-/// `--mode rpc` (two words) or `--mode=rpc` in `words`.
-fn has_rpc_mode(words: &[&str]) -> bool {
-    words.contains(&"--mode=rpc") || words.windows(2).any(|w| w[0] == "--mode" && w[1] == "rpc")
-}
-
-/// `pi` (by base name) followed by `--mode rpc` / `--mode=rpc`: anywhere
-/// in `words` (`anywhere`), or as the program a simple shell command runs.
-fn runs_pi_rpc(words: &[&str], anywhere: bool) -> bool {
-    let pi = if anywhere {
-        words.iter().position(|w| is_pi(w))
-    } else {
-        program_index(words).filter(|&i| is_pi(words[i]))
-    };
-    pi.is_some_and(|pi| has_rpc_mode(&words[pi + 1..]))
-}
-
-/// `pi … --mode rpc` itself, as the app starts it ([`pi_command`]): the
-/// program is pi, not a wrapper or a shell that runs it.
-fn is_direct_pi_rpc(cmd: &[String]) -> bool {
-    let words: Vec<&str> = cmd.iter().map(String::as_str).collect();
-    words.first().is_some_and(|w| is_pi(w)) && has_rpc_mode(&words[1..])
-}
-
-/// The index of the program a simple command runs: after variable
-/// assignments, the reserved words that may start a command (`if`,
-/// `then`, `do`, `!`, `{`, …), and the wrappers that run the rest
-/// (`exec`, `command`, `nohup`, `env`, `timeout`, `nice` and `time`, with
-/// their options). `None` when there is none.
-fn program_index(words: &[&str]) -> Option<usize> {
-    let mut i = 0;
-    while let Some(&w) = words.get(i) {
-        if is_assignment(w) {
-            i += 1;
-            continue;
-        }
-        // Wrappers by base name (`/usr/bin/env`).
-        i = match w.rsplit('/').next().unwrap_or(w) {
-            "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "!" | "{" | "exec"
-            | "command" | "nohup" => i + 1,
-            "time" => skip_options(words, i + 1, &[]),
-            "env" => skip_options(words, i + 1, &["-u", "--unset", "-C", "--chdir"]),
-            "nice" => skip_options(words, i + 1, &["-n", "--adjustment"]),
-            // Then the duration.
-            "timeout" => skip_options(words, i + 1, &["-s", "--signal", "-k", "--kill-after"]) + 1,
-            _ => return Some(i),
+    /// The class it names (see [`SessionClass`]).
+    pub fn class(self) -> SessionClass {
+        let pi = |access| SessionClass::Agent {
+            agent: AgentId::Pi,
+            access,
         };
-    }
-    None
-}
-
-/// The index after the options of a wrapper starting at `i` (`with_arg`:
-/// the options that take the next word as their value), and after `--`.
-fn skip_options(words: &[&str], mut i: usize, with_arg: &[&str]) -> usize {
-    while let Some(&w) = words.get(i) {
-        if w == "--" {
-            return i + 1;
-        }
-        if !w.starts_with('-') {
-            break;
-        }
-        i += if with_arg.contains(&w) { 2 } else { 1 };
-    }
-    i
-}
-
-/// `NAME=value`.
-fn is_assignment(w: &str) -> bool {
-    w.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
-}
-
-/// A shell's `-c` script and the arguments after it (`$0`, `$1`, …), when
-/// the command line runs a shell (possibly through a wrapper, see
-/// [`program_index`]) with a `-c` flag (`-c`, `-lc`, …). The one rule for
-/// both finding pi in the script and showing a command line.
-fn shell_c(cmd: &[String]) -> Option<(&str, &[String])> {
-    let words: Vec<&str> = cmd.iter().map(String::as_str).collect();
-    let start = program_index(&words)?;
-    let shell = matches!(
-        words[start].rsplit('/').next(),
-        Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish")
-    );
-    if !shell {
-        return None;
-    }
-    let flag = (start + 1..cmd.len()).find(|&i| {
-        let w = words[i];
-        w.starts_with('-') && !w.starts_with("--") && w.ends_with('c')
-    })?;
-    let script = cmd.get(flag + 1)?;
-    Some((script.as_str(), &cmd[flag + 2..]))
-}
-
-/// The simple commands of a shell script as words: split at `;`, `&`,
-/// `|` and newlines, words at blanks, with quotes removed. Enough to find
-/// the program a command runs; not a full shell parser.
-fn simple_commands(script: &str) -> impl Iterator<Item = Vec<String>> {
-    let mut commands = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut quote: Option<char> = None;
-    for c in script.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => word.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                in_word = true;
-            }
-            (None, ';' | '&' | '|' | '\n' | '(' | ')') => {
-                if in_word {
-                    words.push(std::mem::take(&mut word));
-                    in_word = false;
-                }
-                if !words.is_empty() {
-                    commands.push(std::mem::take(&mut words));
-                }
-            }
-            (None, c) if c.is_whitespace() => {
-                if in_word {
-                    words.push(std::mem::take(&mut word));
-                    in_word = false;
-                }
-            }
-            (None, c) => {
-                word.push(c);
-                in_word = true;
-            }
+        match self {
+            SessionKind::Deck => pi(Access::Control),
+            SessionKind::PiRpc => pi(Access::ReadOnly),
+            SessionKind::Process => SessionClass::Process,
         }
     }
-    if in_word {
-        words.push(word);
-    }
-    if !words.is_empty() {
-        commands.push(words);
-    }
-    commands.into_iter()
 }
 
-/// The kind of a list row: `deck` needs both the `pi-rpc` namespace and
-/// pi itself as the program (`pi --mode rpc`, as the app starts it), so
-/// the app never writes RPC commands to something else that runs in that
-/// namespace, nor to a wrapper whose stdin is not pi's (`xargs pi …`, a
-/// pipeline in a shell script).
+/// The public name of a class: a pi session the app controls is `deck`,
+/// one it only reads `pi_rpc`.
+impl From<SessionClass> for SessionKind {
+    fn from(class: SessionClass) -> Self {
+        match class {
+            SessionClass::Agent {
+                agent: AgentId::Pi,
+                access: Access::Control,
+            } => SessionKind::Deck,
+            SessionClass::Agent {
+                agent: AgentId::Pi,
+                access: Access::ReadOnly,
+            } => SessionKind::PiRpc,
+            SessionClass::Process => SessionKind::Process,
+        }
+    }
+}
+
+/// The kind of a list row: its class ([`crate::agent::detect`]) by its
+/// public name. `deck` needs both the `pi-rpc` namespace and pi itself as
+/// the program (`pi --mode rpc`, as the app starts it, see
+/// [`crate::pi::detect`]), so the app never writes RPC commands to
+/// something else that runs in that namespace, nor to a wrapper whose
+/// stdin is not pi's (`xargs pi …`, a pipeline in a shell script).
 pub fn classify(s: &SessionInfo) -> SessionKind {
-    if !is_pi_rpc_command(&s.cmd) {
-        SessionKind::Process
-    } else if s.namespace.as_deref() == Some(NAMESPACE) && is_direct_pi_rpc(&s.cmd) {
-        SessionKind::Deck
-    } else {
-        SessionKind::PiRpc
-    }
+    SessionKind::from(crate::agent::detect(s))
 }
 
 /// The command line as one string. An exec wrapper
@@ -257,11 +109,6 @@ pub fn command_text(cmd: &[String]) -> String {
 /// call that failed (also after earlier ones succeeded).
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The command a new session runs.
-pub fn pi_command() -> Vec<String> {
-    vec!["pi".into(), "--mode".into(), "rpc".into()]
-}
-
 /// `babysit --host HOST run -d --no-tty --namespace pi-rpc --json --id ID -- pi --mode rpc`,
 /// in the home folder of `host` (see [`crate::transport::RunSpec`]), with
 /// an id of the app's own ([`new_session_id`]), so a `run` whose answer
@@ -270,8 +117,8 @@ pub fn new_session_spec(host: &str) -> RunSpec {
     RunSpec {
         host: host.to_owned(),
         id: Some(new_session_id()),
-        namespace: NAMESPACE.to_owned(),
-        command: pi_command(),
+        namespace: crate::pi::detect::NAMESPACE.to_owned(),
+        command: crate::pi::detect::pi_command(),
     }
 }
 
@@ -819,6 +666,7 @@ pub fn sidebar_items<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pi::detect::is_pi_rpc_command;
     use crate::transport::parse_list;
     use serde_json::json;
 

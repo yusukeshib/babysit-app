@@ -2,10 +2,18 @@
 //!
 //! - [`transport`]: how bytes reach babysit sessions (CLI transport).
 //! - [`framing`]: strict JSONL framing with offset accounting.
+//! - [`agent`]: agent backends: what the engine and the view need to know
+//!   about the coding agent a session runs (detection, capabilities,
+//!   parsing, command encoding), dispatched over a closed enum; pi is the
+//!   only backend so far.
+//! - [`transcript`]: the transcript every agent's session shows (items,
+//!   keys, revisions, notices) and its data model.
+//! - [`update`]: what the session drivers report to the engine.
 //! - [`pi`]: `pi --mode rpc` sessions: the pi RPC records ([`pi::rpc`]),
-//!   opening a deck session without lost or duplicated events
-//!   ([`pi::sync`]), the pure transcript reducer ([`pi::reducer`]) and
-//!   pi's footer status line ([`pi::stats`]).
+//!   detection ([`pi::detect`]), pi as a backend ([`pi::agent`]), opening
+//!   a deck session without lost or duplicated events ([`pi::sync`]), the
+//!   pure transcript reducer ([`pi::reducer`]) with pi's own transcript
+//!   state ([`pi::state`]) and pi's footer status line ([`pi::stats`]).
 //! - [`tail`]: read-only views of sessions the app does not control, or no
 //!   longer controls.
 //! - [`screen`]: a session's rendered terminal screen.
@@ -26,6 +34,7 @@
 //! - [`ui`]: UI definition model, validation, bindings, templates, schema.
 //! - [`diag`]: diagnostic lines about how connections do.
 
+pub mod agent;
 pub mod ansi;
 pub mod diag;
 pub mod download;
@@ -39,8 +48,10 @@ pub mod screen;
 pub mod sessions;
 pub mod tags;
 pub mod tail;
+pub mod transcript;
 pub mod transport;
 pub mod ui;
+pub mod update;
 pub mod upload;
 pub mod wake;
 pub mod watch;

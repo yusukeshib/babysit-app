@@ -17,8 +17,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use babysit_app_core::driver::NoticeLevel;
 use babysit_app_core::engine::EngineNotice;
-use babysit_app_core::pi::reducer::NoticeLevel;
 use babysit_app_core::ui::data::{ToastData, ToastLevel, ViewNotice};
 
 /// How many toasts show at once.
@@ -278,8 +278,8 @@ mod tests {
     // Not `super::*`: GPUI Kit's `test` attribute would replace `#[test]`.
     use std::time::{Duration, Instant};
 
+    use babysit_app_core::driver::NoticeLevel;
     use babysit_app_core::engine::EngineNotice;
-    use babysit_app_core::pi::reducer::NoticeLevel;
     use babysit_app_core::ui::data::{ToastData, ToastLevel, ViewNotice};
 
     use super::{MAX_TOASTS, Source, TOAST_TIME, Toasts};

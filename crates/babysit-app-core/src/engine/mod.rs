@@ -42,8 +42,8 @@
 //! are runtime-agnostic futures (async-process / async-io), no tokio.
 //!
 //! One session driver at a time: opening a session drops the previous
-//! driver (its command channel and task), which ends `run_session` (or
-//! `run_tail`) and kills its attach (or log) process. The session itself
+//! driver (its command channel and task), which ends the attached driver
+//! ([`crate::agent::run_attached`]) or `run_tail` and kills its attach (or log) process. The session itself
 //! keeps running. A deck transcript switched away from once its
 //! dialogs were reported is kept ([`cache`]), and resumes from its offset
 //! when the session is reopened. With a store, the transcripts' sources
@@ -74,7 +74,7 @@
 //! that row says.
 //!
 //! A session whose row says it no longer runs is never followed: its driver
-//! is told ([`crate::pi::sync::EndSignal`]) and reads only what is there. A
+//! is told ([`crate::driver::EndSignal`]) and reads only what is there. A
 //! row the [`store`] kept from an earlier run tells the kind, not whether
 //! the session runs: until its host's list arrives, a deck session it says
 //! runs opens without a driver, anything else read-only without being told
@@ -108,8 +108,8 @@ use async_executor::{LocalExecutor, Task};
 use futures::channel::oneshot;
 use serde_json::{Value, json};
 
+use crate::agent::OpenDialog;
 use crate::filter::Filter;
-use crate::pi::reducer::OpenDialog;
 use crate::transport::{SessionRef, SharedTransport};
 use crate::ui::DataUses;
 use crate::wake::Wake;
@@ -233,7 +233,7 @@ pub struct Engine {
     /// waited for the user: those dialogs. Opened again, the session shows
     /// them once its driver reports the dialogs that wait (unless what it
     /// read since closes them, see
-    /// [`DialogScan::restore`](crate::pi::reducer::DialogScan::restore)).
+    /// [`DialogScan::restore`](crate::agent::DialogScan::restore)).
     /// Their rows `needs_attention` until then, until each times out, or
     /// until the session ends.
     waiting: HashMap<SessionRef, Vec<OpenDialog>>,
@@ -407,7 +407,7 @@ impl Engine {
             Action::SendPrompt { text, .. } => return self.send_prompt(&text, reply),
             Action::Abort { .. } => return self.take_queue(true, reply),
             Action::Dequeue { .. } => return self.take_queue(false, reply),
-            Action::SendRpc { rpc, .. } => return self.send(rpc, reply),
+            Action::SendRpc { rpc, .. } => return self.send_rpc(rpc, reply),
             Action::AnswerDialog {
                 request_id, answer, ..
             } => return self.answer_dialog(request_id, answer, reply),

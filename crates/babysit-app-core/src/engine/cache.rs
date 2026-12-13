@@ -1,6 +1,6 @@
 //! The transcripts of deck sessions switched away from, to show them again
 //! at once when they are reopened and resume them from where they stopped
-//! (see [`crate::pi::sync::Start::resume`]) instead of reading their end
+//! (see [`crate::agent::run_attached`]) instead of reading their end
 //! again.
 //!
 //! Only synced transcripts of deck sessions that run, whose dialogs were
@@ -18,8 +18,8 @@
 
 use super::open::History;
 use super::stale::Seen;
-use crate::pi::reducer::Transcript;
-use crate::pi::sync::SyncState;
+use crate::agent::Kept;
+use crate::transcript::Transcript;
 use crate::transport::SessionRef;
 
 /// How many sessions are kept without a store.
@@ -39,8 +39,9 @@ pub(super) struct Cached {
     /// Every line before this offset (the start of a line) is applied to
     /// `transcript`, and none after.
     pub(super) offset: u64,
-    /// Command ids (responses to the ones sent before are still applied).
-    pub(super) sync: SyncState,
+    /// The attached driver's state: command ids (responses to the ones
+    /// sent before are still applied).
+    pub(super) controller: Kept,
     /// The session's start (its list row) when it was kept: another start
     /// means another output, which the offset does not belong to.
     pub(super) started_at: Option<String>,
@@ -103,7 +104,7 @@ mod tests {
             history: History::default(),
             from: None,
             offset,
-            sync: SyncState::with_prefix("c"),
+            controller: Kept::Pi(crate::pi::sync::SyncState::with_prefix("c")),
             started_at: None,
             seen: Seen::default(),
         }

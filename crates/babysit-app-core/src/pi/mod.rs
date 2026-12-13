@@ -1,19 +1,29 @@
-//! pi: what the app knows about `pi --mode rpc` sessions.
+//! pi: what the app knows about `pi --mode rpc` sessions, the first agent
+//! backend ([`crate::agent`]).
 //!
+//! - [`agent`]: pi as a backend: capabilities, command encoding, what the
+//!   engine needs to know about a line.
+//! - [`detect`]: how a session is recognised as pi's, and when the app
+//!   controls it.
 //! - [`rpc`]: tolerant pi RPC record types and command builders (the pi
 //!   wire protocol; not to be confused with [`crate::engine::protocol`],
 //!   the engine's in-process API).
 //! - [`sync`]: opening a deck session that runs, without lost or
-//!   duplicated lines.
+//!   duplicated lines (the attached driver).
 //! - [`TRANSCRIPT_SKIP`]: the lines of a pi session's output its
 //!   transcript does not show, which the generic reading of output
 //!   ([`crate::tail`]) is given to leave out.
-//! - [`reducer`]: the pure transcript reducer, and the transcript's data
-//!   model.
+//! - [`reducer`]: the pure reducer that turns pi's lines into the common
+//!   transcript ([`crate::transcript`]), and pi's extension dialogs.
+//! - [`state`]: what only a pi transcript keeps (status line data,
+//!   extension state, queue) and the `$.current` sections made from it.
 //! - [`stats`]: pi's footer status line (tokens, cost, context, model).
 
+pub mod agent;
+pub mod detect;
 pub mod reducer;
 pub mod rpc;
+pub mod state;
 pub mod stats;
 pub mod sync;
 

@@ -1,0 +1,578 @@
+//! Agent backends: what the engine and the view need to know about the
+//! coding agent a session runs, without knowing which one it is.
+//!
+//! A backend provides:
+//!
+//! - detection ([`detect`]): which agent a list row runs and who may write
+//!   to it ([`SessionClass`]), from its command line;
+//! - capabilities ([`Capabilities`]): what the view may offer for it (the
+//!   `$.session.can_*` flags) and what the engine sends it;
+//! - the control path ([`ControlPath`]): how a controlled session is
+//!   followed and written to;
+//! - reading: the lines its transcript leaves out when the generic reading
+//!   of output ([`crate::tail`]) can ([`AgentId::transcript_skip`],
+//!   [`AgentId::controlled_skip`]);
+//! - parsing ([`AgentLine`]): each line parsed once, with what the engine
+//!   needs to know about it ([`LineFacts`]) and how it changes the
+//!   transcript ([`AgentLine::apply`]);
+//! - command encoding ([`AgentCommand`] into [`Encoded`]) and reading what
+//!   the agent answers ([`CommandResponse`], [`AgentId::queue_taken`]), and
+//!   what a raw command from the definition is ([`RawKind`]);
+//! - its own transcript state ([`AgentState`]) and the `$.current`
+//!   sections made from it ([`AgentSections`]).
+//!
+//! Dispatch is a closed enum ([`AgentId`]) matched in the functions here:
+//! no trait objects and no generic parameters on the engine. The
+//! implementations live with the agent's own code (pi's in [`crate::pi`],
+//! e.g. [`crate::pi::agent`]).
+//!
+//! Still pi-only: extension dialogs (their items, their lifecycle in the
+//! engine, the store, mirrors and the outbox, gated by
+//! [`Capabilities::dialogs`]; [`OpenDialog`], [`DialogScan`] and
+//! [`DialogAnswer`] are pi's types), and the attached driver of a
+//! controlled session ([`run_attached`], pi's [`crate::pi::sync`]).
+
+pub mod detect;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use anyhow::Result;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::Value;
+
+pub use self::detect::detect;
+use crate::driver::EndSignal;
+use crate::framing::Frame;
+pub use crate::pi::reducer::{DialogScan, OpenDialog};
+pub use crate::pi::rpc::DialogAnswer;
+use crate::pi::state::{ExtensionData, FooterData, PiState, QueueData};
+pub use crate::pi::sync::Command;
+use crate::pi::sync::{Start, SyncState};
+use crate::transcript::Transcript;
+use crate::transport::{SessionRef, Transport};
+use crate::update::Update;
+use crate::wake::Wake;
+
+/// The agents the app knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentId {
+    /// `pi --mode rpc` ([`crate::pi`]).
+    Pi,
+}
+
+/// Who may write to an agent's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Access {
+    /// The app controls it: prompts, dialog answers and the live commands
+    /// are written to it while it runs.
+    Control,
+    /// Read-only: its input belongs to whoever started it (e.g. a subagent
+    /// another program drives), so anything the app wrote would be read as
+    /// if its owner sent it.
+    ReadOnly,
+}
+
+/// What a session runs, from its list row ([`detect`]). The public and
+/// persisted kind names ([`crate::sessions::SessionKind`]) are derived
+/// from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionClass {
+    /// A coding agent, shown as a transcript.
+    Agent { agent: AgentId, access: Access },
+    /// Anything else: read-only Log and Screen views.
+    Process,
+}
+
+impl SessionClass {
+    /// The agent it runs, if any.
+    pub fn agent(self) -> Option<AgentId> {
+        match self {
+            SessionClass::Agent { agent, .. } => Some(agent),
+            SessionClass::Process => None,
+        }
+    }
+
+    /// The app controls it (an agent's session with [`Access::Control`]).
+    pub fn controlled(self) -> bool {
+        matches!(
+            self,
+            SessionClass::Agent {
+                access: Access::Control,
+                ..
+            }
+        )
+    }
+
+    /// What the view may offer for it (nothing for a process).
+    pub fn capabilities(self) -> Capabilities {
+        self.agent()
+            .map_or(Capabilities::NONE, AgentId::capabilities)
+    }
+
+    /// `$.session.kind_label`: the agent's name, or `process`.
+    pub fn label(self) -> &'static str {
+        self.agent().map_or("process", AgentId::label)
+    }
+
+    /// The agent whose format the session's transcript is in: its agent's,
+    /// and pi's for a process, whose transcript holds only the
+    /// connection's notices (so `$.current` keeps the shape it has always
+    /// had there).
+    pub fn transcript_agent(self) -> AgentId {
+        self.agent().unwrap_or(AgentId::Pi)
+    }
+}
+
+/// What a backend can do for a session it controls (and, for the status
+/// line, for any session of its agent). The engine refuses what it cannot,
+/// and the `$.session.can_*` flags follow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Prompts can be sent (`$.session.can_send`).
+    pub prompt: bool,
+    /// A prompt sent while a run streams steers it.
+    pub steer: bool,
+    /// A run can be interrupted (`abort`, `$.session.can_abort`).
+    pub abort: bool,
+    /// The queued messages can be taken back (`dequeue`, and before an
+    /// `abort`).
+    pub dequeue: bool,
+    /// Extension dialogs, and `answer_dialog` (pi's, see the module docs).
+    pub dialogs: bool,
+    /// Raw commands in the agent's own format (`send_rpc`).
+    pub raw_commands: bool,
+    /// The agent answers a command by its id, so an outbox entry leaves
+    /// once that answer accepts it.
+    pub acks_by_id: bool,
+    /// The agent reports a status line (`$.current.stats`, `footer`).
+    pub status_line: bool,
+}
+
+impl Capabilities {
+    /// Nothing (a process).
+    pub const NONE: Capabilities = Capabilities {
+        prompt: false,
+        steer: false,
+        abort: false,
+        dequeue: false,
+        dialogs: false,
+        raw_commands: false,
+        acks_by_id: false,
+        status_line: false,
+    };
+}
+
+/// How a controlled session is followed and written to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlPath {
+    /// Attached: the backend's driver follows the output on an
+    /// attachment, proves it with commands the agent answers, and writes
+    /// the live commands to it ([`run_attached`]); prompts and dialog
+    /// answers go through the outbox. pi's.
+    Attached,
+    /// Keyed sends only: the output is followed with the read-only driver
+    /// ([`crate::tail`]) and input goes only through the outbox
+    /// (`babysit send --key`), an entry leaving once written. No live
+    /// path. No backend uses it yet: a session of such an agent opens
+    /// read-only.
+    KeyedSend,
+}
+
+/// A command for the agent, in the engine's terms; the backend encodes it
+/// in the agent's format ([`AgentId::encode`]).
+#[derive(Debug, Clone, Copy)]
+pub enum AgentCommand<'a> {
+    /// A prompt; `steer`: delivered as a steer when a run streams.
+    Prompt { text: &'a str, steer: bool },
+    /// Interrupt the run.
+    Abort,
+    /// Take the queued messages back (their texts come in the answer, see
+    /// [`AgentId::queue_taken`]).
+    ClearQueue,
+    /// The answer to an extension dialog (pi-only, see the module docs).
+    DialogAnswer {
+        request_id: &'a str,
+        answer: &'a DialogAnswer,
+    },
+    /// A command already in the agent's format (the definition's
+    /// `send_rpc`).
+    Raw(&'a Value),
+}
+
+/// A command in the agent's format, as written to its input (one JSON
+/// line; the writer adds the newline).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Encoded {
+    pub value: Value,
+    /// The agent answers it by its id ([`CommandResponse`]).
+    pub expects_response: bool,
+}
+
+/// A command the backend cannot encode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsupported(pub String);
+
+/// The agent's answer to a command, by the command's id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandResponse {
+    pub id: Option<String>,
+    pub success: bool,
+    pub error: Option<String>,
+    pub data: Option<Value>,
+}
+
+/// What a raw command in the agent's format is (see [`AgentId::describe`]),
+/// for the outbox's order and for naming a session after its first prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawKind {
+    /// A prompt (or another message for the agent), which must not
+    /// overtake the outbox's prompts; `title`: the text the session may be
+    /// named after.
+    Prompt {
+        title: Option<String>,
+    },
+    /// The answer to dialog `request_id`.
+    DialogAnswer {
+        request_id: Option<String>,
+    },
+    Other,
+}
+
+/// What a transcript's history keeps of a line (see
+/// `engine::open::History`): only what a rebuild needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// Kept.
+    Line,
+    /// A rebuild does not need it (the reducer ignores it, or it gives the
+    /// same items as lines kept).
+    Skip,
+    /// A message starts: its streamed updates may go at its end.
+    MessageStart,
+    /// A streamed update of the message that started last; `needed`: a
+    /// rebuild needs it even after the message ended (its tool items are
+    /// made from it), and so every update of that message.
+    MessageUpdate { needed: bool },
+    /// The message ends, replacing what its updates made: they go unless
+    /// one was needed.
+    MessageEnd,
+}
+
+/// What the engine needs to know about a line besides applying it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineFacts {
+    /// What the transcript's history keeps of it.
+    pub keep: Keep,
+    /// The agent's answer to a command, read on a controlled session's
+    /// attachment (`None` elsewhere: nothing waits for answers there).
+    pub response: Option<CommandResponse>,
+    /// A run settled: what was asked in it no longer waits.
+    pub run_settled: bool,
+}
+
+/// A line parsed in its agent's format, once ([`AgentId::parse`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentLine {
+    Pi(crate::pi::rpc::Line),
+}
+
+impl AgentLine {
+    /// The agent whose format it is in.
+    pub fn agent(&self) -> AgentId {
+        match self {
+            AgentLine::Pi(_) => AgentId::Pi,
+        }
+    }
+
+    /// What the engine needs to know about it; `controlled`: read on a
+    /// controlled session's attachment (or its window).
+    pub fn facts(&self, controlled: bool) -> LineFacts {
+        match self {
+            AgentLine::Pi(line) => crate::pi::agent::facts(line, controlled),
+        }
+    }
+
+    /// What a transcript's history keeps of it ([`LineFacts::keep`]).
+    pub fn keep(&self, controlled: bool) -> Keep {
+        match self {
+            AgentLine::Pi(line) => crate::pi::agent::keep(line, controlled),
+        }
+    }
+
+    /// Applies it to `t` (the reducer of its agent).
+    pub fn apply(&self, t: &mut Transcript) {
+        match self {
+            AgentLine::Pi(line) => crate::pi::reducer::apply(t, line),
+        }
+    }
+}
+
+impl AgentId {
+    /// `$.session.kind_label`.
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentId::Pi => crate::pi::agent::LABEL,
+        }
+    }
+
+    pub fn capabilities(self) -> Capabilities {
+        match self {
+            AgentId::Pi => crate::pi::agent::CAPABILITIES,
+        }
+    }
+
+    pub fn control_path(self) -> ControlPath {
+        match self {
+            AgentId::Pi => ControlPath::Attached,
+        }
+    }
+
+    /// The lines a read-only transcript leaves out when it reads the output
+    /// ([`crate::transport::LogFilter::skip`]).
+    pub fn transcript_skip(self) -> &'static [&'static str] {
+        match self {
+            AgentId::Pi => crate::pi::TRANSCRIPT_SKIP,
+        }
+    }
+
+    /// The lines a controlled transcript leaves out when it reads earlier
+    /// output (its live lines leave out other clients' answers).
+    pub fn controlled_skip(self) -> &'static [&'static str] {
+        match self {
+            AgentId::Pi => crate::pi::DECK_SKIP,
+        }
+    }
+
+    /// Earlier output of a controlled transcript, without what
+    /// [`Self::controlled_skip`] could not leave out (a babysit that leaves
+    /// out nothing).
+    pub fn without_responses(self, frames: Vec<Frame>) -> Vec<Frame> {
+        match self {
+            AgentId::Pi => crate::pi::sync::without_responses(frames),
+        }
+    }
+
+    /// Parses one framed line (without its LF).
+    pub fn parse(self, bytes: &[u8]) -> AgentLine {
+        match self {
+            AgentId::Pi => AgentLine::Pi(crate::pi::rpc::Line::parse(bytes)),
+        }
+    }
+
+    /// Whether `line` is the answer to a command that failed (it shows as
+    /// an error notice): a controlled transcript reads earlier output
+    /// without answers, so its history keeps those of the lines that went.
+    pub fn is_failed_response(self, line: &[u8]) -> bool {
+        match self {
+            AgentId::Pi => crate::pi::agent::is_failed_response(line),
+        }
+    }
+
+    /// Encodes `cmd`, with command id `id` when given (a dialog answer's
+    /// id is pi's request id).
+    pub fn encode(self, cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupported> {
+        match self {
+            AgentId::Pi => Ok(crate::pi::agent::encode(cmd, id)),
+        }
+    }
+
+    /// What raw command `raw` is.
+    pub fn describe(self, raw: &Value) -> RawKind {
+        match self {
+            AgentId::Pi => crate::pi::agent::describe(raw),
+        }
+    }
+
+    /// The name of command `cmd` (encoded), for messages.
+    pub fn command_name(self, cmd: &Value) -> String {
+        match self {
+            AgentId::Pi => crate::pi::agent::command_name(cmd),
+        }
+    }
+
+    /// The texts an accepted [`AgentCommand::ClearQueue`] took: steering,
+    /// then follow-up messages.
+    pub fn queue_taken(self, resp: &CommandResponse) -> (Vec<String>, Vec<String>) {
+        match self {
+            AgentId::Pi => crate::pi::agent::queue_taken(resp),
+        }
+    }
+}
+
+/// What only a transcript's agent keeps besides its items (see
+/// [`crate::transcript`]): pi's status line data, extension state, queue
+/// and its reducer's bookkeeping.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentState {
+    Pi(PiState),
+}
+
+/// A transcript of pi's format, the only agent so far (see
+/// [`Transcript::new`]).
+impl Default for AgentState {
+    fn default() -> Self {
+        AgentState::new(AgentId::Pi)
+    }
+}
+
+impl AgentState {
+    /// The state of an empty transcript of `agent`'s format.
+    pub fn new(agent: AgentId) -> Self {
+        match agent {
+            AgentId::Pi => AgentState::Pi(PiState::default()),
+        }
+    }
+
+    pub fn agent(&self) -> AgentId {
+        match self {
+            AgentState::Pi(_) => AgentId::Pi,
+        }
+    }
+
+    /// The run is over (see [`Transcript::settle`]).
+    pub(crate) fn settle(&mut self) {
+        match self {
+            AgentState::Pi(p) => p.settle(),
+        }
+    }
+
+    /// The lines applied next start inside the output (see
+    /// [`Transcript::run_state_unknown`]).
+    pub(crate) fn run_state_unknown(&mut self) {
+        match self {
+            AgentState::Pi(p) => p.run_unknown = true,
+        }
+    }
+
+    /// Keeps what `old` knows from the answers to commands when this state
+    /// read none: a controlled transcript's earlier output is read without
+    /// them, and the lines that had them may have gone for the history's
+    /// bound (pi: the status line's `get_state` and `get_session_stats`).
+    pub(crate) fn keep_status_of(&mut self, old: &AgentState) {
+        match (self, old) {
+            (AgentState::Pi(p), AgentState::Pi(old)) => p.keep_status_of(old),
+        }
+    }
+
+    /// The `$.current` sections made from it.
+    pub(crate) fn sections(&self) -> AgentSections<'_> {
+        match self {
+            AgentState::Pi(p) => p.sections(),
+        }
+    }
+}
+
+/// What a transcript's agent keeps of a session that runs goes when it
+/// ended (see [`Transcript::session_ended`]).
+pub(crate) fn session_ended(t: &mut Transcript) {
+    match t.agent() {
+        AgentId::Pi => t.pi_session_ended(),
+    }
+}
+
+/// The sections of `$.current` a backend makes from its agent state. Their
+/// shape is pi's (the only backend so far); for pi the JSON is the one the
+/// transcript always had.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AgentSections<'a> {
+    /// Last `get_state` data from pi.
+    pub state: &'a Value,
+    /// pi's footer status line (tokens, cache, cost, context, model).
+    pub stats: crate::pi::stats::StatsData,
+    /// What extensions set with setStatus / setWidget / setTitle.
+    pub extension: ExtensionData<'a>,
+    /// The status line under the composer: pi's stats, then the
+    /// extensions' statuses (with their links).
+    pub footer: FooterData,
+    /// Pending steering and follow-up messages (`queue_update`).
+    pub queue: QueueData<'a>,
+}
+
+/// A controlled session's attached driver state ([`ControlPath::Attached`]):
+/// pi's command ids and what decides the dialogs (`pi::sync::SyncState`). Shared
+/// with the driver; kept with the transcript when the session is switched
+/// away from ([`Kept`]).
+#[derive(Debug, Clone)]
+pub enum Controller {
+    Pi(Rc<RefCell<SyncState>>),
+}
+
+/// A [`Controller`]'s state kept with a transcript, to resume it.
+#[derive(Debug, Clone)]
+pub enum Kept {
+    Pi(SyncState),
+}
+
+impl Controller {
+    /// A new one, for a transcript that opens afresh (or resumes from its
+    /// mirror, with new command ids).
+    pub fn new(agent: AgentId) -> Self {
+        match agent {
+            AgentId::Pi => Controller::Pi(Rc::default()),
+        }
+    }
+
+    /// One that resumes `kept`.
+    pub fn resume(kept: Kept) -> Self {
+        match kept {
+            Kept::Pi(sync) => Controller::Pi(Rc::new(RefCell::new(sync))),
+        }
+    }
+
+    /// Its state, to keep.
+    pub fn keep(&self) -> Kept {
+        match self {
+            Controller::Pi(sync) => Kept::Pi(sync.borrow().clone()),
+        }
+    }
+
+    /// The driver takes the answers to command `id`, sent another way (the
+    /// outbox), as its own.
+    pub fn expect_response(&self, id: &str) {
+        match self {
+            Controller::Pi(sync) => sync.borrow_mut().expect_response(id),
+        }
+    }
+}
+
+/// Drives a controlled session ([`ControlPath::Attached`]) until
+/// `commands` closes or the session stops (or `end` says it ended),
+/// resuming a transcript kept before when `resume` gives its offset;
+/// updates go to `updates`.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_attached<T: Transport>(
+    transport: &T,
+    session: SessionRef,
+    controller: &Controller,
+    resume: Option<u64>,
+    commands: UnboundedReceiver<Command>,
+    end: EndSignal,
+    updates: UnboundedSender<Update>,
+    wake: Wake,
+) -> Result<()> {
+    match controller {
+        Controller::Pi(sync) => {
+            let start = Start {
+                sync: sync.clone(),
+                resume,
+            };
+            crate::pi::sync::run_session_from(
+                transport, session, start, commands, end, updates, wake,
+            )
+            .await
+        }
+    }
+}
+
+/// A prefix for command ids (and outbox keys) that no other client uses:
+/// answers are matched by id, and every client of a session sees every
+/// answer.
+pub(crate) fn client_prefix() -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    format!("babysit-app-{:08x}", h.finish() as u32)
+}

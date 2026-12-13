@@ -105,13 +105,23 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     the header against the `$` it comes with and the list).
     `uses` names the large raw fields the window's definition reads; the
     others are left out of `$`.
-  - `pi`: what the app knows about `pi --mode rpc` sessions: `pi::rpc`
-    (the tolerant pi RPC record types and command builders, the pi wire
-    protocol, unrelated to `engine::protocol`), `pi::sync` (opening a deck
-    session that runs), `pi::reducer` (turns pi RPC records into
-    transcript items; pure and tested against recorded sessions) and
-    `pi::stats` (pi's footer status line), and `pi::TRANSCRIPT_SKIP` (the
-    lines a pi transcript leaves out). `tail` reads output from its end,
+  - `agent`: agent backends (see Agent backends below): what the engine
+    and the view need to know about the coding agent a session runs,
+    behind one closed enum (`AgentId`). `transcript`: the transcript every
+    agent's session shows (items, their keys and revisions, notices) and
+    its data model (`transcript::data`). `update`: what the drivers report
+    to the engine (`Update`, made from the generic `driver::Event`s).
+  - `pi`: what the app knows about `pi --mode rpc` sessions, the first
+    backend: `pi::detect` (how a session is recognised as pi's), `pi::agent`
+    (pi as a backend: capabilities, command encoding, what the engine
+    needs to know about a line), `pi::rpc` (the tolerant pi RPC record
+    types and command builders, the pi wire protocol, unrelated to
+    `engine::protocol`), `pi::sync` (opening a deck session that runs),
+    `pi::reducer` (turns pi RPC records into transcript items, and pi's
+    extension dialogs; pure and tested against recorded sessions),
+    `pi::state` (what only a pi transcript keeps: the status line's data,
+    extension state, the queue) and `pi::stats` (pi's footer status line),
+    and `pi::TRANSCRIPT_SKIP` (the lines a pi transcript leaves out). `tail` reads output from its end,
     loads earlier output and follows it, for every kind (it knows no
     agent's format: see Agent formats below), and replays read-only
     sessions (transcripts and process logs); `watch` keeps the session
@@ -192,7 +202,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 
 ## Sessions
 
-- **Kinds**, decided from the list row:
+- **Kinds**, decided from the list row: the backends' detection
+  (`agent::detect`) gives a class (an agent's session the app controls
+  or only reads, or a process), and the kind is its public name, also
+  saved in `state.json`'s filter:
   - `deck`: `pi --mode rpc` in namespace `pi-rpc`, as the app starts it
     (`babysit run -d --namespace pi-rpc -- pi --mode rpc`): the program
     is a `pi` executable itself. Full control while it runs. Anything
@@ -423,14 +436,16 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   filters, the `babysit log` flag levels, resuming from an offset,
   reconnecting, pausing and reading a session's rest are generic (`tail`,
   `driver`, `framing`, the transport) and know no agent: a driver reports
-  generic `driver::Event`s, which pi's `Update` is made from. What is
+  generic `driver::Event`s, which `update::Update` is made from. What is
   pi's lives in `pi`: which lines a transcript leaves out
-  (`pi::TRANSCRIPT_SKIP`, chosen by the engine for a read-only pi
-  transcript; `pi::DECK_SKIP` for a deck transcript; `pi::DIALOG_SCAN_SKIP`
-  for the dialog scan), the status commands, command ids, dialogs, and
-  parsing and rendering lines (`pi::reducer`). The generic code is given
-  the skip list and hands lines to its caller, so another agent's format
-  (e.g. Claude Code's) can plug in the same way.
+  (`pi::TRANSCRIPT_SKIP`, which the engine gets from the backend for a
+  read-only pi transcript; `pi::DECK_SKIP` for a deck transcript;
+  `pi::DIALOG_SCAN_SKIP` for the dialog scan), the status commands,
+  command ids, dialogs, and parsing lines (`pi::reducer`). The generic
+  code is given the skip list and hands lines to its caller, and the
+  engine reaches the agent's part only through its backend (see Agent
+  backends below), so another agent's format (e.g. Claude Code's) can
+  plug in the same way.
 - **The outbox** (`engine::outbox`): `send_prompt` and `answer_dialog`
   queue an entry for the open deck session (one that runs: its row has
   not ended) and answer at once, so the composer empties whether or not
@@ -893,6 +908,67 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   would write to, start, stop or rename a session, and neither reads nor
   writes the store (it renders what the hosts say now).
 
+## Agent backends
+
+The engine and the view do not know which agent a session runs; its
+backend (`agent`) does. A backend provides:
+
+- Detection (`agent::detect`): from a list row's command line, which
+  agent it runs and who may write to it (`SessionClass`: an agent with
+  `Access::Control` or `Access::ReadOnly`, or a process). The command
+  line parsing (the program run directly, through a wrapper, or by a
+  shell's `-c` script) is shared; a backend brings the predicates of its
+  program and arguments. The kinds (`deck`, `pi_rpc`, `process`) are
+  the public names of the classes.
+- Capabilities (`Capabilities`): prompts, steering, interrupts, taking
+  the queue back, dialogs, raw commands (`send_rpc`), whether the agent
+  answers a command by its id, a status line. The `$.session.can_*`
+  flags and `needs_attention` follow them, and the engine refuses a
+  command the controlled session's agent does not take.
+- The control path (`ControlPath`): `Attached`, the backend's own driver
+  of a controlled session (`agent::run_attached`: it attaches, proves
+  the attachment with commands the agent answers, and writes the live
+  commands), or `KeyedSend`, input through the outbox only, with the
+  output followed by the read-only driver. No backend uses `KeyedSend`
+  yet; a session of such an agent would open read-only.
+- Reading: the lines a read-only transcript and a controlled one leave
+  out when babysit can (`AgentId::transcript_skip`,
+  `AgentId::controlled_skip`).
+- Parsing: each line is parsed once (`AgentLine`), with what the engine
+  needs to know about it (`LineFacts`: what the history keeps for a
+  rebuild, the agent's answer to a command on a controlled session, a
+  run settling), and applied by the agent's reducer to the common
+  transcript.
+- Encoding: the engine's commands (`AgentCommand`: a prompt that may
+  steer, an interrupt, taking the queue back, a dialog answer, a raw
+  command) in the agent's format, the texts an accepted queue command
+  took, and what a raw command is (`RawKind`: a prompt, which must not
+  overtake the outbox, or a dialog answer).
+- Transcript state: the transcript (`transcript::Transcript`) holds the
+  common items and run state, and the agent's own state (`AgentState`,
+  pi's `pi::state::PiState`: the status line's data, extension state,
+  the queue, the reducer's bookkeeping). `$.current.state`, `stats`,
+  `extension`, `footer` and `queue` are the sections the backend makes
+  from it (`AgentSections`); their shape is pi's.
+
+Dispatch is a closed enum (`AgentId`, only `Pi` so far) matched in the
+functions of `agent`, which call the agent's own code (`pi::agent`,
+`pi::detect`, `pi::reducer`, `pi::sync`): no trait objects and no generic
+parameters on the engine. A transcript knows its agent, so a line applied
+to it (a rebuild, a mirror) is parsed in its format; a mirror is read in
+the format of its session's agent, from its row (the mirror and store
+formats carry no agent). New Session starts pi only.
+
+Still pi's, behind the seam but not generalised: extension dialogs (their
+items, the engine's `answered`, `answering` and `waiting`, `dialogs.json`,
+the mirrors' dialog records and the outbox's answers use pi's
+`OpenDialog`, `DialogScan` and `DialogAnswer`, which `agent` re-exports;
+gated by `Capabilities::dialogs`), and the attached driver (`pi::sync`,
+whose state the engine keeps as an `agent::Controller`), including the
+status commands and the probe that proves an attachment. The common
+transcript keeps pi's shapes where they are its content: tool results and
+content blocks, and the `raw` records templates may match on.
+
 ## Decisions
 
 - Native Mac app in Rust and GPUI rather than SwiftUI: one codebase with the
@@ -905,6 +981,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   pi knowledge (session kinds, transcripts) so babysit stays pi-agnostic.
 - An engine inside the app separates the state built from babysit streams
   from the view, so the window holds only view state.
+- Agent backends are a closed enum in the core, not trait objects or
+  generic parameters: the engine keeps transcripts, driver state and
+  mirrors in long-lived structs, and the view sees only `$`, so a new
+  agent is added in the core, matched in the few functions of `agent`.
 - Prompts go through an outbox with `babysit send --key` instead of the
   attachment: on a train the attachment rarely works long enough, and
   input an attachment accepted just before it broke can be lost. The key

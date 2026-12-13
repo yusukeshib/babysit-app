@@ -1,0 +1,364 @@
+//! The transcript every agent's session shows: its items ([`Item`],
+//! [`ItemBody`]), how they are keyed ([`Transcript::set_source`]) and
+//! revised ([`Item::rev`]), notices, and the transcript as the data model
+//! shows it ([`data`]). Agent-neutral: an agent's reducer (pi's,
+//! [`crate::pi::reducer`]) writes into it, and keeps what only its agent
+//! has (pi's status line, extension state and queue) in the transcript's
+//! agent state ([`AgentState`]), from which the backend makes the
+//! `$.current` sections ([`crate::agent::AgentSections`]).
+//!
+//! Extension dialogs ([`ItemBody::ExtensionDialog`]) are items like any
+//! other here; their lifecycle (when they close, time out or are
+//! answered) is pi's and lives with its reducer (see [`crate::agent`]).
+
+pub mod data;
+pub mod preview;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::agent::{AgentId, AgentSections, AgentState};
+use crate::driver::NoticeLevel;
+
+/// Item revisions, unique in the process (across transcripts).
+static NEXT_REV: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_rev() -> u64 {
+    NEXT_REV.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A session's transcript: its items, whether a run is active, and its
+/// agent's own state.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Transcript {
+    pub items: Vec<Item>,
+    /// A run is active (between the run's start and its settling).
+    pub streaming: bool,
+    /// What only the transcript's agent keeps (see [`AgentState`]).
+    pub(crate) agent: AgentState,
+    /// What new items' keys derive from (see [`Transcript::set_source`]).
+    source: u64,
+    /// Items keyed from `source` so far.
+    sub: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    /// Unique per transcript; used as the list key in the UI. Derived from
+    /// the source of the update that created the item (see
+    /// [`Transcript::set_source`]), so a transcript rebuilt from the same
+    /// lines gives the same items the same keys.
+    pub key: u64,
+    /// Changed only by [`Transcript`]'s methods, which give the item a new
+    /// [`Item::rev`] whenever they change it.
+    pub body: ItemBody,
+    pub(crate) rev: u64,
+}
+
+/// Items are equal when their content is; the revision is bookkeeping.
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.body == other.body
+    }
+}
+
+impl Item {
+    /// Changes whenever the transcript changes the item, and is unique in
+    /// the process: an item with the same key and revision as before is
+    /// unchanged, so its [`Item::to_value`] can be reused.
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemBody {
+    User {
+        text: String,
+    },
+    Assistant {
+        blocks: Vec<Block>,
+        /// Still streaming (no `message_end` yet).
+        streaming: bool,
+        /// Created by a `message_update` without a known `message_start`
+        /// (the run was already streaming when we synced).
+        placeholder: bool,
+        stop_reason: Option<String>,
+        error: Option<String>,
+    },
+    /// Any other message role (system, bashExecution, custom, ...).
+    Message {
+        role: String,
+        text: String,
+        raw: Value,
+    },
+    /// A tool call and its execution.
+    Tool(Box<ToolItem>),
+    /// An extension dialog (`select`, `confirm`, `input`, `editor`). pi
+    /// waits for an `extension_ui_response` with `request_id`.
+    ExtensionDialog {
+        request_id: String,
+        method: String,
+        raw: Value,
+        /// How it ended, once it has: how we answered (`cancelled`,
+        /// `confirmed: true`, `answered: <value>`), `closed` (its run
+        /// settled or the session ended, so pi no longer waits) or `timed
+        /// out`. `None` while it is pending.
+        response: Option<String>,
+        /// Asked inside a run (after its `agent_start`, before its
+        /// `agent_settled`): that run settles only once pi no longer waits
+        /// for it. A dialog of an extension command (which runs outside any
+        /// run) is not.
+        in_run: bool,
+        /// A dialog with a `timeout`: the latest time (milliseconds since
+        /// the epoch, by the app's clock) at which pi has resolved it on its
+        /// own: its timeout, less the time known to have passed since it
+        /// (`elapsed`), after the app saw it ([`Transcript::stamp_dialogs`]).
+        /// pi's own timestamps are never compared with the app's clock.
+        expires_at: Option<u64>,
+        /// The `timestamp` of the first `message_start` after it (pi's
+        /// clock), and the time (milliseconds) known to have passed since
+        /// it: the latest such timestamp less the first. A dialog whose
+        /// `elapsed` reaches its timeout has timed out.
+        followed_at: Option<u64>,
+        elapsed: u64,
+    },
+    /// Records shown as JSON. Consecutive unknown records of the same type
+    /// are grouped: `records` holds all of them, in order.
+    Raw {
+        records: Vec<Value>,
+        reason: String,
+    },
+    Text {
+        text: String,
+    },
+    Notice {
+        level: NoticeLevel,
+        text: String,
+        /// An info `notify` from an extension, shown as pi's status line:
+        /// the next one replaces it while it is the last item.
+        status: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolItem {
+    /// Empty while unknown (a tool-call block seen mid-stream without its
+    /// `toolcall_start`).
+    pub tool_call_id: String,
+    pub tool_name: String,
+    /// Key of the assistant item and content index of the tool-call block
+    /// this item was created from.
+    pub block: Option<(u64, usize)>,
+    /// Argument JSON text as streamed (`toolcall_delta`).
+    pub args_stream: String,
+    /// Final arguments (`toolcall_end`, the final message, or the execution
+    /// events); `Null` while only streamed text is known.
+    pub args: Value,
+    pub phase: ToolPhase,
+    pub partial: Option<Value>,
+    pub result: Option<Value>,
+    pub is_error: bool,
+    pub duration_ms: Option<u64>,
+    /// The links of the latest result (partial or final) that carried
+    /// `details.links` (see [`result_links`]).
+    pub links: Vec<ToolLink>,
+}
+
+/// A link a tool result carries in `details.links`: `{text, url}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ToolLink {
+    /// What to show (one line).
+    pub text: String,
+    /// What a click opens.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolPhase {
+    /// The assistant is streaming the arguments.
+    Streaming,
+    /// Arguments complete, execution not started.
+    Pending,
+    Running,
+    Done,
+    /// The run ended (abort, exit) before the tool finished or started.
+    Interrupted,
+}
+
+impl ToolPhase {
+    pub fn is_finished(self) -> bool {
+        matches!(self, ToolPhase::Done | ToolPhase::Interrupted)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    Text(String),
+    Thinking(String),
+    ToolCall {
+        id: String,
+        name: String,
+        /// Streamed argument JSON text, or the final arguments serialized.
+        arguments: String,
+    },
+    Other(Value),
+}
+
+impl Transcript {
+    /// An empty transcript of pi's format (the only agent so far; see
+    /// [`Transcript::for_agent`]).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An empty transcript of `agent`'s format.
+    pub fn for_agent(agent: AgentId) -> Self {
+        Self {
+            agent: AgentState::new(agent),
+            ..Self::default()
+        }
+    }
+
+    /// The agent whose format it is in.
+    pub fn agent(&self) -> AgentId {
+        self.agent.agent()
+    }
+
+    /// Applies a line of the output (without its LF), parsed in the
+    /// transcript's agent's format.
+    pub fn apply_line(&mut self, bytes: &[u8]) {
+        let line = self.agent().parse(bytes);
+        line.apply(self);
+    }
+
+    /// The `$.current` sections the transcript's agent makes from its
+    /// state.
+    pub fn agent_sections(&self) -> AgentSections<'_> {
+        self.agent.sections()
+    }
+
+    /// Keeps what `old`, the transcript this one replaces (rebuilt from
+    /// the same output, more or less of it), knows from the answers to
+    /// commands when this one read none (see [`AgentState::keep_status_of`]).
+    pub fn keep_status_of(&mut self, old: &Transcript) {
+        self.agent.keep_status_of(&old.agent);
+    }
+
+    /// Sets what the keys of the next new items derive from: `source`
+    /// (shifted left by [`SUB_BITS`]) plus a count of the items created from
+    /// it. Callers use an odd `2 * offset + 1` for the line starting at
+    /// `offset`, and even numbers for updates between lines, so the same
+    /// line keys its items the same in every rebuild. Without calls the keys
+    /// are 0, 1, 2, ... A source must not be revisited after another one
+    /// created items. A source that keyed `SUB_MASK + 1` items goes on as
+    /// the next source (a deck transcript, which never sets one, keys every
+    /// item from source 0 and counts on; one line never makes that many).
+    pub fn set_source(&mut self, source: u64) {
+        if source != self.source {
+            self.source = source;
+            self.sub = 0;
+        }
+    }
+
+    /// The lines applied next start inside the output, where whether a run
+    /// is active is not known (a read-only replay of its end). The first run
+    /// boundary tells, as pi's [`crate::pi::reducer::scan_dialogs`] infers
+    /// it: an `agent_start`
+    /// means none was, an `agent_settled` that one was, so the dialogs
+    /// asked before it were that run's and close with it.
+    pub fn run_state_unknown(&mut self) {
+        self.agent.run_state_unknown();
+    }
+
+    /// The current key source (see [`Transcript::set_source`]).
+    pub fn source(&self) -> u64 {
+        self.source
+    }
+
+    pub(crate) fn push(&mut self, body: ItemBody) -> usize {
+        if self.sub > SUB_MASK {
+            self.source += 1;
+            self.sub = 0;
+        }
+        let key = (self.source << SUB_BITS) | self.sub;
+        self.sub += 1;
+        self.items.push(Item {
+            key,
+            body,
+            rev: next_rev(),
+        });
+        self.items.len() - 1
+    }
+
+    /// The item at `idx` changed (see [`Item::rev`]).
+    pub(crate) fn touch(&mut self, idx: usize) {
+        self.items[idx].rev = next_rev();
+    }
+
+    pub fn push_notice(&mut self, level: NoticeLevel, text: impl Into<String>) {
+        self.push(ItemBody::Notice {
+            level,
+            text: text.into(),
+            status: false,
+        });
+    }
+
+    /// The run is over (`agent_settled`, or the session ended): nothing
+    /// streams any more and unfinished tools are marked interrupted.
+    pub fn settle(&mut self) {
+        self.streaming = false;
+        self.agent.settle();
+        for item in &mut self.items {
+            match &mut item.body {
+                ItemBody::Tool(t) if !t.phase.is_finished() => {
+                    t.phase = ToolPhase::Interrupted;
+                    item.rev = next_rev();
+                }
+                ItemBody::Assistant { streaming, .. } if *streaming => {
+                    *streaming = false;
+                    item.rev = next_rev();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The session is gone: settle, and what its agent keeps of a session
+    /// that runs goes (for pi: nothing is queued any more, and no dialog
+    /// waits).
+    pub fn session_ended(&mut self) {
+        self.settle();
+        crate::agent::session_ended(self);
+    }
+}
+
+/// The first non-empty line of `s`, trimmed, at most `max` characters
+/// (`…` marks a cut or further lines).
+pub fn one_line(s: &str, max: usize) -> String {
+    let mut lines = s.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("");
+    let more = lines.next().is_some();
+    let mut out: String = first.chars().take(max).collect();
+    if first.chars().count() > max || more {
+        out.push('…');
+    }
+    out
+}
+
+/// Bits of an item key that count the items of one key source (see
+/// [`Transcript::set_source`]).
+pub(crate) const SUB_BITS: u32 = 20;
+pub(crate) const SUB_MASK: u64 = (1 << SUB_BITS) - 1;
+
+/// The purpose a tool call states in its arguments: a `description`
+/// string, trimmed, when it is not empty. Any tool's call can have one.
+pub(crate) fn tool_description(args: &Value) -> Option<&str> {
+    args.get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+}
