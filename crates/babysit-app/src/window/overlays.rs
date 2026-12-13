@@ -141,6 +141,42 @@ impl WindowView {
         cx.notify();
     }
 
+    /// Opens select `id`'s options as a pop-up button's menu (a touch
+    /// screen), its corner at `at`, the chosen one checked.
+    pub fn open_select_menu(
+        &mut self,
+        at: Point<Pixels>,
+        corner: gpui::Anchor,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .selects
+            .get(id)
+            .and_then(|s| s.read(cx).selected_value().cloned());
+        let commands = self
+            .select_options
+            .get(id)
+            .map(|options| {
+                options
+                    .iter()
+                    .map(|o| {
+                        let command = MenuCommand::Select {
+                            id: id.to_owned(),
+                            value: o.value().clone(),
+                            current: current.as_ref() == Some(o.value()),
+                        };
+                        (o.label().to_string(), command)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.open_command_menu(at, commands, cx);
+        if let Some(m) = &mut self.context_menu {
+            m.corner = corner;
+        }
+    }
+
     /// Opens the app's own menu at `at`: `commands` alone.
     pub fn open_command_menu(
         &mut self,
@@ -171,6 +207,13 @@ impl WindowView {
         match command {
             MenuCommand::Action(a) => self.run_action(a, None, item, window, cx),
             MenuCommand::Download(d) => self.download(d.clone(), cx),
+            MenuCommand::Select { id, value, .. } => {
+                if let Some(state) = self.selects.get(id).cloned() {
+                    state.update(cx, |s, cx| s.set_selected_value(value, window, cx));
+                    self.select_changed(id, window, cx);
+                    cx.notify();
+                }
+            }
         }
     }
 

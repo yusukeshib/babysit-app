@@ -12,8 +12,8 @@ use babysit_app_core::tags::TagColor;
 use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, ContainerProps, Direction, Edge, Justify, MenuButtonProps,
-    Node, NodeKind, PressStyle, Resizable, SheetProps, Surface, Symbol, Template, TextStyle,
-    TextareaVariant, Tint, ToastProps, ToastStackProps, markdown, select_template,
+    Node, NodeKind, PressStyle, Resizable, SelectProps, SheetProps, Surface, Symbol, Template,
+    TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps, markdown, select_template,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
@@ -217,6 +217,18 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::Sidebar => Icon::new(IconName::PanelLeft),
         Symbol::Info => Icon::default().data(INFO_CIRCLE_SVG),
         Symbol::Spinner => Icon::default().data(LOADER_SVG),
+    }
+}
+
+/// The text size of a list row on a touch screen: Subheadline.
+fn list_text_size() -> f32 {
+    #[cfg(target_os = "ios")]
+    {
+        crate::style::dynamic_type::sizes().subheadline
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        15.
     }
 }
 
@@ -1104,6 +1116,7 @@ fn button(
         ButtonVariant::Destructive => (p.red, Some(p.control), Some(p.control_border)),
         ButtonVariant::Borderless => (p.secondary, None, None),
         ButtonVariant::Tinted => (p.accent, None, None),
+        ButtonVariant::Plain => (p.label, None, None),
         ButtonVariant::Round => (p.on_accent, Some(p.accent), None),
     };
     let icon_only = label.is_none();
@@ -1133,7 +1146,21 @@ fn button(
     d = match (touch, icon_only) {
         (true, true) => d.w(px(touch::TARGET)),
         // A bar button: text only, its target as tall as the bar.
-        (true, false) if variant == ButtonVariant::Tinted => d.h(px(touch::TARGET)).px(px(8.)),
+        (true, false) if matches!(variant, ButtonVariant::Tinted | ButtonVariant::Plain) => {
+            d.h(px(touch::TARGET)).px(px(8.))
+        }
+        // A sheet's confirming button (iOS 26): a 42 pt capsule, its
+        // label semibold, black on the accent in dark mode as the
+        // system's.
+        (true, false) if variant == ButtonVariant::Default => {
+            let dark = p.window.l < 0.5;
+            let d = d
+                .h(px(42.))
+                .px(px(14.))
+                .rounded_full()
+                .font_weight(FontWeight::SEMIBOLD);
+            if dark { d.text_color(gpui::black()) } else { d }
+        }
         (true, false) => d.px(px(16.)).min_w(px(64.)).font_weight(FontWeight::MEDIUM),
         (false, true) => d.w(px(26.)),
         (false, false) => d.px(px(10.)).min_w(px(64.)),
@@ -1167,7 +1194,9 @@ fn button(
         let hover = p.hover;
         d = match variant {
             ButtonVariant::Borderless if !touch => d.hover(move |s| s.bg(hover)),
-            ButtonVariant::Borderless | ButtonVariant::Tinted => d.active(|s| s.opacity(0.4)),
+            ButtonVariant::Borderless | ButtonVariant::Tinted | ButtonVariant::Plain => {
+                d.active(|s| s.opacity(0.4))
+            }
             _ => d.active(|s| s.opacity(0.85)),
         };
         if let Some(h) = on_click {
@@ -1179,6 +1208,107 @@ fn button(
         d = d.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx));
     }
     keep_mouse_down(d)
+}
+
+/// Lucide `chevrons-up-down`: a pop-up button's mark (SF Symbols'
+/// `chevron.up.chevron.down`).
+const CHEVRONS_UP_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>"#;
+
+/// A `select` on a touch screen: an iOS pop-up button in a grouped row
+/// (Calendar's Repeat): its `placeholder` as the label, the chosen
+/// option's label and the up/down mark on the trailing side; a tap opens
+/// the app's own menu of the options, the chosen one checked.
+fn popup_row(
+    node: &Node,
+    p: &SelectProps,
+    state: &Entity<crate::window::OptionSelect>,
+    env: &Env,
+    cx: &App,
+) -> AnyElement {
+    let pal = Palette::global(cx);
+    // The chosen option's label, as the window's options have it.
+    let value = state
+        .read(cx)
+        .selected_value()
+        .and_then(|chosen| {
+            let options = path::eval(&p.options, env.scope());
+            options.as_array()?.iter().find_map(|o| {
+                let mut e = env.clone();
+                e.item = Some(Rc::new(o.clone()));
+                let text = |t: &Option<String>| match t {
+                    Some(t) => e.text(t),
+                    None => o
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| o.to_string()),
+                };
+                (text(&p.option_value) == *chosen).then(|| text(&p.option_label))
+            })
+        })
+        .unwrap_or_default();
+    let size = control_text_size(1.);
+    let mut row = div()
+        .id(env.element_id(&node.id))
+        .relative()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .h(px(48.))
+        .px(px(16.))
+        .rounded(px(26.))
+        .bg(pal.sheet_row)
+        .font_family(UI_FONT)
+        .text_size(px(size))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(pal.label)
+                .child(p.placeholder.clone().unwrap_or_default()),
+        )
+        .child(div().text_color(pal.secondary).truncate().child(value))
+        .child(
+            Icon::default()
+                .data(CHEVRONS_UP_DOWN_SVG)
+                .with_size(px(15.))
+                .text_color(pal.secondary),
+        );
+    if p.grow {
+        row = row.flex_1().min_w_0();
+    }
+    let Some(view) = env.view.clone() else {
+        return row.into_any_element();
+    };
+    let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+    let painted = bounds.clone();
+    let id = node.id.clone();
+    row.child(
+        canvas(move |b, _, _| painted.set(Some(b)), |_, _, _, _| {})
+            .absolute()
+            .size_full(),
+    )
+    // Menus open on mouse down, as the system's do.
+    .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+        cx.stop_propagation();
+        let b = bounds
+            .get()
+            .unwrap_or_else(|| Bounds::new(e.position, Size::default()));
+        // As iOS 26 opens a pop-up button's menu (Calendar's Repeat): over
+        // the row, its trailing edge 30 pt in from the row's, 7 pt in from
+        // the row's edge on the side it grows from, toward the side with
+        // more room.
+        let below = window.viewport_size().height - b.bottom() >= b.top();
+        let x = b.right() - px(30.);
+        let (at, corner) = if below {
+            (point(x, b.top() + px(7.)), Anchor::TopRight)
+        } else {
+            (point(x, b.bottom() - px(7.)), Anchor::BottomRight)
+        };
+        let id = id.clone();
+        let _ = view.update(cx, |v, cx| v.open_select_menu(at, corner, &id, cx));
+    })
+    .into_any_element()
 }
 
 /// A button that opens a menu: the app's own menu (see [`crate::menu`]),
@@ -1474,40 +1604,125 @@ fn sheet_backdrop(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> Stateful<
     backdrop
 }
 
-/// An iPhone's sheet: a card across the width that comes up from the
-/// bottom edge (300 ms, ease-out; at once with reduced motion), its top
-/// corners rounded, its content above the home indicator and the
-/// keyboard.
+/// An iPhone sheet's geometry, as iOS 26 draws a sheet at its medium
+/// detent (measured on an iPhone 17 Pro): it floats 9 pt from the sides
+/// and the bottom of the screen, its top corners 28 pt and its bottom ones
+/// 47 pt (concentric with the screen's), at least about half the screen
+/// high (its top at 47.6 %), a 36 × 5 pt grabber 5 pt below its top.
+mod bottom {
+    pub const INSET: f32 = 9.;
+    pub const TOP_RADIUS: f32 = 28.;
+    pub const BOTTOM_RADIUS: f32 = 47.;
+    pub const MIN_HEIGHT: f32 = 0.514;
+    pub const GRABBER: (f32, f32) = (36., 5.);
+    pub const GRABBER_TOP: f32 = 5.;
+    /// A swipe down this far (or the sheet's height / 4) dismisses it.
+    pub const DISMISS_DRAG: f32 = 100.;
+}
+
+/// A swipe down on an iPhone sheet: where it started and how far it has
+/// gone (the sheet follows it). One at a time: one sheet shows at once.
+#[derive(Default)]
+struct SheetDrag(Option<(Pixels, Pixels)>);
+
+impl gpui::Global for SheetDrag {}
+
+fn sheet_drag_offset(cx: &App) -> Pixels {
+    cx.try_global::<SheetDrag>()
+        .and_then(|d| d.0)
+        .map(|(_, dy)| dy.max(px(0.)))
+        .unwrap_or(px(0.))
+}
+
+/// An iPhone's sheet (iOS's at its medium detent, see [`bottom`]): it
+/// comes up from the bottom edge (300 ms, ease-out; at once with reduced
+/// motion) and floats over the dimmed window, its grabber on top, its
+/// content above the keyboard. A swipe down dismisses it (its `dismiss`).
 fn bottom_sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
     let pal = Palette::global(cx);
     let s = env.safe_area;
-    let backdrop = sheet_backdrop(node, p, env, cx).justify_end();
+    let inset = px(bottom::INSET);
+    // The keyboard (the safe area's bottom beyond the home indicator's)
+    // pushes the sheet up.
+    let lift = if s.bottom > px(40.) { s.bottom } else { px(0.) };
+    let dismiss = p.dismiss.as_ref().and_then(|a| env.on_action(a));
+    let dismiss = dismiss.map(Rc::new);
+    let mut backdrop = sheet_backdrop(node, p, env, cx)
+        .justify_end()
+        .pl(s.left.max(inset))
+        .pr(s.right.max(inset))
+        .pb(lift + inset)
+        // The swipe follows the finger anywhere and ends where it lifts.
+        .on_mouse_move(|e, window, cx| {
+            if let Some(SheetDrag(Some((start, _)))) = cx.try_global::<SheetDrag>() {
+                let start = *start;
+                cx.set_global(SheetDrag(Some((start, e.position.y - start))));
+                window.refresh();
+            }
+        });
+    let end = move |e: &MouseUpEvent, window: &mut Window, cx: &mut App| {
+        let Some(SheetDrag(Some((_, dy)))) = cx.try_global::<SheetDrag>() else {
+            return;
+        };
+        let dy = *dy;
+        cx.set_global(SheetDrag(None));
+        window.refresh();
+        if dy > px(bottom::DISMISS_DRAG)
+            && let Some(d) = &dismiss
+        {
+            d(&ClickEvent::default(), window, cx);
+        }
+        let _ = e;
+    };
+    backdrop = backdrop
+        .on_mouse_up(MouseButton::Left, end.clone())
+        .on_mouse_up_out(MouseButton::Left, end);
+    let grabber = div()
+        .absolute()
+        .top(px(bottom::GRABBER_TOP))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .w(px(bottom::GRABBER.0))
+                .h(px(bottom::GRABBER.1))
+                .rounded_full()
+                .bg(pal.tertiary),
+        );
     let card = div()
         .id(env.element_id(&format!("{}-card", node.id)))
+        .relative()
         .w_full()
+        .min_h(relative(bottom::MIN_HEIGHT))
         .flex()
         .flex_col()
         .gap(px(p.gap.unwrap_or(12.)))
-        .pt(px(2.))
-        .pl(s.left + px(16.))
-        .pr(s.right + px(16.))
-        .pb(s.bottom + px(20.))
-        .bg(pal.card)
-        .rounded_t(px(12.))
+        .pt(px(13.))
+        .px(px(16.))
+        .pb(px(24.))
+        .bg(pal.sheet)
+        .rounded_t(px(bottom::TOP_RADIUS))
+        .rounded_b(px(bottom::BOTTOM_RADIUS))
         .shadow_lg()
+        .top(sheet_drag_offset(cx))
+        .on_mouse_down(MouseButton::Left, |e, _, cx| {
+            cx.set_global(SheetDrag(Some((e.position.y, px(0.)))));
+        })
         // Clicks inside the sheet do not dismiss it.
         .on_click(|_, _, cx| cx.stop_propagation())
+        .child(grabber)
         .children(children(node, env, cx));
     let card = if cx.reduce_motion() {
         card.into_any_element()
     } else {
-        card.relative()
-            .with_animation(
-                env.element_id(&format!("{}-rise", node.id)),
-                Animation::new(std::time::Duration::from_millis(300)).with_easing(ease_out_quint()),
-                |card, t| card.top(px((1. - t) * 600.)),
-            )
-            .into_any_element()
+        card.with_animation(
+            env.element_id(&format!("{}-rise", node.id)),
+            Animation::new(std::time::Duration::from_millis(300)).with_easing(ease_out_quint()),
+            |card, t| card.mt(px((1. - t) * 600.)).mb(px((t - 1.) * 600.)),
+        )
+        .into_any_element()
     };
     // Over the session list drawer (priority 0), under menus (2).
     deferred(keep_mouse_down(backdrop.child(card)))
@@ -1683,10 +1898,12 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 d = d.h(px(height));
             }
             if env.touch {
-                // An iOS list row: Body text, gray while pressed.
+                // An iOS list row: Subheadline text (the transcript's
+                // size: Body read too large for a dense list), gray while
+                // pressed.
                 let pressed = pal.hover;
                 if !compact {
-                    d = d.text_size(px(control_text_size(1.)));
+                    d = d.text_size(px(list_text_size()));
                 }
                 d = d.active(move |s| s.bg(pressed));
             }
@@ -1922,6 +2139,7 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
             None => unsupported("textarea", "no text field state", cx),
         },
         NodeKind::Select(p) => match (env.item.is_none(), env.selects.get(&node.id)) {
+            (true, Some(state)) if env.touch => popup_row(node, p, state, env, cx),
             (true, Some(state)) => {
                 let mut s = Select::new(state).id(env.element_id(&node.id));
                 // A touch screen: a 44 pt control, as the system's.

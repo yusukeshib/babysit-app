@@ -184,14 +184,14 @@ pub fn set_text_size(size: TextSize, cx: &mut App) {
 }
 
 /// GPUI Kit's controls (selects, their lists, fields) take the theme's
-/// sizes: the window's text size on the Mac, Body (and Subheadline for
-/// monospaced text) of Dynamic Type on iOS.
+/// sizes: the window's text size on the Mac, Subheadline (and Footnote
+/// for monospaced text) of Dynamic Type on iOS, the transcript's.
 fn apply_theme_text_size(size: TextSize, cx: &mut App) {
     #[cfg(target_os = "ios")]
     let (text, mono) = {
         let _ = size;
         let t = dynamic_type::sizes();
-        (t.body, t.subheadline)
+        (t.subheadline, t.footnote)
     };
     #[cfg(not(target_os = "ios"))]
     let (text, mono) = (13. * size.scale(), 12. * size.scale());
@@ -234,6 +234,10 @@ pub struct Palette {
     pub sidebar: Hsla,
     pub band: Hsla,
     pub card: Hsla,
+    /// An iPhone sheet's background and its grouped rows (iOS's grouped
+    /// background and its secondary, elevated in dark mode).
+    pub sheet: Hsla,
+    pub sheet_row: Hsla,
     pub code: Hsla,
     /// Pointer over a row or borderless button.
     pub hover: Hsla,
@@ -296,6 +300,8 @@ impl Palette {
                 sidebar: rgb_hsla(0x1C1C1E),
                 band: rgba(0x767680, 0.24),
                 card: rgb_hsla(0x2C2C2E),
+                sheet: rgb_hsla(0x1C1C1E),
+                sheet_row: rgb_hsla(0x2C2C2E),
                 code: rgba(0x767680, 0.24),
                 hover: rgba(0x787880, 0.36),
                 control: rgba(0x767680, 0.24),
@@ -319,6 +325,8 @@ impl Palette {
                 sidebar: rgb_hsla(0xFFFFFF),
                 band: rgba(0x767680, 0.12),
                 card: rgb_hsla(0xF2F2F7),
+                sheet: rgb_hsla(0xF2F2F7),
+                sheet_row: rgb_hsla(0xFFFFFF),
                 code: rgba(0x767680, 0.12),
                 hover: rgba(0x787880, 0.2),
                 control: rgba(0x767680, 0.12),
@@ -355,6 +363,8 @@ impl Palette {
                 sidebar: gray(0.17, 0.72),
                 band: gray(1., 0.05),
                 card: gray(1., 0.04),
+                sheet: gray(0.16, 1.),
+                sheet_row: gray(0.22, 1.),
                 code: gray(1., 0.05),
                 hover: gray(1., 0.06),
                 inactive_selection: gray(1., 0.1),
@@ -388,6 +398,8 @@ impl Palette {
                 sidebar: gray(0.93, 0.72),
                 band: gray(0., 0.035),
                 card: gray(0., 0.025),
+                sheet: gray(0.925, 1.),
+                sheet_row: gray(1., 1.),
                 code: gray(0., 0.035),
                 hover: gray(0., 0.05),
                 inactive_selection: gray(0., 0.1),
@@ -466,20 +478,23 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
         return match s {
             TextStyle::LargeTitle => (t.large_title, FontWeight::BOLD, false),
             TextStyle::Title => (t.headline, FontWeight::SEMIBOLD, false),
-            TextStyle::Headline => (t.headline, FontWeight::SEMIBOLD, false),
+            // A host's section header: the size of the rows it heads.
+            TextStyle::Headline => (t.subheadline, FontWeight::SEMIBOLD, false),
+            // Content (the transcript, details) one step under Body, as
+            // the Mac's is under its controls; Body is the controls'.
             TextStyle::Body | TextStyle::Secondary | TextStyle::Error => {
-                (t.body, FontWeight::NORMAL, false)
+                (t.subheadline, FontWeight::NORMAL, false)
             }
             TextStyle::Caption | TextStyle::Tertiary | TextStyle::Numeric => {
-                (t.subheadline, FontWeight::NORMAL, false)
+                (t.footnote, FontWeight::NORMAL, false)
             }
             TextStyle::Code
             | TextStyle::CodeSecondary
             | TextStyle::CodeTertiary
             | TextStyle::CodeError
-            | TextStyle::Diff => (t.subheadline, FontWeight::NORMAL, true),
+            | TextStyle::Diff => (t.footnote, FontWeight::NORMAL, true),
             // The embedded Noto Sans Mono has Regular and Bold only.
-            TextStyle::CodeStrong => (t.subheadline, FontWeight::BOLD, true),
+            TextStyle::CodeStrong => (t.footnote, FontWeight::BOLD, true),
         };
     }
     #[allow(unreachable_code)]
@@ -510,8 +525,8 @@ pub mod dynamic_type {
     use std::cell::Cell;
 
     use objc2_ui_kit::{
-        UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleHeadline,
-        UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
+        UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
+        UIFontTextStyleHeadline, UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
     };
 
     /// The point sizes of the text styles the app uses.
@@ -525,6 +540,8 @@ pub mod dynamic_type {
         pub body: f32,
         /// Subheadline (15 pt).
         pub subheadline: f32,
+        /// Footnote (13 pt).
+        pub footnote: f32,
     }
 
     thread_local! {
@@ -548,6 +565,7 @@ pub mod dynamic_type {
                 headline: size(UIFontTextStyleHeadline),
                 body: size(UIFontTextStyleBody),
                 subheadline: size(UIFontTextStyleSubheadline),
+                footnote: size(UIFontTextStyleFootnote),
             }
         };
         SIZES.set(Some(s));

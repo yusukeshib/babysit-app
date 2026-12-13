@@ -47,6 +47,13 @@ pub enum MenuCommand {
     Action(ActionProp),
     /// Download an image or a file (to ~/Downloads).
     Download(Download),
+    /// Choose `value` in select `id` (a pop-up button's menu on a touch
+    /// screen); `current`: it is chosen now (checked).
+    Select {
+        id: String,
+        value: String,
+        current: bool,
+    },
 }
 
 /// A row of the menu, its entries resolved.
@@ -81,7 +88,7 @@ impl ContextMenuState {
                 label: label.clone(),
                 action: Some(command.clone()),
                 item: None,
-                checked: false,
+                checked: matches!(command, MenuCommand::Select { current: true, .. }),
             })
             .collect();
         let mut separator = !rows.is_empty();
@@ -157,12 +164,14 @@ pub fn selectable(r: &Row) -> bool {
     )
 }
 
-/// Sizes of the menu: a macOS menu, or on iOS its menus (44 pt rows of
-/// 17 pt text, 13 pt corners, hairlines between items and a band between
-/// groups, a gray highlight).
+/// Sizes of the menu: a macOS menu, or on iOS 26 its menus (measured on
+/// the Human Interface Guidelines' Calendar screenshot: a 250 pt panel,
+/// 24 pt corners, 42 pt rows of 17 pt text, no lines between items, a
+/// hairline in a 20 pt gap between groups, a gray highlight).
 struct Metrics {
     item_height: f32,
     panel_padding: f32,
+    panel_padding_x: f32,
     item_inset: f32,
     panel_radius: f32,
     highlight_radius: f32,
@@ -184,10 +193,11 @@ struct Metrics {
 
 const METRICS: Metrics = if cfg!(target_os = "ios") {
     Metrics {
-        item_height: 44.,
-        panel_padding: 0.,
-        item_inset: 16.,
-        panel_radius: 13.,
+        item_height: 42.,
+        panel_padding: 9.,
+        panel_padding_x: 0.,
+        item_inset: 13.,
+        panel_radius: 24.,
         highlight_radius: 0.,
         dot: 26.,
         dot_gap: 12.,
@@ -196,14 +206,15 @@ const METRICS: Metrics = if cfg!(target_os = "ios") {
         min_width: 250.,
         max_width: 250.,
         check: 16.,
-        check_gap: 10.,
+        check_gap: 12.,
         item_lines: true,
-        separator: 8.,
+        separator: 20.,
     }
 } else {
     Metrics {
         item_height: 22.,
         panel_padding: 5.,
+        panel_padding_x: 5.,
         item_inset: 9.,
         panel_radius: 6.,
         highlight_radius: 4.,
@@ -221,8 +232,15 @@ const METRICS: Metrics = if cfg!(target_os = "ios") {
 };
 
 /// The menu over the window: a transparent layer that closes it on a click
-/// outside, and the menu at its position (kept inside the window).
-pub fn render(state: &ContextMenuState, env: &Env, cx: &mut Context<WindowView>) -> AnyElement {
+/// outside, and the menu at its position (kept inside the window; on a
+/// touch screen inside its safe area, scrolling when it is taller than the
+/// room on its side, as iOS's menus do).
+pub fn render(
+    state: &ContextMenuState,
+    env: &Env,
+    viewport: Size<Pixels>,
+    cx: &mut Context<WindowView>,
+) -> AnyElement {
     let p = *Palette::global(cx);
     let m = &METRICS;
     let rows = state.rows(env);
@@ -233,7 +251,8 @@ pub fn render(state: &ContextMenuState, env: &Env, cx: &mut Context<WindowView>)
         .flex_col()
         .min_w(px(m.min_width))
         .max_w(px(m.max_width))
-        .p(px(m.panel_padding))
+        .py(px(m.panel_padding))
+        .px(px(m.panel_padding_x))
         .rounded(px(m.panel_radius))
         .overflow_hidden()
         // iOS draws no blur behind it: an opaque panel keeps the text
@@ -268,25 +287,39 @@ pub fn render(state: &ContextMenuState, env: &Env, cx: &mut Context<WindowView>)
         // Clicks inside do not reach the layer that closes the menu.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+    if env.touch {
+        // The room between the safe area's edge and the menu's anchored
+        // edge, a margin apart.
+        let margin = px(8.);
+        let s = env.safe_area;
+        let downward = matches!(state.corner, gpui::Anchor::TopLeft | gpui::Anchor::TopRight);
+        let room = if downward {
+            viewport.height - s.bottom - margin - state.at.y
+        } else {
+            state.at.y - s.top - margin
+        };
+        panel = panel
+            .max_h(room.max(px(m.item_height * 3.)))
+            .overflow_y_scroll();
+    }
     let has_checks = state
         .entries
         .iter()
-        .any(|e| e.checked.is_some() && e.label.is_some());
-    let mut after_item = false;
+        .any(|e| e.checked.is_some() && e.label.is_some())
+        || state
+            .commands
+            .iter()
+            .any(|(_, c)| matches!(c, MenuCommand::Select { .. }));
     for (i, row) in rows.into_iter().enumerate() {
-        // iOS: a hairline between two items of a group.
-        let item_row = matches!(row, Row::Item { .. } | Row::Tags { .. });
-        if m.item_lines && item_row && std::mem::replace(&mut after_item, true) {
-            panel = panel.child(div().h(px(0.5)).ml(px(m.item_inset)).bg(p.menu_separator));
-        }
-        if !item_row {
-            after_item = false;
-        }
-        panel = panel.child(match row {
-            // iOS: a darker gap between groups.
+        // Rows keep their height: a menu taller than its room scrolls.
+        let row_el: AnyElement = match row {
+            // iOS: a hairline across the gap, inset as the items.
             Row::Separator if m.item_lines => div()
                 .h(px(m.separator))
-                .bg(hsla(0., 0., 0., 0.18))
+                .px(px(m.item_inset))
+                .flex()
+                .items_center()
+                .child(div().h(px(0.5)).w_full().bg(p.menu_separator))
                 .into_any_element(),
             Row::Separator => div()
                 .h(px(m.separator))
@@ -334,7 +367,9 @@ pub fn render(state: &ContextMenuState, env: &Env, cx: &mut Context<WindowView>)
                         mark
                     });
                 }
-                d = d.child(label);
+                // A long label ends in an ellipsis (the panel's width is
+                // fixed on iOS).
+                d = d.child(div().flex_1().min_w_0().truncate().child(label));
                 match action {
                     None => d = d.text_color(p.tertiary),
                     Some(a) => {
@@ -397,7 +432,8 @@ pub fn render(state: &ContextMenuState, env: &Env, cx: &mut Context<WindowView>)
                     .children(dots.collect::<Vec<_>>())
                     .into_any_element()
             }
-        });
+        };
+        panel = panel.child(div().flex_none().child(row_el));
     }
     let close = cx.listener(|v, _: &MouseDownEvent, _, cx| v.close_context_menu(cx));
     let close_right = cx.listener(|v, _: &MouseDownEvent, _, cx| v.close_context_menu(cx));
@@ -408,6 +444,10 @@ pub fn render(state: &ContextMenuState, env: &Env, cx: &mut Context<WindowView>)
             .top_0()
             .left_0()
             .size_full()
+            // Nothing under the menu takes the pointer or a scroll (a
+            // swipe in a scrolling menu would scroll the list too).
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, close)
             .on_mouse_down(MouseButton::Right, close_right)
             .child(

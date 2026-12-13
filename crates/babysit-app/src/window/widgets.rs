@@ -29,6 +29,16 @@ pub struct SelectOption {
     label: SharedString,
 }
 
+impl SelectOption {
+    pub fn value(&self) -> &String {
+        &self.value
+    }
+
+    pub fn label(&self) -> &SharedString {
+        &self.label
+    }
+}
+
 impl SearchableListItem for SelectOption {
     type Value = String;
 

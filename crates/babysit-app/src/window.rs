@@ -1057,7 +1057,7 @@ impl Render for WindowView {
             .children(
                 self.context_menu
                     .as_ref()
-                    .map(|m| menu::render(m, &env, cx)),
+                    .map(|m| menu::render(m, &env, window.viewport_size(), cx)),
             )
             // The resize cursor stays while an edge is dragged, wherever the
             // pointer is.

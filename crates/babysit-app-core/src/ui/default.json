@@ -704,9 +704,9 @@
             "align": "center",
             "visible": "$.view.touch",
             "children": [
-              { "id": "rename-touch-leading", "type": "row", "width": 88, "children": [{ "id": "rename-touch-cancel", "type": "button", "label": "Cancel", "variant": "tinted", "action": "cancel_rename" }] },
+              { "id": "rename-touch-leading", "type": "row", "width": 88, "children": [{ "id": "rename-touch-cancel", "type": "button", "label": "Cancel", "variant": "plain", "action": "cancel_rename" }] },
               { "id": "rename-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "rename-touch-heading", "type": "text", "text": "Rename", "style": "title", "truncate": true }] },
-              { "id": "rename-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "rename-touch-confirm", "type": "button", "label": "Save", "variant": "tinted", "action": { "name": "rename_session", "host": "{{ $.view.rename.host }}", "session": "{{ $.view.rename.id }}", "value": "{{ $.input.rename-title }}" } }] }
+              { "id": "rename-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "rename-touch-confirm", "type": "button", "label": "Save", "variant": "default", "action": { "name": "rename_session", "host": "{{ $.view.rename.host }}", "session": "{{ $.view.rename.id }}", "value": "{{ $.input.rename-title }}" } }] }
             ]
           },
           { "id": "rename-heading", "type": "text", "text": "Rename {{ $.view.rename.label }}", "style": "title", "visible": "!$.view.touch" },
@@ -766,9 +766,9 @@
             "align": "center",
             "visible": "$.view.touch",
             "children": [
-              { "id": "new-touch-leading", "type": "row", "width": 88, "children": [{ "id": "new-touch-cancel", "type": "button", "label": "Cancel", "variant": "tinted", "action": "cancel_new_session" }] },
+              { "id": "new-touch-leading", "type": "row", "width": 88, "children": [{ "id": "new-touch-cancel", "type": "button", "label": "Cancel", "variant": "plain", "action": "cancel_new_session" }] },
               { "id": "new-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "new-touch-heading", "type": "text", "text": "New Session", "style": "title", "truncate": true }] },
-              { "id": "new-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "new-touch-confirm", "type": "button", "label": "Start", "variant": "tinted", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}" } }] }
+              { "id": "new-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "new-touch-confirm", "type": "button", "label": "Start", "variant": "default", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}" } }] }
             ]
           },
           { "id": "new-title", "type": "text", "text": "New Session", "style": "title", "visible": "!$.view.touch" },

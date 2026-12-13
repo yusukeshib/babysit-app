@@ -362,23 +362,23 @@ app comes back to the foreground. SF Pro and SF Mono as on the Mac.
 |---|---|---|---|
 | large title | the list page's title | (none) | Large Title, bold (34) |
 | `title` | the header's title, a sheet's heading | 13 semibold | Headline (17 semibold) |
-| list row | a session's title in the list | 13 (`body`) | Body (17) |
-| `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Body (17) |
-| `headline` | a host's section header | 11 semibold, secondary | Headline (17 semibold), secondary |
-| `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Subheadline (15) |
-| `code`, `diff` | commands, results, diffs | 12 mono | Subheadline, mono (15) |
-| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Subheadline, mono, bold (15) |
+| list row | a session's title in the list | 13 (`body`) | Subheadline (15) |
+| `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Subheadline (15) |
+| `headline` | a host's section header | 11 semibold, secondary | Subheadline, semibold (15), secondary |
+| `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Footnote (13) |
+| `code`, `diff` | commands, results, diffs | 12 mono | Footnote, mono (13) |
+| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Footnote, mono, bold (13) |
 
-The iOS sizes start from the system's text styles, not from the Mac's:
-text to read is Body (17), as in Messages, Mail and Notes, so the user's
-messages, replies and thinking are one size with the list and the
-controls. A host's section header is Headline: the size of the rows it
-heads, set apart by weight and the secondary color, never larger than
-them. Secondary lines
-(subtitles, the status line, timestamps, a list of child sessions'
-heading) are Subheadline (15), one step below Body: Footnote (13) proved
-too small on an iPhone, and neither it nor Caption is used for text. Code stays one step
-below Body, as it is on the Mac (12 against 13), at Subheadline (15).
+The iOS sizes start from the system's text styles. Controls are Body
+(17), as the system's are; list rows are Subheadline (15), Body read
+too large for a dense list. The content of a session (the
+user's messages, replies, thinking, notices) is one step below, at
+Subheadline (15), and its secondary lines (subtitles, the status line,
+timestamps) and code one more, at Footnote (13): the same steps the Mac
+takes under its 13 pt controls. Body for the transcript read too large on
+an iPhone, a chat app's dense text set like a settings list. A host's
+section header is semibold Subheadline: the size of the rows it heads, set apart by
+weight and the secondary color, never larger than them.
 ⌘+ / ⌘- do not exist on iOS; the system setting replaces them.
 
 ### Color

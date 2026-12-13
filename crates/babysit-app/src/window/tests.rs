@@ -827,8 +827,11 @@ fn a_tool_file_path_downloads_from_its_context_menu(cx: &mut TestAppContext) {
             _ => panic!("one Download item"),
         }
     });
-    cx.simulate_keystrokes("escape");
+    // A press outside the menu only closes it (nothing under the menu
+    // takes the pointer).
+    cx.simulate_click(point(px(2.), px(2.)), Modifiers::default());
     redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(v.context_menu.is_none(), "closed"));
     // A press, then a move past the slop: the drag starts (and the press
     // is used up).
     cx.simulate_event(MouseDownEvent {
@@ -3820,4 +3823,24 @@ fn a_double_click_on_a_session_row_does_not_rename(cx: &mut TestAppContext) {
     idle(cx);
     redraw(cx, &view);
     assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
+}
+
+/// On a phone the list's Filter field takes a tap: it focuses (which
+/// opens the keyboard) and what is typed filters the list.
+#[gpui_kit::test]
+fn a_tap_focuses_the_filter_on_a_phone(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
+    view.update(cx, |v, _| v.touch = true);
+    redraw(cx, &view);
+    // The Filter row is the list's bottom edge (40 pt high).
+    let tap = gpui_kit::point(gpui_kit::px(120.), gpui_kit::px(844. - 20.));
+    cx.simulate_click(tap, gpui_kit::Modifiers::none());
+    redraw(cx, &view);
+    let focused = cx.update(|window, cx| {
+        let v = view.read(cx);
+        gpui_kit::Focusable::focus_handle(v.inputs["filter-query"].read(cx), cx).is_focused(window)
+    });
+    assert!(focused, "the tap focuses the Filter field");
 }

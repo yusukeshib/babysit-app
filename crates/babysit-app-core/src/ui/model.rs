@@ -576,7 +576,9 @@ pub struct TextareaProps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ButtonVariant {
-    /// The default button of a dialog (accent color; Return).
+    /// The default button of a dialog (accent color; Return). On a touch
+    /// screen a capsule filled with the accent color: an iOS sheet's
+    /// confirming button.
     Default,
     /// A standard push button.
     Bordered,
@@ -587,6 +589,9 @@ pub enum ButtonVariant {
     /// Text or a symbol in the accent color without a bezel: an iOS bar
     /// button (Back, Cancel, Done, `⋯`).
     Tinted,
+    /// Text in the label color without a bezel: an iOS sheet's Cancel
+    /// (beside its confirming `default` button).
+    Plain,
     /// A round button filled with the accent color holding a symbol: the
     /// send button of an iOS composer.
     Round,
