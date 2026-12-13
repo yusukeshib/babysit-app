@@ -631,6 +631,7 @@
                         ]
                       },
                       { "id": "status-touch-context-tokens", "type": "text", "text": "{{ $.current.stats.context_text }}", "style": "numeric", "visible": "!$.current.stats.context_percent_text" },
+                      { "id": "status-touch-cost", "type": "text", "text": "{{ $.current.stats.cost_text }}", "style": "numeric", "visible": "$.current.stats.cost_text" },
                       { "id": "status-touch-gap", "type": "row", "grow": true },
                       { "id": "status-touch-model", "type": "text", "text": "{{ $.current.stats.model_text }}", "style": "numeric", "truncate": true, "visible": "$.current.stats.available" }
                     ]

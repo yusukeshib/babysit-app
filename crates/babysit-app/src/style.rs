@@ -471,7 +471,7 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
                 (t.body, FontWeight::NORMAL, false)
             }
             TextStyle::Caption | TextStyle::Tertiary | TextStyle::Numeric => {
-                (t.footnote, FontWeight::NORMAL, false)
+                (t.subheadline, FontWeight::NORMAL, false)
             }
             TextStyle::Code
             | TextStyle::CodeSecondary
@@ -510,8 +510,8 @@ pub mod dynamic_type {
     use std::cell::Cell;
 
     use objc2_ui_kit::{
-        UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
-        UIFontTextStyleHeadline, UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
+        UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleHeadline,
+        UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
     };
 
     /// The point sizes of the text styles the app uses.
@@ -525,8 +525,6 @@ pub mod dynamic_type {
         pub body: f32,
         /// Subheadline (15 pt).
         pub subheadline: f32,
-        /// Footnote (13 pt).
-        pub footnote: f32,
     }
 
     thread_local! {
@@ -550,7 +548,6 @@ pub mod dynamic_type {
                 headline: size(UIFontTextStyleHeadline),
                 body: size(UIFontTextStyleBody),
                 subheadline: size(UIFontTextStyleSubheadline),
-                footnote: size(UIFontTextStyleFootnote),
             }
         };
         SIZES.set(Some(s));
