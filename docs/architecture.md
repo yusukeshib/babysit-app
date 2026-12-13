@@ -845,8 +845,15 @@ sessions it starts there `local`) opens the session on that host; a link
 from outside the app keeps `local` as this Mac. A link naming this Mac's own
 tailnet host (`ts://<name>`, as `babysit tailnet status --json` reports its
 node `babysit-<name>`) opens the local session. A link opens its session
-whether or not the filter or a closed host section hides its row; when the
-host lists no such session, a notice says it was not found.
+whether or not the filter or a closed host section hides its row. The list
+holds only sessions that run or changed in the last 6 hours (`--recent`),
+so a session its host lists fine without is looked up in the host's full
+list (`babysit list --json`, once, 2-5 MB) and opens as that row says: a
+pi session that ended long ago opens read-only, without a row in the
+sidebar. When the full list has no such session either, a notice says it
+was not found (or that the full list could not be read). Any other open of
+a session missing from its host's list (`open_session`) is looked up the
+same way before it falls back to a read-only Log.
 
 Links with another action or without a
 `session` are ignored with a warning on stderr. Try one with

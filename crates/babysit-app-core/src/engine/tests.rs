@@ -49,6 +49,8 @@ struct Log {
     /// `set_title` calls.
     titles: Vec<(SessionRef, Option<String>)>,
     lists: usize,
+    /// `babysit list` calls for every session (no `--recent`).
+    full_lists: usize,
     statuses: usize,
     /// Commands written to each session, in order.
     writes: Vec<(SessionRef, Value)>,
@@ -68,6 +70,9 @@ struct Fake {
     log: Arc<Mutex<Log>>,
     open: Arc<AtomicUsize>,
     rows: Arc<Mutex<Vec<SessionInfo>>>,
+    /// Rows only a host's full list has: sessions that ended before the
+    /// `--recent` window.
+    old_rows: Arc<Mutex<Vec<SessionInfo>>>,
     outputs: Arc<Mutex<std::collections::HashMap<SessionRef, Vec<u8>>>>,
     /// Remote hosts (`babysit hosts`).
     hosts: Arc<Mutex<Vec<String>>>,
@@ -88,6 +93,8 @@ struct Fake {
     answer_sync: Arc<AtomicBool>,
     /// `babysit list` fails on every host (the network is down).
     fail_lists: Arc<AtomicBool>,
+    /// `babysit list` for every session (no `--recent`) fails.
+    fail_full_lists: Arc<AtomicBool>,
     /// `babysit send --key`: how the next calls go, and what it recorded.
     keyed: Arc<Mutex<Keyed>>,
     /// The answers of this many next `babysit run` calls are lost.
@@ -175,6 +182,7 @@ impl Fake {
             log: Arc::default(),
             open: Arc::default(),
             rows: Arc::new(Mutex::new(rows)),
+            old_rows: Arc::default(),
             outputs: Arc::default(),
             hosts: Arc::new(Mutex::new(hosts)),
             fail_type: Arc::default(),
@@ -184,6 +192,7 @@ impl Fake {
             hold_reads: Arc::default(),
             answer_sync: Arc::default(),
             fail_lists: Arc::default(),
+            fail_full_lists: Arc::default(),
             keyed: Arc::default(),
             lose_runs: Arc::default(),
         }
@@ -488,19 +497,29 @@ impl Transport for Fake {
     async fn list(
         &self,
         host: &str,
-        _: crate::transport::SessionScope,
+        scope: crate::transport::SessionScope,
     ) -> Result<Vec<SessionInfo>> {
-        self.log.lock().unwrap().lists += 1;
-        if self.fail_lists.load(Ordering::SeqCst) {
+        let full = scope == crate::transport::SessionScope::All;
+        {
+            let mut l = self.log.lock().unwrap();
+            l.lists += 1;
+            l.full_lists += usize::from(full);
+        }
+        if self.fail_lists.load(Ordering::SeqCst)
+            || (full && self.fail_full_lists.load(Ordering::SeqCst))
+        {
             anyhow::bail!("{host} unreachable");
         }
-        Ok(self
-            .rows
-            .lock()
-            .unwrap()
-            .iter()
+        let rows = self.rows.lock().unwrap().clone();
+        let old = if full {
+            self.old_rows.lock().unwrap().clone()
+        } else {
+            Vec::new()
+        };
+        Ok(rows
+            .into_iter()
+            .chain(old)
             .filter(|r| r.host == host)
-            .cloned()
             .collect())
     }
     async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
@@ -3888,6 +3907,9 @@ fn a_link_to_a_missing_session_says_so() {
     });
     assert_eq!(d["session"]["id"], "r1");
 
+    // Looked up in the host's full list, which does not have it either.
+    assert!(deck.fake.log(|l| l.full_lists) >= 2);
+
     // A row that arrives while the link waits opens it.
     open_link(&deck, "ts://h1", "late", None);
     let mut r = row_json("late", "pi-rpc", PI, "running", "running");
@@ -3900,6 +3922,82 @@ fn a_link_to_a_missing_session_says_so() {
     });
     let d = wait_open(&deck, "ts://h1", "late");
     assert_eq!(d["session"]["kind"], "deck");
+}
+
+/// `ts://h1/old`: a deck session killed before the `--recent` window, in
+/// the host's full list only.
+fn old_session_fake() -> Fake {
+    let fake = link_fake();
+    let mut r = row_json("old", "pi-rpc", PI, "killed", "killed");
+    r["host"] = json!("ts://h1");
+    r["title"] = json!("an old task");
+    let row = SessionInfo::from_value(r).unwrap();
+    fake.old_rows.lock().unwrap().push(row);
+    fake
+}
+
+/// A link to a session that ended before its host's list window opens it:
+/// the host's full list has its row, so an ended deck session opens
+/// read-only (its transcript replayed from `babysit log`) with its title,
+/// without a row in the sidebar. Opening another session drops that row.
+#[test]
+fn a_link_opens_a_session_that_ended_before_the_list_window() {
+    let fake = old_session_fake();
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    deck.open("ts://h1", "r1");
+    open_link(&deck, "local", "old", Some("ts://h1"));
+    let d = wait_open(&deck, "ts://h1", "old");
+    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["writable"], false);
+    assert!(
+        deck.h
+            .with(|e| e.open.as_ref().is_some_and(|o| !o.conn.control))
+    );
+    assert_eq!(d["session"]["title"], "an old task");
+    assert_eq!(d["deck"]["notice"], Value::Null);
+    let old = SessionRef::new("ts://h1", "old");
+    assert!(fake.log(|l| l.logs.iter().any(|(s, _)| *s == old)));
+    assert!(!fake.log(|l| l.attaches.contains(&old)), "never attached");
+    assert!(!sessions(&d).iter().any(|r| r["id"] == "old"));
+    assert!(!deck.h.with(|e| e.header().listed).contains(&old));
+
+    deck.open("ts://h1", "r1");
+    assert!(deck.h.with(|e| e.list.looked_up.is_none()));
+}
+
+/// A link to such a session whose host's full list cannot be read is not
+/// opened: a notice says why.
+#[test]
+fn a_link_says_when_the_full_list_cannot_be_read() {
+    let fake = old_session_fake();
+    fake.fail_full_lists.store(true, Ordering::SeqCst);
+    let deck = Deck::new(&fake);
+    deck.open("ts://h1", "r1");
+    open_link(&deck, "local", "old", Some("ts://h1"));
+    let d = deck.wait_data("the notice", |d| d["deck"]["notice"] != Value::Null);
+    assert_eq!(
+        d["deck"]["notice"]["text"],
+        "cannot look up session old on h1: ts://h1 unreachable"
+    );
+    assert_eq!(d["deck"]["notice"]["level"], "error");
+    assert_eq!(d["session"]["id"], "r1", "the open session stays");
+}
+
+/// Opening such a session other than by a link (`open_session`) opens it
+/// as its row in the host's full list says, not as a process.
+#[test]
+fn opening_a_session_that_ended_before_the_list_window_reads_its_row() {
+    let fake = old_session_fake();
+    let deck = Deck::new(&fake);
+    wait_for("h1 listed", || {
+        deck.h.with(|e| e.list.healthy_hosts.contains("ts://h1"))
+    });
+    deck.act(json!({"name": "open_session", "host": "ts://h1", "id": "old"}))
+        .unwrap();
+    let d = wait_open(&deck, "ts://h1", "old");
+    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["writable"], false);
 }
 
 /// A link to a host the app does not know (any web page can open one) is

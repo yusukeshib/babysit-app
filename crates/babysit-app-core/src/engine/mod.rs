@@ -65,6 +65,10 @@
 //!   view, and a Screen view refreshed from `babysit screenshot` while shown
 //!   (once the process ended, taken once) ([`open::Body::Process`]).
 //!
+//! A host lists only its sessions that run or changed lately (`list
+//! --recent`): one opened (by a link, say) that its host lists fine without
+//! is looked up in the host's full list, and opens as that row says.
+//!
 //! A session whose row says it no longer runs is never followed: its driver
 //! is told ([`crate::pi::sync::EndSignal`]) and reads only what is there. A
 //! row the [`store`] kept from an earlier run tells the kind, not whether

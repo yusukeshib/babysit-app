@@ -59,6 +59,12 @@ pub(super) struct SessionList {
     pub(super) sessions: Vec<Arc<SessionInfo>>,
     /// Changes whenever `sessions` does (see [`Engine::changes`]).
     pub(super) list_rev: u64,
+    /// The row of a session its host's list leaves out (it ended before
+    /// the list's `--recent` window), read from the host's full list to
+    /// open it (see `Engine::look_up_session`): [`Self::row`] falls back
+    /// to it, so it opens and follows as a listed session does, without a
+    /// row in the sidebar. Dropped when another session opens.
+    pub(super) looked_up: Option<Arc<SessionInfo>>,
     /// The sessions of `sessions` (see [`super::SessionHeader::listed`]).
     pub(super) listed: Arc<BTreeSet<SessionRef>>,
     /// The transport's own hosts (see
@@ -127,6 +133,7 @@ impl SessionList {
         let list = Self {
             sessions: Vec::new(),
             list_rev: 0,
+            looked_up: None,
             listed: Arc::default(),
             base_hosts: vec!["local".to_owned()],
             configured_hosts: state.hosts,
@@ -154,10 +161,12 @@ impl SessionList {
         (list, error)
     }
 
-    /// The list row of `session`.
+    /// The list row of `session`, or the one looked up for it (see
+    /// [`Self::looked_up`]).
     pub(super) fn row(&self, session: &SessionRef) -> Option<&SessionInfo> {
         self.sessions
             .iter()
+            .chain(&self.looked_up)
             .find(|s| s.host == session.host && s.id == session.id)
             .map(|s| &**s)
     }
