@@ -67,33 +67,6 @@ impl Transcript {
         });
     }
 
-    fn push_raw(&mut self, record: Value, reason: impl Into<String>) {
-        self.push(ItemBody::Raw {
-            records: vec![record],
-            reason: reason.into(),
-        });
-    }
-
-    /// Records of an unknown type join the previous item when it holds
-    /// unknown records of the same type.
-    fn push_unknown(&mut self, record: Value) {
-        const REASON: &str = "unknown record type";
-        let ty = record.get("type").cloned();
-        if let Some(Item {
-            body: ItemBody::Raw { records, reason },
-            rev,
-            ..
-        }) = self.items.last_mut()
-            && reason == REASON
-            && records.last().and_then(|r| r.get("type")).cloned() == ty
-        {
-            records.push(record);
-            *rev = next_rev();
-            return;
-        }
-        self.push_raw(record, REASON);
-    }
-
     pub fn set_state(&mut self, state: Value) {
         if let Some(s) = state.get("isStreaming").and_then(Value::as_bool) {
             self.streaming = s;

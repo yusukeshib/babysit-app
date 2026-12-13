@@ -3465,7 +3465,10 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     step(&deck, &mut rx, &mut client, |e| {
         e.open_session_as(
             SessionRef::new("local", "started"),
-            crate::sessions::SessionKind::Deck,
+            crate::agent::SessionClass::Agent {
+                agent: crate::agent::AgentId::Pi,
+                access: crate::agent::Access::Control,
+            },
         );
         e.close_session();
     });
@@ -5202,6 +5205,7 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
             "input",
             "read-only-note",
             "read-only-kind",
+            "read-only-pi-slot",
             "read-only-pi",
         ]
     );
@@ -7766,6 +7770,360 @@ fn sessions_switched_away_from_come_back_from_their_mirrors() {
         fake.log(|l| l.logs.last().unwrap().clone()),
         (r1, out.len() as u64 - 1)
     );
+    drop(deck);
+    clean(&dir);
+}
+
+// -- Claude sessions (the KeyedSend example backend) --------------------------
+
+/// `claude` run directly with stream-json input and output: controlled.
+const CLAUDE: &[&str] = &[
+    "claude",
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+];
+
+/// A stream-json user message with `text`, as the app sends a prompt.
+fn claude_prompt(text: &str) -> Value {
+    json!({"type": "user", "message": {"role": "user",
+        "content": [{"type": "text", "text": text}]}})
+}
+
+/// The output of a Claude session: one turn.
+fn claude_output() -> Vec<u8> {
+    [
+        json!({"type": "system", "subtype": "init", "model": "claude-sonnet-4-5",
+            "session_id": "x", "tools": [], "cwd": "/", "permissionMode": "default"}),
+        json!({"type": "user", "isReplay": true, "message": {"role": "user",
+            "content": [{"type": "text", "text": "first question"}]}}),
+        json!({"type": "assistant", "message": {"id": "m1", "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": [{"type": "text", "text": "first answer"}]}}),
+        json!({"type": "result", "subtype": "success", "is_error": false,
+            "result": "first answer", "total_cost_usd": 0.25}),
+    ]
+    .iter()
+    .flat_map(|v| {
+        let mut l = v.to_string().into_bytes();
+        l.push(b'\n');
+        l
+    })
+    .collect()
+}
+
+/// `Fake::new()` with a controlled Claude session `local/c1` and a
+/// read-only one `local/c2` (run by a shell), both with [`claude_output`].
+fn claude_fake() -> Fake {
+    let fake = Fake::new();
+    let script = CLAUDE.join(" ");
+    for (id, cmd) in [
+        ("c1", CLAUDE.to_vec()),
+        ("c2", vec!["sh", "-c", script.as_str()]),
+    ] {
+        fake.put_row(json!({"id": id, "host": "local", "namespace": "work",
+            "state": "running", "started_at": "2020-01-01T00:00:00Z", "cmd": cmd}));
+        fake.set_output(&SessionRef::new("local", id), claude_output());
+    }
+    fake
+}
+
+/// A Claude session babysit runs directly with stream-json input is
+/// controlled on the KeyedSend path: its output is read as a read-only
+/// transcript's (no attachment, nothing written but prompts), its prompts
+/// go through the outbox and leave it once written (Claude answers none
+/// by an id), and what it has no live path for is refused: interrupts,
+/// taking the queue back, raw commands, dialog answers and prompts too
+/// long for the outbox.
+#[test]
+fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
+    let fake = claude_fake();
+    let deck = Deck::new(&fake);
+    deck.open("local", "c1");
+    let d = deck.wait_data("the transcript", |d| has_text(d, "first answer"));
+    let s = &d["session"];
+    assert_eq!(s["kind"], "claude");
+    assert_eq!(s["kind_label"], "Claude");
+    assert_eq!(s["is_claude"], true);
+    assert_eq!(s["read_only"], false);
+    assert_eq!(s["writable"], true);
+    assert_eq!(s["connected"], true);
+    assert_eq!(s["can_send"], true);
+    assert_eq!(s["can_abort"], false);
+    assert_eq!(s["needs_attention"], false);
+    assert_eq!(s["view"], "transcript");
+    assert_composer(&d, true);
+    assert!(!shown(&d, "not-connected-text"));
+    assert!(items(&d).iter().any(|i| i["text"] == "first question"));
+    assert_eq!(d["current"]["stats"]["model_text"], "claude-sonnet-4-5");
+    assert_eq!(d["current"]["stats"]["cost_text"], "$0.250");
+    assert_eq!(d["current"]["streaming"], false);
+    // Read with the read-only driver, leaving out what Claude's reducer
+    // ignores; never attached.
+    assert!(fake.log(|l| l.attaches.is_empty()));
+    assert_eq!(
+        deck.h
+            .with(|e| e.open.as_ref().map(|o| (o.conn.control, o.conn.keyed))),
+        Some((false, true))
+    );
+    assert!(
+        deck.h
+            .with(|e| matches!(e.open.as_ref().map(|o| &o.body), Some(Body::Replay(_))))
+    );
+
+    // A prompt goes through the outbox, as a user message, and leaves it
+    // once written.
+    deck.act(json!({"name": "send_prompt", "text": "hello"}))
+        .unwrap();
+    deck.wait("the prompt", |f| {
+        writes_of(f, "user") == [claude_prompt("hello")]
+    });
+    deck.wait_data("the outbox emptied", |d| outbox(d).is_empty());
+    let calls = fake.keyed_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&calls[0].1).unwrap(),
+        claude_prompt("hello")
+    );
+    // The first prompt names the session.
+    deck.wait("the title", |f| {
+        f.log(|l| {
+            l.titles
+                .iter()
+                .any(|(s, t)| s.id == "c1" && t.as_deref() == Some("hello"))
+        })
+    });
+
+    // What has no live path is refused, with what Claude does not take.
+    let refused = |action: Value, why: &str| {
+        let err = deck.act(action.clone()).unwrap_err();
+        assert!(err.contains(why), "{action}: {err}");
+    };
+    refused(
+        json!({"name": "abort"}),
+        "Claude sessions take no interrupts",
+    );
+    refused(
+        json!({"name": "dequeue"}),
+        "Claude sessions take no interrupts",
+    );
+    refused(
+        json!({"name": "send_rpc", "rpc": claude_prompt("raw")}),
+        "Claude sessions take no raw commands",
+    );
+    refused(
+        json!({"name": "answer_dialog", "host": "local", "id": "c1",
+            "request_id": "r", "answer": {"confirmed": true}}),
+        "Claude sessions take no dialog answers",
+    );
+    let long = "x".repeat(super::outbox::MAX_COMMAND + 1);
+    refused(
+        json!({"name": "send_prompt", "text": long}),
+        "Claude sessions take no prompts longer than",
+    );
+    // Only the prompt was ever written.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(fake.keyed_calls().len(), 1);
+    assert_eq!(fake.log(|l| l.writes.len()), 1);
+    assert!(outbox(&deck.data()).is_empty());
+}
+
+/// A Claude session run any other way (here by a shell's script) is only
+/// read: the same transcript, no composer, its note names no subagent,
+/// and nothing is written to it.
+#[test]
+fn a_read_only_claude_session_takes_nothing() {
+    let fake = claude_fake();
+    let deck = Deck::new(&fake);
+    deck.open("local", "c2");
+    let d = deck.wait_data("the transcript", |d| has_text(d, "first answer"));
+    let s = &d["session"];
+    assert_eq!(s["kind"], "claude");
+    assert_eq!(s["kind_label"], "Claude");
+    assert_eq!(s["read_only"], true);
+    assert_eq!(s["writable"], false);
+    assert_eq!(s["connected"], false);
+    assert_eq!(s["can_send"], false);
+    assert_composer(&d, false);
+    assert!(shown(&d, "read-only-claude"));
+    assert!(!shown(&d, "read-only-pi"));
+    assert!(!shown(&d, "read-only-process"));
+    let err = deck
+        .act(json!({"name": "send_prompt", "text": "hello"}))
+        .unwrap_err();
+    assert!(err.contains("read-only session"), "{err}");
+    // (Refused before it is found read-only: Claude encodes no queue
+    // command.)
+    let err = deck.act(json!({"name": "abort"})).unwrap_err();
+    assert!(err.contains("not sent"), "{err}");
+    assert!(fake.keyed_calls().is_empty());
+    assert!(fake.log(|l| l.attaches.is_empty() && l.writes.is_empty()));
+    // Its row says `claude` and read-only; the controlled one's does not.
+    let d = deck.data();
+    let c2 = row(&d, "local", "c2");
+    assert_eq!(c2["session_kind"], "claude");
+    assert_eq!(c2["claude"], true);
+    assert_eq!(c2["read_only"], true);
+    assert_eq!(row(&d, "local", "c1")["read_only"], false);
+}
+
+/// The default filter shows Claude sessions; `claude` toggles them.
+#[test]
+fn the_default_filter_shows_claude_sessions() {
+    let fake = claude_fake();
+    let deck = Deck::new(&fake);
+    let d = deck.data();
+    assert_eq!(d["filter"]["kind_claude"], true);
+    assert_eq!(row(&d, "local", "c1")["session_kind"], "claude");
+    deck.act(json!({"name": "toggle_filter", "field": "kinds", "value": "claude"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["filter"]["kind_claude"], false);
+    assert!(!sessions(&d).iter().any(|r| r["session_kind"] == "claude"));
+}
+
+/// A host whose babysit has no keyed send: a Claude session has no
+/// attachment to fall back to, so its prompt fails (unsent) instead of
+/// waiting.
+#[test]
+fn without_keyed_sends_claude_prompts_fail() {
+    let fake = claude_fake();
+    let deck = Deck::new(&fake);
+    deck.open("local", "c1");
+    deck.wait_data("live", |d| d["session"]["connected"] == true);
+    fake.script(&[SendHow::UsageError]);
+    deck.act(json!({"name": "send_prompt", "text": "hello"}))
+        .unwrap();
+    let d = deck.wait_data("the failed prompt", |d| {
+        outbox(d).first().is_some_and(|e| e["failed"] == true)
+    });
+    let e = &outbox(&d)[0];
+    assert!(
+        e["state_text"].as_str().unwrap().contains("no keyed send"),
+        "{e}"
+    );
+    assert!(fake.log(|l| l.writes.is_empty()));
+}
+
+/// Outbox entries keep their session's agent in the store: a Claude
+/// entry says `agent: "claude"`, a pi entry says nothing (as entries
+/// stored before there were other agents, which restore as pi's,
+/// unchanged), and an agent this version does not know is left out.
+#[test]
+fn outbox_entries_restore_with_and_without_their_agent() {
+    let pi = json!({"key": "k1", "host": "local", "id": "s1", "started_at": null,
+        "request_id": null, "rpc": {"type": "prompt", "message": "hi", "id": "k1"},
+        "text": "hi", "state": "queued", "error": null, "maybe": false,
+        "uncertain": false, "cancel": false});
+    let mut claude = json!({"key": "k2", "host": "local", "id": "c1",
+        "started_at": "2020-01-01T00:00:00Z", "request_id": null,
+        "rpc": claude_prompt("hello"), "text": "hello", "state": "failed",
+        "error": "not sent", "maybe": false, "uncertain": true, "cancel": false});
+    claude["agent"] = json!("claude");
+    let mut robot = pi.clone();
+    robot["key"] = json!("k3");
+    robot["agent"] = json!("robot");
+    let stored = json!({"entries": [pi, claude, robot], "torn": []});
+    let mut outbox = super::outbox::Outbox::default();
+    let restored = outbox.restore(&stored);
+    assert_eq!(restored.dropped, 1);
+    let saved = outbox.saved();
+    assert_eq!(
+        saved["entries"],
+        json!([stored["entries"][0], stored["entries"][1]])
+    );
+    assert!(saved["entries"][0].get("agent").is_none());
+}
+
+/// A Claude prompt being sent when the app stopped is sent again with the
+/// same key at the next start (babysit writes it once), and leaves the
+/// outbox once written, the session open or not.
+#[test]
+fn a_claude_prompt_survives_a_restart_and_leaves_once_written() {
+    let dir = scratch_store("claude-outbox");
+    let fake = claude_fake();
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "c1");
+    fake.script(&[SendHow::Hang]);
+    deck.act(json!({"name": "send_prompt", "text": "hello"}))
+        .unwrap();
+    let d = deck.wait_data("hello being sent", |d| {
+        d["session"]["outbox"][0]["sending"] == true
+    });
+    let key = d["session"]["outbox"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    stop(deck, &dir);
+    let saved = read_json(&dir.join("outbox.json"));
+    assert_eq!(saved["entries"][0]["agent"], "claude");
+    assert_eq!(saved["entries"][0]["rpc"], claude_prompt("hello"));
+
+    let deck = with_store(&fake, &dir);
+    deck.wait("sent again", |f| {
+        f.keyed_calls().iter().filter(|(k, _)| *k == key).count() == 2
+    });
+    wait_for("the outbox emptied", || {
+        deck.h.with(|e| e.outbox.entries.is_empty())
+    });
+    assert_eq!(writes_of(&fake, "user"), [claude_prompt("hello")]);
+    drop(deck);
+    clean(&dir);
+}
+
+/// A controlled Claude session's transcript is mirrored as a replay's (it
+/// has no attachment offsets): after a restart, it shows at once, in
+/// Claude's format, and reads on from the end of its last line. Opened
+/// from its stored row before the host's list, it takes prompts, which
+/// wait for that list.
+#[test]
+fn a_claude_session_comes_back_from_its_replay_mirror() {
+    let dir = scratch_store("claude-mirror");
+    let fake = claude_fake();
+    let c1 = SessionRef::new("local", "c1");
+    let end = claude_output().len() as u64;
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "c1");
+    let live = deck.wait_data("the transcript", |d| items_with(d, "first answer") == 1);
+    stop(deck, &dir);
+    assert!(mirror_file(&dir, "local", "c1").exists());
+
+    // Offline: opened from its stored row and its mirror.
+    fake.fail_lists.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    let logs = fake.log(|l| l.logs.len());
+    deck.act(json!({"name": "open_session", "host": "local", "id": "c1"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["current"]["items"], live["current"]["items"]);
+    assert_eq!(d["current"]["stats"], live["current"]["stats"]);
+    assert_eq!(d["session"]["kind"], "claude");
+    assert_eq!(d["session"]["can_send"], true);
+    deck.wait("the log", |f| f.log(|l| l.logs.len()) > logs);
+    assert_eq!(fake.log(|l| l.logs.last().unwrap().clone()), (c1, end - 1));
+    deck.act(json!({"name": "send_prompt", "text": "on the train"}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        fake.keyed_calls().is_empty(),
+        "nothing sent before the list"
+    );
+    assert_eq!(outbox(&deck.data())[0]["queued"], true);
+
+    // Online: the prompt goes, and leaves once written.
+    fake.fail_lists.store(false, Ordering::SeqCst);
+    deck.wait("the prompt", |f| {
+        writes_of(f, "user") == [claude_prompt("on the train")]
+    });
+    deck.wait_data("the outbox emptied", |d| outbox(d).is_empty());
+    let d = deck.wait_data("this run's row", |d| d["session"]["connected"] == true);
+    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(items_with(&d, "first answer"), 1);
     drop(deck);
     clean(&dir);
 }

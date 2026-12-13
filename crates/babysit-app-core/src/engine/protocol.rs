@@ -124,7 +124,10 @@ pub enum Action {
     /// once it is queued, and `$.session.outbox` follows it until pi
     /// accepts it. A prompt too long for the outbox (100 KiB of JSON) is
     /// written on the live path: the reply comes once it is written (or
-    /// refused, while not connected or behind unsent outbox entries).
+    /// refused, while not connected or behind unsent outbox entries). A
+    /// controlled Claude session takes prompts the same way, as user
+    /// messages, without steering; it has no live path (a prompt too long
+    /// is refused), and an entry leaves the outbox once written.
     SendPrompt {
         host: String,
         id: String,

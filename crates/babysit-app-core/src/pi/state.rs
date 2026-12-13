@@ -72,11 +72,31 @@ pub struct Queue {
     pub follow_up: Vec<String>,
 }
 
+impl ExtensionState {
+    /// Nothing set (for an agent without extensions).
+    pub const EMPTY: ExtensionState = ExtensionState {
+        statuses: BTreeMap::new(),
+        widgets: BTreeMap::new(),
+        title: None,
+    };
+}
+
+impl Queue {
+    /// Nothing queued (for an agent without a queue).
+    pub const EMPTY: Queue = Queue {
+        steering: Vec::new(),
+        follow_up: Vec::new(),
+    };
+}
+
 impl Transcript {
-    /// The transcript's pi state (it is a pi transcript).
+    /// The transcript's pi state. Only for a pi transcript (pi's reducer
+    /// applies pi's lines only to those, see [`crate::agent::AgentLine`]):
+    /// panics on another agent's.
     pub fn pi(&self) -> &PiState {
         match &self.agent {
             AgentState::Pi(p) => p,
+            other => panic!("the pi state of a {:?} transcript", other.agent()),
         }
     }
 
@@ -84,6 +104,7 @@ impl Transcript {
     pub fn pi_mut(&mut self) -> &mut PiState {
         match &mut self.agent {
             AgentState::Pi(p) => p,
+            other => panic!("the pi state of a {:?} transcript", other.agent()),
         }
     }
 }
@@ -128,6 +149,16 @@ pub struct FooterData {
     spans: Vec<SpanData>,
     /// The line as plain text (empty: nothing to show).
     text: String,
+}
+
+impl FooterData {
+    /// The line made of `spans`.
+    pub(crate) fn from_spans(spans: Vec<SpanData>) -> Self {
+        FooterData {
+            text: spans.iter().map(|s| s.text.as_str()).collect(),
+            spans,
+        }
+    }
 }
 
 /// A run of a `spans` node's text.
@@ -204,7 +235,19 @@ impl PiState {
 
     /// `$.current.extension`.
     pub fn extension_data(&self) -> ExtensionData<'_> {
-        let ext: &ExtensionState = &self.extension;
+        self.extension.data()
+    }
+
+    /// `$.current.queue`.
+    pub fn queue_data(&self) -> QueueData<'_> {
+        self.queue.data()
+    }
+}
+
+impl ExtensionState {
+    /// `$.current.extension`.
+    pub fn data(&self) -> ExtensionData<'_> {
+        let ext = self;
         // One-line below-editor widgets are on the footer line instead.
         let widget_text = |below: bool| {
             ext.widgets
@@ -248,7 +291,9 @@ impl PiState {
             title: ext.title.as_deref(),
         }
     }
+}
 
+impl PiState {
     /// `$.current.footer`: the status line under the composer, as pi's
     /// footer orders it: pi's stats (the context usage tinted orange over
     /// 70 % and red over 90 %, as pi does), then the extensions' statuses
@@ -313,15 +358,14 @@ impl PiState {
                 }));
             }
         }
-        FooterData {
-            text: spans.iter().map(|s| s.text.as_str()).collect(),
-            spans,
-        }
+        FooterData::from_spans(spans)
     }
+}
 
+impl Queue {
     /// `$.current.queue`.
-    pub fn queue_data(&self) -> QueueData<'_> {
-        let q: &Queue = &self.queue;
+    pub fn data(&self) -> QueueData<'_> {
+        let q: &Queue = self;
         let lines = |q: &[String]| {
             q.iter()
                 .map(|m| one_line(m, 200))

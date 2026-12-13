@@ -19,9 +19,11 @@
 //! (the response to its id says `success`, and pi's own user message
 //! replaces it in the transcript), when it is cancelled, or, written, when
 //! that can no longer be seen: a dialog answer (pi does not answer one),
-//! and a prompt of a session that is not open (or that starts over from
+//! a prompt of a session that is not open (or that starts over from
 //! a window at the end of its output, which may start after the
-//! response). Responses come through
+//! response), and any entry of an agent that answers nothing by an id
+//! ([`Capabilities::acks_by_id`](crate::agent::Capabilities::acks_by_id)
+//! false: Claude), which leaves once written. Responses come through
 //! the open session's driver, which takes them as its own
 //! ([`Controller::expect_response`](crate::agent::Controller::expect_response)).
 //!
@@ -52,12 +54,19 @@
 //!   a session whose worker predates it (`unsupported: "key"`) falls back,
 //!   for that session, to the attachment: an entry is written with the
 //!   driver's commands only while the session is open and live, and fails
-//!   when that write fails (never tried again on its own).
+//!   when that write fails (never tried again on its own). An agent
+//!   without an attachment ([`ControlPath::KeyedSend`]) has no such
+//!   fallback: its entries fail.
+//!
+//! Each entry knows its session's agent (the store keeps it as `agent`,
+//! left out for pi, so entries stored before it restore as pi's).
 //!
 //! Commands too long for one argument (more than [`MAX_COMMAND`]) do not
 //! go through the outbox: they take the live path, as do `abort`,
-//! `dequeue` and the definition's `send_rpc`. A live-path prompt is
-//! refused while the session has unsent entries, which it would overtake.
+//! `dequeue` and the definition's `send_rpc` (a session without one, on
+//! the [`ControlPath::KeyedSend`] path, refuses them). A live-path prompt
+//! is refused while the session has unsent entries, which it would
+//! overtake.
 //!
 //! The store keeps the entries not written yet across runs (see
 //! [`super::store`] and [`Outbox::restore`]). An entry kept from an earlier
@@ -79,7 +88,8 @@ use serde_json::{Value, json};
 use super::open::Body;
 use super::{Engine, Reply};
 use crate::agent::{
-    AgentCommand, Command, CommandResponse, DialogAnswer, Encoded, RawKind, client_prefix,
+    AgentCommand, AgentId, Command, CommandResponse, ControlPath, DialogAnswer, Encoded, RawKind,
+    client_prefix,
 };
 use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::transport::{KeyedSend, SessionInfo, SessionRef, Transport as _, is_usage_error};
@@ -174,7 +184,7 @@ impl Outbox {
                     EntryKind::Prompt => None,
                     EntryKind::Answer { request_id } => Some(request_id),
                 };
-                Some(json!({
+                let mut saved = json!({
                     "key": e.key,
                     "host": e.session.host,
                     "id": e.session.id,
@@ -187,7 +197,13 @@ impl Outbox {
                     "maybe": maybe,
                     "uncertain": e.uncertain,
                     "cancel": e.cancel.is_some(),
-                }))
+                });
+                // Left out for pi: entries without it are pi's (stored
+                // before there were other agents).
+                if e.agent != AgentId::Pi {
+                    saved["agent"] = json!(e.agent.name());
+                }
+                Some(saved)
             })
             .collect();
         let torn: std::collections::BTreeSet<&SessionRef> = self.torn.iter().collect();
@@ -258,6 +274,12 @@ fn restore_entry(v: &Value) -> Option<Entry> {
     let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
     let key = s("key").filter(|k| !k.is_empty())?;
     let session = SessionRef::new(s("host")?, s("id")?);
+    // pi's without one; an agent this version does not know cannot be
+    // sent.
+    let agent = match v.get("agent") {
+        None | Some(Value::Null) => AgentId::Pi,
+        Some(a) => AgentId::from_name(a.as_str()?)?,
+    };
     let kind = match s("request_id") {
         Some(request_id) => EntryKind::Answer { request_id },
         None => EntryKind::Prompt,
@@ -288,6 +310,7 @@ fn restore_entry(v: &Value) -> Option<Entry> {
     Some(Entry {
         key,
         session,
+        agent,
         started_at: s("started_at"),
         kind,
         rpc,
@@ -306,11 +329,14 @@ pub(super) struct Entry {
     /// only when a failed entry is retried.
     pub(super) key: String,
     pub(super) session: SessionRef,
+    /// The agent the session runs (what its command is in, and whether an
+    /// answer accepts it).
+    agent: AgentId,
     /// The session's start when it was queued (its list row's): a session
     /// that started again since is not the one it was meant for.
     started_at: Option<String>,
     kind: EntryKind,
-    /// The pi command.
+    /// The command, in the agent's format.
     rpc: Value,
     /// What it shows: the prompt, or the answer.
     text: String,
@@ -416,23 +442,34 @@ fn row_gone(row: &SessionInfo, started_at: &Option<String>) -> Option<String> {
 }
 
 impl Engine {
-    /// The open session takes outbox entries: a deck session that runs,
-    /// opened with its driver (or waiting for this run's row, see
+    /// The open session takes outbox entries: a controlled session that
+    /// runs, opened with its driver (or waiting for this run's row, see
     /// [`super::open::OpenSession::unconfirmed`]), by an engine with a
-    /// transport.
+    /// transport: a deck session (attached), or one taking keyed sends
+    /// only (read by the read-only driver).
     fn outbox_open(&self) -> Option<SessionRef> {
         let open = self.open.as_ref()?;
         let ended = self
             .list
             .live_row(&open.session)
             .is_some_and(|r| r.ended_status().is_some());
+        let opened = match open.body {
+            Body::Deck { .. } => open.conn.control,
+            Body::Replay(_) => open.conn.keyed,
+            Body::Process(_) => false,
+        };
         let usable = self.transport.is_some()
-            && open.conn.control
+            && opened
             && (open.driver.is_some() || open.unconfirmed)
             && !ended
-            && !matches!(open.conn.state, ConnState::Exited(_))
-            && matches!(open.body, Body::Deck { .. });
+            && !matches!(open.conn.state, ConnState::Exited(_));
         usable.then(|| open.session.clone())
+    }
+
+    /// The open session takes messages only through the outbox (no live
+    /// path, see [`ControlPath::KeyedSend`]).
+    fn keyed_only(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.conn.keyed)
     }
 
     /// Whether a live-path command of kind `kind` named `ty` (see
@@ -471,7 +508,17 @@ impl Engine {
             Ok((_, e)) => e,
             Err(text) => return self.done(reply, Err(text)),
         };
-        if self.outbox_open().is_none() || line_of(&encoded.value).len() > MAX_COMMAND {
+        let too_long = line_of(&encoded.value).len() > MAX_COMMAND;
+        if too_long && self.keyed_only() {
+            let label = self.open.as_ref().map_or("", |o| o.conn.class.label());
+            let text = format!(
+                "{label} sessions take no prompts longer than {} KiB: not sent",
+                MAX_COMMAND / 1024
+            );
+            self.notify(NoticeLevel::Warning, text.clone());
+            return self.done(reply, Err(text));
+        }
+        if self.outbox_open().is_none() || too_long {
             // A steer only while the agent streams: the live path writes at
             // once.
             let streaming = self.open.as_ref().is_some_and(|o| o.transcript.streaming);
@@ -515,6 +562,12 @@ impl Engine {
     /// starts its delivery.
     fn queue(&mut self, key: String, kind: EntryKind, encoded: Encoded, text: String) {
         let session = self.current_ref().expect("an open session");
+        let agent = self
+            .open
+            .as_ref()
+            .expect("an open session")
+            .transcript
+            .agent();
         let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
         // The agent answers a prompt by its id (the key); pi never answers
         // a dialog answer.
@@ -525,6 +578,7 @@ impl Engine {
         self.outbox.entries.push(Entry {
             key,
             session: session.clone(),
+            agent,
             started_at,
             kind,
             rpc,
@@ -885,10 +939,11 @@ impl Engine {
         true
     }
 
-    /// Entry `i` was written to pi's stdin: a dialog it answers shows the
-    /// answer, the first prompt names the session, a cancel waiting for it
-    /// says it came too late, and it leaves the outbox unless its response
-    /// will be seen (a prompt of the open session).
+    /// Entry `i` was written to the agent's stdin: a dialog it answers
+    /// shows the answer, the first prompt names the session, a cancel
+    /// waiting for it says it came too late, and it leaves the outbox
+    /// unless its response will be seen (a prompt of the open session, to
+    /// an agent that answers it by its id).
     fn written(&mut self, i: usize) {
         let e = &mut self.outbox.entries[i];
         e.state = EntryState::Written;
@@ -899,6 +954,7 @@ impl Engine {
             e.rpc.clone(),
             e.text.clone(),
         );
+        let acks = e.agent.capabilities().acks_by_id;
         if let Some(reply) = e.cancel.take() {
             e.uncancelled = true;
             self.done(reply, Err("already sent: it could not be cancelled".into()));
@@ -915,7 +971,7 @@ impl Engine {
             }
             EntryKind::Prompt => {
                 self.title_from_prompt(session, &text);
-                if !open {
+                if !open || !acks {
                     self.outbox.entries.remove(i);
                 }
             }
@@ -1073,7 +1129,7 @@ impl Engine {
             }
         } else {
             let why = resp.error.clone().unwrap_or_else(|| "failed".into());
-            let agent = self.open.as_ref().map(|o| o.conn.kind.class().label());
+            let agent = self.open.as_ref().map(|o| o.conn.class.label());
             let agent = agent.unwrap_or("the agent");
             self.set_failed(i, format!("{agent} refused it: {why}"), false);
         }
@@ -1086,6 +1142,18 @@ impl Engine {
     /// and live, one at a time; a failed write fails the entry (it is not
     /// written again on its own).
     fn pump_live(&mut self, session: &SessionRef) {
+        // An agent without an attachment has no fallback: its entries
+        // cannot be sent there.
+        let attached = |a: AgentId| a.control_path() == ControlPath::Attached;
+        if self
+            .outbox
+            .entries
+            .iter()
+            .any(|e| e.session == *session && !attached(e.agent))
+        {
+            let why = "not sent: this host's babysit has no keyed send (`babysit send --key`)";
+            return self.fail_unsent(session, why.into());
+        }
         if self.current_ref().as_ref() != Some(session) {
             return;
         }

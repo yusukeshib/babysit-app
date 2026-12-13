@@ -220,6 +220,13 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
     --mode rpc` to another program is a process. Read-only, because its stdin belongs to whoever started it:
     anything the app wrote would be read by pi as if its owner sent it.
     To instruct it, ask its owner.
+  - `claude`: Claude Code in stream-json mode (the example backend, see
+    Agent backends): a `claude` executable with `--output-format
+    stream-json`, found the same ways. The app controls it only when
+    babysit runs `claude` itself (the session's program, not a wrapper
+    or a shell) with `--input-format stream-json`, in any namespace;
+    anything else is read-only. One kind for both: `read_only` (of the
+    row and of `$.session`) tells which.
   - `process`: anything else. Read-only Log and Screen views.
 - **The list** follows one `babysit events --recent 1s --cmd-max 512`
   stream per host (`hello`, a snapshot, then changes): its snapshot holds
@@ -444,10 +451,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   command ids, dialogs, and parsing lines (`pi::reducer`). The generic
   code is given the skip list and hands lines to its caller, and the
   engine reaches the agent's part only through its backend (see Agent
-  backends below), so another agent's format (e.g. Claude Code's) can
-  plug in the same way.
+  backends below), so another agent's format plugs in the same way, as
+  Claude Code's does (`claude::TRANSCRIPT_SKIP`, `claude::reducer`).
 - **The outbox** (`engine::outbox`): `send_prompt` and `answer_dialog`
-  queue an entry for the open deck session (one that runs: its row has
+  queue an entry for the open deck session (or a controlled Claude
+  session, prompts only; see Agent backends) (one that runs: its row has
   not ended) and answer at once, so the composer empties whether or not
   the session is connected (`$.session.can_send`; the composer and the
   dialogs' controls are enabled by it, and the note above the composer
@@ -578,8 +586,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   from, so it loads earlier output as before), with new command ids (the
   answers to commands sent before it are another client's then; the
   resume asks for the state and the stats again).
-- **Opening a read-only session** (`pi_rpc`, and deck sessions that no
-  longer run, which are replayed the same way; a deck session that runs
+- **Opening a read-only session** (`pi_rpc`, Claude sessions, controlled
+  or not, and deck sessions that no longer run, which are replayed the
+  same way; a deck session that runs
   starts its transcript the same way, above): a window of the lines
   before the output's end O, read with `babysit log --raw` from 256 KiB
   before O (without `--follow`), then, while the session runs, followed
@@ -782,8 +791,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   until babysit has them. It is the app's `store/` directory (beside
   `state.json`): `list.json` (each host's last rows with when its list was
   last known to be followed, and the last `babysit hosts` answer),
-  `outbox.json` (the entries not written yet, and the sessions whose
-  input may be torn), `dialogs.json` (the dialogs answered and those kept
+  `outbox.json` (the entries not written yet, each with its agent as
+  `agent` unless it is pi's, so entries kept before there were other
+  agents read as pi's; and the sessions whose input may be torn),
+  `dialogs.json` (the dialogs answered and those kept
   waiting), `mirrors.json` and `mirrors/` (the transcripts' sources, see
   Mirrors), `version` (the format: a store of another one is emptied and
   written anew, with a notice) and `lock` (one engine at a time: another
@@ -918,8 +929,11 @@ backend (`agent`) does. A backend provides:
   `Access::Control` or `Access::ReadOnly`, or a process). The command
   line parsing (the program run directly, through a wrapper, or by a
   shell's `-c` script) is shared; a backend brings the predicates of its
-  program and arguments. The kinds (`deck`, `pi_rpc`, `process`) are
-  the public names of the classes.
+  program and arguments. The kinds (`deck`, `pi_rpc`, `claude`,
+  `process`) are the public names of the classes; a kind does not always
+  tell the access (`claude` is either), so the engine keeps a session's
+  class (`Connection::class`) and uses its kind only for names (`$`,
+  `state.json`'s filter).
 - Capabilities (`Capabilities`): prompts, steering, interrupts, taking
   the queue back, dialogs, raw commands (`send_rpc`), whether the agent
   answers a command by its id, a status line. The `$.session.can_*`
@@ -929,8 +943,10 @@ backend (`agent`) does. A backend provides:
   of a controlled session (`agent::run_attached`: it attaches, proves
   the attachment with commands the agent answers, and writes the live
   commands), or `KeyedSend`, input through the outbox only, with the
-  output followed by the read-only driver. No backend uses `KeyedSend`
-  yet; a session of such an agent would open read-only.
+  output followed by the read-only driver (`Connection::keyed`, a
+  replay's body and mirror). An agent that answers nothing by an id
+  (`Capabilities::acks_by_id` false) has its outbox entries leave once
+  written.
 - Reading: the lines a read-only transcript and a controlled one leave
   out when babysit can (`AgentId::transcript_skip`,
   `AgentId::controlled_skip`).
@@ -951,13 +967,57 @@ backend (`agent`) does. A backend provides:
   `extension`, `footer` and `queue` are the sections the backend makes
   from it (`AgentSections`); their shape is pi's.
 
-Dispatch is a closed enum (`AgentId`, only `Pi` so far) matched in the
-functions of `agent`, which call the agent's own code (`pi::agent`,
-`pi::detect`, `pi::reducer`, `pi::sync`): no trait objects and no generic
-parameters on the engine. A transcript knows its agent, so a line applied
-to it (a rebuild, a mirror) is parsed in its format; a mirror is read in
-the format of its session's agent, from its row (the mirror and store
-formats carry no agent). New Session starts pi only.
+Dispatch is a closed enum (`AgentId`: `Pi`, and `Claude`, the example
+below) matched in the functions of `agent`, which call the agent's own
+code (`pi::agent`, `pi::detect`, `pi::reducer`, `pi::sync`; `claude::*`):
+no trait objects and no generic parameters on the engine. A transcript
+knows its agent, so a line applied to it (a rebuild, a mirror) is parsed
+in its format; a mirror is read in the format of its session's agent,
+from its row (the mirror format carries no agent; an outbox entry does,
+as it may be sent without its session open). New Session starts pi only.
+
+### Claude Code, an example backend
+
+`claude` (`claude::detect`, `claude::agent`, `claude::reducer`) shows
+that the seam takes a second agent; it is an example, not full Claude
+Code support.
+
+- Detection: a `claude` executable (by base name) with `--output-format
+  stream-json` (two words or `=`), directly, through a wrapper or in a
+  shell's `-c` script, as pi's is found. Controlled only when babysit
+  runs `claude` itself with `--input-format stream-json` too: then the
+  session's stdin is Claude's, which takes one user message per line.
+  The namespace does not matter. pi's detection comes first: a command
+  line that runs pi is pi's.
+- Control path: `KeyedSend`. Its output is read by the read-only driver,
+  leaving out `stream_event` (partial messages) and `rate_limit_event`
+  when babysit can (the reducer ignores them otherwise); a prompt is a
+  stream-json user message (`{"type":"user","message":{"role":"user",
+  "content":[{"type":"text","text":…}]}}`) sent through the outbox with
+  `babysit send --key`, and leaves the outbox once written. A babysit
+  without `send --key` fails its prompts (no attachment to fall back
+  to).
+- Capabilities: prompts and a status line (the model of the last
+  `system`/`init`, the cost of the last `result`); no steering,
+  interrupt, queue, dialogs or raw commands, which the engine refuses
+  (`$.session.can_abort` and `needs_attention` stay false), and no
+  prompt longer than the outbox takes (100 KiB of JSON).
+- Transcript: `assistant` text and thinking blocks into an assistant
+  item (the lines of one `message.id` into one item while nothing came
+  after it), `tool_use` blocks into tool items finished by the
+  `tool_result` of their id (an error with `is_error`; results in the
+  common content blocks), text in `user` lines (a prompt replayed with
+  `--replay-user-messages`) as user items, `result` ending the run (an
+  error result as an error notice), and anything else raw.
+
+Limits: it is written from the documented stream-json format, and its
+fixture (`tests/fixtures/claude-session.jsonl`) and fake
+(`tests/fake_claude.py`) are hand-written from it, not captured from a
+real CLI. Interrupts and permission prompts are not implemented: the
+control protocol they need (`control_request` / `control_response`) is
+not officially documented (its lines show raw). The app's prompts show in
+the transcript only when the session runs with
+`--replay-user-messages`: otherwise Claude does not print them.
 
 Still pi's, behind the seam but not generalised: extension dialogs (their
 items, the engine's `answered`, `answering` and `waiting`, `dialogs.json`,

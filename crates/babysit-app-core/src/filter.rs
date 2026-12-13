@@ -25,7 +25,7 @@ pub enum FilterField {
     Query,
     /// A comma-separated list of hosts (`all`: every host).
     Hosts,
-    /// A comma-separated list of session kinds (deck, pi_rpc, process).
+    /// A comma-separated list of session kinds (deck, pi_rpc, claude, process).
     Kinds,
     /// true or false.
     RunningOnly,
@@ -77,12 +77,13 @@ pub struct Filter {
 }
 
 impl Default for Filter {
-    /// pi RPC sessions (deck and others), running only.
+    /// Agents' sessions (pi RPC sessions, deck and others, and Claude
+    /// sessions), running only.
     fn default() -> Self {
         Self {
             query: String::new(),
             hosts: Vec::new(),
-            kinds: vec![SessionKind::Deck, SessionKind::PiRpc],
+            kinds: vec![SessionKind::Deck, SessionKind::PiRpc, SessionKind::Claude],
             running_only: true,
             namespace: String::new(),
         }
@@ -109,7 +110,7 @@ fn parse_list(s: &str) -> Vec<String> {
 /// A session kind named in a filter value.
 pub fn parse_kind(s: &str) -> Result<SessionKind, String> {
     SessionKind::parse(s)
-        .ok_or_else(|| format!("unknown session kind `{s}` (deck, pi_rpc, process)"))
+        .ok_or_else(|| format!("unknown session kind `{s}` (deck, pi_rpc, claude, process)"))
 }
 
 impl Filter {
@@ -285,6 +286,7 @@ impl Filter {
             namespace: &self.namespace,
             kind_deck: has(SessionKind::Deck),
             kind_pi_rpc: has(SessionKind::PiRpc),
+            kind_claude: has(SessionKind::Claude),
             kind_process: has(SessionKind::Process),
             host_choice,
             host_choices: choices,
@@ -309,7 +311,7 @@ pub struct FilterData<'a> {
     query: &'a str,
     /// Hosts shown (empty: every host).
     hosts: &'a [String],
-    /// Kinds shown: deck, pi_rpc, process.
+    /// Kinds shown: deck, pi_rpc, claude, process.
     kinds: &'a [SessionKind],
     /// Only running sessions.
     running_only: bool,
@@ -318,12 +320,14 @@ pub struct FilterData<'a> {
     /// One flag per kind in `kinds`.
     kind_deck: bool,
     kind_pi_rpc: bool,
+    kind_claude: bool,
     kind_process: bool,
     /// `all`, the one host shown, or `N hosts`.
     host_choice: String,
     /// Options for a host select: `all`, `local`, then every known host.
     host_choices: Vec<String>,
-    /// The filter equals the default (deck + pi_rpc, running only).
+    /// The filter equals the default (deck, pi_rpc and claude, running
+    /// only).
     is_default: bool,
     /// Rows shown, rows listed, rows hidden by the filter. Rows loaded
     /// only: the ended sessions not read yet (with Running Only on, only
@@ -708,8 +712,9 @@ mod tests {
         );
         assert_eq!(v["kind_deck"], true);
         assert_eq!(v["kind_pi_rpc"], true);
+        assert_eq!(v["kind_claude"], true);
         assert_eq!(v["kind_process"], false);
-        assert_eq!(v["kinds"], json!(["deck", "pi_rpc"]));
+        assert_eq!(v["kinds"], json!(["deck", "pi_rpc", "claude"]));
         assert_eq!(v["running_only"], true);
         assert_eq!(v["host_choice"], "all");
         assert_eq!(
@@ -752,6 +757,13 @@ mod tests {
         assert_eq!(partial.filter.kinds, Filter::default().kinds);
         assert!(partial.filter.running_only);
         assert_eq!(parse("{}").unwrap(), SavedState::default());
+        // A filter saved before Claude sessions keeps its kinds as saved
+        // (it no longer equals the default, which shows them).
+        let old = parse(r#"{"filter": {"kinds": ["deck", "pi_rpc"]}}"#).unwrap();
+        assert_eq!(old.filter.kinds, [SessionKind::Deck, SessionKind::PiRpc]);
+        assert_ne!(old.filter, Filter::default());
+        let claude = parse(r#"{"filter": {"kinds": ["claude"]}}"#).unwrap();
+        assert_eq!(claude.filter.kinds, [SessionKind::Claude]);
         assert!(SavedState::parse("nope").is_err());
         assert!(SavedState::parse("[]").is_err());
         // Tags round-trip; files written before tags existed read fine.

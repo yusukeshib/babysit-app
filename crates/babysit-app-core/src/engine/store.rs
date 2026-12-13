@@ -10,9 +10,10 @@
 //!
 //! - `list.json`: each host's last rows, with when its list was last known
 //!   to be followed, and the last answer of `babysit hosts`;
-//! - `outbox.json`: the outbox entries not written to pi yet (queued, being
-//!   sent, failed) and the sessions whose input may end inside a line (see
-//!   [`super::outbox`]);
+//! - `outbox.json`: the outbox entries not written to their agent yet
+//!   (queued, being sent, failed; an entry of an agent other than pi says
+//!   which, `agent`) and the sessions whose input may end inside a line
+//!   (see [`super::outbox`]);
 //! - `dialogs.json`: the dialogs the app answered, and the dialogs sessions
 //!   were left with waiting (with when they time out);
 //! - `mirrors.json` and `mirrors/`: the sources of the transcripts of the

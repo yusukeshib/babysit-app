@@ -17,7 +17,10 @@ use crate::transcript::one_line;
 use crate::transport::{RunSpec, SessionInfo, SessionRef};
 use crate::ui::data::const_str;
 
-/// What a session is, from its list row. Decides how the app opens it.
+/// What a session is, from its list row: the public and persisted name of
+/// its class ([`SessionClass`], which decides how the app opens it). A
+/// kind does not always tell who may write to the session (a `claude`
+/// session may be controlled or only read): the class does.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -29,17 +32,27 @@ pub enum SessionKind {
     /// Another `pi --mode rpc`, one the app did not start (e.g. a
     /// subagent another program runs): read-only transcript.
     PiRpc,
+    /// Claude Code in stream-json mode (`claude -p --output-format
+    /// stream-json`): controlled when babysit runs `claude` itself with
+    /// stream-json input, else read-only (see [`crate::claude::detect`]).
+    Claude,
     /// Anything else: read-only Log and Screen views.
     Process,
 }
 
 impl SessionKind {
-    pub const ALL: [SessionKind; 3] = [SessionKind::Deck, SessionKind::PiRpc, SessionKind::Process];
+    pub const ALL: [SessionKind; 4] = [
+        SessionKind::Deck,
+        SessionKind::PiRpc,
+        SessionKind::Claude,
+        SessionKind::Process,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             SessionKind::Deck => "deck",
             SessionKind::PiRpc => "pi_rpc",
+            SessionKind::Claude => "claude",
             SessionKind::Process => "process",
         }
     }
@@ -47,28 +60,10 @@ impl SessionKind {
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.as_str() == s)
     }
-
-    /// The app never writes to sessions of this kind.
-    pub fn is_read_only(self) -> bool {
-        !self.class().controlled()
-    }
-
-    /// The class it names (see [`SessionClass`]).
-    pub fn class(self) -> SessionClass {
-        let pi = |access| SessionClass::Agent {
-            agent: AgentId::Pi,
-            access,
-        };
-        match self {
-            SessionKind::Deck => pi(Access::Control),
-            SessionKind::PiRpc => pi(Access::ReadOnly),
-            SessionKind::Process => SessionClass::Process,
-        }
-    }
 }
 
 /// The public name of a class: a pi session the app controls is `deck`,
-/// one it only reads `pi_rpc`.
+/// one it only reads `pi_rpc`; any Claude session is `claude`.
 impl From<SessionClass> for SessionKind {
     fn from(class: SessionClass) -> Self {
         match class {
@@ -80,6 +75,10 @@ impl From<SessionClass> for SessionKind {
                 agent: AgentId::Pi,
                 access: Access::ReadOnly,
             } => SessionKind::PiRpc,
+            SessionClass::Agent {
+                agent: AgentId::Claude,
+                ..
+            } => SessionKind::Claude,
             SessionClass::Process => SessionKind::Process,
         }
     }
@@ -183,13 +182,16 @@ pub struct SessionRow<'a> {
     key: String,
     kind: SessionRowKind,
     /// deck (namespace pi-rpc), pi_rpc (another `pi --mode rpc`, one
-    /// the app did not start) or process (anything else).
+    /// the app did not start), claude (Claude Code in stream-json mode)
+    /// or process (anything else).
     session_kind: SessionKind,
     /// One flag per kind.
     deck: bool,
     pi_rpc: bool,
+    claude: bool,
     process: bool,
-    /// The app only reads this session (not deck).
+    /// The app only reads this session (not deck, nor a Claude session
+    /// it controls).
     read_only: bool,
     host: &'a str,
     id: &'a str,
@@ -279,7 +281,7 @@ pub struct RowMarks<'r> {
 }
 
 /// The `$.sessions` rows: agents (deck) first, then subagents (pi_rpc),
-/// then processes, each group newest first. `selected` marks the open
+/// then Claude sessions, then processes, each group newest first. `selected` marks the open
 /// session, `stop_pending` the session whose Stop waits for its
 /// confirmation, `attention` those that `needs_attention`, `tags` gives
 /// each row's color `tag`, and
@@ -299,7 +301,8 @@ pub fn session_rows<'a>(
     } = marks;
     sorted(list)
         .into_iter()
-        .map(|(kind, s)| {
+        .map(|(class, s)| {
+            let kind = SessionKind::from(class);
             let is = |r: Option<&SessionRef>| r.is_some_and(|r| r.host == s.host && r.id == s.id);
             let is_selected = is(selected);
             let pending = is(stop_pending);
@@ -309,8 +312,9 @@ pub fn session_rows<'a>(
                 session_kind: kind,
                 deck: kind == SessionKind::Deck,
                 pi_rpc: kind == SessionKind::PiRpc,
+                claude: kind == SessionKind::Claude,
                 process: kind == SessionKind::Process,
-                read_only: kind.is_read_only(),
+                read_only: !class.controlled(),
                 host: &s.host,
                 id: &s.id,
                 title: s.title.as_deref(),
@@ -340,18 +344,21 @@ pub fn session_rows<'a>(
         .collect()
 }
 
-/// `list` in the order of the sidebar's rows, with each row's kind: agents
-/// (deck) first, then subagents (pi_rpc), then processes, each group newest
-/// first.
+/// `list` in the order of the sidebar's rows, with each row's class: agents
+/// (deck) first, then subagents (pi_rpc), then Claude sessions, then
+/// processes, each group newest first.
 fn sorted<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
-) -> Vec<(SessionKind, &'a SessionInfo)> {
-    let mut rows: Vec<(SessionKind, &SessionInfo)> =
-        list.into_iter().map(|s| (classify(s), s)).collect();
-    // Kinds in their order (deck, pi_rpc, process); then RFC 3339 UTC
-    // timestamps sort as strings, and rows without one go last.
-    rows.sort_by(|(ka, a), (kb, b)| {
-        ka.cmp(kb)
+) -> Vec<(SessionClass, &'a SessionInfo)> {
+    let mut rows: Vec<(SessionClass, &SessionInfo)> = list
+        .into_iter()
+        .map(|s| (crate::agent::detect(s), s))
+        .collect();
+    // Kinds in their order (deck, pi_rpc, claude, process); then RFC 3339
+    // UTC timestamps sort as strings, and rows without one go last.
+    rows.sort_by(|(ca, a), (cb, b)| {
+        SessionKind::from(*ca)
+            .cmp(&SessionKind::from(*cb))
             .then_with(|| b.started_at.cmp(&a.started_at))
             .then_with(|| a.host.cmp(&b.host))
             .then_with(|| a.id.cmp(&b.id))
@@ -415,11 +422,12 @@ pub struct ChildRow<'a> {
     short_id: &'a str,
     /// The `babysit://open` link to the session (a link node opens it).
     url: String,
-    /// deck, pi_rpc (a subagent) or process.
+    /// deck, pi_rpc (a subagent), claude or process.
     session_kind: SessionKind,
     /// One flag per kind.
     deck: bool,
     pi_rpc: bool,
+    claude: bool,
     process: bool,
     /// The title (pi-babysit sets the tool call's description), else the
     /// command on one line.
@@ -453,8 +461,8 @@ pub fn short_id(id: &str) -> &str {
 }
 
 /// `$.children_summary`: the running children of `open` in `list` by kind,
-/// e.g. `4 agents, 1 process running` (agents: decks and pi RPC sessions;
-/// a kind with none is left out). Empty without children.
+/// e.g. `4 agents, 1 process running` (agents: decks, pi RPC and Claude
+/// sessions; a kind with none is left out). Empty without children.
 pub fn children_summary<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
     open: &SessionRef,
@@ -531,6 +539,7 @@ pub fn child_rows<'a>(
                 session_kind: kind,
                 deck: kind == SessionKind::Deck,
                 pi_rpc: kind == SessionKind::PiRpc,
+                claude: kind == SessionKind::Claude,
                 process: kind == SessionKind::Process,
                 label: match &s.title {
                     Some(t) => one_line(t, 120),
@@ -1051,9 +1060,61 @@ mod tests {
             "/bin/zsh -c make test"
         );
         assert_eq!(SessionKind::parse("pi_rpc"), Some(SessionKind::PiRpc));
+        assert_eq!(SessionKind::parse("claude"), Some(SessionKind::Claude));
         assert_eq!(SessionKind::parse("other"), None);
-        assert!(!SessionKind::Deck.is_read_only());
-        assert!(SessionKind::PiRpc.is_read_only() && SessionKind::Process.is_read_only());
+        let kind = |agent, access| SessionKind::from(SessionClass::Agent { agent, access });
+        assert_eq!(kind(AgentId::Pi, Access::Control), SessionKind::Deck);
+        assert_eq!(kind(AgentId::Pi, Access::ReadOnly), SessionKind::PiRpc);
+        assert_eq!(kind(AgentId::Claude, Access::Control), SessionKind::Claude);
+        assert_eq!(kind(AgentId::Claude, Access::ReadOnly), SessionKind::Claude);
+        assert_eq!(
+            SessionKind::from(SessionClass::Process),
+            SessionKind::Process
+        );
+    }
+
+    /// A Claude session's row is `claude` whether the app controls it or
+    /// only reads it; `read_only` tells which. Its rows come after pi's.
+    #[test]
+    fn claude_rows_say_whether_they_are_read_only() {
+        let row = |id: &str, args: &[&str]| {
+            SessionInfo::from_value(serde_json::json!({"id": id, "host": "local",
+                "state": "running", "cmd": args}))
+            .unwrap()
+        };
+        let list = [
+            row("p", &["sleep", "1"]),
+            row(
+                "c",
+                &[
+                    "claude",
+                    "-p",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                ],
+            ),
+            row("r", &["claude", "-p", "hi", "--output-format=stream-json"]),
+            row("d", &["pi", "--mode", "rpc"]),
+        ];
+        let rows = values(session_rows(
+            &list,
+            RowMarks::default(),
+            &Tags::default(),
+            false,
+        ));
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["d", "c", "r", "p"]);
+        for (id, read_only) in [("c", false), ("r", true)] {
+            let r = rows.iter().find(|r| r["id"] == id).unwrap();
+            assert_eq!(r["session_kind"], "claude");
+            assert_eq!(r["claude"], true);
+            assert_eq!(r["pi_rpc"], false);
+            assert_eq!(r["read_only"], read_only, "{id}");
+        }
+        let pi = rows.iter().find(|r| r["id"] == "d").unwrap();
+        assert_eq!(pi["claude"], false);
     }
 
     /// Recorded `babysit list --all-hosts --json` (0.20.0), trimmed; commands
@@ -1084,7 +1145,12 @@ mod tests {
                 .unwrap()
                 .starts_with("pi --mode rpc")
         );
-        for k in SessionKind::ALL {
+        // The recording has no Claude session (see
+        // `claude_rows_say_whether_they_are_read_only`).
+        for k in SessionKind::ALL
+            .into_iter()
+            .filter(|k| *k != SessionKind::Claude)
+        {
             assert!(
                 rows.iter().any(|r| r["session_kind"] == k.as_str()),
                 "{k:?}"

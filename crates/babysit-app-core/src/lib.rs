@@ -4,8 +4,11 @@
 //! - [`framing`]: strict JSONL framing with offset accounting.
 //! - [`agent`]: agent backends: what the engine and the view need to know
 //!   about the coding agent a session runs (detection, capabilities,
-//!   parsing, command encoding), dispatched over a closed enum; pi is the
-//!   only backend so far.
+//!   parsing, command encoding), dispatched over a closed enum: pi, and
+//!   Claude Code as an example.
+//! - [`claude`]: Claude Code stream-json sessions, an example backend:
+//!   detection ([`claude::detect`]), Claude as a backend
+//!   ([`claude::agent`]) and its transcript reducer ([`claude::reducer`]).
 //! - [`transcript`]: the transcript every agent's session shows (items,
 //!   keys, revisions, notices) and its data model.
 //! - [`update`]: what the session drivers report to the engine.
@@ -36,6 +39,7 @@
 
 pub mod agent;
 pub mod ansi;
+pub mod claude;
 pub mod diag;
 pub mod download;
 pub mod driver;

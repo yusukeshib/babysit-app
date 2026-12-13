@@ -299,6 +299,35 @@ impl Transcript {
         self.items[idx].rev = next_rev();
     }
 
+    /// A record shown as JSON, with why.
+    pub(crate) fn push_raw(&mut self, record: Value, reason: impl Into<String>) {
+        self.push(ItemBody::Raw {
+            records: vec![record],
+            reason: reason.into(),
+        });
+    }
+
+    /// A record of a type the transcript's reducer does not know: it joins
+    /// the previous item when that holds unknown records of the same
+    /// `type`.
+    pub(crate) fn push_unknown(&mut self, record: Value) {
+        const REASON: &str = "unknown record type";
+        let ty = record.get("type").cloned();
+        if let Some(Item {
+            body: ItemBody::Raw { records, reason },
+            rev,
+            ..
+        }) = self.items.last_mut()
+            && reason == REASON
+            && records.last().and_then(|r| r.get("type")).cloned() == ty
+        {
+            records.push(record);
+            *rev = next_rev();
+            return;
+        }
+        self.push_raw(record, REASON);
+    }
+
     pub fn push_notice(&mut self, level: NoticeLevel, text: impl Into<String>) {
         self.push(ItemBody::Notice {
             level,

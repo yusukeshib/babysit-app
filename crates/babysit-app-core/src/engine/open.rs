@@ -26,13 +26,13 @@ use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
 use crate::agent::{
     AgentCommand, AgentId, Command, CommandResponse, ControlPath, Controller, DialogAnswer,
-    DialogScan, Keep, LineFacts, OpenDialog, RawKind, client_prefix, run_attached,
+    DialogScan, Keep, LineFacts, OpenDialog, RawKind, SessionClass, client_prefix, run_attached,
 };
 use crate::driver::{ConnState, NoticeLevel};
 use crate::filter::SavedView;
 use crate::framing::Frame;
 use crate::screen::Screen;
-use crate::sessions::{SessionKind, classify};
+use crate::sessions::SessionKind;
 use crate::tail::{
     LOG_STEP_BYTES, LogBuffer, TRANSCRIPT_STEP_BYTES, TailMode, fetch_earlier, fetch_earlier_log,
     run_tail, strip_ansi,
@@ -60,13 +60,20 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Whether the app attaches to a session of `kind` to control it while it
-/// runs: its backend says the app controls it, on the attached path
-/// ([`ControlPath::Attached`]; a session of an agent without one opens
-/// read-only for now).
-fn attached(kind: SessionKind) -> bool {
-    let class = kind.class();
-    class.controlled() && class.transcript_agent().control_path() == ControlPath::Attached
+/// How the app writes to a session of `class` (see
+/// [`Connection::control`] and [`Connection::keyed`]): `(attached,
+/// keyed)`. Neither when its backend does not say the app controls it, or
+/// when it `may` not be written to now (its row says it ended, nothing
+/// says it runs, or the engine only observes); else as its agent's
+/// [`ControlPath`] says.
+fn write_path(class: SessionClass, may: bool) -> (bool, bool) {
+    if !may || !class.controlled() {
+        return (false, false);
+    }
+    match class.transcript_agent().control_path() {
+        ControlPath::Attached => (true, false),
+        ControlPath::KeyedSend => (false, true),
+    }
 }
 
 /// How often the Screen view takes a screenshot.
@@ -113,10 +120,18 @@ impl View {
 pub struct Connection {
     pub host: String,
     pub id: String,
-    pub kind: SessionKind,
-    /// Opened with the deck driver (attached; commands can be written). A
-    /// deck session that no longer runs is opened read-only (replayed).
+    /// What the session runs and who may write to it (its agent, access,
+    /// capabilities and label come from it); its public name is
+    /// [`Self::kind`].
+    pub class: SessionClass,
+    /// Opened with the agent's attached driver ([`ControlPath::Attached`]:
+    /// commands can be written). A deck session that no longer runs is
+    /// opened read-only (replayed).
     pub control: bool,
+    /// Opened to take keyed sends only ([`ControlPath::KeyedSend`]): a
+    /// controlled session that runs, followed by the read-only driver,
+    /// whose prompts go through the outbox (nothing goes on a live path).
+    pub keyed: bool,
     pub state: ConnState,
     pub offset: u64,
     /// While replaying the backlog of a read-only session: the start of the
@@ -130,12 +145,15 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(session: &SessionRef, kind: SessionKind, control: bool) -> Self {
+    /// A connection to `session` of `class`, opened attached (`control`)
+    /// or to take keyed sends (`keyed`), or neither (read-only).
+    pub fn new(session: &SessionRef, class: SessionClass, control: bool, keyed: bool) -> Self {
         Self {
             host: session.host.clone(),
             id: session.id.clone(),
-            kind,
+            class,
             control,
+            keyed,
             state: ConnState::Connecting,
             offset: 0,
             catch_up: None,
@@ -152,6 +170,11 @@ impl Connection {
 
     pub fn session_ref(&self) -> SessionRef {
         SessionRef::new(self.host.clone(), self.id.clone())
+    }
+
+    /// The session's kind: the public name of its class.
+    pub fn kind(&self) -> SessionKind {
+        SessionKind::from(self.class)
     }
 
     /// Synced and attached (deck) or reading (read-only kinds).
@@ -219,9 +242,12 @@ pub(super) enum Body {
         /// as a read-only transcript does.
         replay: Replay,
     },
-    /// A read-only transcript replayed from the session's output, with
-    /// load earlier: `pi_rpc` sessions, and deck sessions that do not run
-    /// (or when the engine only observes). Nothing can be written to it.
+    /// A transcript replayed from the session's output, with load earlier:
+    /// `pi_rpc` sessions, deck sessions that do not run (or when the
+    /// engine only observes), and Claude sessions. Nothing is written to
+    /// it on a live path; a controlled session on the
+    /// [`ControlPath::KeyedSend`] path ([`Connection::keyed`]) takes
+    /// prompts through the outbox.
     Replay(Replay),
     /// A process: read-only Log and Screen views.
     Process(Process),
@@ -308,7 +334,7 @@ impl Body {
         if conn.control {
             // Without a driver (`ui render`): nothing reads the commands.
             let (commands, controller, resumed) = deck.unwrap_or_else(|| {
-                let agent = conn.kind.class().transcript_agent();
+                let agent = conn.class.transcript_agent();
                 (mpsc::unbounded().0, Controller::new(agent), false)
             });
             Body::Deck {
@@ -319,7 +345,7 @@ impl Body {
                 dialogs_reported: resumed,
                 replay,
             }
-        } else if conn.kind == SessionKind::Process {
+        } else if conn.class == SessionClass::Process {
             Body::Process(Process {
                 view: match process_view {
                     SavedView::Log => ProcessView::Log,
@@ -461,20 +487,20 @@ impl Engine {
         self.open.as_ref().map(|o| o.session.clone())
     }
 
-    /// The kind of `session` from its list row. Sessions not in the list are
-    /// treated as processes (read-only), so the app never writes to a
+    /// The class of `session` from its list row. Sessions not in the list
+    /// are treated as processes (read-only), so the app never writes to a
     /// session it cannot classify.
-    pub(super) fn kind_of(&self, session: &SessionRef) -> SessionKind {
+    pub(super) fn class_of(&self, session: &SessionRef) -> SessionClass {
         self.list
             .row(session)
-            .map(classify)
+            .map(crate::agent::detect)
             .or_else(|| {
                 self.open
                     .as_ref()
                     .filter(|o| o.session == *session)
-                    .map(|o| o.conn.kind)
+                    .map(|o| o.conn.class)
             })
-            .unwrap_or(SessionKind::Process)
+            .unwrap_or(SessionClass::Process)
     }
 
     /// Keeps the open session in line with its row: a session opened before
@@ -496,7 +522,7 @@ impl Engine {
             // its mirror with it); not found, it is opened again read-only
             // (see `open_as`).
             if open.unconfirmed && !self.list.unconfirmed.contains(&open.session.host) {
-                let (session, kind) = (open.session.clone(), open.conn.kind);
+                let (session, class) = (open.session.clone(), open.conn.class);
                 if self.ended_rows_pending(&session.host) {
                     return self.want_ended_of(&session.host);
                 }
@@ -505,25 +531,25 @@ impl Engine {
                 if self.list.healthy_hosts.contains(&session.host) {
                     return self.look_up_session(session, LookUp::OpenSession);
                 }
-                self.open_as(session, kind, true);
+                self.open_as(session, class, true);
             }
             return;
         };
-        let kind = classify(row);
+        let class = crate::agent::detect(row);
         let ended = row.ended_status();
-        if kind != open.conn.kind {
+        if class != open.conn.class {
             let session = open.session.clone();
-            self.open_session_as(session, kind);
+            self.open_session_as(session, class);
             return;
         }
         if self.list.row_is_stored(&open.session) {
             return;
         }
         if open.unconfirmed {
-            let control = attached(kind) && ended.is_none() && !self.observe_only;
-            if open.driver.is_none() || open.conn.control != control {
+            let (control, keyed) = write_path(class, ended.is_none() && !self.observe_only);
+            if open.driver.is_none() || open.conn.control != control || open.conn.keyed != keyed {
                 let session = open.session.clone();
-                return self.open_as(session, kind, true);
+                return self.open_as(session, class, true);
             }
             if let Some(open) = self.open.as_mut() {
                 open.unconfirmed = false;
@@ -573,7 +599,7 @@ impl Engine {
         .detach();
     }
 
-    /// Opens `session` with the kind of its list row (see [`Self::kind_of`]),
+    /// Opens `session` with the class of its list row (see [`Self::class_of`]),
     /// once the first list has arrived.
     pub(super) fn open_session(&mut self, session: SessionRef) {
         self.open_listed(session, false);
@@ -661,8 +687,8 @@ impl Engine {
             return;
         }
         self.pending_open = None;
-        let kind = self.kind_of(&session);
-        self.open_session_as(session, kind);
+        let class = self.class_of(&session);
+        self.open_session_as(session, class);
     }
 
     /// Whether `host`'s list says which sessions it has: it is read
@@ -686,8 +712,8 @@ impl Engine {
         if self.list.healthy_hosts.contains(&session.host) {
             return self.look_up_session(session, LookUp::Open { seq, link });
         }
-        let kind = self.kind_of(&session);
-        self.open_session_as(session, kind);
+        let class = self.class_of(&session);
+        self.open_session_as(session, class);
     }
 
     /// The last step of finding a session the rows do not have (one way
@@ -775,8 +801,8 @@ impl Engine {
                         && open.session == session
                         && open.unconfirmed
                     {
-                        let kind = open.conn.kind;
-                        e.open_as(session, kind, true);
+                        let class = open.conn.class;
+                        e.open_as(session, class, true);
                     }
                 }
             }
@@ -788,7 +814,7 @@ impl Engine {
     /// No row tells how to open `session` (its host's full list does not
     /// have it, or cannot be read): a link's session was not found;
     /// anything else opens as what the list says (read-only, see
-    /// [`Self::kind_of`]).
+    /// [`Self::class_of`]).
     fn open_unlisted(&mut self, session: SessionRef, link: bool) {
         if link {
             let text = format!(
@@ -799,14 +825,16 @@ impl Engine {
             // An error, as an action that failed: the open did.
             return self.notify(NoticeLevel::Error, text);
         }
-        let kind = self.kind_of(&session);
-        self.open_session_as(session, kind);
+        let class = self.class_of(&session);
+        self.open_session_as(session, class);
     }
 
-    /// Opens `session` as `kind`, replacing the open one: a deck session
-    /// that runs (by its row) with the deck driver, anything else
+    /// Opens `session` as `class`, replacing the open one: a controlled
+    /// session that runs (by its row) with its agent's attached driver (a
+    /// deck session), or, on the [`ControlPath::KeyedSend`] path, with the
+    /// read-only driver and the outbox taking its prompts; anything else
     /// read-only. Opening the open session again only reconnects when its
-    /// driver has stopped or it would now open as another kind.
+    /// driver has stopped or it would now open as another class.
     ///
     /// A deck session switched away from keeps its transcript in the cache
     /// ([`super::cache`]); reopened, it shows that at once and resumes from
@@ -818,15 +846,15 @@ impl Engine {
     ///
     /// A session whose row is a stored one (its host's list has not arrived
     /// in this run) opens as [`OpenSession::unconfirmed`] says.
-    pub(super) fn open_session_as(&mut self, session: SessionRef, kind: SessionKind) {
-        self.open_as(session, kind, false);
+    pub(super) fn open_session_as(&mut self, session: SessionRef, class: SessionClass) {
+        self.open_as(session, class, false);
     }
 
     /// See [`Self::open_session_as`]; `again`: opens the open session again
     /// even when its driver runs (it was opened from a stored row, and its
     /// host's list arrived, see [`Self::follow_open_row`]). Opened again
     /// so while the list does not have it, it opens read-only.
-    fn open_as(&mut self, session: SessionRef, kind: SessionKind, again: bool) {
+    fn open_as(&mut self, session: SessionRef, class: SessionClass, again: bool) {
         // Liveness comes from the row (`babysit status` says running for a
         // dead session). A session without a row is taken as running. A
         // stored row says what kind the session is, not whether it ended:
@@ -839,16 +867,22 @@ impl Engine {
         // Opened again because this run's list does not have the session a
         // stored row showed: nothing says it runs, so it is only read.
         let unlisted = again && !self.list.is_listed(&session);
-        let control = attached(kind) && row_ended.is_none() && !unlisted && !self.observe_only;
+        let (control, keyed) = write_path(
+            class,
+            row_ended.is_none() && !unlisted && !self.observe_only,
+        );
         // The format its transcript is read in.
-        let agent = kind.class().transcript_agent();
+        let agent = class.transcript_agent();
+        // A session taking keyed sends opens with its (read-only) driver
+        // from a stored row too: its outbox entries wait for this run's
+        // row anyway (see `outbox::next_job`).
         let deferred = stored && control;
         // A deck session that ends while open keeps its driver (told by
         // `follow_open_row`) and its transcript.
         if !again
             && self.open.as_ref().is_some_and(|o| {
                 o.session == session
-                    && o.conn.kind == kind
+                    && o.conn.class == class
                     && o.driver.as_ref().is_some_and(|d| !d.done.get())
             })
         {
@@ -891,7 +925,7 @@ impl Engine {
             );
             return self.mark();
         };
-        let mut conn = Connection::new(&session, kind, control);
+        let mut conn = Connection::new(&session, class, control, keyed);
         // What a stored row shows is as old as the host's stored list.
         let host_seen = Seen::stored(self.list.host_seen.get(&session.host).copied());
         // A mirror or a kept transcript belongs to this start only.
@@ -948,8 +982,8 @@ impl Engine {
             .take(&session)
             .filter(|c| control && c.started_at == started_at);
         // Without one, its mirror (of a transcript, not a process's Log).
-        let mirror_kind = match kind {
-            SessionKind::Process => None,
+        let mirror_kind = match class {
+            SessionClass::Process => None,
             _ if control => Some(mirror::Kind::Deck),
             _ => Some(mirror::Kind::Replay),
         };
@@ -1078,7 +1112,7 @@ impl Engine {
             });
             (Some((cmd_tx, controller, resume.is_some())), run)
         } else {
-            let mode = if kind == SessionKind::Process {
+            let mode = if class == SessionClass::Process {
                 TailMode::Log
             } else {
                 TailMode::Transcript {
@@ -1181,13 +1215,16 @@ impl Engine {
     pub(super) fn reconnect(&mut self) {
         crate::diag!("reconnect");
         self.start_list();
-        let Some((session, kind)) = self.open.as_ref().map(|o| (o.session.clone(), o.conn.kind))
+        let Some((session, class)) = self
+            .open
+            .as_ref()
+            .map(|o| (o.session.clone(), o.conn.class))
         else {
             return;
         };
         self.keep_open_transcript();
         self.close_session();
-        self.open_session_as(session, kind);
+        self.open_session_as(session, class);
     }
 
     /// Ends the open session's driver (and its screenshots). The session
@@ -1858,8 +1895,8 @@ impl Engine {
         takes: impl Fn(crate::agent::Capabilities) -> bool,
         what: &str,
     ) -> Option<String> {
-        let open = self.open.as_ref().filter(|o| o.conn.control)?;
-        let class = open.conn.kind.class();
+        let open = self.open.as_ref().filter(|o| o.conn.class.controlled())?;
+        let class = open.conn.class;
         if takes(class.capabilities()) {
             return None;
         }
@@ -2037,6 +2074,11 @@ impl Engine {
         };
         let ty = open.transcript.agent().command_name(cmd);
         let refused = match &open.body {
+            // No live path: its messages go through the outbox only.
+            _ if open.conn.keyed => format!(
+                "{} sessions take messages only through the outbox: {ty} not sent",
+                open.conn.class.label()
+            ),
             _ if !open.conn.control => format!("read-only session: {ty} not sent"),
             _ if !open.conn.is_live() => {
                 format!("not connected ({}): {ty} not sent", open.conn.status().1)
@@ -2208,7 +2250,7 @@ impl Engine {
         let Some(open) = self.open.as_mut() else {
             return self.fail("set_view: no session is open");
         };
-        let kind = open.conn.kind;
+        let kind = open.conn.kind();
         let chosen = match (&mut open.body, view) {
             (Body::Deck { .. } | Body::Replay(_), View::Transcript) => return Ok(()),
             (Body::Process(p), View::Log) => {

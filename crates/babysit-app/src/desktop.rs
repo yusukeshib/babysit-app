@@ -586,7 +586,10 @@ fn fixture_data(
 ) -> Result<serde_json::Value> {
     let bytes = std::fs::read(fixture).with_context(|| format!("reading {}", fixture.display()))?;
     // A recorded pi session, shown as a deck session.
-    let kind = babysit_app_core::sessions::SessionKind::Deck;
+    let class = babysit_app_core::agent::SessionClass::Agent {
+        agent: AgentId::Pi,
+        access: babysit_app_core::agent::Access::Control,
+    };
     let mut transcript = Transcript::for_agent(AgentId::Pi);
     let mut framer = Framer::new(0);
     for frame in framer.push(&bytes) {
@@ -598,8 +601,9 @@ fn fixture_data(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        kind,
+        class,
         control: true,
+        keyed: false,
         state: ConnState::Live,
         offset: framer.offset(),
         catch_up: None,
