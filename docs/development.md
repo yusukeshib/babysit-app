@@ -244,9 +244,13 @@ check.
   downloads into a file of its own, and staging, removing other versions
   and installing take turns under a lock on its `.lock` file.
 - **Check now**: babysit > Check for Updates… checks at once instead of
-  waiting for the next check. A newer release is downloaded, verified and
-  offered as below; otherwise a toast says "babysit 0.1.N is up to date",
-  or why the check failed. The item is disabled while a check runs, and
+  waiting for the next check. Its toast shows at once ("Checking for
+  Updates…"), then the download's progress ("Downloading babysit
+  0.1.N…" with a bar: the size of curl's `.part` file against the
+  release asset's size, read every 250 ms) and "Verifying babysit
+  0.1.N…". A newer release is then offered as below; otherwise the toast
+  says "babysit 0.1.N is up to date", or why the check failed. Checks
+  the app runs on its own report no progress. The item is disabled while a check runs, and
   always in builds that do not update themselves (not a release app
   bundle: `cargo run`, a local `scripts/bundle.sh` build, a translocated
   copy).
@@ -266,7 +270,7 @@ check.
   bundle, checks its signature again and swaps the two bundles in one
   step (on APFS; elsewhere it moves the old bundle aside, moves the new
   one into place and puts the old one back when that fails) and removes
-  the old one; the notice says why a step failed. Then it opens the new
+  the old one; the toast says why a step failed. Then it opens the new
   bundle with `open -n` (passing on `HOME`, `BABYSIT_APP_BABYSIT` and the
   `--ui` it was started with) and quits.
 

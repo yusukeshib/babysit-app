@@ -544,7 +544,6 @@ impl Engine {
             return self.fail_reply(reply, text);
         }
         self.busy = Some(format!("connecting to {host}…"));
-        self.notice = None;
         self.mark();
         self.spawn_task(|weak| async move {
             let r = transport.list(&host, SessionScope::All).await;
@@ -775,7 +774,7 @@ impl Watch {
                 let first = !self.state.reported(&host);
                 // A host lists again after its stream failed: the network
                 // may work again.
-                if matches!(ev, HostEvent::Snapshot(_)) && self.state.errors.contains_key(&host) {
+                if matches!(ev, HostEvent::Snapshot(_)) && self.state.is_down(&host) {
                     self.wake.notify();
                 }
                 self.changed |= self.state.apply(&host, ev);
@@ -985,7 +984,7 @@ async fn watch_sessions(
             .known
             .iter()
             .flatten()
-            .filter(|h| state.reported(h) && !state.errors.contains_key(*h))
+            .filter(|h| state.reported(h) && !state.is_down(h))
             .cloned()
             .collect();
         let now_loaded = w.loaded();

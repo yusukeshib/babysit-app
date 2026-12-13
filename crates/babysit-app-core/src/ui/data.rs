@@ -98,7 +98,7 @@ pub struct DataModel {
     hosts: Vec<String>,
     /// Session list and action status.
     deck: DeckData<'static>,
-    /// The window's own state: its sheets, its notice, the app update,
+    /// The window's own state: its sheets, its toasts, the app update,
     /// the definition's load status and the history of sessions shown (set
     /// by the window; the engine never sees it).
     view: ViewData,
@@ -109,11 +109,14 @@ pub struct DataModel {
 /// two cannot differ.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ViewData {
-    /// A notice of the window itself (an action it could not carry out, or
-    /// the engine stopped), null without one. The default definition shows
-    /// it instead of `$.deck.notice`; it goes at the next action or engine
-    /// notice.
-    pub notice: Option<ViewNotice>,
+    /// The toasts to show, newest first, at most 3: the engine's notices
+    /// (`$.deck.notices`), the window's own (an action it could not carry
+    /// out, an upload or download, the engine stopped), the app update
+    /// and Check for Updates…. Info and success toasts go after about 4 s
+    /// (not while the pointer is on one); the others stay until closed
+    /// (`dismiss_toast`) or, for progress, until replaced by the result.
+    /// An older toast pushed past 3 is dropped.
+    pub toasts: Vec<ToastData>,
     /// The new-session sheet is open.
     pub new_session: Option<NewSessionData>,
     /// The Rename sheet is open.
@@ -154,14 +157,127 @@ pub struct HistoryData {
     pub can_go_forward: bool,
 }
 
-/// `$.view.notice`, shaped as `$.deck.notice`.
+/// How a toast looks and how long it stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastLevel {
+    /// Goes after about 4 s.
+    Info,
+    /// Something done; goes after about 4 s.
+    Success,
+    /// Stays until closed.
+    Warning,
+    /// Stays until closed.
+    Error,
+    /// Something under way; stays until its result replaces it.
+    Progress,
+}
+
+impl ToastLevel {
+    /// It goes on its own after a while.
+    pub fn hides_itself(self) -> bool {
+        matches!(self, ToastLevel::Info | ToastLevel::Success)
+    }
+}
+
+/// An element of `$.view.toasts`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ToastData {
+    /// Its key: `notice-<id>` (an engine notice), `window-<n>` (the
+    /// window's), `update` or `update-check`; `dismiss_toast` takes it.
+    pub key: String,
+    pub level: ToastLevel,
+    /// One flag per level, for conditions.
+    pub info: bool,
+    pub success: bool,
+    pub warning: bool,
+    pub error: bool,
+    pub progress: bool,
+    /// What happened, one line.
+    pub title: String,
+    /// More about it (e.g. why it failed), empty without.
+    pub detail: String,
+    /// `detail` of an error toast (empty otherwise), for a definition
+    /// that shows it in red.
+    pub error_detail: String,
+    /// `detail` of any other toast (empty otherwise).
+    pub secondary_detail: String,
+    /// progress: the fraction done (0 to 1); null when unknown (and for
+    /// other levels).
+    pub fraction: Option<f64>,
+    /// `fraction` as a percentage, e.g. `42%`; empty when unknown.
+    pub percent_text: String,
+    /// progress: a progress bar belongs to it (a download); otherwise a
+    /// spinner is enough.
+    pub has_bar: bool,
+    /// It offers Restart to Update (`apply_update`).
+    pub restart: bool,
+}
+
+impl ToastData {
+    /// A toast `key` at `level` saying `title`.
+    pub fn new(key: impl Into<String>, level: ToastLevel, title: impl Into<String>) -> Self {
+        ToastData {
+            key: key.into(),
+            level,
+            info: level == ToastLevel::Info,
+            success: level == ToastLevel::Success,
+            warning: level == ToastLevel::Warning,
+            error: level == ToastLevel::Error,
+            progress: level == ToastLevel::Progress,
+            title: title.into(),
+            detail: String::new(),
+            error_detail: String::new(),
+            secondary_detail: String::new(),
+            fraction: None,
+            percent_text: String::new(),
+            has_bar: false,
+            restart: false,
+        }
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        let (shown, other) = if self.error {
+            (&mut self.error_detail, &mut self.secondary_detail)
+        } else {
+            (&mut self.secondary_detail, &mut self.error_detail)
+        };
+        *shown = self.detail.clone();
+        other.clear();
+        self
+    }
+
+    /// A progress bar, `fraction` done (`None`: unknown).
+    pub fn with_bar(mut self, fraction: Option<f64>) -> Self {
+        let fraction = fraction.map(|f| f.clamp(0., 1.));
+        self.has_bar = true;
+        self.fraction = fraction;
+        self.percent_text = fraction
+            .map(|f| format!("{}%", (f * 100.).floor() as u32))
+            .unwrap_or_default();
+        self
+    }
+
+    pub fn with_restart(mut self) -> Self {
+        self.restart = true;
+        self
+    }
+
+    /// It goes on its own after a while: info and success, but not one
+    /// that offers an action (Restart to Update).
+    pub fn hides_itself(&self) -> bool {
+        self.level.hides_itself() && !self.restart
+    }
+}
+
+/// A notice of the window itself (an action it could not carry out, an
+/// upload or a download), shown as a toast.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ViewNotice {
-    /// `error` or `info`.
-    level: String,
-    /// `level` is error.
-    error: bool,
-    text: String,
+    pub level: ToastLevel,
+    pub text: String,
+    pub detail: String,
 }
 
 impl ViewNotice {
@@ -170,25 +286,48 @@ impl ViewNotice {
     }
 
     pub fn is_error(&self) -> bool {
-        self.error
+        self.level == ToastLevel::Error
     }
 
-    /// An informational notice saying `text` (a download finished).
-    pub fn info(text: impl Into<String>) -> Self {
+    fn new(level: ToastLevel, text: impl Into<String>) -> Self {
         ViewNotice {
-            level: "info".into(),
-            error: false,
+            level,
             text: text.into(),
+            detail: String::new(),
         }
+    }
+
+    /// An informational notice saying `text`.
+    pub fn info(text: impl Into<String>) -> Self {
+        Self::new(ToastLevel::Info, text)
+    }
+
+    /// Something done (a download finished).
+    pub fn success(text: impl Into<String>) -> Self {
+        Self::new(ToastLevel::Success, text)
+    }
+
+    /// Something under way (an upload), until its result replaces it.
+    pub fn progress(text: impl Into<String>) -> Self {
+        Self::new(ToastLevel::Progress, text)
     }
 
     /// An error notice saying `text`.
     pub fn error(text: impl Into<String>) -> Self {
+        Self::new(ToastLevel::Error, text)
+    }
+
+    /// An error saying `text`, with why as its detail.
+    pub fn error_with(text: impl Into<String>, detail: impl Into<String>) -> Self {
         ViewNotice {
-            level: "error".into(),
-            error: true,
-            text: text.into(),
+            detail: detail.into(),
+            ..Self::new(ToastLevel::Error, text)
         }
+    }
+
+    /// Its toast, keyed `key`.
+    pub fn toast(&self, key: impl Into<String>) -> ToastData {
+        ToastData::new(key, self.level, &self.text).with_detail(&self.detail)
     }
 }
 
@@ -241,12 +380,51 @@ impl UpdateData {
             error,
         }
     }
+
+    /// Its toast, keyed `update`.
+    pub fn toast_data(&self) -> ToastData {
+        let v = &self.version;
+        match self.state.as_str() {
+            "ready" => ToastData::new(
+                "update",
+                ToastLevel::Success,
+                format!("babysit {v} is ready"),
+            )
+            .with_restart(),
+            "installing" => ToastData::new(
+                "update",
+                ToastLevel::Progress,
+                format!("Installing babysit {v}…"),
+            ),
+            _ => ToastData::new(
+                "update",
+                ToastLevel::Error,
+                format!("babysit {v} could not be installed"),
+            )
+            .with_detail(self.error.clone().unwrap_or_default())
+            .with_restart(),
+        }
+    }
+
+    /// Its toast is to be shown.
+    pub fn shows_toast(&self) -> bool {
+        self.toast
+    }
 }
 
 /// Where Check for Updates… is, for [`UpdateCheckData::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCheckStage {
     Checking,
+    /// Downloading `version`: `received` of `total` bytes (`total` 0:
+    /// unknown).
+    Downloading {
+        version: String,
+        received: u64,
+        total: u64,
+    },
+    /// Verifying and staging the download of `version`.
+    Verifying(String),
     /// Nothing newer than the running version, this one.
     UpToDate(String),
     /// The check failed, for this reason.
@@ -256,18 +434,27 @@ pub enum UpdateCheckStage {
 /// `$.view.update_check`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct UpdateCheckData {
-    /// `checking`, `up_to_date` or `failed`.
+    /// `checking`, `downloading`, `verifying`, `up_to_date` or `failed`.
     state: String,
     /// `state` is checking: the check runs.
     checking: bool,
+    /// `state` is downloading: a newer version downloads (see
+    /// `fraction`).
+    downloading: bool,
+    /// `state` is verifying: the download is verified and staged.
+    verifying: bool,
+    /// downloading: the fraction downloaded (0 to 1), null when the size
+    /// is unknown.
+    fraction: Option<f64>,
     /// `state` is up_to_date: nothing newer than the running version.
     up_to_date: bool,
     /// `state` is failed (see `error`).
     failed: bool,
-    /// Its toast is shown: it has a result, not closed yet
-    /// (`dismiss_update`).
+    /// Its toast is shown (in `$.view.toasts`): not closed yet
+    /// (`dismiss_update`, `dismiss_toast`).
     toast: bool,
-    /// The running version (`0.1.<N>`) when up to date, null otherwise.
+    /// The running version (`0.1.<N>`) when up to date, the newer one
+    /// while downloading or verifying, null otherwise.
     version: Option<String>,
     /// Why the check failed, null otherwise.
     error: Option<String>,
@@ -275,20 +462,59 @@ pub struct UpdateCheckData {
 
 impl UpdateCheckData {
     pub fn new(stage: UpdateCheckStage) -> Self {
+        let mut fraction = None;
         let (state, version, error) = match stage {
             UpdateCheckStage::Checking => ("checking", None, None),
+            UpdateCheckStage::Downloading {
+                version,
+                received,
+                total,
+            } => {
+                fraction = (total > 0).then(|| (received as f64 / total as f64).min(1.));
+                ("downloading", Some(version), None)
+            }
+            UpdateCheckStage::Verifying(v) => ("verifying", Some(v), None),
             UpdateCheckStage::UpToDate(v) => ("up_to_date", Some(v), None),
             UpdateCheckStage::Failed(e) => ("failed", None, Some(e)),
         };
         UpdateCheckData {
             state: state.into(),
             checking: state == "checking",
+            downloading: state == "downloading",
+            verifying: state == "verifying",
+            fraction,
             up_to_date: state == "up_to_date",
             failed: state == "failed",
-            // Shown once there is a result.
-            toast: state != "checking",
+            toast: true,
             version,
             error,
+        }
+    }
+
+    /// Its toast, keyed `update-check`.
+    pub fn toast(&self) -> ToastData {
+        let version = self.version.as_deref().unwrap_or_default();
+        let key = "update-check";
+        match self.state.as_str() {
+            "checking" => ToastData::new(key, ToastLevel::Progress, "Checking for Updates…"),
+            "downloading" => ToastData::new(
+                key,
+                ToastLevel::Progress,
+                format!("Downloading babysit {version}…"),
+            )
+            .with_bar(self.fraction),
+            "verifying" => ToastData::new(
+                key,
+                ToastLevel::Progress,
+                format!("Verifying babysit {version}…"),
+            ),
+            "up_to_date" => ToastData::new(
+                key,
+                ToastLevel::Success,
+                format!("babysit {version} is up to date"),
+            ),
+            _ => ToastData::new(key, ToastLevel::Error, "Could not check for updates")
+                .with_detail(self.error.clone().unwrap_or_default()),
         }
     }
 }
@@ -772,9 +998,10 @@ mod tests {
             "$.current.state.model.id",
             "$.sessions[0].collapsed",
             "$.sessions[0].raw.cmd",
-            "$.deck.notice.text",
+            "$.deck.notices[0].text",
             "$.view.rename.title",
-            "$.view.notice.text",
+            "$.view.toasts[0].percent_text",
+            "$.session.connection_note",
             "$.deck.confirm_stop.kind",
             "$.filter.host_items[1].checked",
             "$.input.anything",

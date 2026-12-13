@@ -18,6 +18,7 @@
 //! the engine's [`Wake`] says the network may work again; the polls of a
 //! host that answers keep their interval.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,6 +48,16 @@ const RETRY: Duration = if cfg!(test) {
 /// short, so a host is tried again within the half minute a train stands
 /// in a station (and at once when the [`Wake`] says the network is back).
 const MAX_RETRY: Duration = Duration::from_secs(10);
+/// How long a host whose stream worked in this run may stay down, while
+/// it reconnects, before the list says so (a routine end: babysit
+/// upgraded, `babysit serve` restarted, a network blip). (Short in tests.)
+pub const RECONNECT_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(600)
+} else {
+    Duration::from_secs(15)
+};
+/// What the list says of such a host after [`RECONNECT_GRACE`].
+pub const RECONNECTING: &str = "reconnecting\u{2026}";
 /// How long a host without `babysit events` is polled before `events` is
 /// tried again (its babysit may have been upgraded). (Short in tests.)
 const EVENTS_RETRY: Duration = if cfg!(test) {
@@ -64,6 +75,11 @@ pub enum HostEvent {
     Removed(String),
     /// The stream ended or could not start; the last rows are kept.
     Disconnected(String),
+    /// The stream of a host whose stream worked in this run ended: it
+    /// reconnects. The list is not followed meanwhile, but no error shows
+    /// (a [`HostEvent::Disconnected`] with [`RECONNECTING`] follows after
+    /// [`RECONNECT_GRACE`] if it is still down).
+    Reconnecting,
     /// The stream's first line: the host has `babysit events`.
     Hello,
 }
@@ -107,6 +123,9 @@ pub struct HostSessions {
     hosts: BTreeMap<String, BTreeMap<String, Arc<SessionInfo>>>,
     /// Hosts whose stream is down, with why.
     pub errors: BTreeMap<String, String>,
+    /// Hosts reconnecting after their stream worked in this run (see
+    /// [`HostEvent::Reconnecting`]): not followed, no error shown.
+    reconnecting: BTreeSet<String>,
     /// Hosts whose rows were kept from an earlier run (the app's store)
     /// and have not been replaced by a snapshot of this one: shown, but
     /// not reported (see [`Self::with_stored`]).
@@ -133,6 +152,7 @@ impl HostSessions {
         match event {
             HostEvent::Snapshot(rows) => {
                 self.errors.remove(host);
+                self.reconnecting.remove(host);
                 // Stored rows become this run's: a change, even when equal.
                 let was_stored = self.stored.remove(host);
                 let first = was_stored || !self.hosts.contains_key(host);
@@ -172,13 +192,24 @@ impl HostSessions {
                 self.errors.insert(host.to_owned(), why);
                 false
             }
+            HostEvent::Reconnecting => {
+                self.reconnecting.insert(host.to_owned());
+                false
+            }
             HostEvent::Hello => false,
         }
+    }
+
+    /// Whether `host`'s list is not followed now: its stream failed, or
+    /// it reconnects.
+    pub fn is_down(&self, host: &str) -> bool {
+        self.errors.contains_key(host) || self.reconnecting.contains(host)
     }
 
     /// Forgets `host` (it left the host set); returns whether rows went.
     pub fn remove_host(&mut self, host: &str) -> bool {
         self.errors.remove(host);
+        self.reconnecting.remove(host);
         self.stored.remove(host);
         self.hosts.remove(host).is_some_and(|r| !r.is_empty())
     }
@@ -206,8 +237,7 @@ impl HostSessions {
     /// The hosts whose list is followed now: its snapshot arrived, and its
     /// stream (or poll) has not failed since.
     pub fn connected_hosts(&self) -> impl Iterator<Item = &String> {
-        self.listed_hosts()
-            .filter(|h| !self.errors.contains_key(*h))
+        self.listed_hosts().filter(|h| !self.is_down(h))
     }
 
     /// Whether any host's list is followed now (see
@@ -254,8 +284,19 @@ pub async fn watch_host<T: Transport>(
     // Each falls back to every session once the host rejects `--recent`.
     let mut events_scope = SessionScope::Recent;
     let mut list_scope = SessionScope::Recent;
+    // Its stream worked in this run (`hello`): an end is a reconnect.
+    let mut worked = false;
+    // While a host whose stream worked is down: since when (cleared by
+    // the next `hello`), and whether the list says so yet.
+    let down = Cell::new(None::<Instant>);
+    let told = Cell::new(false);
+    let hello = || {
+        down.set(None);
+        told.set(false);
+    };
     loop {
-        match follow_events(transport, &host, events_scope, &send).await {
+        let attempt = follow_events(transport, &host, events_scope, &send, &hello);
+        match with_grace(attempt, &down, &told, &send).await {
             StreamEnd::Closed => return,
             StreamEnd::Ended { hello, why } => {
                 if hello {
@@ -264,10 +305,23 @@ pub async fn watch_host<T: Transport>(
                     // new one may take `--recent`.
                     events_scope = SessionScope::Recent;
                 }
-                if !send(HostEvent::Disconnected(why)) {
+                worked |= hello;
+                let sent = if worked {
+                    // Routine: shown only if it lasts (see `with_grace`).
+                    eprintln!("babysit-app: {host}: {why}; reconnecting");
+                    if down.get().is_none() {
+                        down.set(Some(Instant::now()));
+                        send(HostEvent::Reconnecting)
+                    } else {
+                        true
+                    }
+                } else {
+                    send(HostEvent::Disconnected(why))
+                };
+                if !sent {
                     return;
                 }
-                wake.sleep(delay).await;
+                with_grace(wake.sleep(delay), &down, &told, &send).await;
                 if !hello {
                     delay = (delay * 2).min(MAX_RETRY);
                 }
@@ -286,6 +340,34 @@ pub async fn watch_host<T: Transport>(
     }
 }
 
+/// Runs `fut`; when a host that is `down` (since then) stays down for
+/// [`RECONNECT_GRACE`] meanwhile, the list is `told` it reconnects
+/// ([`RECONNECTING`]), once per outage.
+async fn with_grace<F: std::future::Future>(
+    fut: F,
+    down: &Cell<Option<Instant>>,
+    told: &Cell<bool>,
+    send: &impl Fn(HostEvent) -> bool,
+) -> F::Output {
+    futures::pin_mut!(fut);
+    loop {
+        let Some(since) = down.get().filter(|_| !told.get()) else {
+            return fut.await;
+        };
+        let timer = async_io::Timer::at(since + RECONNECT_GRACE);
+        match futures::future::select(fut.as_mut(), timer).await {
+            futures::future::Either::Left((out, _)) => return out,
+            futures::future::Either::Right(_) => {
+                // Still down (a `hello` meanwhile clears `down`).
+                if down.get() == Some(since) {
+                    told.set(true);
+                    send(HostEvent::Disconnected(RECONNECTING.to_owned()));
+                }
+            }
+        }
+    }
+}
+
 /// Reads one `babysit events` stream of `host` until it ends, sending what
 /// it says.
 async fn follow_events<T: Transport>(
@@ -293,6 +375,7 @@ async fn follow_events<T: Transport>(
     host: &str,
     scope: SessionScope,
     send: &impl Fn(HostEvent) -> bool,
+    on_hello: &impl Fn(),
 ) -> StreamEnd {
     // A transport without events says so here.
     let mut stream = match transport.events(host, scope) {
@@ -309,7 +392,10 @@ async fn follow_events<T: Transport>(
             Ok(n) => {
                 for frame in framer.push(&buf[..n]) {
                     match parse_event(host, &frame.bytes) {
-                        Some(HostEvent::Hello) => hello = true,
+                        Some(HostEvent::Hello) => {
+                            hello = true;
+                            on_hello();
+                        }
                         Some(e) => {
                             if !send(e) {
                                 return StreamEnd::Closed;
@@ -734,6 +820,89 @@ mod tests {
         // `events --recent` before each `events`, and `list --recent` once:
         // the list falls back for good.
         assert_eq!(host.rejected.load(Ordering::SeqCst), 3);
+    }
+
+    /// The events `seen` applied to a fresh [`HostSessions`].
+    fn applied(seen: &[HostEvent]) -> HostSessions {
+        let mut s = HostSessions::default();
+        for e in seen {
+            s.apply("ts://h", e.clone());
+        }
+        s
+    }
+
+    /// A stream that ends after `hello` and reconnects within
+    /// [`RECONNECT_GRACE`] shows no error at all: only that it is not
+    /// followed meanwhile.
+    #[test]
+    fn a_stream_that_ends_after_hello_and_reconnects_shows_no_error() {
+        let host = Host::new([Stream::Ends, Stream::Works]);
+        let mut back = None;
+        let seen = watch_until(&host, |h| {
+            if h.events.load(Ordering::SeqCst) < 2 {
+                return false;
+            }
+            // Past the grace, to see that nothing comes late.
+            back.get_or_insert_with(Instant::now).elapsed() > RECONNECT_GRACE * 2
+        });
+        assert!(
+            !seen.iter().any(|e| matches!(e, HostEvent::Disconnected(_))),
+            "{seen:?}"
+        );
+        let reconnecting = seen
+            .iter()
+            .position(|e| *e == HostEvent::Reconnecting)
+            .expect("reconnecting");
+        let s = applied(&seen[..=reconnecting]);
+        assert!(s.errors.is_empty());
+        assert!(s.is_down("ts://h") && !s.any_connected());
+        let s = applied(&seen);
+        assert!(s.errors.is_empty() && !s.is_down("ts://h") && s.any_connected());
+    }
+
+    /// One that stays down past [`RECONNECT_GRACE`] (its reconnects fail
+    /// before `hello`) says it reconnects, once, without the raw reason.
+    #[test]
+    fn a_stream_down_past_the_grace_shows_reconnecting() {
+        let host = Host::new([
+            Stream::Ends,
+            Stream::Fails(ProcessFailed {
+                command: "babysit events".into(),
+                code: Some(255),
+                stderr: "connection refused".into(),
+            }),
+        ]);
+        let started = Instant::now();
+        let seen = watch_until(&host, |_| started.elapsed() > RECONNECT_GRACE * 3);
+        let told: Vec<&HostEvent> = seen
+            .iter()
+            .filter(|e| matches!(e, HostEvent::Disconnected(_)))
+            .collect();
+        assert_eq!(
+            told,
+            [&HostEvent::Disconnected(RECONNECTING.into())],
+            "{seen:?}"
+        );
+        assert_eq!(applied(&seen).errors["ts://h"], RECONNECTING);
+    }
+
+    /// A host whose stream never worked in this run shows its error at
+    /// once, before any grace.
+    #[test]
+    fn a_host_failing_before_hello_shows_its_error_at_once() {
+        let host = Host::new([Stream::Fails(ProcessFailed {
+            command: "babysit events".into(),
+            code: Some(255),
+            stderr: "ssh: Could not resolve hostname h".into(),
+        })]);
+        let started = Instant::now();
+        // The second try comes after the first one's error was sent.
+        let seen = watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 2);
+        assert!(started.elapsed() < RECONNECT_GRACE);
+        assert!(
+            matches!(&seen[0], HostEvent::Disconnected(why) if why.contains("Could not resolve")),
+            "{seen:?}"
+        );
     }
 
     /// A current babysit is asked for recent sessions only.

@@ -24,7 +24,9 @@
 //! (`$.session.stale_text`, `$.deck.list_stale_text`), the outbox
 //! (`$.session.can_send`, `$.session.outbox`), and for the Log view's
 //! earlier output (`$.log.prepended`, lines keyed by where they start, no
-//! `dropped` or `truncated`).
+//! `dropped` or `truncated`), and for notices as toasts (`$.deck.notices`
+//! instead of `$.deck.notice`, a refused command no longer a transcript
+//! notice, `$.session.connection_note`).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

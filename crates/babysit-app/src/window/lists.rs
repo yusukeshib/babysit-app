@@ -10,7 +10,6 @@ use std::rc::Rc;
 use babysit_app_core::engine::Op;
 use babysit_app_core::ui::ActionProp;
 use babysit_app_core::ui::action::{self as ui_action, Resolved};
-use babysit_app_core::ui::data::ViewNotice;
 use babysit_app_core::ui::path::{self, Scope};
 use gpui_kit::*;
 use serde_json::Value;
@@ -298,7 +297,7 @@ impl WindowView {
         match resolved {
             Ok(Resolved::Nothing) => {}
             // Said once, not at every frame that draws the item.
-            Err(e) if self.local_notice.as_ref() == Some(&ViewNotice::error(&e)) => {}
+            // The same error shown already is not shown twice.
             Err(e) => self.set_local_notice(e, cx),
             Ok(Resolved::Local(local)) => self.run_local(local, window, cx),
             Ok(Resolved::Engine(action)) => {

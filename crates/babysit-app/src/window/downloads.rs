@@ -85,7 +85,7 @@ impl WindowView {
     }
 
     /// Saves `d` to ~/Downloads (as `name 2.ext` when `name.ext` is
-    /// there), saying in `$.view.notice` how it went.
+    /// there), saying in a toast how it went.
     pub fn download(&mut self, d: Download, cx: &mut Context<Self>) {
         let name = d.name();
         let dest = match downloads_dir()
@@ -93,30 +93,39 @@ impl WindowView {
             .and_then(|dir| download::reserve(&dir, &name))
         {
             Ok(dest) => dest,
-            Err(e) => return self.set_local_notice(format!("Couldn't download {name}: {e:#}"), cx),
+            Err(e) => {
+                let failed =
+                    ViewNotice::error_with(format!("Couldn't download {name}"), format!("{e:#}"));
+                self.show_local_notice(failed, cx);
+                return;
+            }
         };
         let saved = dest
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or(name.clone());
         match d {
-            Download::Image(image) => match download::write_bytes(&image.bytes, &dest) {
-                Ok(()) => self.show_local_notice(
-                    ViewNotice::info(format!("Downloaded {saved} to Downloads")),
-                    cx,
-                ),
-                Err(e) => {
-                    let _ = std::fs::remove_file(&dest);
-                    self.set_local_notice(format!("Couldn't download {name}: {e:#}"), cx)
-                }
-            },
+            Download::Image(image) => {
+                let done = match download::write_bytes(&image.bytes, &dest) {
+                    Ok(()) => ViewNotice::success(format!("Downloaded {saved} to Downloads")),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&dest);
+                        ViewNotice::error_with(
+                            format!("Couldn't download {name}"),
+                            format!("{e:#}"),
+                        )
+                    }
+                };
+                self.show_local_notice(done, cx);
+            }
             Download::File { session, path } => {
                 let Some(engine) = &self.engine else {
                     let _ = std::fs::remove_file(&dest);
                     return self.set_local_notice("no engine: nothing downloads here", cx);
                 };
                 let transport = engine.transport().clone();
-                self.show_local_notice(ViewNotice::info(format!("Downloading {name}…")), cx);
+                let shown = self
+                    .show_local_notice(ViewNotice::progress(format!("Downloading {name}…")), cx);
                 cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_spawn({
@@ -124,15 +133,20 @@ impl WindowView {
                             async move { download::fetch(&transport, &session, &path, &dest).await }
                         })
                         .await;
-                    let _ = this.update(cx, |v, cx| match result {
-                        Ok(_) => v.show_local_notice(
-                            ViewNotice::info(format!("Downloaded {saved} to Downloads")),
-                            cx,
-                        ),
-                        Err(e) => {
-                            let _ = std::fs::remove_file(&dest);
-                            v.set_local_notice(format!("Couldn't download {name}: {e:#}"), cx)
-                        }
+                    let _ = this.update(cx, |v, cx| {
+                        let done = match result {
+                            Ok(_) => {
+                                ViewNotice::success(format!("Downloaded {saved} to Downloads"))
+                            }
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&dest);
+                                ViewNotice::error_with(
+                                    format!("Couldn't download {name}"),
+                                    format!("{e:#}"),
+                                )
+                            }
+                        };
+                        v.replace_local_notice(shown, done, cx);
                     });
                 })
                 .detach();

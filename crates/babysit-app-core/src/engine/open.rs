@@ -102,6 +102,10 @@ pub struct Connection {
     /// replay and the output size when reading began. Cleared once the
     /// offset reaches the end; until then the view is not redrawn per batch.
     pub catch_up: Option<(u64, u64)>,
+    /// How the connection is doing while it does not work yet (a status
+    /// call retried, commands unanswered, the transcript loaded again):
+    /// `$.session.connection_note`, cleared once it is live again.
+    pub note: Option<String>,
 }
 
 impl Connection {
@@ -114,6 +118,7 @@ impl Connection {
             state: ConnState::Connecting,
             offset: 0,
             catch_up: None,
+            note: None,
         }
     }
 
@@ -382,18 +387,6 @@ impl OpenSession {
             Body::Replay(r) | Body::Deck { replay: r, .. } => Some(r),
             Body::Process(_) => None,
         }
-    }
-
-    /// Adds a notice to the transcript, kept when it is rebuilt.
-    pub(super) fn push_notice(&mut self, level: NoticeLevel, text: String) {
-        if let Body::Replay(r) | Body::Deck { replay: r, .. } = &mut self.body {
-            let notice = Update::Notice {
-                level,
-                text: text.clone(),
-            };
-            r.history.push_other(self.transcript.source(), notice);
-        }
-        self.transcript.push_notice(level, text);
     }
 
     pub(super) fn process(&self) -> Option<&Process> {
@@ -1228,6 +1221,15 @@ impl Engine {
             if let Update::State(s) = u {
                 conn.state = s.clone();
             }
+            match u {
+                Update::Status(text) => conn.note = Some(text.clone()),
+                // Working again (or over): the note is old news.
+                Update::State(ConnState::Live | ConnState::Exited(_))
+                | Update::Synced
+                | Update::Resumed
+                | Update::Tail { .. } => conn.note = None,
+                _ => {}
+            }
             if let Body::Deck {
                 synced,
                 dialogs_reported,
@@ -1664,17 +1666,14 @@ impl Engine {
     /// written to a read-only session), and a prompt while the outbox has
     /// unsent entries for the session (see [`super::outbox`]), which it
     /// would overtake. A refusal or failure
-    /// is shown as a notice in the session's transcript (where the command
-    /// would have shown its effect). An `extension_ui_response` marks its
+    /// is a warning notice (`$.deck.notices`, a toast) and the action's
+    /// error; the transcript keeps only what the session did. An `extension_ui_response` marks its
     /// dialog as answered once written.
     pub(super) fn send(&mut self, cmd: Value, reply: Reply) {
         let ty = command_type(&cmd);
         // Behind the outbox's prompts, never before them.
         if let Some(text) = self.overtakes_outbox(&cmd) {
-            if let Some(open) = self.open.as_mut() {
-                open.push_notice(NoticeLevel::Warning, text.clone());
-            }
-            self.mark();
+            self.notify(NoticeLevel::Warning, text.clone());
             return self.done(reply, Err(text));
         }
         match self.submit(&cmd) {
@@ -1688,7 +1687,7 @@ impl Engine {
     /// [`super::outbox`]), or on the live path where the outbox does not
     /// take it. A dialog that is not shown, no longer pending, already
     /// being answered (its answer not sent yet) or of a method that does
-    /// not take `answer` is refused (a transcript notice), as the live path
+    /// not take `answer` is refused (a warning notice), as the live path
     /// refuses any command when the session is not connected.
     pub(super) fn answer_dialog(&mut self, request_id: String, answer: DialogAnswer, reply: Reply) {
         let refused = match self.open.as_ref().map(|o| o.transcript.dialog(&request_id)) {
@@ -1707,10 +1706,7 @@ impl Engine {
             Some(Some(_)) => None,
         };
         if let Some(text) = refused {
-            if let Some(open) = self.open.as_mut() {
-                open.push_notice(NoticeLevel::Warning, text.clone());
-            }
-            self.mark();
+            self.notify(NoticeLevel::Warning, text.clone());
             return self.done(reply, Err(text));
         }
         let Err(reply) = self.queue_answer(&request_id, &answer, reply) else {
@@ -1837,7 +1833,7 @@ impl Engine {
 
     /// Gives a pi command to the open deck session's driver; the receiver
     /// says whether it was written. Refused (see [`Self::send`]) with the
-    /// error, shown as a transcript notice when a session is open.
+    /// error, shown as a warning notice when a session is open.
     fn submit(&mut self, cmd: &Value) -> Result<oneshot::Receiver<Result<(), String>>, String> {
         let ty = command_type(cmd);
         let Some(open) = self.open.as_mut() else {
@@ -1857,7 +1853,7 @@ impl Engine {
             }
             Body::Replay(_) | Body::Process(_) => format!("not connected: {ty} not sent"),
         };
-        open.push_notice(NoticeLevel::Warning, refused.clone());
+        self.notify(NoticeLevel::Warning, refused.clone());
         Err(refused)
     }
 
@@ -1912,13 +1908,13 @@ impl Engine {
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
             let still_open = e.current_ref() == session;
-            if let Some(open) = e.open.as_mut().filter(|_| still_open) {
-                if let Body::Deck { awaiting, .. } = &mut open.body {
-                    awaiting.remove(&id);
-                }
-                for text in notices {
-                    open.push_notice(NoticeLevel::Warning, text);
-                }
+            if let Some(open) = e.open.as_mut().filter(|_| still_open)
+                && let Body::Deck { awaiting, .. } = &mut open.body
+            {
+                awaiting.remove(&id);
+            }
+            for text in notices {
+                e.notify(NoticeLevel::Warning, text);
             }
             // The texts taken from the queue go back to the client even
             // when `abort` failed: pi no longer has them. Without any, the
@@ -1986,9 +1982,7 @@ impl Engine {
                 }
                 Err(why) => {
                     let text = format!("{ty} not sent: {why}");
-                    if let Some(o) = open {
-                        o.push_notice(NoticeLevel::Warning, text.clone());
-                    }
+                    e.notify(NoticeLevel::Warning, text.clone());
                     Err(text)
                 }
             };

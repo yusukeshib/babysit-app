@@ -483,9 +483,9 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
     // No session open and no item: nothing to stop, a notice says why.
     action(cx, &view, json!("stop_session"), None);
     let d = data(cx, &view);
-    assert_eq!(d["view"]["notice"]["level"], "error");
+    assert_eq!(view_notice(&d)["level"], "error");
     // The window's notice is its own: the engine's stays as it was.
-    assert_eq!(d["deck"]["notice"], Value::Null);
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
     assert!(fake.log(|l| l.kills.is_empty()));
 
     // On the Mac the host is known: a session starts at once, with no
@@ -905,7 +905,7 @@ fn a_local_link_in_a_remote_transcript_opens_on_that_host(cx: &mut TestAppContex
     settle(cx, &view, "r2 on ts://h2", |v, _| {
         v.data()["session"]["host"] == "ts://h2" && v.data()["session"]["id"] == "r2"
     });
-    assert_eq!(data(cx, &view)["deck"]["notice"], Value::Null);
+    assert_eq!(data(cx, &view)["deck"]["notices"][0], Value::Null);
     assert_eq!(cx.opened_url(), None, "not handed to the system");
 }
 
@@ -1014,7 +1014,7 @@ fn update_notice(cx: &mut TestAppContext) {
     // Nothing offered: apply_update only says so.
     action(cx, &view, json!("apply_update"), None);
     assert_eq!(data(cx, &view)["view"]["update"], Value::Null);
-    assert_eq!(data(cx, &view)["view"]["notice"]["error"], true);
+    assert_eq!(view_notice(&data(cx, &view))["error"], true);
 
     let dir =
         std::env::temp_dir().join(format!("babysit-app-window-update-{}", std::process::id()));
@@ -1086,14 +1086,19 @@ fn update_toast(cx: &mut TestAppContext) {
         cx.simulate_click(b.center(), gpui_kit::Modifiers::none());
         redraw(cx, &view);
     };
+    // The update's toast in the stack, and its children.
+    let tb = |cx: &mut VisualTestContext, id: &str| {
+        toast_element(cx, &view, "update", id).and_then(|e| bounds(cx, &e))
+    };
+    let tclick = |cx: &mut VisualTestContext, id: &str| {
+        let e = toast_element(cx, &view, "update", id).expect("the update toast");
+        click(cx, &e)
+    };
     redraw(cx, &view);
-    assert!(
-        bounds(cx, "update-toast").is_none(),
-        "no toast without an update"
-    );
+    assert!(tb(cx, "toast").is_none(), "no toast without an update");
     // Dismissing with nothing offered only says so.
     action(cx, &view, json!("dismiss_update"), None);
-    assert_eq!(data(cx, &view)["view"]["notice"]["error"], true);
+    assert_eq!(view_notice(&data(cx, &view))["error"], true);
 
     let dir = std::env::temp_dir().join(format!("babysit-app-window-toast-{}", std::process::id()));
     let offer = |cx: &mut VisualTestContext, build: u64| {
@@ -1107,7 +1112,7 @@ fn update_toast(cx: &mut TestAppContext) {
         redraw(cx, &view);
     };
     offer(cx, 99);
-    let toast = bounds(cx, "update-toast").expect("the toast is drawn");
+    let toast = tb(cx, "toast").expect("the toast is drawn");
     let window = cx.update(|window, _| window.bounds());
     // Under the title bar, centered in the window.
     assert!(
@@ -1117,8 +1122,8 @@ fn update_toast(cx: &mut TestAppContext) {
     let center = f32::from(toast.center().x);
     let middle = f32::from(window.size.width) / 2.;
     assert!((center - middle).abs() < 1., "{center} vs {middle}");
-    for id in ["update-toast-restart", "update-toast-dismiss"] {
-        let b = bounds(cx, id).unwrap_or_else(|| panic!("{id} is drawn"));
+    for id in ["toast-restart", "toast-dismiss"] {
+        let b = tb(cx, id).unwrap_or_else(|| panic!("{id} is drawn"));
         assert!(toast.contains(&b.center()), "{id} inside the toast");
     }
     // No notice in the sidebar; the app menu offers it.
@@ -1132,24 +1137,21 @@ fn update_toast(cx: &mut TestAppContext) {
 
     // Restart to Update runs apply_update: the install fails (nothing is
     // staged) and the toast says so, still offering it.
-    click(cx, "update-toast-restart");
+    tclick(cx, "toast-restart");
     settle(cx, &view, "the failed install", |v, _| {
         v.data()["view"]["update"]["failed"] == true
     });
     redraw(cx, &view);
-    let failed = bounds(cx, "update-toast").expect("the toast stays");
+    let failed = tb(cx, "toast").expect("the toast stays");
     // A second line: the error under the title.
     assert!(failed.size.height > toast.size.height, "{failed:?}");
-    assert!(
-        bounds(cx, "update-toast-restart").is_some(),
-        "retrying is offered"
-    );
+    assert!(tb(cx, "toast-restart").is_some(), "retrying is offered");
 
     // The close button hides the toast; the update stays offered in the
     // app menu, whose item retries (failing again, shown in the toast).
-    click(cx, "update-toast-dismiss");
+    tclick(cx, "toast-dismiss");
     assert_eq!(data(cx, &view)["view"]["update"]["toast"], false);
-    assert!(bounds(cx, "update-toast").is_none(), "dismissed");
+    assert!(tb(cx, "toast").is_none(), "dismissed");
     assert_eq!(data(cx, &view)["view"]["update"]["version"], "0.1.99");
     assert!(app_menu(cx).contains(&("Restart to Update (0.1.99)…".into(), false)));
     assert!(available(cx, &super::keys::RestartToUpdate));
@@ -1166,7 +1168,7 @@ fn update_toast(cx: &mut TestAppContext) {
             && v.data()["view"]["update"]["error"] != "stale"
     });
     redraw(cx, &view);
-    assert!(bounds(cx, "update-toast").is_some(), "the error shows");
+    assert!(tb(cx, "toast").is_some(), "the error shows");
     // While installing: Installing Update…, disabled, not handled.
     view.update(cx, |v, cx| {
         if let Some(u) = &mut v.update {
@@ -1188,12 +1190,12 @@ fn update_toast(cx: &mut TestAppContext) {
         }
         v.update_changed(cx);
     });
-    click(cx, "update-toast-dismiss");
+    tclick(cx, "toast-dismiss");
     // The same build offered again stays dismissed; a newer one shows.
     offer(cx, 99);
-    assert!(bounds(cx, "update-toast").is_none(), "still dismissed");
+    assert!(tb(cx, "toast").is_none(), "still dismissed");
     offer(cx, 100);
-    assert!(bounds(cx, "update-toast").is_some(), "a newer build shows");
+    assert!(tb(cx, "toast").is_some(), "a newer build shows");
     assert_eq!(data(cx, &view)["view"]["update"]["toast"], true);
 }
 
@@ -1206,9 +1208,19 @@ fn check_for_updates(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
-    let drawn = |cx: &mut VisualTestContext, id: &str| {
+    // Whether the toast with `key` is drawn.
+    let drawn = |cx: &mut VisualTestContext, key: &str| {
         redraw(cx, &view);
-        cx.update(|window, _| find(window, &[], &id.to_owned().into()).is_some())
+        let Some(id) = toast_element(cx, &view, key, "toast") else {
+            return false;
+        };
+        cx.update(|window, _| find(window, &[], &id.into()).is_some())
+    };
+    let toast = |cx: &mut VisualTestContext, key: &str| {
+        data(cx, &view)["view"]["toasts"]
+            .as_array()
+            .and_then(|a| a.iter().find(|t| t["key"] == key).cloned())
+            .unwrap_or(Value::Null)
     };
     let check_item = |cx: &mut VisualTestContext| {
         app_menu(cx)
@@ -1230,7 +1242,12 @@ fn check_for_updates(cx: &mut TestAppContext) {
     cx.dispatch_action(super::keys::CheckForUpdates);
     assert_eq!(requests.try_recv(), Ok(crate::update::Request::CheckNow));
     assert_eq!(data(cx, &view)["view"]["update_check"]["checking"], true);
-    assert!(!drawn(cx, "update-check-toast"), "no toast while checking");
+    // A toast at once, with a spinner.
+    assert!(drawn(cx, "update-check"), "a toast while checking");
+    let t = toast(cx, "update-check");
+    assert_eq!(t["title"], "Checking for Updates…");
+    assert_eq!(t["progress"], true);
+    assert_eq!(t["has_bar"], false);
     assert_eq!(check_item(cx), Some(true));
     assert!(!available(cx, &super::keys::CheckForUpdates));
 
@@ -1241,6 +1258,47 @@ fn check_for_updates(cx: &mut TestAppContext) {
         view.update(cx, |v, cx| v.update_reported(bundle, r, cx));
         redraw(cx, &view);
     };
+    // The download's progress, then verifying: the same toast.
+    report(
+        cx,
+        crate::update::Report::Progress(crate::update::Progress::Downloading {
+            version: "0.1.51".into(),
+            received: 512,
+            total: 1024,
+        }),
+    );
+    let t = toast(cx, "update-check");
+    assert_eq!(t["title"], "Downloading babysit 0.1.51…");
+    assert_eq!(
+        (t["has_bar"].clone(), t["fraction"].clone()),
+        (json!(true), json!(0.5))
+    );
+    assert_eq!(t["percent_text"], "50%");
+    assert!(drawn(cx, "update-check"));
+    report(
+        cx,
+        crate::update::Report::Progress(crate::update::Progress::Downloading {
+            version: "0.1.51".into(),
+            received: 512,
+            total: 0,
+        }),
+    );
+    let t = toast(cx, "update-check");
+    assert_eq!(
+        (t["fraction"].clone(), t["percent_text"].clone()),
+        (Value::Null, json!(""))
+    );
+    report(
+        cx,
+        crate::update::Report::Progress(crate::update::Progress::Verifying {
+            version: "0.1.51".into(),
+        }),
+    );
+    assert_eq!(
+        toast(cx, "update-check")["title"],
+        "Verifying babysit 0.1.51…"
+    );
+    assert_eq!(check_item(cx), Some(true), "still running");
     // Up to date: a toast says so; its ✕ closes it.
     report(
         cx,
@@ -1251,16 +1309,16 @@ fn check_for_updates(cx: &mut TestAppContext) {
     let c = data(cx, &view)["view"]["update_check"].clone();
     assert_eq!(c["up_to_date"], true, "{c}");
     assert_eq!(c["version"], "0.1.50");
-    assert!(drawn(cx, "update-check-toast"));
+    assert!(drawn(cx, "update-check"));
     assert_eq!(check_item(cx), Some(false));
     action(cx, &view, json!("dismiss_update"), None);
     assert_eq!(data(cx, &view)["view"]["update_check"], Value::Null);
-    assert!(!drawn(cx, "update-check-toast"));
+    assert!(!drawn(cx, "update-check"));
 
     // An error: shown in the toast.
     cx.dispatch_action(super::keys::CheckForUpdates);
     report(cx, crate::update::Report::Failed("offline".into()));
-    assert!(drawn(cx, "update-check-toast"));
+    assert!(drawn(cx, "update-check"));
     assert_eq!(data(cx, &view)["view"]["update_check"]["error"], "offline");
 
     // An update: offered as usual (toast and menu item), the check's
@@ -1274,12 +1332,12 @@ fn check_for_updates(cx: &mut TestAppContext) {
     report(cx, crate::update::Report::Ready(staged));
     assert_eq!(data(cx, &view)["view"]["update_check"], Value::Null);
     assert_eq!(data(cx, &view)["view"]["update"]["toast"], true);
-    assert!(drawn(cx, "update-toast"));
+    assert!(drawn(cx, "update"));
     assert!(app_menu(cx).contains(&("Restart to Update (0.1.51)…".into(), false)));
     // Its toast closed, checking again with nothing newer shows the
     // offered update again rather than "up to date".
     action(cx, &view, json!("dismiss_update"), None);
-    assert!(!drawn(cx, "update-toast"));
+    assert!(!drawn(cx, "update"));
     cx.dispatch_action(super::keys::CheckForUpdates);
     report(
         cx,
@@ -1288,7 +1346,7 @@ fn check_for_updates(cx: &mut TestAppContext) {
         },
     );
     assert_eq!(data(cx, &view)["view"]["update_check"], Value::Null);
-    assert!(drawn(cx, "update-toast"));
+    assert!(drawn(cx, "update"));
     assert_eq!(requests.try_iter().count(), 3);
 }
 
@@ -1533,7 +1591,7 @@ fn interrupt_puts_the_queue_back_in_the_composer(cx: &mut TestAppContext) {
     });
     answer(json!([]), json!([]));
     settle(cx, &view, "the notice", |v, _| {
-        v.local_notice.as_ref().map(|n| n.text()) == Some("No queued messages to restore")
+        v.newest_local_notice().map(|n| n.text()) == Some("No queued messages to restore")
     });
     assert_eq!(input_text(cx, &view, "input"), "three");
 
@@ -1600,7 +1658,7 @@ fn an_ended_event_stream_is_shown(cx: &mut TestAppContext) {
         })
     });
     settle(cx, &view, "the notice", |v, _| {
-        v.data()["view"]["notice"]["text"]
+        view_notice(v.data())["text"]
             .as_str()
             .is_some_and(|t| t.contains("engine stopped"))
     });
@@ -1900,10 +1958,37 @@ fn drop_files(cx: &mut VisualTestContext, paths: &[std::path::PathBuf]) {
     cx.run_until_parked();
 }
 
+/// The newest window notice's toast in `d` (`$.view.toasts`), as
+/// `{level, error, text}`; null without one.
+fn view_notice(d: &Value) -> Value {
+    d["view"]["toasts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["key"].as_str().is_some_and(|k| k.starts_with("window-")))
+        .map(|t| json!({"level": t["level"], "error": t["error"], "text": t["title"]}))
+        .unwrap_or(Value::Null)
+}
+
+/// The element id of child `id` of the toast with `key` in `$.view.toasts`
+/// (its `for_each` element), if it shows.
+fn toast_element(
+    cx: &mut VisualTestContext,
+    view: &Entity<WindowView>,
+    key: &str,
+    id: &str,
+) -> Option<String> {
+    let d = data(cx, view);
+    let i = d["view"]["toasts"]
+        .as_array()?
+        .iter()
+        .position(|t| t["key"] == key)?;
+    Some(format!("toast-each-{i}-{id}"))
+}
+
 fn notice(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> Option<(bool, String)> {
     view.read_with(cx, |v, _| {
-        v.local_notice
-            .as_ref()
+        v.newest_local_notice()
             .map(|n| (n.is_error(), n.text().to_owned()))
     })
 }
@@ -1981,8 +2066,7 @@ fn files_dropped_for_another_host_are_uploaded_there(cx: &mut TestAppContext) {
     let before = input_text(cx, &view, "input");
     drop_files(cx, &[dir.join("old.txt")]);
     settle(cx, &view, "the failure", |v, _| {
-        v.local_notice
-            .as_ref()
+        v.newest_local_notice()
             .is_some_and(|n| n.text().contains("old.txt") && n.is_error())
     });
     assert_eq!(
@@ -2133,7 +2217,7 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     );
     let d = data(cx, &view);
     assert_eq!(d["view"]["new_session"]["host"], "local");
-    assert_eq!(d["view"]["notice"]["error"], true);
+    assert_eq!(view_notice(&d)["error"], true);
     assert_eq!(d["view"]["ui"]["status"], "ok");
     let engine = view.read_with(cx, |v, _| v.engine.clone().unwrap());
     settle(cx, &view, "the engine's `$`", |v, _| {
@@ -2362,7 +2446,7 @@ fn reaching_the_start_runs_the_lists_action(cx: &mut TestAppContext) {
     redraw(cx, &view);
     view.read_with(cx, |v, _| {
         assert!(!v.lists["transcript"].reach_pending);
-        assert_eq!(v.data()["view"]["notice"], Value::Null);
+        assert_eq!(view_notice(v.data()), Value::Null);
     });
     // The header says there is (for a session this window does not show as
     // open, so `load_earlier` fails and says so): drawing the first item
@@ -2373,7 +2457,7 @@ fn reaching_the_start_runs_the_lists_action(cx: &mut TestAppContext) {
         cx.notify();
     });
     redraw(cx, &view);
-    let notice = data(cx, &view)["view"]["notice"]["text"].clone();
+    let notice = view_notice(&data(cx, &view))["text"].clone();
     assert_eq!(notice, "load_earlier: no session is open");
     // With the open session: sent to the engine, and not again until it
     // answered.
@@ -3194,7 +3278,12 @@ fn a_virtual_list_is_padded_at_both_ends(cx: &mut TestAppContext) {
     let (view, cx) = bare_window(cx, Some(definition));
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
-            v.show_data(json!({"sessions": rows(0..200, "r")}), window, cx)
+            v.show_data(
+                json!({"sessions": rows(0..200, "r")}),
+                Default::default(),
+                window,
+                cx,
+            )
         })
     });
     redraw(cx, &view);
@@ -3585,7 +3674,7 @@ fn add_host(cx: &mut TestAppContext) {
     let (view, cx) = open_window(cx, &fake, None);
     action(cx, &view, json!({"name": "add_host", "value": " "}), None);
     settle(cx, &view, "the refusal", |v, _| {
-        v.data()["deck"]["notice"]["error"] == true
+        v.data()["deck"]["notices"][0]["error"] == true
     });
     action(
         cx,
@@ -3596,7 +3685,7 @@ fn add_host(cx: &mut TestAppContext) {
     settle(cx, &view, "the unreachable host refused", |v, _| {
         let d = v.data();
         d["deck"]["busy"].is_null()
-            && d["deck"]["notice"]["text"]
+            && d["deck"]["notices"][0]["text"]
                 .as_str()
                 .is_some_and(|t| t.contains("cannot reach devbox"))
     });
@@ -3605,6 +3694,80 @@ fn add_host(cx: &mut TestAppContext) {
             .as_array()
             .is_some_and(|h| h.contains(&json!("devbox"))),
         "not followed"
+    );
+    // Both errors are toasts, newest on top; they stay until closed.
+    let d = data(cx, &view);
+    let toasts = d["view"]["toasts"].as_array().unwrap().clone();
+    assert_eq!(toasts.len(), 2, "{toasts:?}");
+    assert!(
+        toasts[0]["title"]
+            .as_str()
+            .unwrap()
+            .contains("cannot reach devbox")
+    );
+    assert_eq!(
+        toasts[0]["key"],
+        format!("notice-{}", d["deck"]["notices"][0]["id"])
+    );
+    assert!(toasts.iter().all(|t| t["error"] == true));
+    redraw(cx, &view);
+    assert!(toast_element(cx, &view, toasts[1]["key"].as_str().unwrap(), "toast").is_some());
+    // The ✕ (`dismiss_toast`) removes the engine's notice by id.
+    let key = toasts[0]["key"].clone();
+    action(cx, &view, json!("dismiss_toast"), Some(toasts[0].clone()));
+    settle(cx, &view, "the dismissal", |v, _| {
+        let d = v.data();
+        d["deck"]["notices"]
+            .as_array()
+            .is_some_and(|n| n.len() == 1)
+            && d["view"]["toasts"]
+                .as_array()
+                .is_some_and(|t| t.len() == 1 && t[0]["key"] != key)
+    });
+}
+
+/// Window notices are toasts too: they stack with the engine's, three at
+/// most (the oldest dropped), and an info toast goes on its own.
+#[gpui_kit::test]
+fn window_notices_stack_and_info_ones_go(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    for name in ["one", "two", "three", "four"] {
+        action(
+            cx,
+            &view,
+            json!({"name": "open_session", "session": ""}),
+            None,
+        );
+        view.update(cx, |v, cx| {
+            v.show_local_notice(babysit_app_core::ui::data::ViewNotice::error(name), cx);
+        });
+    }
+    let d = data(cx, &view);
+    let titles: Vec<&str> = d["view"]["toasts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        ["four", "open_session: `session` is empty", "three"]
+    );
+    // An info toast goes after its time; the errors stay.
+    view.update(cx, |v, cx| {
+        v.show_local_notice(babysit_app_core::ui::data::ViewNotice::success("done"), cx);
+    });
+    redraw(cx, &view);
+    assert_eq!(data(cx, &view)["view"]["toasts"][0]["title"], "done");
+    cx.executor()
+        .advance_clock(super::toasts::TOAST_TIME + Duration::from_millis(100));
+    settle(cx, &view, "the info toast gone", |v, _| {
+        v.data()["view"]["toasts"][0]["title"] == "four"
+    });
+    assert_eq!(
+        data(cx, &view)["view"]["toasts"].as_array().unwrap().len(),
+        2
     );
 }
 

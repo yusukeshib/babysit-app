@@ -49,8 +49,8 @@ refused.
 ```
 
 - **Nodes**: containers (`row`, `column`, `scroll`, `pressable`,
-  `collapsible`, `sheet`, `toast`), repetition (`for_each`), content (`text`, `spans`, `markdown`, `icon`,
-  `tag`, `raw_json`, `images`, `virtual_list`) and controls (`textarea`, `select`, `button`,
+  `collapsible`, `sheet`, `toast`, `toast_stack`), repetition (`for_each`), content (`text`, `spans`, `markdown`, `icon`,
+  `tag`, `raw_json`, `images`, `progress`, `virtual_list`) and controls (`textarea`, `select`, `button`,
   `menu_button`). Every node needs a stable `id`; any node can have
   `visible: "<condition>"`. A `select`'s options are the array at
   `options`; for options that are objects, `option_value` and
@@ -97,7 +97,7 @@ refused.
   (a dialog item or one of its `choices`). `ui check` reports an
   `answer_dialog` without exactly one answer; the engine refuses an answer
   the method does not take, one to a dialog that no longer waits, and a
-  second one while the first is being written (a transcript notice).
+  second one while the first is being written (a warning toast).
   Dialogs pi asked before the app attached are found in the output before
   it, and those a session was left with pending are kept, and shown too
   (see [architecture.md](architecture.md)). The default template shows the
@@ -141,8 +141,8 @@ refused.
   over it. Nothing is inserted while the textarea is hidden or disabled.
   While the open session is on another host, the files are uploaded to
   that host first (babysit 0.27.0, `babysit put`) and their paths there
-  are inserted once uploaded; progress and failures show in
-  `$.view.notice`, and folders are not uploaded. `ui check` reports an id that is not a textarea of `layout`, and
+  are inserted once uploaded; progress and failures show in toasts
+  (`$.view.toasts`), and folders are not uploaded. `ui check` reports an id that is not a textarea of `layout`, and
   `drop_files` inside a template. The default definition drops onto its
   `main` column, into the composer.
 - **Touch screens and narrow windows**: `$.view.touch` is true in the
@@ -258,7 +258,7 @@ refused.
   interpolation, e.g. `"file": "{{ item.file }}"`) names a file on the
   open session's host while the path is not empty. Its context menu has
   Download, which saves the file to ~/Downloads (`name 2.ext` when
-  `name.ext` is there; `$.view.notice` says how it went), and the text
+  `name.ext` is there; a toast says how it went), and the text
   dragged out of the window (to the Finder, the Desktop, ...) is
   downloaded where it is dropped. A relative path starts at the session's
   working directory, `~` at the home directory there; the host needs
@@ -310,28 +310,58 @@ refused.
 - **Double clicks**: a `pressable` runs its `action` on the first click
   of a double click only; the further clicks run nothing (a double click
   on a session row opens it once, and on a host header toggles it once).
-- **Toasts**: a `toast` (only in `layout`) is a notice floating at the
-  top center of its parent, just under the title bar, over the content:
-  it takes no room, so nothing moves when it appears. It is a pill on
-  the toast material (translucent; dark in dark mode, light in light
-  mode, with a hairline border and a shadow) with its children in a
-  row, then, when it has a `dismiss` action, a small round close button
-  (✕) that runs it. It shows while its `visible` holds; the app never
-  hides it on a timer. `gap` spaces the children (default 10) and
-  `max_width` caps its width (default 560; long text should `truncate`).
-  Put it in the root to center it in the window, after the content and
-  before any sheets (later siblings draw on top). Toasts shown at once
-  overlap, so show one at a time. `ui check` checks `dismiss` like a
-  sheet's and reports a toast inside a template. The default definition
-  shows the app update in one (`update-toast`): "babysit 0.1.N is
-  ready" with Restart to Update (`apply_update`), "Installing babysit
-  0.1.N…" while it installs, and the error after a failed install, with
-  Restart to Update to retry; ✕ runs `dismiss_update`. A second toast
-  (`update-check-toast`) shows the result of babysit > Check for
-  Updates… (`$.view.update_check`): "babysit 0.1.N is up to date" or why
-  the check failed; its ✕ runs `dismiss_update` too. The app menu's
+- **Toasts**: a `toast` is a notice floating at the top center of its
+  parent, just under the title bar, over the content: it takes no room,
+  so nothing moves when it appears. It is a pill on the toast material
+  (translucent; dark in dark mode, light in light mode, with a hairline
+  border and a shadow) with its children in a row, then, when it has a
+  `dismiss` action, a small round close button (✕) that runs it. It
+  shows while its `visible` holds. `gap` spaces the children (default
+  10) and `max_width` caps its width (default 560; text without
+  `truncate` wraps). Toasts on their own overlap. A `toast_stack` (only
+  in `layout`, not inside another) stacks its toasts instead: it floats
+  at the top center of its parent and puts its children one under the
+  other (`gap`, default 8), typically a `for_each` over `$.view.toasts`
+  with one `toast` in it (`ui check` accepts a toast there, and reports
+  one inside any other template or `for_each`). A toast of a stack tells
+  the window while the pointer is on it, by its element's `key`. Put
+  either in the root, after the content and before any sheets (later
+  siblings draw on top). `ui check` checks `dismiss` like a sheet's.
+  `$.view.toasts` holds, newest first and at most 3 (an older one pushed
+  past them is dropped), the engine's notices (`$.deck.notices`: what
+  the user's actions did, and commands the app could not send), the
+  window's own (an action it could not carry out, an upload or
+  download, the engine stopped), the app update and the result of
+  babysit > Check for Updates…. Each has a `key`, a `level` (`info`,
+  `success`, `warning`, `error`, `progress`, with a boolean per level),
+  a `title`, a `detail` (empty without; also as `error_detail` for an
+  error and `secondary_detail` otherwise, for conditions), for progress with a bar
+  `has_bar`, `fraction` (0 to 1, null when unknown) and `percent_text`,
+  and `restart` when it offers Restart to Update. Info and success toasts
+  go after about 4 s, not while the pointer is on them (except one that
+  offers an action); warnings and errors stay until closed; progress
+  stays until its result replaces it. `dismiss_toast` closes one (by
+  default the item's `key`): an engine notice is dismissed in the engine,
+  a window notice goes, the update toasts close as `dismiss_update`
+  closes them. The default definition draws them all in one stack
+  (`toasts`): an icon by level (an `i` for info, a check for success,
+  the warning sign in orange for warnings and errors, a spinner for
+  progress), the title, the detail in red under it for errors (in the
+  secondary color otherwise), a progress bar with its percentage while
+  an update downloads, Restart to Update when offered, and ✕. Check for
+  Updates… shows "Checking for Updates…" at once, then "Downloading
+  babysit 0.1.N…" with the bar, "Verifying babysit 0.1.N…", and its
+  result: "babysit 0.1.N is ready" (the update toast), "babysit 0.1.N
+  is up to date" or "Could not check for updates" with why. An offered
+  update shows "babysit 0.1.N is ready" with Restart to Update,
+  "Installing babysit 0.1.N…" while it installs, and the error after a
+  failed install, with Restart to Update to retry. The app menu's
   Restart to Update (0.1.N)… and Check for Updates… items are the
   window's, not the definition's.
+- **Progress bars**: a `progress` node draws a bar for `value`, a path
+  to the fraction done (0 to 1); a value that is not a number draws an
+  indeterminate bar. `width` fixes its width, else it fills the row.
+  The `spinner` symbol of an `icon` turns.
 - **History**: the window keeps the sessions it showed, as a browser
   does, in memory: every change of the open session is a visit (a click
   in the sidebar, `open_adjacent_session`, a `babysit://` link, a new
@@ -395,7 +425,7 @@ refused.
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
   `reset_filter`, `toggle_host`, `add_host` (a host followed besides the transport's own, saved in
   `state.json` once it answers; one that does not is refused with an error
-  notice),
+  toast),
   `reconnect` (connect again at once, without waiting for the retry),
   `set_tag`, `set_view`, `load_earlier`, and
   the window-only `go_back` / `go_forward` (the window's history, see
@@ -410,7 +440,7 @@ refused.
   when `$.view.update_check` shows one, else hide the update toast for
   that version: `$.view.update.toast` turns false until a newer version is
   offered, the app restarts or Check for Updates… finds it again; the
-  update stays offered). A name alone works
+  update stays offered) and `dismiss_toast` (see Toasts). A name alone works
   for actions that need no argument (`"stop_session"`); otherwise write
   `{"name": "set_view", "value": "screen"}`. The schema (`Action` and
   `ActionSpec`, and `x-actions`) lists every action, its description and
@@ -437,7 +467,7 @@ refused.
   The window resolves the
   bindings in the arguments and sends the result to the engine (see
   [architecture.md](architecture.md)); an action that still does not
-  parse runs nothing, and `$.view.notice` says why (an unknown action, or
+  parse runs nothing, and an error toast says why (an unknown action, or
   the arguments a known one rejects). A `session` or `host` that is given
   but interpolates to nothing is such a rejection: the action never falls
   back to the item or the open session then (a confirmed Stop whose
@@ -453,7 +483,7 @@ refused.
   and runs (`$.session.can_send`), connected or not: the engine answers
   once the entry is queued, and it is sent once the network lets it.
   `abort`, `dequeue` and `send_rpc` (and a prompt longer than the outbox
-  takes, 100 KiB of JSON) are refused (with a transcript notice) unless
+  takes, 100 KiB of JSON) are refused (with a warning toast) unless
   the session is controlled and live (`$.session.connected`), and a
   prompt among them also while the outbox has unsent entries for the
   session. Until the engine answers, `send_prompt` from the same textarea
@@ -462,7 +492,7 @@ refused.
   after it stays, and text edited otherwise is left as it is; a refused
   prompt's text stays. `cancel_outbox` puts a cancelled prompt's text
   back in the composer, before its text (an answer has none); one that
-  came too late (the entry was sent) is shown in `$.view.notice`. `abort` interrupts
+  came too late (the entry was sent) is shown in a toast. `abort` interrupts
   as pi's Esc does (`clear_queue`, then `abort`) and `dequeue` only
   takes the queue (`clear_queue`); the texts taken go back to the textarea that ran the action (one of whose `keys`
   it is), else to the composer (the first `autofocus` textarea), before
@@ -490,7 +520,11 @@ refused.
   them above the composer, with Retry and Cancel;
   `$.session.stale_text` says how old its transcript is while
   its connection does not work after it worked, e.g. `updated 3 min ago`,
-  empty otherwise),
+  empty otherwise; `$.session.status_text` says how the connection is
+  (`reconnecting from offset N`, an error, `session exited …`) and
+  `$.session.connection_note` what a reconnect is doing (`status failed,
+  retrying: …`), empty once live: the connection's state is the header's,
+  never the transcript's, except the session's exit, its last line),
   `$.current` (its transcript items, by `kind`; `$.current.stats` is
   pi's footer status line; item keys stay the same
   when earlier output is loaded, and `$.current.prepended` is how far the
@@ -510,17 +544,20 @@ refused.
   `$.screen` (process views), `$.filter`, `$.hosts`, `$.deck` (list errors,
   `list_stale_text`: how old the rows are while no host's list is
   followed, e.g. `offline · list updated 3 min ago`, empty otherwise;
-  busy, the engine's notice, pending Stop), `$.input.<id>` (controls) and
-  `$.view`, the window's own state: `notice` (an action the window could
-  not carry out, or the engine stopped; the default definition shows it
-  instead of `$.deck.notice`), the open `new_session` and `rename` sheets,
+  a host whose list stream worked in this run and ended is not an error
+  while it reconnects, only after 15 s down (`<host>: reconnecting…`);
+  busy, `notices`: the engine's notices, newest first, at most 3, each
+  with `key`, `id`, `level`, `error`, `warning` and `text`, until
+  dismissed; pending Stop), `$.input.<id>` (controls) and
+  `$.view`, the window's own state: `toasts` (see Toasts), the open `new_session` and `rename` sheets,
   `update` (a verified app update with `version`, `state` (`ready`,
   `installing`, `failed`), the booleans `ready`, `installing` and
   `failed` for conditions, `toast` (not dismissed with `dismiss_update`,
   and no `update_check` toast) and `error`, null while there is none),
   `update_check` (Check for Updates… in the app menu: `state`
-  (`checking`, `up_to_date`, `failed`) with its booleans, `toast` (a
-  result to show), `version` (the running one, when up to date) and
+  (`checking`, `downloading`, `verifying`, `up_to_date`, `failed`) with
+  its booleans, `fraction` (downloading), `toast`, `version` (the running
+  one when up to date, the newer one while downloading or verifying) and
   `error`, null without a check or once its toast is closed), `ui` (the definition's load
   `status` and `errors`) and `history` (`can_go_back`, `can_go_forward`,
   see History). The window sets only `$.input` and `$.view`,

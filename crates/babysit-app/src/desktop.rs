@@ -167,13 +167,14 @@ pub fn main() -> ExitCode {
             .and_then(|definition| {
                 // The data has the optional fields the definition reads.
                 let uses = definition.uses;
-                let data = if live {
+                let (data, header) = if live {
                     live_data(session.as_deref(), Duration::from_secs(wait), uses)?
                 } else {
                     let fixture = fixture.expect("clap requires --fixture without --live");
-                    fixture_data(&fixture, sessions.as_deref(), uses)?
+                    let data = fixture_data(&fixture, sessions.as_deref(), uses)?;
+                    (data, engine::SessionHeader::default())
                 };
-                ui_render(definition, data, &out, width, height)
+                ui_render(definition, data, header, &out, width, height)
             })
             .map(|()| ExitCode::SUCCESS),
         None => {
@@ -600,6 +601,7 @@ fn fixture_data(
         state: ConnState::Live,
         offset: framer.offset(),
         catch_up: None,
+        note: None,
     };
     let session_rows = match sessions {
         Some(p) => Some(parse_list(
@@ -625,7 +627,7 @@ fn live_data(
     session: Option<&str>,
     wait: Duration,
     uses: ui::DataUses,
-) -> Result<serde_json::Value> {
+) -> Result<(serde_json::Value, engine::SessionHeader)> {
     use babysit_app_core::engine::protocol::{Action, Event, Method};
     let session = session
         .map(|s| {
@@ -673,7 +675,14 @@ fn live_data(
             if header.list_loaded && opened {
                 // Let a live stream deliver what is already buffered.
                 std::thread::sleep(Duration::from_millis(500));
-                return block(Method::State).map_err(anyhow::Error::msg);
+                let data = block(Method::State).map_err(anyhow::Error::msg)?;
+                // The header of that state (its notices show as toasts).
+                while let Ok(event) = events.try_recv() {
+                    header = match event {
+                        Event::Snapshot { header, .. } | Event::Patch { header, .. } => header,
+                    };
+                }
+                return Ok((data, header));
             }
             if std::time::Instant::now() >= deadline {
                 bail!(
@@ -704,10 +713,12 @@ fn load_definition(file: &Path) -> Result<ui::Definition> {
     }
 }
 
-/// Renders `data` with `definition` offscreen to `out`.
+/// Renders `data` (with the engine's `header` of it) with `definition`
+/// offscreen to `out`.
 fn ui_render(
     definition: ui::Definition,
     data: serde_json::Value,
+    header: engine::SessionHeader,
     out: &Path,
     width: f32,
     height: f32,
@@ -733,7 +744,7 @@ fn ui_render(
             move |window, cx| {
                 cx.new(|cx| {
                     let mut v = WindowView::new(definition, None, window, cx);
-                    v.show_data(data, window, cx);
+                    v.show_data(data, header, window, cx);
                     v
                 })
             },

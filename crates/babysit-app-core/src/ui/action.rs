@@ -401,6 +401,15 @@ pub enum ActionSpec {
     /// version is offered, the app restarts or Check for Updates… finds
     /// it again. The update stays offered (`$.view.update`).
     DismissUpdate {},
+    /// Close a toast of `$.view.toasts`: an engine notice is removed from
+    /// `$.deck.notices`, a window notice goes, the update toasts close as
+    /// `dismiss_update` closes them.
+    DismissToast {
+        /// The toast's key. Default: the template item's `key` (an element
+        /// of `$.view.toasts`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Text>,
+    },
     /// Load the output before what the open transcript shows
     /// (its `earlier` row), e.g. as the transcript list's
     /// `on_reach_start`. Does nothing when there is none, or while it
@@ -813,6 +822,7 @@ impl ActionSpec {
             ActionSpec::SetView { .. } => "set_view",
             ActionSpec::ApplyUpdate { .. } => "apply_update",
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
+            ActionSpec::DismissToast { .. } => "dismiss_toast",
             ActionSpec::LoadEarlier { .. } => "load_earlier",
         }
     }
@@ -965,6 +975,8 @@ pub enum LocalAction {
     ApplyUpdate,
     /// Hide the update toast for the offered version.
     DismissUpdate,
+    /// Close the toast with this key (`$.view.toasts`).
+    DismissToast { key: String },
     /// Show the session shown before the current one (the window's
     /// history).
     GoBack,
@@ -1192,6 +1204,11 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::CancelRename {} => Local(LocalAction::CancelRename),
         ActionSpec::ApplyUpdate {} => Local(LocalAction::ApplyUpdate),
         ActionSpec::DismissUpdate {} => Local(LocalAction::DismissUpdate),
+        ActionSpec::DismissToast { key } => Local(LocalAction::DismissToast {
+            key: text(key)
+                .or_else(|| Some(scope.item?.get("key")?.as_str()?.to_owned()))
+                .ok_or("dismiss_toast: no `key` (needs one or a toast item)")?,
+        }),
         ActionSpec::RenameSession {
             host,
             session,
@@ -1338,6 +1355,7 @@ mod tests {
                 "set_view",
                 "apply_update",
                 "dismiss_update",
+                "dismiss_toast",
                 "load_earlier",
             ]
         );

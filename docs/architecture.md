@@ -72,16 +72,18 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     the transcripts of the sessions opened last, in the store, see
     Mirrors below). `$` is serialized from typed structs, and the
     data model schema (`ui::data`) is made of the same types, so the two
-    cannot differ. An action that fails says why in `$.deck.notice`; what
-    happens in the open session (including a command it refused) is a
-    notice in its transcript.
+    cannot differ. An action that fails says why in `$.deck.notices` (as
+    does a command the app could not send to the open session), which the
+    window shows as toasts; the open session's connection state is its
+    header's (`$.session.status_text`, `$.session.connection_note`), and
+    only its exit is a notice in its transcript, besides pi's own.
   - `engine::protocol`: the in-process API of `EngineHandle`: requests
     (`state`, `action`, `uses`), each with one response, and the events of
     `EngineHandle::subscribe`. A subscription gets a snapshot,
     then patches, each with the typed `SessionHeader` of its revision (the
     open session, its status, whether the list has loaded, its title, how
     far earlier output moved the transcript,
-    whether earlier output can be loaded, the engine's notice, and every
+    whether earlier output can be loaded, the engine's notices, and every
     session the hosts list, which `$` has only filtered): what the
     window acts on (and `ui render --live`, which waits for the list and
     the session to load), so neither reads `$` by fixed paths. A patch can
@@ -147,7 +149,9 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   app goes to the background, where iOS may end it without notice (see
   The store below). The window holds only view state
   (scroll, expanded blocks, focus, hover, draft text, the New Session and
-  Rename sheets, its notice, the app update, the history of sessions it
+  Rename sheets, its toasts (`$.view.toasts`: the engine's notices from
+  the header, its own notices, the app update; their order, the 3 shown,
+  info timers paused under the pointer), the app update, the history of sessions it
   showed: every change of the header's session is a visit, and
   `go_back` / `go_forward` open an earlier or later one the header still
   lists). It applies engine events to
@@ -222,7 +226,12 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   rejected), and `events` tried again every 60 s; any other end of a stream
   is a disconnect, tried again after 3 s (a stream that ends before `hello`,
   or a failed poll, doubles the pause up to 10 s; see Flaky networks
-  below). At start, the rows and the `babysit hosts` answer the store kept
+  below). Such an end is routine for a host whose stream worked in this
+  run (`hello`): it is not followed meanwhile, but `$.deck.list_error`
+  says nothing while it reconnects, and only `<host>: reconnecting…`
+  (without the raw reason, which goes to stderr) once it has been down
+  15 s. A host that never connected in this run shows its error at once.
+  At start, the rows and the `babysit hosts` answer the store kept
   show at once: the stored hosts are followed at once (until `babysit
   hosts` answers), and each host's stored rows show until its first
   snapshot of this run replaces them. Stored rows do not count as the
@@ -314,13 +323,16 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   the session is open (from 1 s, doubling up to 5 s), never given up on.
   When the output is shorter than the offset (the
   session restarted), the driver starts over with a window at the new
-  end, keeping the transcript's notices. An outage adds one `reconnecting` notice (and the
-  first failed `status` of it), however many attaches it takes; the attach
-  that works ends it with `reconnected`. Prompts and dialog answers go
+  end, keeping the transcript's notices. An outage shows in the header,
+  not the transcript: `$.session.status_text` (`reconnecting from offset
+  N`, an error) and `$.session.connection_note` (the first failed
+  `status` of it, commands unanswered, the transcript loaded again),
+  however many attaches it takes; the attach that works clears them.
+  The session's exit is the transcript's last line. Prompts and dialog answers go
   through the outbox (below), connected or not. Every other command
   (`abort`, `clear_queue`, the definition's `send_rpc`, and a prompt too
   long for the outbox) takes the live path: written to the attachment
-  only while attached and live, refused with a transcript notice while
+  only while attached and live, refused with a warning notice (a toast) while
   connecting, reconnecting or after the end, never queued, and answered
   once it is written (a refused prompt stays in the composer). A
   live-path prompt is also refused while the outbox has unsent entries
@@ -384,7 +396,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   of pi's JSONL. `cancel_outbox` takes a queued or failed entry out at
   once, offline too, and the window puts a prompt's text back in the
   composer (editing is cancelling and writing again); one whose earlier
-  try had no answer adds a notice that it may have been sent. An entry
+  try had no answer adds a warning notice (a toast) that it may have been sent. An entry
   being sent cannot be called back: the cancel waits for that call and
   is honoured only when it wrote nothing (it is not sent again);
   otherwise it was sent, the cancel fails with that, and the entry says

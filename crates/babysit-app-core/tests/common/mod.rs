@@ -274,7 +274,7 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
         d["current"]["prepended"].as_u64().is_some_and(|n| n > 0)
     }));
     // A failed action leaves a notice, commands are not sent to it (a
-    // notice item), and a Stop waits for its confirmation (with no other
+    // warning notice), and a Stop waits for its confirmation (with no other
     // action in between).
     let _ = act(
         &h,
@@ -290,7 +290,11 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
             rpc: json!({"type": "get_state"}),
         },
     );
-    states.push(wait(&h, "the notice", |d| d["deck"]["notice"].is_object()));
+    states.push(wait(&h, "the notices", |d| {
+        d["deck"]["notices"]
+            .as_array()
+            .is_some_and(|n| n.len() == 2)
+    }));
     act(
         &h,
         Action::StopSession {

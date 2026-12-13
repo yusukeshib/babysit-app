@@ -74,9 +74,28 @@ pub(super) enum UpdateState {
 #[derive(Debug, PartialEq)]
 pub(super) enum UpdateCheck {
     Checking,
+    /// A newer version downloads: `received` of `total` bytes (0:
+    /// unknown).
+    Downloading {
+        version: String,
+        received: u64,
+        total: u64,
+    },
+    /// A newer version is verified and staged.
+    Verifying(String),
     /// Nothing newer than the running version (`0.1.<N>`).
     UpToDate(String),
     Failed(String),
+}
+
+impl UpdateCheck {
+    /// The check still runs (no result yet).
+    pub(super) fn runs(&self) -> bool {
+        matches!(
+            self,
+            UpdateCheck::Checking | UpdateCheck::Downloading { .. } | UpdateCheck::Verifying(_)
+        )
+    }
 }
 
 impl WindowView {
@@ -140,6 +159,25 @@ impl WindowView {
                 eprintln!("babysit-app: check for updates: {e}");
                 self.update_check = Some(UpdateCheck::Failed(e));
             }
+            // Only while the check's toast is open: one closed stays
+            // closed until the result.
+            update::Report::Progress(p) => {
+                if !self.update_check.as_ref().is_some_and(UpdateCheck::runs) {
+                    return;
+                }
+                self.update_check = Some(match p {
+                    update::Progress::Downloading {
+                        version,
+                        received,
+                        total,
+                    } => UpdateCheck::Downloading {
+                        version,
+                        received,
+                        total,
+                    },
+                    update::Progress::Verifying { version } => UpdateCheck::Verifying(version),
+                });
+            }
         }
         self.update_changed(cx);
     }
@@ -147,7 +185,7 @@ impl WindowView {
     /// Check for Updates…: asks the update thread to check at once. Its
     /// result comes as [`Self::update_reported`].
     pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        if self.update_check == Some(UpdateCheck::Checking) {
+        if self.update_check.as_ref().is_some_and(UpdateCheck::runs) {
             return;
         }
         let Some(checker) = &self.update_checker else {
@@ -217,10 +255,7 @@ impl WindowView {
     /// Hides the update toast (`dismiss_update`): the result of Check for
     /// Updates… when it shows one, else the offered build's.
     pub(super) fn dismiss_update(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.update_check,
-            Some(UpdateCheck::UpToDate(_) | UpdateCheck::Failed(_))
-        ) {
+        if self.update_check.is_some() {
             self.update_check = None;
             return self.update_changed(cx);
         }
@@ -240,7 +275,7 @@ impl WindowView {
                 Some(u) => UpdateMenu::Ready(u.staged.version.clone()),
             },
             can_check: self.update_checker.is_some(),
-            checking: self.update_check == Some(UpdateCheck::Checking),
+            checking: self.update_check.as_ref().is_some_and(UpdateCheck::runs),
         }
     }
 

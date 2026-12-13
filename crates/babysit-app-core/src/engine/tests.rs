@@ -1073,7 +1073,7 @@ fn new_session_runs_pi_and_opens_it() {
     assert_eq!(d["session"]["id"], new1.as_str());
     assert_eq!(d["session"]["kind"], "deck");
     assert_eq!(d["deck"]["busy"], Value::Null);
-    assert_eq!(d["deck"]["notice"]["level"], "info");
+    assert_eq!(d["deck"]["notices"][0]["level"], "info");
     // The list is refreshed and shows the new session, selected.
     deck.wait_data("the new row", |d| {
         sessions(d)
@@ -1148,7 +1148,7 @@ fn stop_session_kills_the_named_session() {
     });
     assert!(fake.log(|l| l.lists) > lists_before, "list refreshed");
     assert_eq!(row(&d, &r_ref.host, &r_ref.id)["running"], false);
-    assert_eq!(d["deck"]["notice"]["level"], "info");
+    assert_eq!(d["deck"]["notices"][0]["level"], "info");
     assert_eq!(d["deck"]["busy"], Value::Null);
 
     // Another row.
@@ -1946,8 +1946,15 @@ fn interrupt_clears_the_queue_then_aborts() {
     assert_eq!(r["steering"], json!([]));
     assert_eq!(r["follow_up"], json!([]));
     assert_eq!(writes_of(&fake, "abort").len(), 2);
+    // A toast (a warning notice), not a transcript line.
+    let d = deck.data();
+    assert_eq!(
+        d["deck"]["notices"][0]["text"],
+        "clear_queue failed: no response"
+    );
+    assert_eq!(d["deck"]["notices"][0]["level"], "warning");
     assert!(
-        deck.data()["current"]["items"]
+        !d["current"]["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -2078,6 +2085,23 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     assert_eq!(d["session"]["status"], "reconnecting");
     assert_eq!(d["session"]["reconnect_offset"], 4242);
     assert_eq!(d["session"]["status_text"], "reconnecting from offset 4242");
+    // In the header, not the transcript.
+    let notices = |d: &Value| {
+        items(d)
+            .iter()
+            .filter(|i| i["kind"] == "notice")
+            .map(|i| i["text"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(notices(&d), Vec::<String>::new());
+    // A step of the reconnect is the header's note until it is live.
+    deck.inject(vec![Update::Status("status failed, retrying: down".into())]);
+    let d = deck.data();
+    assert_eq!(
+        d["session"]["connection_note"],
+        "status failed, retrying: down"
+    );
+    assert_eq!(notices(&d), Vec::<String>::new());
     assert!(!disabled(&d, "input"), "input disabled while reconnecting");
     assert_composer(&d, true);
     // A prompt goes anyway; Interrupt is refused (live only).
@@ -2087,10 +2111,19 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     let e = deck.act(json!({"name": "abort"})).unwrap_err();
     assert!(e.starts_with("not connected"), "{e}");
     assert!(writes_of(&fake, "abort").is_empty());
+    // The refusal is a toast (a warning notice), not a transcript line.
+    let d = deck.data();
+    assert_eq!(d["deck"]["notices"][0]["text"], e);
+    assert_eq!(d["deck"]["notices"][0]["level"], "warning");
+    assert_eq!(notices(&d), Vec::<String>::new());
 
-    // Live again, then the session exits.
+    // Live again ("reconnected" only clears the state), then the
+    // session exits.
     deck.inject(vec![Update::State(ConnState::Live)]);
-    assert!(!disabled(&deck.data(), "input"));
+    let d = deck.data();
+    assert!(!disabled(&d, "input"));
+    assert_eq!(d["session"]["connection_note"], "");
+    assert_eq!(notices(&d), Vec::<String>::new());
     deck.inject(vec![Update::State(ConnState::Exited(SessionStatus {
         state: SessionState::Stopped("killed".into()),
         output_bytes: 0,
@@ -2102,6 +2135,8 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     assert_eq!(d["session"]["running"], false);
     assert_eq!(d["session"]["exit_code"], 143);
     assert_eq!(d["session"]["status_text"], "session killed, exit code 143");
+    // The exit is the transcript's last line too.
+    assert_eq!(notices(&d), ["session killed, exit code 143"]);
     assert_eq!(d["current"]["streaming"], false);
     assert!(disabled(&d, "input"));
     // Ended: no composer, a note instead; nothing is sent.
@@ -2468,7 +2503,7 @@ fn stop_needs_a_confirming_call_unless_deck() {
     );
     assert!(d["deck"]["confirm_stop"]["host_label"].is_string());
     // The sheet asks; no notice.
-    assert_eq!(d["deck"]["notice"], Value::Null);
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
     // cancel_stop drops it.
     deck.act(json!({"name": "cancel_stop"})).unwrap();
     assert_eq!(deck.data()["deck"]["confirm_stop"], Value::Null);
@@ -2490,7 +2525,7 @@ fn stop_needs_a_confirming_call_unless_deck() {
     let d = deck.data();
     assert_eq!(d["session"]["stop_label"], "Stop");
     assert_eq!(d["deck"]["confirm_stop"], Value::Null);
-    assert_eq!(d["deck"]["notice"], Value::Null);
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
     deck.act(target("stop_session", &sub)).unwrap();
     assert!(fake.log(|l| l.kills.is_empty()));
     // The second click of a double-click (on the place where Confirm Stop
@@ -2619,7 +2654,7 @@ fn filter_changes_are_persisted() {
     let e = deck
         .act(json!({"name": "set_filter", "field": "kinds", "value": "robot"}))
         .unwrap_err();
-    assert_eq!(deck.data()["deck"]["notice"]["text"], e);
+    assert_eq!(deck.data()["deck"]["notices"][0]["text"], e);
 
     deck.act(json!({"name": "reset_filter"})).unwrap();
     assert_eq!(deck.data()["filter"]["is_default"], true);
@@ -2772,7 +2807,7 @@ fn invalid_state_file_falls_back_to_defaults() {
     let deck = Deck::with_state(&fake, Some(path.clone()));
     let d = deck.data();
     assert_eq!(d["filter"]["is_default"], true);
-    assert_eq!(d["deck"]["notice"]["level"], "error");
+    assert_eq!(d["deck"]["notices"][0]["level"], "error");
     // Moved aside, never overwritten: the next save writes a new file.
     let bad = path.with_file_name("state.json.bad");
     assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{ nope");
@@ -2805,7 +2840,7 @@ fn a_state_file_with_unknown_values_keeps_the_others() {
     let fake = Fake::new();
     let deck = Deck::with_state(&fake, Some(path.clone()));
     let d = deck.data();
-    assert_eq!(d["deck"]["notice"]["level"], "warning");
+    assert_eq!(d["deck"]["notices"][0]["level"], "warning");
     assert_eq!(d["filter"]["kinds"], json!(["deck"]));
     assert_eq!(d["filter"]["running_only"], false);
     let bad = path.with_file_name("state.json.bad");
@@ -3642,7 +3677,7 @@ fn session_actions_must_name_the_open_session() {
     ] {
         let e = deck.act(a.clone()).unwrap_err();
         assert!(e.contains("is not the open session"), "{a}: {e}");
-        assert_eq!(deck.data()["deck"]["notice"], Value::Null, "{a}");
+        assert_eq!(deck.data()["deck"]["notices"][0], Value::Null, "{a}");
     }
     assert!(writes_of(&fake, "abort").is_empty());
     assert!(writes_of(&fake, "prompt").is_empty());
@@ -3843,7 +3878,7 @@ fn a_links_local_host_is_the_host_of_the_session_showing_it() {
     // An explicit host is that host, wherever the link is shown.
     open_link(&deck, "ts://h1", "r1", Some("local"));
     wait_open(&deck, "ts://h1", "r1");
-    assert_eq!(deck.data()["deck"]["notice"], Value::Null);
+    assert_eq!(deck.data()["deck"]["notices"][0], Value::Null);
 }
 
 /// A link naming this machine's tailnet host opens the local session, also
@@ -3887,6 +3922,69 @@ fn a_link_opens_a_hidden_session() {
     assert_eq!(d["session"]["kind"], "deck");
 }
 
+/// Notices stack newest first, three at most, each until dismissed by
+/// id (which cancels no pending Stop); the header has them too.
+#[test]
+fn notices_stack_until_dismissed() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.h.with(|e| {
+        e.notify(NoticeLevel::Error, "one");
+        e.notify(NoticeLevel::Info, "two");
+        e.notify(NoticeLevel::Warning, "three");
+    });
+    let d = deck.wait_data("three", |d| {
+        d["deck"]["notices"]
+            .as_array()
+            .is_some_and(|n| n.len() == 3)
+    });
+    let texts = |d: &Value| {
+        d["deck"]["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&d), ["three", "two", "one"]);
+    assert_eq!(d["deck"]["notices"][2]["error"], true);
+    assert_eq!(d["deck"]["notices"][0]["warning"], true);
+    assert_eq!(
+        d["deck"]["notices"][0]["key"],
+        format!("notice-{}", d["deck"]["notices"][0]["id"])
+    );
+    // A fourth pushes the oldest out.
+    deck.h.with(|e| e.notify(NoticeLevel::Info, "four"));
+    let d = deck.wait_data("four", |d| d["deck"]["notices"][0]["text"] == "four");
+    assert_eq!(texts(&d), ["four", "three", "two"]);
+    let header = deck.h.with(|e| e.header());
+    assert_eq!(
+        header
+            .notices
+            .iter()
+            .map(|n| n.text.as_str())
+            .collect::<Vec<_>>(),
+        ["four", "three", "two"]
+    );
+    // Dismissed by id; an unknown id is no error.
+    let id = d["deck"]["notices"][1]["id"].as_u64().unwrap();
+    deck.act(json!({"name": "dismiss_notice", "id": id}))
+        .unwrap();
+    deck.act(json!({"name": "dismiss_notice", "id": 999}))
+        .unwrap();
+    let d = deck.wait_data("dismissed", |d| {
+        d["deck"]["notices"]
+            .as_array()
+            .is_some_and(|n| n.len() == 2)
+    });
+    assert_eq!(texts(&d), ["four", "two"]);
+    // Starting an action leaves them (they are not the last outcome only).
+    deck.act(json!({"name": "set_filter", "field": "query", "value": "x"}))
+        .unwrap();
+    assert_eq!(texts(&deck.data()), ["four", "two"]);
+}
+
 /// A link to a session its host does not list is not opened: a notice
 /// says it was not found. One whose row arrives while it waits opens.
 #[test]
@@ -3895,15 +3993,18 @@ fn a_link_to_a_missing_session_says_so() {
     let deck = Deck::new(&fake);
     deck.open("ts://h1", "r1");
     open_link(&deck, "local", "gone", Some("ts://h1"));
-    let d = deck.wait_data("the notice", |d| d["deck"]["notice"] != Value::Null);
-    assert_eq!(d["deck"]["notice"]["text"], "session gone not found on h1");
-    assert_eq!(d["deck"]["notice"]["level"], "error");
+    let d = deck.wait_data("the notice", |d| d["deck"]["notices"][0] != Value::Null);
+    assert_eq!(
+        d["deck"]["notices"][0]["text"],
+        "session gone not found on h1"
+    );
+    assert_eq!(d["deck"]["notices"][0]["level"], "error");
     assert_eq!(d["session"]["id"], "r1", "the open session stays");
     assert_eq!(deck.fake.log(|l| l.logs.len()), 0, "nothing read");
 
     open_link(&deck, "local", "gone", None);
     let d = deck.wait_data("the local notice", |d| {
-        d["deck"]["notice"]["text"] == "session gone not found on This Mac"
+        d["deck"]["notices"][0]["text"] == "session gone not found on This Mac"
     });
     assert_eq!(d["session"]["id"], "r1");
 
@@ -3955,7 +4056,7 @@ fn a_link_opens_a_session_that_ended_before_the_list_window() {
             .with(|e| e.open.as_ref().is_some_and(|o| !o.conn.control))
     );
     assert_eq!(d["session"]["title"], "an old task");
-    assert_eq!(d["deck"]["notice"], Value::Null);
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
     let old = SessionRef::new("ts://h1", "old");
     assert!(fake.log(|l| l.logs.iter().any(|(s, _)| *s == old)));
     assert!(!fake.log(|l| l.attaches.contains(&old)), "never attached");
@@ -3975,12 +4076,12 @@ fn a_link_says_when_the_full_list_cannot_be_read() {
     let deck = Deck::new(&fake);
     deck.open("ts://h1", "r1");
     open_link(&deck, "local", "old", Some("ts://h1"));
-    let d = deck.wait_data("the notice", |d| d["deck"]["notice"] != Value::Null);
+    let d = deck.wait_data("the notice", |d| d["deck"]["notices"][0] != Value::Null);
     assert_eq!(
-        d["deck"]["notice"]["text"],
+        d["deck"]["notices"][0]["text"],
         "cannot look up session old on h1: ts://h1 unreachable"
     );
-    assert_eq!(d["deck"]["notice"]["level"], "error");
+    assert_eq!(d["deck"]["notices"][0]["level"], "error");
     assert_eq!(d["session"]["id"], "r1", "the open session stays");
 }
 
@@ -4022,9 +4123,9 @@ fn a_link_to_an_unknown_host_is_refused() {
     for host in ["attacker.example", "ts://elsewhere"] {
         open_link(&deck, host, "x", None);
         let d = deck.wait_data("the notice", |d| {
-            d["deck"]["notice"]["text"] == format!("unknown host {host}: session x not opened")
+            d["deck"]["notices"][0]["text"] == format!("unknown host {host}: session x not opened")
         });
-        assert_eq!(d["deck"]["notice"]["level"], "error");
+        assert_eq!(d["deck"]["notices"][0]["level"], "error");
         assert_eq!(d["session"]["id"], "r1", "the open session stays");
     }
     // Past the wait for a row (short in tests).
@@ -4039,7 +4140,7 @@ fn a_link_to_an_unknown_host_is_refused() {
         assert!(e.pending_open.is_some(), "waits for the host set");
     });
     deck.wait_data("the notice after the wait", |d| {
-        d["deck"]["notice"]["text"] == "unknown host attacker.example: session z not opened"
+        d["deck"]["notices"][0]["text"] == "unknown host attacker.example: session z not opened"
     });
     assert_eq!(deck.data()["session"]["id"], "r1");
     assert!(calls().iter().all(|h| h == "ts://h1"), "{:?}", calls());
@@ -4362,13 +4463,17 @@ fn load_earlier_of_a_session_no_longer_open_is_dropped_silently() {
     let read = reads();
     // Its answer, if any, is not an error notice.
     let _ = futures::executor::block_on(in_flight);
-    assert_eq!(deck.data()["deck"]["notice"], Value::Null);
+    assert_eq!(deck.data()["deck"]["notices"][0], Value::Null);
 
     // A request for the old session that arrives after the switch.
     let e = futures::executor::block_on(deck.h.action(load_long())).unwrap_err();
     assert!(e.contains("is not the open session"), "{e}");
     let after = deck.data();
-    assert_eq!(after["deck"]["notice"], Value::Null, "no error is shown");
+    assert_eq!(
+        after["deck"]["notices"][0],
+        Value::Null,
+        "no error is shown"
+    );
     assert_eq!(after["current"], before["current"], "short is unchanged");
     assert_eq!(after["session"], before["session"]);
     assert_eq!(reads(), read, "nothing more was read");
@@ -5273,11 +5378,10 @@ fn a_deck_session_opens_from_the_end_of_its_output_and_loads_earlier() {
         .unwrap();
     let answered = |d: &Value| dialog_item(d, "d1")["pending"] == false;
     deck.wait_data("answered", answered);
-    deck.h.with(|e| {
-        let open = e.open.as_mut().unwrap();
-        open.push_notice(NoticeLevel::Info, "a notice".into());
-        e.mark();
-    });
+    deck.inject(vec![Update::Notice {
+        level: NoticeLevel::Info,
+        text: "a notice".into(),
+    }]);
 
     deck.act(json!({"name": "load_earlier"})).unwrap();
     let d = deck.wait_data("earlier output", |d| {
@@ -5981,7 +6085,7 @@ fn read_json(path: &std::path::Path) -> Value {
 }
 
 fn notice_text(d: &Value) -> String {
-    d["deck"]["notice"]["text"]
+    d["deck"]["notices"][0]["text"]
         .as_str()
         .unwrap_or_default()
         .to_owned()
@@ -6334,13 +6438,13 @@ fn a_failing_store_tells_once_and_goes_on() {
         text.contains("the app goes on without keeping its data"),
         "{text}"
     );
-    deck.h.with(|e| e.notice = None);
+    deck.h.with(|e| e.notices.clear());
     deck.open("local", "s1");
     deck.act(json!({"name": "send_prompt", "text": "still sent"}))
         .unwrap();
     deck.wait("the prompt", |f| prompt_texts(f) == ["still sent"]);
     assert!(deck.act(json!({"name": "flush"})).is_err());
-    assert_eq!(deck.data()["deck"]["notice"], Value::Null, "told once");
+    assert_eq!(deck.data()["deck"]["notices"][0], Value::Null, "told once");
     drop(deck);
     clean(&dir);
 }

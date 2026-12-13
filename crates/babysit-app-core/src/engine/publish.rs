@@ -322,7 +322,6 @@ fn header_of(
         (&data["current"]["items"], &data["current"]["prepended"])
     };
     let first = &list.0[0];
-    let notice = &data["deck"]["notice"];
     super::SessionHeader {
         session: (s["open"] == true).then(|| {
             SessionRef::new(
@@ -340,13 +339,16 @@ fn header_of(
             Some("log_earlier") => first["loading"] == false && first["kept_all"] == false,
             _ => false,
         },
-        notice: (!notice.is_null()).then(|| {
-            let level = serde_json::from_value(notice["level"].clone()).expect("a notice level");
-            (
-                level,
-                notice["text"].as_str().unwrap_or_default().to_owned(),
-            )
-        }),
+        notices: data["deck"]["notices"]
+            .as_array()
+            .expect("a notice list")
+            .iter()
+            .map(|n| super::EngineNotice {
+                id: n["id"].as_u64().expect("a notice id"),
+                level: serde_json::from_value(n["level"].clone()).expect("a notice level"),
+                text: n["text"].as_str().unwrap_or_default().to_owned(),
+            })
+            .collect(),
         listed: std::sync::Arc::new(
             rows.iter()
                 .map(|s| SessionRef::new(s.host.clone(), s.id.clone()))

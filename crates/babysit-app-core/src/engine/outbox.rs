@@ -861,18 +861,16 @@ impl Engine {
     /// Cancels entry `i`: it leaves the outbox and `reply` gets its text
     /// for the composer (a prompt's; none for a dialog answer, whose dialog
     /// can be answered again). One that may have been written says so in
-    /// the transcript.
+    /// a warning notice.
     fn cancelled(&mut self, i: usize, reply: Reply) {
         let e = self.outbox.entries.remove(i);
         if let EntryKind::Answer { request_id } = &e.kind {
             self.answering.remove(request_id);
         }
-        if e.uncertain
-            && let Some(open) = self.open.as_mut().filter(|o| o.session == e.session)
-        {
-            open.push_notice(
+        if e.uncertain {
+            self.notify(
                 NoticeLevel::Warning,
-                "cancelled, but an earlier try may have sent it".into(),
+                "cancelled, but an earlier try may have sent it",
             );
         }
         let text = (e.kind == EntryKind::Prompt).then_some(e.text);

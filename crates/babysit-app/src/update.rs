@@ -304,6 +304,24 @@ pub enum Report {
     /// The check failed. Only for [`Checker::check_now`] (periodic checks
     /// only log failures).
     Failed(String),
+    /// How the check is going while it downloads and verifies a newer
+    /// version. Only for [`Checker::check_now`] (periodic checks stay
+    /// silent until a build is verified).
+    Progress(Progress),
+}
+
+/// How a check the user asked for is going ([`Report::Progress`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Progress {
+    /// `version`'s DMG has `received` of `total` bytes (`total` 0:
+    /// unknown).
+    Downloading {
+        version: String,
+        received: u64,
+        total: u64,
+    },
+    /// `version` is downloaded and being verified and staged.
+    Verifying { version: String },
 }
 
 /// A request to the update thread.
@@ -409,11 +427,18 @@ fn check_forever(bundle: Bundle, requests: mpsc::Receiver<Request>, report: impl
             checks.restage();
         }
         attempted = Some(SystemTime::now());
+        let manual = wake == Wake::CheckNow;
         let result = check(
             checks.offered,
             &checks.rejected,
             fetch_latest(),
-            |release| prepare(release, &dir, &|_| {}),
+            |release| {
+                prepare(release, &dir, &|step| {
+                    if let Some(p) = manual.then(|| progress_of(release, step)).flatten() {
+                        report(Report::Progress(p));
+                    }
+                })
+            },
         );
         if !matches!(result, Err(Failure::Retry(_))) {
             checked = attempted;
@@ -423,6 +448,21 @@ fn check_forever(bundle: Bundle, requests: mpsc::Receiver<Request>, report: impl
             report(message);
         }
         wake = wait_for_next(&requests, wait, checked, attempted);
+    }
+}
+
+/// What a check the user asked for reports of `step` of preparing
+/// `release` (nothing for a line to tell).
+fn progress_of(release: &Release, step: Step<'_>) -> Option<Progress> {
+    let version = release.version.clone();
+    match step {
+        Step::Say(_) => None,
+        Step::Downloaded { received, total } => Some(Progress::Downloading {
+            version,
+            received,
+            total,
+        }),
+        Step::Verifying => Some(Progress::Verifying { version }),
     }
 }
 
@@ -596,22 +636,42 @@ pub fn fetch_latest() -> Result<Option<Release>> {
     latest_release(&json)
 }
 
+/// A step of [`prepare`], for its `progress`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step<'a> {
+    /// A line to tell (the CLI prints it).
+    Say(&'a str),
+    /// The download has `received` of `total` bytes (the release's size;
+    /// 0: unknown), from the size of its partial file.
+    Downloaded { received: u64, total: u64 },
+    /// The download is complete: verifying and staging it.
+    Verifying,
+}
+
+/// How often the size of a download's partial file is read.
+const DOWNLOAD_POLL: Duration = Duration::from_millis(250);
+
 /// Downloads `release` into `dir`, copies its app out and verifies it
-/// (see [`verify`]); `progress` gets a line per step. A build that fails
+/// (see [`verify`]); `progress` gets every step. A build that fails
 /// verification is removed again.
 ///
 /// The download goes to a file of this process's own; reusing a DMG that
 /// is there already, putting the download in its place, staging and
 /// removing other versions happen under [`CacheLock`], so another app process
 /// process never removes or replaces what this one uses.
-pub fn prepare(release: &Release, dir: &Path, progress: &dyn Fn(&str)) -> Result<Staged, Failure> {
+pub fn prepare(
+    release: &Release,
+    dir: &Path,
+    progress: &dyn Fn(Step<'_>),
+) -> Result<Staged, Failure> {
+    let say = |m: &str| progress(Step::Say(m));
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating {}", dir.display()))
         .map_err(Failure::Retry)?;
     clean_leftovers(dir);
     let dmg = dir.join(&release.asset);
     let reusable = {
-        let lock = CacheLock::acquire(dir, progress).map_err(Failure::Retry)?;
+        let lock = CacheLock::acquire(dir, &say).map_err(Failure::Retry)?;
         check_download(release, &dmg, &shasum)
             .is_ok()
             .then_some(lock)
@@ -619,9 +679,12 @@ pub fn prepare(release: &Release, dir: &Path, progress: &dyn Fn(&str)) -> Result
     let lock = match reusable {
         Some(lock) => lock,
         None => {
-            progress(&format!("Downloading {}", release.asset));
-            let part = download(release, dir)?;
-            let lock = CacheLock::acquire(dir, progress).map_err(Failure::Retry)?;
+            say(&format!("Downloading {}", release.asset));
+            let total = release.size;
+            let part = download(release, dir, &|received| {
+                progress(Step::Downloaded { received, total })
+            })?;
+            let lock = CacheLock::acquire(dir, &say).map_err(Failure::Retry)?;
             if let Err(e) = std::fs::rename(&part, &dmg) {
                 let _ = std::fs::remove_file(&part);
                 let e = anyhow!(e).context(format!("renaming {}", part.display()));
@@ -630,22 +693,30 @@ pub fn prepare(release: &Release, dir: &Path, progress: &dyn Fn(&str)) -> Result
             lock
         }
     };
-    progress("Verifying (signature, team, notarization, version)");
+    say("Verifying (signature, team, notarization, version)");
+    progress(Step::Verifying);
     let staged = stage(&lock, release, &dmg).inspect_err(|_| {
         let _ = std::fs::remove_file(&dmg);
         let _ = std::fs::remove_dir_all(dir.join(&release.version));
     })?;
     remove_other_versions(&lock, release);
-    progress(&format!("Verified {}", staged.app.display()));
+    say(&format!("Verified {}", staged.app.display()));
     Ok(staged)
 }
 
 /// Downloads the release's DMG into a file of this process's own in
 /// `dir` ([`part_name`]) and checks it ([`check_download`]); the file is
-/// removed when that fails.
-fn download(release: &Release, dir: &Path) -> Result<PathBuf, Failure> {
+/// removed when that fails. `received` hears the file's size as it grows
+/// (see [`watch_part`]).
+fn download(release: &Release, dir: &Path, received: &dyn Fn(u64)) -> Result<PathBuf, Failure> {
     let part = dir.join(part_name(&release.asset, std::process::id()));
-    let downloaded = curl(&release.url, Some(&part), Duration::from_secs(30 * 60))
+    let fetched = std::thread::scope(|scope| {
+        let curl = scope.spawn(|| curl(&release.url, Some(&part), Duration::from_secs(30 * 60)));
+        watch_part(&part, &|| curl.is_finished(), received, DOWNLOAD_POLL);
+        curl.join()
+            .unwrap_or_else(|_| Err(anyhow!("the download thread panicked")))
+    });
+    let downloaded = fetched
         .map_err(Failure::Retry)
         .and_then(|_| check_download(release, &part, &shasum));
     if let Err(e) = downloaded {
@@ -653,6 +724,26 @@ fn download(release: &Release, dir: &Path) -> Result<PathBuf, Failure> {
         return Err(e);
     }
     Ok(part)
+}
+
+/// Reads the size of the partial download `part` every `every` until
+/// `done`, telling `received` each new size (the file may not exist yet),
+/// and once more at the end.
+fn watch_part(part: &Path, done: &dyn Fn() -> bool, received: &dyn Fn(u64), every: Duration) {
+    let mut told = None;
+    let mut tell = || {
+        let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+        if told != Some(size) {
+            told = Some(size);
+            received(size);
+        }
+    };
+    tell();
+    while !done() {
+        std::thread::sleep(every);
+        tell();
+    }
+    tell();
 }
 
 /// `<asset>.<pid>.part`: the partial download of process `pid`.
@@ -1347,7 +1438,12 @@ fn cli_run(
         say(&format!("Update available: {}", latest.version));
         return Ok((1, report));
     }
-    let staged = prepare(&latest, &cache_dir(), say).map_err(Failure::into_error)?;
+    let progress = |step: Step<'_>| {
+        if let Step::Say(m) = step {
+            say(m)
+        }
+    };
+    let staged = prepare(&latest, &cache_dir(), &progress).map_err(Failure::into_error)?;
     let pids = running_instances(&app)?;
     say(&format!("Installing into {}", app.display()));
     install(&app, &staged).map_err(InstallError::into_error)?;

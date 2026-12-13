@@ -114,11 +114,13 @@ use list::SessionList;
 use open::{OpenSession, PendingOpen};
 use publish::Publishing;
 
-pub use actions::CONFIRM_DELAY;
+pub use actions::{CONFIRM_DELAY, MAX_NOTICES};
 pub use data::render_data;
 pub use handle::EngineHandle;
 pub use open::{Connection, View};
-pub use protocol::{Action, Event, Method, Op, Request, Response, SessionHeader, Status};
+pub use protocol::{
+    Action, EngineNotice, Event, Method, Op, Request, Response, SessionHeader, Status,
+};
 
 /// How an engine runs.
 #[derive(Debug, Clone, Default)]
@@ -204,8 +206,11 @@ pub struct Engine {
     pending_restore: Option<SessionRef>,
     /// A started action in progress (`$.deck.busy`).
     busy: Option<String>,
-    /// The outcome of the last session action (`$.deck.notice`).
-    notice: Option<Notice>,
+    /// The outcomes of the user's actions not dismissed yet, oldest first
+    /// (`$.deck.notices`, at most [`actions::MAX_NOTICES`]).
+    notices: std::collections::VecDeque<Notice>,
+    /// The id of the last notice.
+    next_notice: u64,
     /// A Stop of a read-only session waiting for its confirming call.
     pending_stop: Option<PendingStop>,
     /// Deck sessions the app has titled (or tried to) from a prompt.
@@ -279,7 +284,8 @@ impl Engine {
                 pending_open_seq: 0,
                 pending_restore: None,
                 busy: None,
-                notice: None,
+                notices: std::collections::VecDeque::new(),
+                next_notice: 0,
                 pending_stop: None,
                 titled: HashSet::new(),
                 answered: open::Answered::default(),
@@ -359,13 +365,15 @@ impl Engine {
         // earlier output, a change of the network and writing the store are
         // not ones the user chose (a list scrolled to its start runs the
         // first, the system the second, the app going to the background or
-        // quitting the third).
+        // quitting the third); a notice is dismissed by its timer as
+        // often as by a click.
         if !matches!(
             action,
             Action::StopSession { .. }
                 | Action::LoadEarlier { .. }
                 | Action::NetworkChanged
                 | Action::Flush
+                | Action::DismissNotice { .. }
         ) {
             self.cancel_pending_stop();
         }
@@ -445,6 +453,10 @@ impl Engine {
             }
             // Cancelled above, as by any other action.
             Action::CancelStop => Ok(()),
+            Action::DismissNotice { id } => {
+                self.dismiss_notice(id);
+                Ok(())
+            }
             Action::ResetFilter => self.change_filter(|f| {
                 *f = Filter::default();
                 Ok(())

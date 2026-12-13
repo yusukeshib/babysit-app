@@ -1,11 +1,12 @@
 //! Actions on sessions other than the open one's commands: Stop, New and
 //! Rename, the busy state, and their notices.
 //!
-//! One error path: an action that fails shows why in `$.deck.notice` (an
-//! error) and answers with it ([`Engine::fail`]); an outcome worth telling
-//! is an info notice ([`Engine::notify`]). What happens in the open
-//! session (its connection, its exit, a command it refused) is a notice in
-//! its transcript instead (see [`Engine::send`]). An action for a session
+//! One error path: an action that fails shows why in `$.deck.notices` (an
+//! error, a toast) and answers with it ([`Engine::fail`]); an outcome worth
+//! telling is an info notice ([`Engine::notify`]). A command the app could
+//! not send to the open session is a warning notice too (see
+//! [`Engine::send`]); the open session's connection shows in its header
+//! (`$.session.status_text`), and its exit in its transcript. An action for a session
 //! that is no longer open is refused without a notice (see
 //! [`super::Action::open_session_target`]).
 
@@ -87,9 +88,16 @@ pub const CONFIRM_DELAY: Duration = if cfg!(test) {
     Duration::from_millis(500)
 };
 
-/// `$.deck.notice`: the outcome of the last session action.
+/// How many notices the engine keeps (`$.deck.notices`): a newer one
+/// drops the oldest.
+pub const MAX_NOTICES: usize = 3;
+
+/// An entry of `$.deck.notices`: the outcome of a user's action, until
+/// it is dismissed ([`super::Action::DismissNotice`]) or newer ones push
+/// it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Notice {
+    pub(super) id: u64,
     pub(super) level: NoticeLevel,
     pub(super) text: String,
 }
@@ -113,12 +121,29 @@ impl PendingStop {
 }
 
 impl Engine {
-    /// Shows `text` in `$.deck.notice`.
+    /// Adds a notice saying `text` to `$.deck.notices` (the oldest goes
+    /// beyond [`MAX_NOTICES`]).
     pub(super) fn notify(&mut self, level: NoticeLevel, text: impl Into<String>) {
-        self.notice = Some(Notice {
+        self.next_notice += 1;
+        self.notices.push_back(Notice {
+            id: self.next_notice,
             level,
             text: text.into(),
         });
+        while self.notices.len() > MAX_NOTICES {
+            self.notices.pop_front();
+        }
+        self.mark();
+    }
+
+    /// Removes notice `id` (closed, or timed out in the window). One that
+    /// is gone already is no error.
+    pub(super) fn dismiss_notice(&mut self, id: u64) {
+        let before = self.notices.len();
+        self.notices.retain(|n| n.id != id);
+        if self.notices.len() != before {
+            self.mark();
+        }
     }
 
     /// An action failed: shows why (an error notice) and returns it as the
@@ -135,11 +160,9 @@ impl Engine {
         self.done(reply, r.map(|()| json!({})));
     }
 
-    /// Drops a Stop waiting for its confirmation, and its notice.
+    /// Drops a Stop waiting for its confirmation.
     pub(super) fn cancel_pending_stop(&mut self) {
-        if self.pending_stop.take().is_some() {
-            self.notice = None;
-        }
+        self.pending_stop = None;
     }
 
     /// Sets (or with `None` removes) `session`'s title. A session renamed
@@ -216,7 +239,6 @@ impl Engine {
         }
         let spec = sessions::new_session_spec(&host);
         self.busy = Some(format!("starting pi on {host}…"));
-        self.notice = None;
         self.mark();
         let wake = self.wake.clone();
         self.spawn_task(|weak| async move {
@@ -273,7 +295,6 @@ impl Engine {
                 Some(_) => {}
                 None => {
                     // Kept until confirmed (or another action cancels it).
-                    self.notice = None;
                     self.pending_stop = Some(PendingStop::new(session));
                     return self.done(reply, Ok(json!({"confirm": true})));
                 }
@@ -281,7 +302,6 @@ impl Engine {
         }
         self.pending_stop = None;
         self.busy = Some(format!("stopping {} on {}…", session.id, session.host));
-        self.notice = None;
         self.mark();
         self.spawn_task(|weak| async move {
             let r = transport.kill(&session).await;

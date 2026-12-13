@@ -120,6 +120,7 @@ impl From<DriverEvent> for Update {
         match e {
             DriverEvent::State(s) => Update::State(s),
             DriverEvent::Notice { level, text } => Update::Notice { level, text },
+            DriverEvent::Status(text) => Update::Status(text),
             DriverEvent::Tail {
                 start,
                 output_bytes,
@@ -167,8 +168,13 @@ pub enum Update {
         level: NoticeLevel,
         text: String,
     },
-    /// The connection state changed.
+    /// The connection state changed: shown by the session's header
+    /// (`$.session.status_text`); only an exit goes in the transcript.
     State(ConnState),
+    /// How the connection is doing while it does not work yet (see
+    /// [`crate::driver::Event::Status`]): `$.session.connection_note`
+    /// until it is live again; never in the transcript.
+    Status(String),
     /// Stream offset after the bytes behind the preceding updates.
     Offset(u64),
     /// A read-only view started reading at byte `start` of `output_bytes`
@@ -203,21 +209,15 @@ impl Update {
                 apply(t, &Line::parse(bytes));
             }
             Update::Notice { level, text } => t.push_notice(*level, text.clone()),
+            // The connection's state shows in the header; the session's
+            // exit is the transcript's last line.
             Update::State(s) => match s {
-                ConnState::Connecting => {}
-                ConnState::Live => t.push_notice(NoticeLevel::Info, "reconnected"),
-                ConnState::Reconnecting { offset } => t.push_notice(
-                    NoticeLevel::Warning,
-                    format!("connection lost; reconnecting from offset {offset}"),
-                ),
+                ConnState::Connecting | ConnState::Live | ConnState::Reconnecting { .. } => {}
                 ConnState::Exited(s) => {
                     t.session_ended();
                     t.push_notice(NoticeLevel::Warning, format!("session {}", exit_text(s)));
                 }
-                ConnState::Error(e) => {
-                    t.settle();
-                    t.push_notice(NoticeLevel::Error, e.clone());
-                }
+                ConnState::Error(_) => t.settle(),
             },
             Update::Tail { start, .. } => t.set_source(gap_source(*start)),
             // Where reading starts is shown by the view (an `earlier` row),
@@ -227,6 +227,7 @@ impl Update {
             | Update::Synced
             | Update::Offset(_)
             | Update::LogLine { .. }
+            | Update::Status(_)
             | Update::Resumed => {}
         }
     }
@@ -1514,22 +1515,18 @@ async fn drive<T: Transport>(
                     }
                 }
                 Event::Unanswered if resent => {
-                    send(Update::Notice {
-                        level: NoticeLevel::Warning,
-                        text: "commands unanswered again; attaching again".into(),
-                    });
+                    send(Update::Status(
+                        "commands unanswered again; attaching again".into(),
+                    ));
                     attached = false;
                 }
                 Event::Unanswered => {
                     resent = true;
                     let again = start_commands(&mut sync.borrow_mut(), worked);
-                    send(Update::Notice {
-                        level: NoticeLevel::Warning,
-                        text: format!(
-                            "commands unanswered after {:.1} s; sending them again",
-                            timing.sync_timeout.as_secs_f64()
-                        ),
-                    });
+                    send(Update::Status(format!(
+                        "commands unanswered after {:.1} s; sending them again",
+                        timing.sync_timeout.as_secs_f64()
+                    )));
                     if write_lines(&mut att.writer, &again).await {
                         watchdog = Some(timing.sleep(timing.reattach_timeout));
                     } else {
@@ -1661,10 +1658,9 @@ async fn drive<T: Transport>(
             worked = false;
             link.set_connecting();
             send(Update::State(ConnState::Connecting));
-            send(Update::Notice {
-                level: NoticeLevel::Info,
-                text: format!("{why}: loading the transcript again"),
-            });
+            send(Update::Status(format!(
+                "{why}: loading the transcript again"
+            )));
         }
     }
 }
@@ -2362,7 +2358,7 @@ mod tests {
             self.seen
                 .iter()
                 .filter_map(|u| match u {
-                    Update::Notice { text, .. } => Some(text.clone()),
+                    Update::Notice { text, .. } | Update::Status(text) => Some(text.clone()),
                     _ => None,
                 })
                 .collect()

@@ -1,6 +1,6 @@
 //! Running the definition's actions: resolving their bindings, sending
 //! engine actions and handling the answers, carrying out window-only
-//! actions, and the window's notice (`$.view.notice`).
+//! actions, and the window's own notices (toasts in `$.view.toasts`).
 
 use babysit_app_core::engine::Action;
 use babysit_app_core::transport::SessionRef;
@@ -15,9 +15,6 @@ use serde_json::Value;
 use super::WindowView;
 use super::history::Step;
 use super::stack::Move;
-
-/// How long an info notice (a finished download) stays.
-const INFO_NOTICE_TIME: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// What to do when the engine answers an action.
 pub(super) enum Then {
@@ -65,8 +62,7 @@ impl WindowView {
 
     /// Has the engine write its store now (the iOS app going to the
     /// background, where it can be ended without notice). Not a user's
-    /// action: the window's notice stays, and a failure is the engine's
-    /// notice.
+    /// action: a failure is the engine's notice.
     #[cfg(target_os = "ios")]
     pub fn flush_store(&self) {
         if let Some(engine) = &self.engine {
@@ -120,30 +116,36 @@ impl WindowView {
         self.send_action(Action::RestoreSession, Then::Nothing, cx);
     }
 
+    /// Shows an error toast saying `text` (an action the window could not
+    /// carry out). The same error shown already is not shown twice.
     pub(super) fn set_local_notice(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.show_local_notice(ViewNotice::error(text), cx);
+        let notice = ViewNotice::error(text);
+        if !self.toasts.has_local(&notice) {
+            self.show_local_notice(notice, cx);
+        }
     }
 
-    /// Shows `notice` as `$.view.notice`; an info notice goes after
-    /// [`INFO_NOTICE_TIME`] unless another replaced it.
-    pub(super) fn show_local_notice(&mut self, notice: ViewNotice, cx: &mut Context<Self>) {
-        if !notice.is_error() {
-            let shown = notice.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(INFO_NOTICE_TIME).await;
-                let _ = this.update(cx, |v, cx| {
-                    if v.local_notice.as_ref() == Some(&shown) {
-                        v.local_notice = None;
-                        v.compose();
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
-        self.local_notice = Some(notice);
+    /// Shows `notice` as a toast; returns its id (see
+    /// [`Self::replace_local_notice`]).
+    pub(super) fn show_local_notice(&mut self, notice: ViewNotice, cx: &mut Context<Self>) -> u64 {
+        let id = self.toasts.push(notice);
         self.compose();
         cx.notify();
+        id
+    }
+
+    /// Replaces the toast of window notice `id` (e.g. an upload's progress
+    /// by its result); returns the new one's id.
+    pub(super) fn replace_local_notice(
+        &mut self,
+        id: u64,
+        notice: ViewNotice,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.toasts.replace(id, notice);
+        self.compose();
+        cx.notify();
+        id
     }
 
     /// Sends a resolved action; `then` runs with the answer.
@@ -170,9 +172,6 @@ impl WindowView {
             });
         })
         .detach();
-        if self.local_notice.take().is_some() {
-            self.compose();
-        }
         cx.notify();
     }
 
@@ -350,6 +349,7 @@ impl WindowView {
             }
             LocalAction::ApplyUpdate => self.apply_update(cx),
             LocalAction::DismissUpdate => self.dismiss_update(cx),
+            LocalAction::DismissToast { key } => self.close_toast(&key, cx),
             LocalAction::GoBack => self.go(Step::Back, cx),
             LocalAction::GoForward => self.go(Step::Forward, cx),
             LocalAction::ShowList => self.open_drawer(cx),
