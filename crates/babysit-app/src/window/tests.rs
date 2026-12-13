@@ -4100,3 +4100,52 @@ fn a_long_toast_wraps_inside_a_narrow_window(cx: &mut TestAppContext) {
     assert!(bounds.origin.x + bounds.size.width <= width, "{bounds:?}");
     assert!(bounds.size.height > px(40.), "wrapped: {bounds:?}");
 }
+
+/// The iOS navigation bar: a short title is centered on the bar; a long
+/// one also takes the room the (empty) trailing side leaves, instead of
+/// being cut to the width between two fixed sides.
+#[gpui_kit::test]
+fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
+    view.update(cx, |v, _| v.touch = true);
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    let titles = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            find(window, &[], &"nav-titles".into())
+                .expect("the titles are drawn")
+                .bounds()
+        })
+    };
+    let b = titles(cx);
+    let center = f32::from(b.origin.x) + f32::from(b.size.width) / 2.;
+    assert!((center - 195.).abs() < 1., "centered: {b:?}");
+    for r in fake
+        .rows
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .filter(|r| r.id == "s1")
+    {
+        let mut raw = r.raw.clone();
+        raw["title"] = json!("A long session title that cannot fit in the bar at all");
+        *r = SessionInfo::from_value(raw).unwrap();
+    }
+    fake.changed("local");
+    settle(cx, &view, "the long title", |v, _| {
+        v.data()["session"]["label"]
+            .as_str()
+            .is_some_and(|l| l.starts_with("A long"))
+    });
+    redraw(cx, &view);
+    let b = titles(cx);
+    assert!(f32::from(b.size.width) > 200., "wide: {b:?}");
+    assert!(f32::from(b.origin.x) >= 136., "after the buttons: {b:?}");
+    assert!(
+        f32::from(b.origin.x + b.size.width) <= 390.,
+        "inside: {b:?}"
+    );
+}

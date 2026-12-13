@@ -206,6 +206,12 @@ pub struct ContainerProps {
     /// Fixed width in logical pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<Px>,
+    /// The least width in logical pixels: a container that grows (or
+    /// shrinks to make room for its siblings) never gets narrower. `0` lets
+    /// a container that does not grow shrink below its content (which is
+    /// then cut, e.g. truncated text) when its row has no room for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<Px>,
     /// A condition (`path` / `!path`). While it holds, the container takes
     /// the remaining space of its parent as `grow` does, instead of its
     /// `width` (and cannot be resized): e.g. a sidebar that fills a narrow

@@ -185,7 +185,8 @@
               {
                 "id": "nav-leading",
                 "type": "row",
-                "width": 136,
+                "grow": true,
+                "min_width": 136,
                 "align": "center",
                 "children": [
                   { "id": "nav-list", "type": "button", "icon": "sidebar", "variant": "tinted", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" },
@@ -196,7 +197,7 @@
               {
                 "id": "nav-titles",
                 "type": "column",
-                "grow": true,
+                "min_width": 0,
                 "visible": "$.session.open",
                 "children": [
                   {
@@ -216,7 +217,7 @@
                     "justify": "center",
                     "children": [
                       { "id": "nav-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true },
-                      { "id": "nav-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "visible": "$.session.stale_text" },
+                      { "id": "nav-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "truncate": true, "visible": "$.session.stale_text" },
                       { "id": "nav-connection", "type": "text", "text": "· {{ $.session.connection_note }}", "style": "caption", "truncate": true, "visible": "$.session.connection_note" }
                     ]
                   }
@@ -225,7 +226,7 @@
               {
                 "id": "nav-trailing",
                 "type": "row",
-                "width": 136,
+                "grow": true,
                 "align": "center",
                 "justify": "end",
                 "children": []

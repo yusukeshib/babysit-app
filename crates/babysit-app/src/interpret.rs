@@ -343,6 +343,9 @@ fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
     if let Some(w) = props.width.filter(|_| !fill) {
         d = d.w(px(w)).flex_none().min_h_0();
     }
+    if let Some(w) = props.min_width {
+        d = d.min_w(px(w));
+    }
     if let Some(h) = props.height {
         d = d.h(px(h)).flex_none();
     }
