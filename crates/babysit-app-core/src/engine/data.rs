@@ -809,6 +809,7 @@ impl Engine {
             shown,
             &hosts,
             &self.list.collapsed_hosts,
+            &self.list.host_errors,
             sessions::RowMarks {
                 selected: self.current_ref().as_ref(),
                 stop_pending,

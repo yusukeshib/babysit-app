@@ -290,6 +290,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   says nothing while it reconnects, and only `<host>: reconnecting…`
   (without the raw reason, which goes to stderr) once it has been down
   15 s. A host that never connected in this run shows its error at once.
+  The default layout shows no such text: the host's section header says
+  "Not connected" (`item.offline`, with the reason as `item.error`).
   At start, the rows and the `babysit hosts` answer the store kept
   show at once: the stored hosts are followed at once (until `babysit
   hosts` answers, so on iOS no host waits for that call), and each

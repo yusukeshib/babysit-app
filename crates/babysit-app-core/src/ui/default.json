@@ -85,16 +85,6 @@
             ]
           },
           {
-            "id": "list-error",
-            "type": "row",
-            "padding_x": 18,
-            "padding_y": 4,
-            "visible": "$.deck.list_error",
-            "children": [
-              { "id": "list-error-text", "type": "text", "text": "{{ $.deck.list_error }}", "style": "caption", "truncate": true, "grow": true }
-            ]
-          },
-          {
             "id": "sidebar-loading",
             "type": "row",
             "padding_x": 18,
@@ -826,6 +816,7 @@
                 ]
               },
               { "id": "host-label", "type": "text", "text": "{{ item.label }}", "style": "headline", "truncate": true, "grow": true },
+              { "id": "host-offline", "type": "text", "text": "Not connected", "style": "tertiary", "visible": "item.offline" },
               { "id": "host-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary", "visible": "item.collapsed" },
               {
                 "id": "host-new-slot",

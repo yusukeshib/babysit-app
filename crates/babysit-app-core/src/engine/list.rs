@@ -105,6 +105,9 @@ pub(super) struct SessionList {
     /// it (see [`crate::transport::Transport::self_host`]).
     pub(super) this_host: Option<String>,
     pub(super) list_error: Option<String>,
+    /// Why each host's list is not followed now (its watch failed), by
+    /// host: shown on the host's section header.
+    pub(super) host_errors: BTreeMap<String, String>,
     pub(super) hosts_error: Option<String>,
     pub(super) list_loaded: bool,
     /// Some host's list is followed now (see
@@ -169,6 +172,7 @@ impl SessionList {
             hosts_read: false,
             this_host: None,
             list_error: None,
+            host_errors: BTreeMap::new(),
             hosts_error: None,
             list_loaded: false,
             up: false,
@@ -1214,8 +1218,9 @@ async fn watch_sessions(
         if let Some(r) = w.hosts.take() {
             e.set_hosts(r);
         }
-        if error != e.list.list_error {
+        if error != e.list.list_error || state.errors != e.list.host_errors {
             e.list.list_error = error;
+            e.list.host_errors = state.errors.clone();
             e.mark();
         }
         // Whether the list is followed now (`$.deck.list_stale_text`).
