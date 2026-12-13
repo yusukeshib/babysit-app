@@ -1938,7 +1938,9 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
         .pl(px(10.))
         .pr(px(if p.dismiss.is_some() { 8. } else { 16. }))
         .py(px(6.))
-        .rounded_full()
+        // A capsule on one line (its minimum height); wrapped onto more
+        // lines on a narrow screen, a rounded rectangle.
+        .rounded(px(18.))
         .bg(pal.toast)
         .border_1()
         .border_color(pal.toast_border)
@@ -1984,7 +1986,16 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
                 let _ = view.update(cx, |v, cx| v.set_toast_hovered(&key, *hovered, cx));
             });
         }
-        return keep_mouse_down(pill).test_support().into_any_element();
+        // A row as wide as the stack that centers the pill: the pill
+        // shrinks to it (its text wraps) on a screen narrower than its
+        // maximum width, rather than running off both edges.
+        return div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .child(keep_mouse_down(pill).test_support())
+            .into_any_element();
     }
     // A full-width strip that centers the pill; only the pill takes clicks.
     div()

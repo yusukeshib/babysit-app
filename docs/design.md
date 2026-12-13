@@ -146,7 +146,10 @@ skipped.
   for warnings and errors, a spinner for progress), its text, the error
   in red on a second line, its buttons and ✕. Info and success toasts go
   after about 4 s (not while the pointer is on one); errors and warnings
-  stay until closed. They show the same in a compact window and on iOS.
+  stay until closed. They show the same in a compact window and on iOS,
+  except that a toast narrower than its text wraps it inside the window
+  (16 pt from each edge) and becomes a rounded rectangle, and on iOS its
+  text is Subheadline semibold rather than Headline.
   At the bottom, a Filter
   field and a menu that opens upward (kinds, Running Only, hosts, Reset).
   The list shows "Loading sessions…" (tertiary) until every host has
