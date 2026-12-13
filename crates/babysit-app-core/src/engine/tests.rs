@@ -2543,6 +2543,34 @@ fn an_ended_process_is_screenshot_once() {
     });
 }
 
+/// The process view chosen last is the one every process opens with.
+#[test]
+fn processes_open_in_the_view_chosen_last() {
+    let fake = Fake::new();
+    for id in ["p", "q"] {
+        fake.put_row(row_json(id, "work", &["sleep", "9"], "running", "running"));
+    }
+    let deck = Deck::new(&fake);
+    deck.open("local", "p");
+    assert_eq!(deck.data()["session"]["view"], "log");
+    deck.act(json!({"name": "set_view", "view": "screen"}))
+        .unwrap();
+    assert_eq!(
+        deck.h.with(|e| e.list.process_view),
+        crate::filter::SavedView::Screen
+    );
+    // Another process opens in the Screen view, and polls screenshots.
+    deck.open("local", "q");
+    let d = deck.wait_data("q's screen", |d| {
+        d["session"]["id"] == "q" && d["screen"]["loaded"] == true
+    });
+    assert_eq!(d["session"]["view"], "screen");
+    deck.act(json!({"name": "set_view", "view": "log"}))
+        .unwrap();
+    deck.open("local", "p");
+    assert_eq!(deck.data()["session"]["view"], "log");
+}
+
 #[test]
 fn backlog_lists_stay_empty_until_caught_up() {
     let fake = Fake::all_kinds();

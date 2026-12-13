@@ -360,6 +360,24 @@ pub struct SavedState {
     /// own (see [`crate::transport::Transport::base_hosts`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// The view a process opens with: the one chosen last.
+    #[serde(skip_serializing_if = "SavedView::is_default")]
+    pub process_view: SavedView,
+}
+
+/// A process's view as saved in the state file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedView {
+    #[default]
+    Log,
+    Screen,
+}
+
+impl SavedView {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A session as saved in the state file.
@@ -382,7 +400,14 @@ impl SavedState {
         };
         let mut dropped = unknown_keys(
             &fields,
-            &["filter", "collapsed_hosts", "last_session", "tags", "hosts"],
+            &[
+                "filter",
+                "collapsed_hosts",
+                "last_session",
+                "tags",
+                "hosts",
+                "process_view",
+            ],
             "",
         );
         let state = Self {
@@ -404,6 +429,8 @@ impl SavedState {
                 .map(|v| Tags::from_value_lenient(v, &mut dropped))
                 .unwrap_or_default(),
             hosts: field(&fields, "hosts", "hosts", &mut dropped).unwrap_or_default(),
+            process_view: field(&fields, "process_view", "process_view", &mut dropped)
+                .unwrap_or_default(),
         };
         Ok((state, dropped))
     }

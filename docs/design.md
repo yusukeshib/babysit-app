@@ -470,7 +470,9 @@ the same on both. The UI definition names the differing ones by role
   the drawer when that is open). Center: the title
   (Headline, one line) over the subtitle (host · status; Subheadline,
   secondary). Nothing trailing. A process's views (Log, Screen) are a
-  row of buttons under the bar.
+  row of buttons under the bar. The view chosen last is the one every
+  process opens with (one setting for all, in `state.json`), on the Mac
+  too.
 - **Menus** (`+`, filter): iOS pull-down menus,
   opened from their button and aligned with it (below it, or above it
   near the bottom): 250 wide, rows 44 high with Body text and an optional
