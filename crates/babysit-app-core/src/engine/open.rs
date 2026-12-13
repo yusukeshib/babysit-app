@@ -1171,6 +1171,7 @@ impl Engine {
     /// with its transcript kept (as when switched back to); a read-only
     /// one reads its output again.
     pub(super) fn reconnect(&mut self) {
+        crate::diag!("reconnect");
         self.start_list();
         let Some((session, kind)) = self.open.as_ref().map(|o| (o.session.clone(), o.conn.kind))
         else {
@@ -1321,6 +1322,16 @@ impl Engine {
             }
             if let Update::State(s) = u {
                 conn.state = s.clone();
+            }
+            match u {
+                Update::State(s) => crate::diag!("{} {}: {s:?}", session.host, session.id),
+                Update::Status(text) => {
+                    crate::diag!("{} {}: {text}", session.host, session.id)
+                }
+                Update::Synced | Update::Resumed | Update::Tail { .. } => {
+                    crate::diag!("{} {}: live ({u:?})", session.host, session.id)
+                }
+                _ => {}
             }
             match u {
                 Update::Status(text) => conn.note = Some(text.clone()),

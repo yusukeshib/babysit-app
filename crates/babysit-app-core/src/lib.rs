@@ -24,8 +24,10 @@
 //! - [`engine`]: all state and behavior below the views, and its
 //!   in-process API ([`engine::protocol`]).
 //! - [`ui`]: UI definition model, validation, bindings, templates, schema.
+//! - [`diag`]: diagnostic lines about how connections do.
 
 pub mod ansi;
+pub mod diag;
 pub mod download;
 pub mod driver;
 pub mod engine;

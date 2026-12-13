@@ -80,7 +80,14 @@ store are in the app's container (`Library/Application Support/babysit-app`);
 going to the background, it writes its store at once, since iOS may end it
 there without notice. Back in the foreground, the
 app connects again at once; when the network path changes (Wi-Fi, cellular, back in
-coverage), it tries at once the connections waiting to be tried again. The fonts embedded for iOS (`ios/fonts`) are Noto Sans and
+coverage), it tries at once the connections waiting to be tried again. A dial
+that goes unanswered (sent before the Tailscale tunnel works again) is not
+waited out: another starts alongside it every 2 s (two wait at most, the
+oldest is dropped), a network change replaces the waiting ones with a new
+one, and the first to connect is used. Lifecycle phases, network changes,
+slow or failed connects and the open session's connection state go to the
+unified log (Console.app: the device, process `babysit`, search
+`babysit-app`), with the seconds since the first such line. The fonts embedded for iOS (`ios/fonts`) are Noto Sans and
 Noto Sans Mono, under the SIL Open Font License.
 
 ## App icon
