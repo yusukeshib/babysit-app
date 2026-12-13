@@ -101,7 +101,11 @@ skipped.
   disabled until one is chosen). A session
   row has no buttons: a click opens the session (a double click
   does the same, once), and a right click (or Control-click) on it opens its
-  context menu: Rename… (the Rename sheet), Stop (while the session runs),
+  context menu: Rename… (the Rename sheet), Copy Session Info (the
+  session as one line of JSON, `{"host": …, "id": …, "title": …}`, to
+  paste into an agent on another host: `local` becomes this Mac's
+  tailnet host `ts://<name>`, and a local session has no such item until
+  babysit has told that name), Stop (while the session runs),
   a separator and Finder's row of color dots (Red,
   Orange, Yellow, Green, Blue, Purple, Gray). A session has at most one
   color: clicking a dot sets it, clicking the checked dot clears it.

@@ -813,6 +813,7 @@ impl Engine {
                 selected: self.current_ref().as_ref(),
                 stop_pending,
                 attention: &self.attention_rows(),
+                this_host: self.list.this_host.as_deref(),
             },
             &self.list.tags,
             self.uses.session_raw,

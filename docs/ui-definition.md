@@ -428,7 +428,8 @@ refused.
   toast),
   `reconnect` (connect again at once, without waiting for the retry),
   `set_tag`, `set_view`, `load_earlier`, and
-  the window-only `go_back` / `go_forward` (the window's history, see
+  the window-only `copy_text` (puts `text` on the clipboard; a session
+  row's `info` is the session as another host names it), `go_back` / `go_forward` (the window's history, see
   History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (on a touch screen the New
   Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to

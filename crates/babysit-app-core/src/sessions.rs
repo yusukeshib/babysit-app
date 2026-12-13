@@ -357,8 +357,7 @@ pub struct SessionRow<'a> {
     failed: bool,
     /// Stop applies (running, no confirmation pending).
     can_stop: bool,
-    /// Stop was clicked once for this read-only session; the next Stop
-    /// kills it.
+    /// Stop was clicked once for this session; the next Stop kills it.
     stop_pending: bool,
     exit_code: Option<i64>,
     /// RFC 3339 start time.
@@ -378,20 +377,52 @@ pub struct SessionRow<'a> {
     /// Color tag (red, orange, yellow, green, blue, purple, gray), null
     /// without one; kept by the app in state.json.
     tag: Option<&'static str>,
+    /// The session as another host names it, as one line of JSON to
+    /// hand to an agent there: `{"host": …, "id": …, "title": …}`
+    /// (`title` only when it has one). `local` is this machine's tailnet
+    /// host (`ts://<name>`); null for a local session until babysit has
+    /// told that name (no serve, or not on the tailnet). An SSH
+    /// destination stays as this machine names it.
+    info: Option<String>,
     /// The babysit list row as is. Only when the definition reads it
     /// (see ui-definition.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     raw: Option<&'a Value>,
 }
 
+/// A session row's `info` (see [`SessionRow`]): `None` for a `local`
+/// session while `this_host` is not known.
+fn session_info(s: &SessionInfo, this_host: Option<&str>) -> Option<String> {
+    #[derive(Serialize)]
+    struct Info<'a> {
+        host: &'a str,
+        id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<&'a str>,
+    }
+    let host = if s.host == "local" {
+        this_host?
+    } else {
+        &s.host
+    };
+    let info = Info {
+        host,
+        id: &s.id,
+        title: s.title.as_deref(),
+    };
+    Some(serde_json::to_string(&info).expect("strings serialize"))
+}
+
 /// Which rows are marked: the open session (`selected`), the one whose
 /// Stop waits for its confirmation (`stop_pending`), and those that
-/// `needs_attention`.
+/// `needs_attention`; and this machine's tailnet host (`this_host`,
+/// `ts://<name>`), which names `local` in a row's `info`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RowMarks<'r> {
     pub selected: Option<&'r SessionRef>,
     pub stop_pending: Option<&'r SessionRef>,
     pub attention: &'r [SessionRef],
+    pub this_host: Option<&'r str>,
 }
 
 /// The `$.sessions` rows: agents (deck) first, then subagents (pi_rpc),
@@ -411,6 +442,7 @@ pub fn session_rows<'a>(
         selected,
         stop_pending,
         attention,
+        this_host,
     } = marks;
     sorted(list)
         .into_iter()
@@ -448,6 +480,7 @@ pub fn session_rows<'a>(
                 selected: is_selected,
                 needs_attention: s.is_running() && attention.iter().any(|a| is(Some(a))),
                 tag: tags.get(&s.host, &s.id).map(|c| c.as_str()),
+                info: session_info(s, this_host),
                 raw: with_raw.then_some(&s.raw),
             }
         })
@@ -911,11 +944,27 @@ mod tests {
                 selected: Some(&sel),
                 stop_pending: Some(&pending),
                 attention: &[sel.clone(), pending.clone()],
+                this_host: Some("ts://mac"),
             },
             &tags,
             true,
         ));
         assert_eq!(rows[0]["tag"], "purple");
+        // `info` names the session for another host: `local` as this
+        // machine's tailnet host, a title only when it has one.
+        let info = |id: &str| {
+            let r = rows.iter().find(|r| r["id"] == id).unwrap();
+            r["info"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            info("new"),
+            r#"{"host":"ts://mac","id":"new","title":"Fix the build"}"#
+        );
+        assert_eq!(info("old"), r#"{"host":"ts://a","id":"old"}"#);
+        // Without the tailnet host, a local session has none.
+        let unnamed = values(session_rows(&list, RowMarks::default(), &tags, false));
+        let local = unnamed.iter().find(|r| r["id"] == "new").unwrap();
+        assert_eq!(local["info"], Value::Null);
         // Only a running session needs attention.
         assert_eq!(rows[0]["needs_attention"], true);
         assert_eq!(rows[1]["needs_attention"], false);

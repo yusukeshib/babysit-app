@@ -853,6 +853,7 @@
         "gap": 6,
         "context_menu": [
           { "label": "Rename…", "action": "begin_rename" },
+          { "label": "Copy Session Info", "action": { "name": "copy_text", "text": "{{ item.info }}" }, "visible": "item.info" },
           { "label": "Stop", "action": "stop_session", "visible": "item.can_stop" },
           { "separator": true },
           { "tag": "item.tag", "action": "set_tag" }
