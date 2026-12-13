@@ -9,6 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_executor::Task;
@@ -37,7 +38,7 @@ use crate::tail::{
     LOG_STEP_BYTES, LogBuffer, TRANSCRIPT_STEP_BYTES, TailMode, fetch_earlier, fetch_earlier_log,
     run_tail, strip_ansi,
 };
-use crate::transport::{SessionInfo, SessionRef, SessionStatus, Transport as _};
+use crate::transport::{SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _};
 
 /// Now, in milliseconds since the epoch (the clock of dialog timeouts:
 /// the app's own, never compared with pi's timestamps).
@@ -536,9 +537,11 @@ impl Engine {
     /// of a session on `from` (`None`: from outside), with its host
     /// resolved (see [`crate::link::resolve`]). Opened as
     /// [`Self::open_session`] does, whether the filter or a closed host
-    /// section hides its row or not; a session its host does not list is
-    /// not found (a notice), not opened. A host the app does not know is
-    /// never connected to (see [`Self::unknown_link_host`]).
+    /// section hides its row or not, and one that ended before its host's
+    /// list window too (see [`Self::look_up_session`]); a session its host
+    /// does not have is not found (a notice), not opened. A host the app
+    /// does not know is never connected to (see
+    /// [`Self::unknown_link_host`]).
     pub(super) fn open_link(&mut self, session: SessionRef, from: Option<&str>) {
         let session = crate::link::resolve(session, from, self.list.this_host.as_deref());
         if !self.list.may_know_host(&session.host) {
@@ -568,9 +571,10 @@ impl Engine {
         // Its kind comes from its list row. Each host's list arrives on its
         // own, so a session not listed yet waits for its row, up to
         // PENDING_OPEN_TIMEOUT (then it opens as what the list says now).
-        // A link waits only LINK_ROW_GRACE when its host has reported, and
-        // a session its host still does not list then was not found. One
-        // timer per open: asking again while it waits starts no other.
+        // A link waits only LINK_ROW_GRACE when its host has reported.
+        // A session its host still does not list then is looked up in the
+        // host's full list (see `look_up_session`). One timer (or lookup)
+        // per open: asking again while it waits starts no other.
         // When the row arrives later with another kind, the session reopens
         // as that (see `follow_open_row`).
         if self.transport.is_some() && !self.list.is_listed(&session) {
@@ -599,7 +603,7 @@ impl Engine {
                 let mut e = e.borrow_mut();
                 if e.pending_open.as_ref().map(|p| p.seq) == Some(seq) {
                     e.pending_open = None;
-                    e.pending_open_ended(session, link);
+                    e.pending_open_ended(session, link, seq);
                     e.mark();
                 }
             })
@@ -612,17 +616,85 @@ impl Engine {
     }
 
     /// The wait for `session`'s row is over and the row is not there. A
-    /// link's session that its host lists fine without it was not found;
-    /// anything else opens as what the list says now (a host that has not
-    /// reported, or cannot be read, may still have it).
-    fn pending_open_ended(&mut self, session: SessionRef, link: bool) {
+    /// session its host lists fine without it is looked up in the host's
+    /// full list ([`Self::look_up_session`]); anything else opens as what
+    /// the list says now (a host that has not reported, or cannot be read,
+    /// may still have it). `seq`: the number of the wait that ended.
+    fn pending_open_ended(&mut self, session: SessionRef, link: bool, seq: u64) {
         // A link waited for its host to become known (see `open_link`):
         // one still unknown (`babysit hosts` failing, or this machine's
         // tailnet name never told) is not connected to.
         if link && !self.list.knows_host(&session.host) {
             return self.unknown_link_host(&session);
         }
-        if link && self.list.healthy_hosts.contains(&session.host) {
+        if self.list.healthy_hosts.contains(&session.host) {
+            return self.look_up_session(session, link, seq);
+        }
+        let kind = self.kind_of(&session);
+        self.open_session_as(session, kind);
+    }
+
+    /// `session`'s host lists fine without it. Its list leaves out the
+    /// sessions that ended before its `--recent` window (see
+    /// [`SessionScope::Recent`]), so its full list is read for the row:
+    /// found, it is kept ([`super::list::SessionList::looked_up`]) and the
+    /// session opens as it says (an ended deck session read-only, as from
+    /// its list row). Not found there (or the full list cannot be read), a
+    /// link's session is not opened (a notice says why), and anything else
+    /// opens as what the list says now. It goes on with the wait for the
+    /// row (the [`PendingOpen`] numbered `seq`): asking again meanwhile
+    /// starts no other lookup, a row that arrives opens the session at
+    /// once, and any other open drops its answer.
+    fn look_up_session(&mut self, session: SessionRef, link: bool, seq: u64) {
+        let Some(transport) = self.transport.clone() else {
+            return self.open_unlisted(session, link);
+        };
+        self.pending_open = Some(PendingOpen {
+            session: session.clone(),
+            seq,
+            link,
+        });
+        self.spawn_task(|weak| async move {
+            let rows = transport.list(&session.host, SessionScope::All).await;
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            if e.pending_open.as_ref().map(|p| p.seq) != Some(seq) {
+                return;
+            }
+            e.pending_open = None;
+            match rows {
+                Ok(rows) => match rows
+                    .into_iter()
+                    .find(|r| r.host == session.host && r.id == session.id)
+                {
+                    Some(row) => {
+                        e.list.looked_up = Some(Arc::new(row));
+                        e.open_listed(session, link);
+                    }
+                    None => e.open_unlisted(session, link),
+                },
+                Err(err) if link => {
+                    let text = format!(
+                        "cannot look up session {} on {}: {err:#}",
+                        session.id,
+                        crate::sessions::host_label(&session.host)
+                    );
+                    // An error, as an action that failed: the open did.
+                    e.notify(NoticeLevel::Error, text);
+                }
+                Err(_) => e.open_unlisted(session, link),
+            }
+            e.mark();
+        })
+        .detach();
+    }
+
+    /// No row tells how to open `session` (its host's full list does not
+    /// have it, or cannot be read): a link's session was not found;
+    /// anything else opens as what the list says (read-only, see
+    /// [`Self::kind_of`]).
+    fn open_unlisted(&mut self, session: SessionRef, link: bool) {
+        if link {
             let text = format!(
                 "session {} not found on {}",
                 session.id,
@@ -698,6 +770,15 @@ impl Engine {
         // After `leave_open_session`, which reads the open transcript.
         self.keep_open_transcript();
         self.close_session();
+        // A looked-up row serves the session it was read for only.
+        if self
+            .list
+            .looked_up
+            .as_ref()
+            .is_some_and(|r| r.host != session.host || r.id != session.id)
+        {
+            self.list.looked_up = None;
+        }
         self.pending_restore = None;
         if self.list.last_session.as_ref() != Some(&session) {
             self.list.last_session = Some(session.clone());
