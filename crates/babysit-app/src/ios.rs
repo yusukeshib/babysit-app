@@ -50,7 +50,10 @@ pub fn run() {
         style::load_fonts(cx);
         gpui_kit::init(cx);
         window::bind_keys(cx);
-        let tailnet = TailnetTransport::new();
+        // The hosts' addresses learned in earlier runs are dialed at once.
+        let tailnet = TailnetTransport::with_address_file(
+            definition::config_dir().join("tailnet-addresses.json"),
+        );
         let transport = SharedTransport::new(tailnet.clone());
         let first = store.definition.clone();
         let first_errors = store.errors.clone();
