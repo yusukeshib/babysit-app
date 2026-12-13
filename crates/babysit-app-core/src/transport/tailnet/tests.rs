@@ -61,6 +61,14 @@ type Script = Box<dyn FnOnce(&mut Conn) + Send>;
 
 /// Like [`serve`], one script per connection in order.
 fn serve_many(scripts: Vec<Script>) -> TailnetTransport {
+    let t = TailnetTransport::new();
+    t.set_address(HOST, listen(scripts));
+    t
+}
+
+/// A fake serve answering one connection per script, in order, on a
+/// thread; returns its address.
+fn listen(scripts: Vec<Script>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -83,9 +91,7 @@ fn serve_many(scripts: Vec<Script>) -> TailnetTransport {
             while conn.frame().is_some() {}
         }
     });
-    let t = TailnetTransport::new();
-    t.set_address(HOST, addr);
-    t
+    addr
 }
 
 /// Compresses chunks as babysit's server does: one zstd stream, flushed
@@ -542,7 +548,7 @@ fn hosts_asks_the_known_hosts_and_learns_addresses() {
         c.exit(0);
     });
     let known = ["local".to_owned(), "ts://down".to_owned(), HOST.to_owned()];
-    // `ts://down` is asked first and cannot be reached (no such name).
+    // `ts://down` is asked too and cannot be reached (refused).
     t.set_address("ts://down", SocketAddr::from(([127, 0, 0, 1], 1)));
     let hosts = async_io::block_on(t.hosts(&known)).unwrap();
     assert_eq!(hosts, ["ts://down", "ts://h", "ts://a", "ts://b"]);
@@ -554,6 +560,74 @@ fn hosts_asks_the_known_hosts_and_learns_addresses() {
         t.address("ts://b"),
         Some(SocketAddr::from(([100, 64, 0, 2], PORT)))
     );
+}
+
+/// A fake serve that takes connections and never answers.
+fn silent() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = listener.accept() {
+            held.push(s);
+        }
+    });
+    addr
+}
+
+fn hosts_script() -> Script {
+    Box::new(|c: &mut Conn| {
+        let rows = json!([
+            {"host": "ts://a", "name": "a", "ipv4": "100.64.0.1"},
+            {"host": "ts://h", "name": "h", "ipv4": null}
+        ]);
+        c.send(STDOUT, rows.to_string().as_bytes());
+        c.exit(0);
+    })
+}
+
+#[test]
+fn hosts_are_asked_at_once_so_a_silent_one_holds_nothing_up() {
+    let t = serve_many(vec![hosts_script()]);
+    t.set_address("ts://silent", silent());
+    let known = ["ts://silent".to_owned(), HOST.to_owned()];
+    let started = std::time::Instant::now();
+    let hosts = async_io::block_on(t.hosts(&known)).unwrap();
+    assert_eq!(hosts, ["ts://silent", "ts://h", "ts://a"]);
+    // Asked one after the other, the silent host would hold the answer
+    // up until its keepalive gave up.
+    assert!(
+        started.elapsed() < KEEPALIVE_TIMEOUT,
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn learned_addresses_are_kept_in_the_address_file() {
+    let dir = std::env::temp_dir().join(format!("babysit-app-tailnet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("addresses.json");
+    // The host to ask is known from the file.
+    let addr = listen(vec![hosts_script()]);
+    write_addresses(&file, &BTreeMap::from([(HOST.to_owned(), addr)])).unwrap();
+    let t = TailnetTransport::with_address_file(&file);
+    assert_eq!(t.address(HOST), Some(addr));
+    async_io::block_on(t.hosts(&[HOST.to_owned()])).unwrap();
+    // The next start dials what was learned.
+    let next = TailnetTransport::with_address_file(&file);
+    assert_eq!(
+        next.address("ts://a"),
+        Some(SocketAddr::from(([100, 64, 0, 1], PORT)))
+    );
+    assert_eq!(next.address(HOST), Some(addr));
+    // A file that cannot be read is left out.
+    std::fs::write(&file, b"not json").unwrap();
+    assert_eq!(
+        TailnetTransport::with_address_file(&file).address(HOST),
+        None
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

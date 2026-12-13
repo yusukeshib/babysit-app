@@ -57,9 +57,13 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     either transport, whether it exited 0 or 1 (`KeyedSend`); no JSON
     (the call failed in transport or timed out) or a usage error (a
     babysit without `--key`) is an error. It cannot list hosts by itself:
-    `Transport::hosts` gets the hosts known so far and asks the first that
-    answers (`babysit hosts --json`), learning their addresses; until then
-    a host is dialed by its MagicDNS name `babysit-<name>`.
+    `Transport::hosts` gets the hosts known so far, asks them all at once
+    (`babysit hosts --json`) and takes the first answer, learning their
+    addresses; until then a host is dialed by its MagicDNS name
+    `babysit-<name>`. The iOS app keeps the learned addresses in
+    `tailnet-addresses.json` in its configuration directory
+    (`TailnetTransport::with_address_file`), so a start dials them at
+    once.
     `tests/tailnet_live.rs` checks it read-only against a real host when
     `BABYSIT_APP_TAILNET_HOST` is set.
   - `engine`: owns the session list, the open session, its transcript,

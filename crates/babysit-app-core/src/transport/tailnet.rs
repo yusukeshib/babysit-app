@@ -15,7 +15,9 @@
 //! [`KEEPALIVE_INTERVAL`] and gives up after [`KEEPALIVE_TIMEOUT`] without a
 //! frame (the server drops silent peers as well). A host is dialed at the
 //! IPv4 address `babysit hosts --json` last reported for it, else by its
-//! MagicDNS name `babysit-<name>`.
+//! MagicDNS name `babysit-<name>`. With an address file
+//! ([`TailnetTransport::with_address_file`]) the addresses learned are kept
+//! there, so the next start dials them at once too.
 //!
 //! A dial that goes unanswered is not waited out alone ([`dial`]): another
 //! one starts every [`DIAL_INTERVAL`] alongside the newest still waiting
@@ -27,9 +29,10 @@
 //! carries packets again) may never be answered; the next one is.
 //! Connections already made are left alone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -125,11 +128,37 @@ pub struct TailnetTransport {
     /// Notified when the network path changes: the dials waiting then are
     /// dropped for a new one.
     redial: Arc<event_listener::Event>,
+    /// Where the learned addresses are kept between runs, if anywhere.
+    addr_file: Option<Arc<PathBuf>>,
 }
 
 impl TailnetTransport {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keeps the learned addresses in `path` (a JSON object of host to
+    /// `ip:port`), starting from those it holds. A file that cannot be read
+    /// is left out: the addresses are learned again (`babysit hosts`).
+    pub fn with_address_file(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let t = Self {
+            addr_file: Some(Arc::new(path.clone())),
+            ..Self::default()
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, SocketAddr>>(&bytes) {
+                Ok(stored) => {
+                    if let Ok(mut a) = t.addrs.lock() {
+                        a.extend(stored);
+                    }
+                }
+                Err(e) => crate::diag!("{}: ignored: {e}", path.display()),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => crate::diag!("{}: ignored: {e}", path.display()),
+        }
+        t
     }
 
     /// Dials `host` at `addr` instead of resolving it (tests).
@@ -351,15 +380,46 @@ impl TailnetTransport {
     async fn hosts_via(&self, host: &str) -> Result<Vec<String>> {
         let out = self.output(host, args::hosts()).await?;
         let rows = parse_host_rows(&out)?;
-        if let Ok(mut a) = self.addrs.lock() {
-            for r in &rows {
-                if let Some(ip) = r.ipv4 {
-                    a.insert(r.host.clone(), SocketAddr::from((ip, PORT)));
+        // Every address once some changed, to be kept.
+        let changed: Option<BTreeMap<String, SocketAddr>> =
+            self.addrs.lock().ok().and_then(|mut a| {
+                let mut changed = false;
+                for r in &rows {
+                    if let Some(ip) = r.ipv4 {
+                        let addr = SocketAddr::from((ip, PORT));
+                        changed |= a.insert(r.host.clone(), addr) != Some(addr);
+                    }
                 }
-            }
+                changed.then(|| a.iter().map(|(h, a)| (h.clone(), *a)).collect())
+            });
+        if let (Some(all), Some(path)) = (changed, &self.addr_file)
+            && let Err(e) = write_addresses(path, &all)
+        {
+            crate::diag!("cannot save {}: {e}", path.display());
         }
         Ok(rows.into_iter().map(|r| r.host).collect())
     }
+}
+
+/// Writes `addrs` to `path` through a file beside it, renamed over it once
+/// complete: a crash while writing leaves the old file, never a part.
+fn write_addresses(path: &Path, addrs: &BTreeMap<String, SocketAddr>) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let write = || -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(addrs)?)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// How a streamed command's stdin is set up.
@@ -939,32 +999,28 @@ impl Transport for TailnetTransport {
         Vec::new()
     }
 
-    /// The tailnet hosts of `known` and those the first of them that
-    /// answers reports (`babysit hosts --json` there). No `local`.
+    /// The tailnet hosts of `known` and those the first of them to answer
+    /// reports (`babysit hosts --json` there). They are all asked at once,
+    /// so a host that is asleep or off the tailnet holds nothing up. No
+    /// `local`.
     async fn hosts(&self, known: &[String]) -> Result<Vec<String>> {
         let seeds: Vec<&String> = known
             .iter()
             .filter(|h| h.starts_with(HOST_SCHEME))
             .collect();
         let mut out: Vec<String> = seeds.iter().map(|h| (*h).clone()).collect();
-        let mut last_error = None;
-        for seed in &seeds {
-            match self.hosts_via(seed).await {
-                Ok(found) => {
-                    for h in found {
-                        if !out.contains(&h) {
-                            out.push(h);
-                        }
-                    }
-                    return Ok(out);
-                }
-                Err(e) => last_error = Some(e),
+        if seeds.is_empty() {
+            return Ok(out);
+        }
+        let asks = seeds.iter().map(|seed| self.hosts_via(seed).boxed());
+        // The first answer; the others are dropped (their connections end).
+        let (found, _) = futures::future::select_ok(asks).await?;
+        for h in found {
+            if !out.contains(&h) {
+                out.push(h);
             }
         }
-        match last_error {
-            Some(e) => Err(e),
-            None => Ok(out),
-        }
+        Ok(out)
     }
 
     async fn run(&self, spec: &RunSpec) -> Result<SessionRef> {
