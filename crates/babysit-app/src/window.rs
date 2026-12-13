@@ -920,6 +920,7 @@ impl WindowView {
 
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tick_preview(window, cx);
         self.settle_toasts(cx);
         self.sync_selects(window, cx);
         self.focus_shown_sheets(window, cx);

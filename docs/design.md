@@ -186,13 +186,23 @@ skipped.
   its summary and, collapsed, the header alone; its command, other
   arguments and result are in the body. Images in a
   result (e.g. `read` of a screenshot) show below the header even while it
-  is collapsed, as in pi's TUI. Clicking an image opens a preview sheet
-  with the image as large as fits the window (its aspect kept). A pinch
-  (a trackpad's, or two fingers on iOS) zooms it about the fingers, up to
-  8x; a double click or double tap toggles 2.5x at that point; a scroll
-  (one finger on a touch screen) moves it while zoomed in, never past its
-  edges. Esc or the close button closes it, and so does a click outside
-  the image unless it is zoomed in. On the Mac an image, and a file path a tool
+  is collapsed, as in pi's TUI. Clicking an image opens a preview. On the
+  Mac it is a sheet: the image as large as fits the window inside a
+  margin (its aspect kept) over a dimmed backdrop; a trackpad's pinch
+  zooms it about the pointer, up to 8x; a double click toggles 2.5x at
+  that point (animated); a scroll moves it while zoomed in, never past its
+  edges; a click outside the image closes it unless it is zoomed in. On
+  iOS it is a viewer as in Photos: the image contained in the whole
+  screen over black, with a round close button in the safe area's top
+  right corner that a tap shows or hides. Two fingers zoom it about
+  them and move it with them; past the fitted size or 8x, or past an
+  edge, it gives way less and springs back on release, and released
+  well below the fitted size (0.7x) it closes. One finger moves the
+  zoomed image in any direction, coasting when thrown and stopping at
+  the edges; at the fitted size it drags the image away, the backdrop
+  fading as it goes: released far enough up or down, or thrown, the
+  preview closes, else the image springs back. A double tap toggles
+  2.5x at that point. Esc or the close button always closes it. On the Mac an image, and a file path a tool
   names, has Download in its context menu (to ~/Downloads, as Safari
   saves) and can be dragged out of the window to the Finder, where the
   file is downloaded from the session's host once it is dropped.

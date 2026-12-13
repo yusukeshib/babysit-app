@@ -19,8 +19,8 @@ use futures::Stream;
 use futures::channel::mpsc;
 use futures::io::{AsyncRead, AsyncWrite};
 use gpui_kit::{
-    App, Entity, Modifiers, PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
-    VisualTestContext, point, px,
+    App, Entity, Modifiers, PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchEvent,
+    TouchId, TouchPhase, VisualTestContext, point, px,
 };
 use serde_json::{Value, json};
 
@@ -2163,6 +2163,154 @@ fn image_preview_zooms_with_a_pinch_and_pans_with_a_scroll(cx: &mut TestAppConte
     view.read_with(cx, |v, _| assert!(v.preview_open()));
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(!v.preview_open()));
+}
+
+/// Opens the touch viewer (as on iOS) on a 400 x 300 image; returns the
+/// window's center.
+fn open_touch_preview(
+    cx: &mut VisualTestContext,
+    view: &Entity<WindowView>,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let image = std::sync::Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        Vec::new(),
+    ));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_preview(image, Some((400., 300.)), window, cx);
+            v.set_preview_touch();
+        })
+    });
+    redraw(cx, view);
+    cx.update(|window, _| {
+        let v = window.viewport_size();
+        point(v.width / 2., v.height / 2.)
+    })
+}
+
+/// One finger's touch through `points` (window coordinates).
+fn finger(cx: &mut VisualTestContext, points: &[(f32, f32)]) {
+    let last = points.len() - 1;
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let phase = match i {
+            0 => TouchPhase::Started,
+            i if i == last => TouchPhase::Ended,
+            _ => TouchPhase::Moved,
+        };
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            phase,
+            position: point(px(x), px(y)),
+            predicted_position: None,
+            force: None,
+        });
+    }
+}
+
+/// Lets the preview's animation run (frames of 16 ms) until it rests.
+fn settle_preview(cx: &mut VisualTestContext, view: &Entity<WindowView>) {
+    for _ in 0..120 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        redraw(cx, view);
+    }
+}
+
+#[gpui_kit::test]
+fn touch_preview_drags_away_to_close_and_springs_back_when_short(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    let c = open_touch_preview(cx, &view);
+    let (x, y) = (f32::from(c.x), f32::from(c.y));
+    // A short drag: the image follows, then goes back.
+    finger(
+        cx,
+        &[
+            (x, y),
+            (x + 5., y + 20.),
+            (x + 10., y + 40.),
+            (x + 10., y + 40.),
+        ],
+    );
+    let (dismiss, _) = view.read_with(cx, |v, _| v.preview_touch_state().unwrap());
+    assert!(dismiss.1 > 0., "{dismiss:?}");
+    settle_preview(cx, &view);
+    let (dismiss, chrome) = view.read_with(cx, |v, _| v.preview_touch_state().unwrap());
+    assert_eq!(dismiss, (0., 0.));
+    assert!(chrome, "a drag is not a tap");
+    // Far down: it closes.
+    finger(cx, &[(x, y), (x, y + 100.), (x, y + 250.), (x, y + 250.)]);
+    settle_preview(cx, &view);
+    view.read_with(cx, |v, _| assert!(!v.preview_open()));
+}
+
+#[gpui_kit::test]
+fn touch_preview_taps_toggle_the_close_button_and_double_taps_zoom(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    let c = open_touch_preview(cx, &view);
+    let (x, y) = (f32::from(c.x), f32::from(c.y));
+    finger(cx, &[(x, y), (x, y)]);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    redraw(cx, &view);
+    let (_, chrome) = view.read_with(cx, |v, _| v.preview_touch_state().unwrap());
+    assert!(!chrome);
+    // A double tap zooms in at the point, and leaves the button as it was.
+    finger(cx, &[(x, y), (x, y)]);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    finger(cx, &[(x, y), (x, y)]);
+    settle_preview(cx, &view);
+    let zoom = view.read_with(cx, |v, _| v.preview_zoom().unwrap());
+    assert_eq!(zoom.scale, 2.5);
+    let (_, chrome) = view.read_with(cx, |v, _| v.preview_touch_state().unwrap());
+    assert!(!chrome);
+    // Zoomed in, one finger moves it in both directions at once.
+    finger(
+        cx,
+        &[
+            (x, y),
+            (x - 20., y - 20.),
+            (x - 40., y - 30.),
+            (x - 40., y - 30.),
+        ],
+    );
+    let zoom = view.read_with(cx, |v, _| v.preview_zoom().unwrap());
+    assert!(zoom.offset.0 < 0. && zoom.offset.1 < 0., "{zoom:?}");
+    view.read_with(cx, |v, _| assert!(v.preview_open()));
+}
+
+#[gpui_kit::test]
+fn touch_preview_pinched_small_closes(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    let c = open_touch_preview(cx, &view);
+    let pinch = |cx: &mut VisualTestContext, delta: f32, phase: TouchPhase| {
+        cx.simulate_event(PinchEvent {
+            position: c,
+            delta,
+            modifiers: Modifiers::default(),
+            phase,
+        })
+    };
+    // A little below the fitted size: it settles back.
+    pinch(cx, 0., TouchPhase::Started);
+    pinch(cx, -0.3, TouchPhase::Moved);
+    pinch(cx, 0., TouchPhase::Ended);
+    settle_preview(cx, &view);
+    let zoom = view.read_with(cx, |v, _| v.preview_zoom().unwrap());
+    assert_eq!(zoom.scale, 1.);
+    // Well below: it closes.
+    pinch(cx, 0., TouchPhase::Started);
+    pinch(cx, -0.5, TouchPhase::Moved);
+    pinch(cx, -0.5, TouchPhase::Moved);
+    pinch(cx, 0., TouchPhase::Ended);
+    settle_preview(cx, &view);
     view.read_with(cx, |v, _| assert!(!v.preview_open()));
 }
 

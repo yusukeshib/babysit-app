@@ -378,8 +378,10 @@ refused.
   host sections), stopping at either end; when no row is the open
   session's, `next` opens the first row and `previous` the last.
 - **Images**: clicking an image of an `images` node opens it in the
-  window's preview sheet, where a pinch or a double click zooms it (Esc,
-  its close button, or a click outside it while not zoomed in closes it).
+  window's preview, where a pinch or a double click (double tap) zooms it
+  (Esc or its close button closes it; on the Mac also a click outside it
+  while not zoomed in, on iOS a drag away or a pinch well below its
+  fitted size; see [design.md](design.md)).
   On the Mac an image, in the transcript or the preview, downloads as a
   file text does (Download in its context menu, to ~/Downloads, or
   dragged out of the window), named `image-<hash>.<ext>`.
