@@ -29,17 +29,24 @@ pub use tailnet::TailnetTransport;
 pub(crate) mod args {
     use super::{LogFilter, RunSpec, SessionRef, SessionScope};
 
-    /// The `--recent` window of [`SessionScope::Recent`].
-    pub const RECENT: &str = "6h";
-
     fn owned(args: &[&str]) -> Vec<String> {
         args.iter().map(|&a| a.to_owned()).collect()
     }
 
-    /// `args` restricted to `scope`.
+    /// `args` restricted to `scope`: `--recent <secs>s` (babysit 0.28.0)
+    /// and `--cmd-max N` (babysit 0.32.0) when it has them.
     fn scoped(mut args: Vec<String>, scope: SessionScope) -> Vec<String> {
-        if scope == SessionScope::Recent {
-            args.extend(owned(&["--recent", RECENT]));
+        if let Some(within) = scope.recent {
+            let secs = within.as_secs();
+            let window = if secs % 3600 == 0 {
+                format!("{}h", secs / 3600)
+            } else {
+                format!("{secs}s")
+            };
+            args.extend(owned(&["--recent", &window]));
+        }
+        if let Some(max) = scope.cmd_max {
+            args.extend(owned(&["--cmd-max", &max.to_string()]));
         }
         args
     }
@@ -159,15 +166,57 @@ pub(crate) mod args {
 }
 
 /// Which sessions of a host [`Transport::events`] and [`Transport::list`]
-/// ask for.
+/// ask for, and how long their `cmd` may be. A babysit that does not take
+/// the flags rejects them with a usage error ([`ProcessFailed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionScope {
-    /// Sessions that have not finished, and those whose state changed
-    /// within [`args::RECENT`] (`--recent`, babysit 0.28.0). An older
-    /// babysit rejects it with a usage error ([`ProcessFailed`]).
-    Recent,
-    /// Every session.
-    All,
+pub struct SessionScope {
+    /// Only sessions that have not finished (dead ones too) and those
+    /// whose state changed within this long (`--recent`, whole seconds,
+    /// babysit 0.28.0); `None`: every session.
+    pub recent: Option<Duration>,
+    /// Each `cmd` element cut to at most this many bytes, plus `…`
+    /// (`--cmd-max`, babysit 0.32.0); `None`: whole.
+    pub cmd_max: Option<usize>,
+}
+
+impl SessionScope {
+    /// The window of [`Self::RECENT`]: what the list shows of ended
+    /// sessions.
+    pub const RECENT_WINDOW: Duration = Duration::from_secs(6 * 3600);
+    /// Every session, whole.
+    pub const ALL: Self = Self {
+        recent: None,
+        cmd_max: None,
+    };
+    /// Sessions that have not finished and those changed within
+    /// [`Self::RECENT_WINDOW`], whole.
+    pub const RECENT: Self = Self::within(Self::RECENT_WINDOW);
+
+    /// Sessions that have not finished and those changed within `window`
+    /// (rounded up to whole seconds, at least one), whole.
+    pub const fn within(window: Duration) -> Self {
+        let secs = window.as_secs() + (window.subsec_nanos() > 0) as u64;
+        let secs = if secs == 0 { 1 } else { secs };
+        Self {
+            recent: Some(Duration::from_secs(secs)),
+            cmd_max: None,
+        }
+    }
+
+    /// This scope with each `cmd` element cut to `max` bytes (or whole
+    /// with `None`).
+    pub const fn cmd_max(self, max: Option<usize>) -> Self {
+        Self {
+            cmd_max: max,
+            ..self
+        }
+    }
+
+    /// Whether it holds every ended session the list shows: every
+    /// session, or a window at least [`Self::RECENT_WINDOW`] long.
+    pub fn has_ended(&self) -> bool {
+        self.recent.is_none_or(|w| w >= Self::RECENT_WINDOW)
+    }
 }
 
 /// A session on a host. `host` is `local`, an SSH destination or `ts://name`.

@@ -136,6 +136,10 @@ skipped.
   stay until closed. They show the same in a compact window and on iOS.
   At the bottom, a Filter
   field and a menu that opens upward (kinds, Running Only, hosts, Reset).
+  The list shows "Loading sessions…" (tertiary) until every host has
+  reported its running sessions; with Running Only off, "Loading ended
+  sessions…" while the ended ones of the last six hours are still being
+  read (once per host, when first shown).
 - **Header**: the session title with its color dot and one line of
   secondary text (host · kind · status; the id first when the session has
   a title). The status says how the connection is (reconnecting, an

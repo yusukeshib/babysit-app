@@ -62,10 +62,13 @@
 //! The store keeps the entries not written yet across runs (see
 //! [`super::store`] and [`Outbox::restore`]). An entry kept from an earlier
 //! run, or queued for a session opened from a stored row, is sent only
-//! once this run's list of its host says whether its session still runs.
+//! once this run's list of its host says whether its session still runs;
+//! one of a session that list does not have, once its row or the host's
+//! ended rows are there (the list leaves out sessions that ended before
+//! its stream started until then).
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Weak;
 use std::time::Duration;
 
@@ -113,6 +116,9 @@ pub(super) struct Outbox {
     torn: HashSet<SessionRef>,
     /// Sessions with a delivery task.
     delivering: HashSet<SessionRef>,
+    /// Sessions whose entries wait for their row (see
+    /// [`Engine::next_job`]).
+    held: HashSet<SessionRef>,
 }
 
 impl Default for Outbox {
@@ -124,6 +130,7 @@ impl Default for Outbox {
             unkeyed: HashSet::new(),
             torn: HashSet::new(),
             delivering: HashSet::new(),
+            held: HashSet::new(),
         }
     }
 }
@@ -591,6 +598,28 @@ impl Engine {
         }
     }
 
+    /// The rows changed, or the ended rows of `hosts` arrived (`None`: of
+    /// no host): sessions whose entries wait for their row (see
+    /// [`Self::next_job`]) go on once it is there or their host's ended
+    /// rows are in (without it there, their entries are sent as before
+    /// the rows said anything).
+    pub(super) fn outbox_held_rows_changed(&mut self, hosts: Option<&BTreeSet<String>>) {
+        if self.outbox.held.is_empty() {
+            return;
+        }
+        let ready: Vec<SessionRef> = self
+            .outbox
+            .held
+            .iter()
+            .filter(|s| self.list.is_listed(s) || hosts.is_some_and(|h| h.contains(&s.host)))
+            .cloned()
+            .collect();
+        for session in ready {
+            self.outbox.held.remove(&session);
+            self.pump_outbox(&session);
+        }
+    }
+
     /// The open session's driver says `session` exited.
     pub(super) fn outbox_exited(&mut self, session: &SessionRef) {
         self.fail_unsent(session, "not sent: the session ended".into());
@@ -688,6 +717,21 @@ impl Engine {
             // from a stored row): sent once this run's list of its host
             // says whether it still runs (see `outbox_hosts_listed`).
             if self.list.unconfirmed.contains(&session.host) {
+                return None;
+            }
+            // Not in this run's list of its host, which leaves out the
+            // sessions that ended before its stream started until the
+            // host's ended rows are in: sent once its row or those are
+            // there (see `outbox_held_rows_changed`), so that the entries
+            // of a session that ended fail as its row says, unsent. Not
+            // the open session opened without a stored row (one just
+            // started), whose row comes with the stream.
+            if !self.list.is_listed(session)
+                && self.ended_rows_pending(&session.host)
+                && !self.opened_live(session)
+            {
+                self.outbox.held.insert(session.clone());
+                self.want_ended_of(&session.host);
                 return None;
             }
             self.fail_gone(session);

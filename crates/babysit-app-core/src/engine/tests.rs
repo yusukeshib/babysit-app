@@ -36,6 +36,8 @@ const ALL_KINDS: &[u8] = include_bytes!("../../tests/fixtures/babysit-list-all-k
 
 #[derive(Default)]
 struct Log {
+    /// The hosts of `babysit events` calls (with `events_live`).
+    events: Vec<String>,
     attaches: Vec<SessionRef>,
     /// The offset of each attach.
     attach_since: Vec<u64>,
@@ -95,11 +97,25 @@ struct Fake {
     fail_lists: Arc<AtomicBool>,
     /// `babysit list` for every session (no `--recent`) fails.
     fail_full_lists: Arc<AtomicBool>,
+    /// `babysit events` works as babysit's does: `hello`, a snapshot of
+    /// the host's rows in its scope (only those that have not ended,
+    /// unless it holds the ended rows), then nothing more.
+    events_live: Arc<AtomicBool>,
+    /// `babysit list` with `--recent` (the ended rows) waits while set.
+    hold_lists: Arc<AtomicBool>,
+    /// With `events_live`, streams started while set say nothing until
+    /// [`Fake::release_events`].
+    hold_events: Arc<AtomicBool>,
+    held_events: Arc<Mutex<Vec<HeldStream>>>,
     /// `babysit send --key`: how the next calls go, and what it recorded.
     keyed: Arc<Mutex<Keyed>>,
     /// The answers of this many next `babysit run` calls are lost.
     lose_runs: Arc<AtomicUsize>,
 }
+
+/// A stream held by [`Fake::hold_events`]: where it reads, and what it
+/// will read.
+type HeldStream = (Arc<Mutex<Pipe>>, Vec<u8>);
 
 /// How a `babysit send --key` call of the [`Fake`] goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +209,10 @@ impl Fake {
             answer_sync: Arc::default(),
             fail_lists: Arc::default(),
             fail_full_lists: Arc::default(),
+            events_live: Arc::default(),
+            hold_lists: Arc::default(),
+            hold_events: Arc::default(),
+            held_events: Arc::default(),
             keyed: Arc::default(),
             lose_runs: Arc::default(),
         }
@@ -203,6 +223,18 @@ impl Fake {
         let mut rows = self.rows.lock().unwrap();
         rows.retain(|r| !(r.host == row.host && r.id == row.id));
         rows.push(row);
+    }
+    /// The streams held by `hold_events` say what they hold; later ones
+    /// are not held.
+    fn release_events(&self) {
+        self.hold_events.store(false, Ordering::SeqCst);
+        for (pipe, bytes) in self.held_events.lock().unwrap().drain(..) {
+            let mut p = pipe.lock().unwrap();
+            p.bytes.extend(bytes);
+            if let Some(w) = p.waker.take() {
+                w.wake();
+            }
+        }
     }
     /// Sets the output of `session`.
     fn set_output(&self, session: &SessionRef, bytes: Vec<u8>) {
@@ -410,7 +442,38 @@ impl Transport for Fake {
             exit_code: None,
         })
     }
-    fn events(&self, host: &str, _: crate::transport::SessionScope) -> Result<LogStream> {
+    fn events(&self, host: &str, scope: crate::transport::SessionScope) -> Result<LogStream> {
+        if self.events_live.load(Ordering::SeqCst) {
+            let rows: Vec<Value> = self
+                .rows
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.host == host && (scope.has_ended() || r.ended_status().is_none()))
+                .map(|r| r.raw.clone())
+                .collect();
+            let mut bytes = json!({"type": "hello", "protocol": 1}).to_string();
+            bytes.push('\n');
+            bytes.push_str(&json!({"type": "snapshot", "sessions": rows}).to_string());
+            bytes.push('\n');
+            self.log.lock().unwrap().events.push(host.to_owned());
+            let mut more = None;
+            let mut bytes = bytes.into_bytes();
+            if self.hold_events.load(Ordering::SeqCst) {
+                let pipe = Arc::<Mutex<Pipe>>::default();
+                let held = std::mem::take(&mut bytes);
+                self.held_events.lock().unwrap().push((pipe.clone(), held));
+                more = Some(pipe);
+            }
+            return Ok(LogStream {
+                reader: Box::pin(Output {
+                    bytes,
+                    follow: true,
+                    more,
+                }),
+                guard: Box::new(()),
+            });
+        }
         if !self.events_eof.load(Ordering::SeqCst) {
             anyhow::bail!("no session events on {host}");
         }
@@ -499,11 +562,14 @@ impl Transport for Fake {
         host: &str,
         scope: crate::transport::SessionScope,
     ) -> Result<Vec<SessionInfo>> {
-        let full = scope == crate::transport::SessionScope::All;
+        let full = scope.recent.is_none();
         {
             let mut l = self.log.lock().unwrap();
             l.lists += 1;
             l.full_lists += usize::from(full);
+        }
+        while !full && self.hold_lists.load(Ordering::SeqCst) {
+            async_io::Timer::after(Duration::from_millis(5)).await;
         }
         if self.fail_lists.load(Ordering::SeqCst)
             || (full && self.fail_full_lists.load(Ordering::SeqCst))
@@ -3349,8 +3415,13 @@ struct Events {
         Mutex<std::collections::HashMap<String, futures::channel::mpsc::UnboundedSender<Vec<u8>>>>,
     >,
     hosts_released: Arc<std::sync::atomic::AtomicBool>,
-    /// `list` calls (none while each stream starts with `hello`).
+    /// `list` calls (none while each stream starts with `hello`, unless
+    /// ended rows are needed).
     lists: Arc<AtomicUsize>,
+    /// What `list` answers by host (it fails for other hosts), and the
+    /// hosts and scopes it was called with.
+    ended: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
+    listed: Arc<Mutex<Vec<(String, crate::transport::SessionScope)>>>,
 }
 
 impl Events {
@@ -3393,9 +3464,24 @@ impl Transport for Events {
             guard: Box::new(()),
         })
     }
-    async fn list(&self, _: &str, _: crate::transport::SessionScope) -> Result<Vec<SessionInfo>> {
+    async fn list(
+        &self,
+        host: &str,
+        scope: crate::transport::SessionScope,
+    ) -> Result<Vec<SessionInfo>> {
         self.lists.fetch_add(1, Ordering::SeqCst);
-        anyhow::bail!("events instead")
+        self.listed.lock().unwrap().push((host.to_owned(), scope));
+        let rows = self.ended.lock().unwrap().get(host).cloned();
+        let Some(rows) = rows else {
+            anyhow::bail!("events instead")
+        };
+        Ok(rows
+            .into_iter()
+            .map(|mut r| {
+                r["host"] = json!(host);
+                SessionInfo::from_value(r).unwrap()
+            })
+            .collect())
     }
     async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
         while !self.hosts_released.load(Ordering::SeqCst) {
@@ -3485,6 +3571,216 @@ fn host_lists_show_at_once_and_load_when_every_host_reported() {
     );
     wait("the change", &|d| !listed(d, "a"));
     assert!(sent.elapsed() >= super::list::LIST_COALESCE / 2);
+}
+
+/// The hosts' streams hold the sessions that run: the ended ones are read
+/// (once per host, with `babysit list`) only when needed: for a link to a
+/// session the stream does not have (found, or not found once they are
+/// in), and for every host once the filter shows ended sessions.
+#[test]
+fn ended_rows_are_read_once_when_needed() {
+    let t = Events::default();
+    let row = |id: &str, state: &str| {
+        json!({"id": id, "namespace": "pi-rpc", "state": state,
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]})
+    };
+    {
+        let mut ended = t.ended.lock().unwrap();
+        ended.insert("local".into(), vec![row("old", "exited")]);
+        ended.insert("ts://h1".into(), vec![row("gone", "exited")]);
+        ended.insert("ts://h2".into(), vec![]);
+    }
+    t.hosts_released.store(true, Ordering::SeqCst);
+    let h = Engine::spawn(SharedTransport::new(t.clone()), None);
+    let data = || futures::executor::block_on(h.call(Method::State)).unwrap();
+    let act = |a: Action| futures::executor::block_on(h.call(Method::Action(a))).unwrap();
+    let wait = |what: &str, f: &dyn Fn(&Value) -> bool| {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            let d = data();
+            if f(&d) {
+                return d;
+            }
+            assert!(Instant::now() < end, "timed out waiting for {what}: {d:#}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for host in ["local", "ts://h1", "ts://h2"] {
+        t.send(host, json!({"type": "hello", "protocol": 1}));
+        t.send(
+            host,
+            json!({"type": "snapshot", "sessions": [row(&format!("{host}-run"), "running")]}),
+        );
+    }
+    wait("every host", &|d| d["deck"]["list_loaded"] == true);
+    assert_eq!(t.lists.load(Ordering::SeqCst), 0, "nothing needs them");
+    assert_eq!(data()["deck"]["ended_loading"], false);
+
+    // A link to a session that ended before h1's stream started.
+    act(Action::OpenLink {
+        host: "ts://h1".into(),
+        id: "gone".into(),
+        from: None,
+    });
+    wait("the linked session", &|d| d["session"]["id"] == "gone");
+    let scope = crate::transport::SessionScope::RECENT.cmd_max(Some(crate::watch::CMD_MAX));
+    assert_eq!(*t.listed.lock().unwrap(), [("ts://h1".to_owned(), scope)]);
+    // h1's ended rows are in: a session it does not list is looked up in
+    // its full list, which does not have it either: not found.
+    act(Action::OpenLink {
+        host: "ts://h1".into(),
+        id: "nope".into(),
+        from: None,
+    });
+    wait("not found", &|d| {
+        d["deck"]["notices"].as_array().is_some_and(|n| {
+            n.iter().any(|n| {
+                n["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("session nope not found"))
+            })
+        })
+    });
+    assert_eq!(
+        *t.listed.lock().unwrap(),
+        [
+            ("ts://h1".to_owned(), scope),
+            ("ts://h1".to_owned(), crate::transport::SessionScope::ALL)
+        ]
+    );
+
+    // The filter shows ended sessions: the other hosts' are read.
+    act(Action::SetFilter {
+        field: crate::filter::FilterField::RunningOnly,
+        value: "false".into(),
+    });
+    let d = wait("the ended rows", &|d| {
+        d["deck"]["ended_loading"] == false && sessions(d).iter().any(|r| r["id"] == "old")
+    });
+    assert!(sessions(&d).iter().any(|r| r["id"] == "gone"));
+    assert!(sessions(&d).iter().any(|r| r["id"] == "local-run"));
+    std::thread::sleep(super::list::LIST_COALESCE / 4);
+    let mut hosts: Vec<String> = t
+        .listed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, s)| *s == scope)
+        .map(|(h, _)| h.clone())
+        .collect();
+    hosts.sort();
+    assert_eq!(hosts, ["local", "ts://h1", "ts://h2"], "once per host");
+}
+
+/// At start, the hosts of the stored `babysit hosts` answer are followed
+/// at once, not after `babysit hosts` answers again (on iOS that call
+/// alone took about a second before any host's list was asked for).
+#[test]
+fn stored_hosts_are_followed_before_babysit_hosts_answers() {
+    let dir = scratch_store("hosts-at-once");
+    let spawn = |t: &Events| {
+        Engine::spawn_with(
+            SharedTransport::new(t.clone()),
+            super::Options {
+                state: Some(StateFile::read_write(dir.with_extension("json"))),
+                store: Some(dir.clone()),
+                observe_only: false,
+            },
+        )
+    };
+    let t = Events::default();
+    t.hosts_released.store(true, Ordering::SeqCst);
+    let h = spawn(&t);
+    for host in ["local", "ts://h1", "ts://h2"] {
+        t.send(host, json!({"type": "hello", "protocol": 1}));
+        t.send(host, json!({"type": "snapshot", "sessions": []}));
+    }
+    wait_for("every host", || {
+        let d = futures::executor::block_on(h.call(Method::State)).unwrap();
+        d["deck"]["list_loaded"] == true
+    });
+    futures::executor::block_on(h.call(Method::Action(Action::Flush))).unwrap();
+    drop(h);
+    wait_for("the store's lock", || {
+        std::fs::File::open(dir.join("lock")).is_ok_and(|f| f.try_lock().is_ok())
+    });
+
+    // `babysit hosts` does not answer: the stored hosts' streams start.
+    let t = Events::default();
+    let h = spawn(&t);
+    wait_for("the stored hosts' streams", || {
+        let streams = t.streams.lock().unwrap();
+        streams.contains_key("ts://h1") && streams.contains_key("ts://h2")
+    });
+    assert!(!t.hosts_released.load(Ordering::SeqCst));
+    drop(h);
+    clean(&dir);
+}
+
+/// A session opened from its stored row that this run's stream does not
+/// have (it ended before the stream started) opens read-only, and its
+/// host's ended rows are read: its row comes back, ended.
+#[test]
+fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
+    let dir = scratch_store("restored-ended");
+    let spawn = |t: &Events| {
+        Engine::spawn_with(
+            SharedTransport::new(t.clone()),
+            super::Options {
+                state: Some(StateFile::read_write(dir.with_extension("json"))),
+                store: Some(dir.clone()),
+                observe_only: false,
+            },
+        )
+    };
+    let row = |state: &str| {
+        json!({"id": "s", "namespace": "pi-rpc", "state": state,
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]})
+    };
+    let call = |h: &EngineHandle, m: Method| futures::executor::block_on(h.call(m)).unwrap();
+    let t = Events::default();
+    let h = spawn(&t);
+    t.send("local", json!({"type": "hello", "protocol": 1}));
+    t.send(
+        "local",
+        json!({"type": "snapshot", "sessions": [row("running")]}),
+    );
+    wait_for("the row", || sessions(&call(&h, Method::State)).len() == 1);
+    call(
+        &h,
+        Method::Action(Action::OpenSession {
+            host: "local".into(),
+            id: "s".into(),
+        }),
+    );
+    call(&h, Method::Action(Action::Flush));
+    drop(h);
+    wait_for("the store's lock", || {
+        std::fs::File::open(dir.join("lock")).is_ok_and(|f| f.try_lock().is_ok())
+    });
+
+    // Started again: the session ended long ago.
+    let t = Events::default();
+    t.ended
+        .lock()
+        .unwrap()
+        .insert("local".into(), vec![row("exited")]);
+    let h = spawn(&t);
+    call(&h, Method::Action(Action::RestoreSession));
+    assert_eq!(call(&h, Method::State)["session"]["id"], "s");
+    t.send("local", json!({"type": "hello", "protocol": 1}));
+    t.send("local", json!({"type": "snapshot", "sessions": []}));
+    wait_for("its ended row", || {
+        h.with(|e| {
+            e.list
+                .row(&SessionRef::new("local", "s"))
+                .is_some_and(|r| r.state == "exited")
+        })
+    });
+    assert_eq!(t.listed.lock().unwrap().len(), 1);
+    assert_eq!(call(&h, Method::State)["session"]["id"], "s");
+    drop(h);
+    clean(&dir);
 }
 
 // -- Correctness fixes --------------------------------------------------------
@@ -6764,6 +7060,278 @@ fn a_replay_mirror_shows_its_transcript_and_reads_on_from_its_end() {
     assert_eq!(items_with(&d, "answer one"), 1);
     drop(deck);
     clean(&dir);
+}
+
+/// The start (`started_at`) that `host/id`'s replay mirror in the store
+/// `dir` was recorded for.
+fn mirror_started_at(dir: &std::path::Path, host: &str, id: &str) -> Option<String> {
+    let file = std::fs::read(mirror_file(dir, host, id)).unwrap();
+    let session = SessionRef::new(host, id);
+    super::mirror::read(&file, &session, super::mirror::Kind::Replay)
+        .expect("a replay mirror")
+        .started_at
+}
+
+/// A read-only session that ended, restored at launch from its stored
+/// row, keeps its row and its mirror at every launch: its host's ended
+/// rows are wanted before the host's first snapshot (which reports only
+/// the sessions that have not finished), so its stored row stays until
+/// they arrive, and it is not opened again without its row (which would
+/// lose its start, and its mirror with it).
+#[test]
+fn an_ended_session_restored_at_launch_keeps_its_row_and_mirror() {
+    let dir = scratch_store("mirror-restored-ended");
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+        "state": "exited", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    let r1 = SessionRef::new("local", "r1");
+    let mut out = message_line("user", "question one");
+    out.extend(message_line("assistant", "answer one"));
+    fake.set_output(&r1, out);
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    let live = deck.wait_data("the replay", |d| items_with(d, "answer one") == 1);
+    assert_eq!(live["session"]["kind"], "pi_rpc");
+    stop(deck, &dir);
+    let start = Some("2020-01-01T00:00:00Z".to_owned());
+    assert_eq!(mirror_started_at(&dir, "local", "r1"), start);
+
+    // Streams that report only the sessions that have not finished.
+    fake.events_live.store(true, Ordering::SeqCst);
+    for launch in 0..2 {
+        fake.hold_events.store(true, Ordering::SeqCst);
+        fake.hold_lists.store(true, Ordering::SeqCst);
+        let deck = with_store(&fake, &dir);
+        deck.act(json!({"name": "restore_session"})).unwrap();
+        assert_eq!(deck.data()["session"]["id"], "r1", "launch {launch}");
+        fake.release_events();
+        wait_for("local's snapshot", || {
+            deck.h.with(|e| !e.list.unconfirmed.contains("local"))
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            deck.h.with({
+                let r1 = r1.clone();
+                move |e| e.list.row(&r1).is_some()
+            }),
+            "the stored row stays until the ended rows arrive"
+        );
+        fake.hold_lists.store(false, Ordering::SeqCst);
+        wait_for("local's ended rows", || {
+            deck.h.with(|e| e.list.ended_hosts.contains("local"))
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let d = deck.data();
+        assert_eq!(d["session"]["id"], "r1");
+        assert_eq!(items_with(&d, "answer one"), 1);
+        assert!(deck.h.with({
+            let r1 = r1.clone();
+            move |e| e.list.live_row(&r1).is_some()
+        }));
+        assert!(
+            deck.h
+                .with(|e| e.open.as_ref().is_some_and(|o| !o.unconfirmed))
+        );
+        stop(deck, &dir);
+        assert_eq!(
+            mirror_started_at(&dir, "local", "r1"),
+            start,
+            "launch {launch}"
+        );
+    }
+    clean(&dir);
+}
+
+/// One restored from a stored row that its host's ended rows do not have
+/// either (it ended before their window) is found as any session the rows
+/// do not have: in its host's full list. It keeps its row and its mirror.
+#[test]
+fn an_older_session_restored_at_launch_is_looked_up_and_keeps_its_mirror() {
+    let dir = scratch_store("mirror-restored-old");
+    let fake = Fake::new();
+    let row = json!({"id": "r1", "host": "local", "namespace": "work",
+        "state": "exited", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]});
+    fake.put_row(row.clone());
+    let r1 = SessionRef::new("local", "r1");
+    let mut out = message_line("user", "question one");
+    out.extend(message_line("assistant", "answer one"));
+    fake.set_output(&r1, out);
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    deck.wait_data("the replay", |d| items_with(d, "answer one") == 1);
+    stop(deck, &dir);
+    let start = Some("2020-01-01T00:00:00Z".to_owned());
+    assert_eq!(mirror_started_at(&dir, "local", "r1"), start);
+
+    // Only the host's full list has it now.
+    fake.rows.lock().unwrap().retain(|r| r.id != "r1");
+    fake.old_rows
+        .lock()
+        .unwrap()
+        .push(SessionInfo::from_value(row).unwrap());
+    fake.events_live.store(true, Ordering::SeqCst);
+    fake.hold_events.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    deck.act(json!({"name": "restore_session"})).unwrap();
+    assert_eq!(deck.data()["session"]["id"], "r1");
+    fake.release_events();
+    wait_for("its row from the full list", || {
+        deck.h.with(|e| e.list.looked_up.is_some())
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let d = deck.data();
+    assert_eq!(d["session"]["id"], "r1");
+    assert_eq!(items_with(&d, "answer one"), 1);
+    assert!(fake.log(|l| l.full_lists) >= 1);
+    assert!(
+        deck.h
+            .with(|e| e.open.as_ref().is_some_and(|o| !o.unconfirmed))
+    );
+    stop(deck, &dir);
+    assert_eq!(mirror_started_at(&dir, "local", "r1"), start);
+    clean(&dir);
+}
+
+/// Started while the filter shows ended sessions, the list wants every
+/// host's ended rows before any stream starts: the stored ended rows stay
+/// shown when the hosts' first snapshots leave them out, until their ended
+/// rows arrive.
+#[test]
+fn stored_ended_rows_stay_shown_at_launch_until_the_ended_rows_arrive() {
+    let dir = scratch_store("ended-at-launch");
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+        "state": "exited", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    fake.events_live.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    deck.show_all();
+    deck.wait_data("the ended row", |d| {
+        sessions(d).iter().any(|r| r["id"] == "r1")
+    });
+    stop(deck, &dir);
+
+    fake.hold_events.store(true, Ordering::SeqCst);
+    fake.hold_lists.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    assert!(sessions(&deck.data()).iter().any(|r| r["id"] == "r1"));
+    fake.release_events();
+    wait_for("every host's snapshot", || {
+        deck.h
+            .with(|e| e.list.unconfirmed.is_empty() && e.list.list_loaded)
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let d = deck.data();
+    assert!(sessions(&d).iter().any(|r| r["id"] == "r1"), "still shown");
+    assert_eq!(d["deck"]["ended_loading"], true);
+    fake.hold_lists.store(false, Ordering::SeqCst);
+    let d = deck.wait_data("the ended rows", |d| d["deck"]["ended_loading"] == false);
+    assert!(sessions(&d).iter().any(|r| r["id"] == "r1"));
+    drop(deck);
+    clean(&dir);
+}
+
+/// Entries kept from an earlier run for a session its host's first
+/// snapshot leaves out (it ended before the stream started) wait for the
+/// host's ended rows: nothing is sent before they arrive, and then they
+/// fail as its row says, unsent.
+#[test]
+fn outbox_entries_of_a_session_missing_from_the_stream_wait_for_the_ended_rows() {
+    let dir = scratch_store("outbox-ended");
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Hang]);
+    deck.act(json!({"name": "send_prompt", "text": "hello"}))
+        .unwrap();
+    deck.act(json!({"name": "send_prompt", "text": "second"}))
+        .unwrap();
+    deck.wait("the write", |f| prompt_texts(f) == ["hello"]);
+    // Another session opens: s1's entries are not the open session's.
+    deck.open("local", "s2");
+    stop(deck, &dir);
+
+    // s1 ended meanwhile; streams report only the sessions that have not
+    // finished, and its host's ended rows are slow.
+    fake.put_row(json!({"id": "s1", "host": "local", "namespace": "pi-rpc",
+        "state": "exited", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    fake.events_live.store(true, Ordering::SeqCst);
+    fake.hold_lists.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    let s1 = SessionRef::new("local", "s1");
+    wait_for("local's snapshot", || {
+        deck.h.with(|e| !e.list.unconfirmed.contains("local"))
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(deck.h.with({
+        let s1 = s1.clone();
+        move |e| !e.list.is_listed(&s1)
+    }));
+    assert_eq!(
+        fake.keyed_calls().len(),
+        1,
+        "nothing sent before the ended rows"
+    );
+    fake.hold_lists.store(false, Ordering::SeqCst);
+    wait_for("the entries failed", || {
+        let s1 = s1.clone();
+        deck.h.with(move |e| {
+            let entries: Vec<_> = e
+                .outbox
+                .entries
+                .iter()
+                .filter(|x| x.session == s1)
+                .collect();
+            !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(|x| matches!(x.state, super::outbox::EntryState::Failed { .. }))
+        })
+    });
+    assert_eq!(fake.keyed_calls().len(), 1, "never sent");
+    drop(deck);
+    clean(&dir);
+}
+
+/// `reconnect` keeps the ended rows of the hosts whose lists arrived (a
+/// new stream reports only the sessions that have not finished): the open
+/// session's row, and its title, stay.
+#[test]
+fn reconnect_keeps_the_ended_rows() {
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+        "state": "exited", "started_at": "2020-01-01T00:00:00Z",
+        "title": "an old task", "cmd": ["pi", "--mode", "rpc"]}));
+    fake.events_live.store(true, Ordering::SeqCst);
+    let deck = Deck::new(&fake);
+    let r1 = SessionRef::new("local", "r1");
+    deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
+        .unwrap();
+    let d = deck.wait_data("r1", |d| d["session"]["id"] == "r1");
+    assert_eq!(d["session"]["title"], "an old task");
+    fake.hold_lists.store(true, Ordering::SeqCst);
+    let streams = fake.log(|l| l.events.iter().filter(|h| *h == "local").count());
+    deck.act(json!({"name": "reconnect"})).unwrap();
+    deck.wait("local's new stream", |f| {
+        f.log(|l| l.events.iter().filter(|h| *h == "local").count()) > streams
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        deck.h.with(move |e| e.list.row(&r1).is_some()),
+        "the row stays"
+    );
+    let d = deck.data();
+    assert_eq!(d["session"]["id"], "r1");
+    assert_eq!(d["session"]["title"], "an old task");
+    fake.hold_lists.store(false, Ordering::SeqCst);
 }
 
 /// A mirror whose last record was cut off (the app ended while it was

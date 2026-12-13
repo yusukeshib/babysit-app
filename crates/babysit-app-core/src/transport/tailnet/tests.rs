@@ -136,7 +136,7 @@ fn short_calls_send_the_cli_arguments_and_decode_compressed_output() {
         c.send(STDOUT_ZSTD, &z.compress(rest));
         c.exit(0);
     });
-    let rows = async_io::block_on(t.list(HOST, SessionScope::Recent)).unwrap();
+    let rows = async_io::block_on(t.list(HOST, SessionScope::RECENT)).unwrap();
     let ids: Vec<_> = rows
         .iter()
         .map(|r| (r.host.as_str(), r.id.as_str()))
@@ -170,7 +170,7 @@ fn a_rejected_command_line_is_a_usage_error() {
         );
         c.exit(2);
     });
-    let e = async_io::block_on(t.list(HOST, SessionScope::Recent)).unwrap_err();
+    let e = async_io::block_on(t.list(HOST, SessionScope::RECENT)).unwrap_err();
     let failed = e.downcast_ref::<ProcessFailed>().expect("ProcessFailed");
     assert_eq!(failed.command, format!("babysit list on {HOST}"));
     assert!(failed.is_usage_error(), "{failed:?}");
@@ -181,7 +181,7 @@ fn a_rejected_command_line_is_a_usage_error() {
         c.exit(0);
     });
     assert!(
-        async_io::block_on(t.list(HOST, SessionScope::All))
+        async_io::block_on(t.list(HOST, SessionScope::ALL))
             .unwrap()
             .is_empty()
     );
@@ -197,7 +197,7 @@ fn a_refusal_is_an_error() {
 #[test]
 fn a_lost_connection_is_an_error() {
     let t = serve(|_| {});
-    assert!(async_io::block_on(t.list(HOST, SessionScope::All)).is_err());
+    assert!(async_io::block_on(t.list(HOST, SessionScope::ALL)).is_err());
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn a_silent_server_times_out_and_is_pinged() {
         }
         tx.send(pings).unwrap();
     });
-    let e = async_io::block_on(t.list(HOST, SessionScope::All)).unwrap_err();
+    let e = async_io::block_on(t.list(HOST, SessionScope::ALL)).unwrap_err();
     assert!(format!("{e:#}").contains("stopped responding"), "{e:#}");
     assert!(rx.recv().unwrap() >= 2);
 }
@@ -288,7 +288,7 @@ fn a_stream_whose_command_fails_finishes_with_its_stderr() {
         );
         c.exit(2);
     });
-    let mut s = t.events(HOST, SessionScope::All).unwrap();
+    let mut s = t.events(HOST, SessionScope::ALL).unwrap();
     let mut out = Vec::new();
     async_io::block_on(s.reader.read_to_end(&mut out)).unwrap();
     assert!(out.is_empty());
@@ -423,7 +423,7 @@ fn events_keep_stdin_open() {
         }
         tx.send(kinds).unwrap();
     });
-    let mut s = t.events(HOST, SessionScope::Recent).unwrap();
+    let mut s = t.events(HOST, SessionScope::RECENT).unwrap();
     let mut buf = vec![0u8; 18];
     async_io::block_on(s.reader.read_exact(&mut buf)).unwrap();
     assert_eq!(buf, b"{\"event\":\"hello\"}\n");
@@ -566,8 +566,8 @@ fn hosts_without_tailnet_hosts_known_is_empty() {
 #[test]
 fn other_hosts_are_refused() {
     let t = TailnetTransport::new();
-    assert!(t.events("local", SessionScope::Recent).is_err());
+    assert!(t.events("local", SessionScope::RECENT).is_err());
     assert!(t.log(&SessionRef::new("me@box", "s1"), 0, false).is_err());
-    let e = async_io::block_on(t.list("local", SessionScope::Recent)).unwrap_err();
+    let e = async_io::block_on(t.list("local", SessionScope::RECENT)).unwrap_err();
     assert!(format!("{e:#}").contains("only tailnet hosts"), "{e:#}");
 }

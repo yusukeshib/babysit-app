@@ -45,12 +45,17 @@ const HOSTS_INTERVAL: Duration = if cfg!(test) {
     Duration::from_secs(60)
 };
 
-/// What the store kept of the session list (see [`SessionList::seed`]).
+/// What a list watcher starts from: what the store kept of the session
+/// list (see [`SessionList::seed`]), or what the list showed when it is
+/// started again (see [`SessionList::stored_seed`]).
 pub(super) struct ListSeed {
     /// The last answer of `babysit hosts`.
     pub(super) hosts: Option<Vec<String>>,
-    /// The rows by host.
+    /// The stored rows by host (see [`HostSessions::with_stored`]).
     pub(super) rows: BTreeMap<String, Vec<Arc<SessionInfo>>>,
+    /// Ended rows of this run by host, kept until the hosts' ended rows
+    /// are read again (see [`HostSessions::with_stored`]).
+    pub(super) ended: BTreeMap<String, Vec<Arc<SessionInfo>>>,
 }
 
 /// The session list across hosts, and what is persisted with it.
@@ -65,6 +70,9 @@ pub(super) struct SessionList {
     /// to it, so it opens and follows as a listed session does, without a
     /// row in the sidebar. Dropped when another session opens.
     pub(super) looked_up: Option<Arc<SessionInfo>>,
+    /// The open session whose row is being looked up in its host's full
+    /// list (see `Engine::look_up_session`).
+    pub(super) looking_up: Option<SessionRef>,
     /// The sessions of `sessions` (see [`super::SessionHeader::listed`]).
     pub(super) listed: Arc<BTreeSet<SessionRef>>,
     /// The transport's own hosts (see
@@ -75,6 +83,16 @@ pub(super) struct SessionList {
     /// Tells the list watcher the fixed hosts ([`Self::fixed_hosts`]) when
     /// they change.
     fixed_tx: Option<mpsc::UnboundedSender<Vec<String>>>,
+    /// Tells the list watcher whose ended rows are needed (see
+    /// [`Engine::want_ended_rows`]).
+    want_tx: Option<mpsc::UnboundedSender<WantEnded>>,
+    /// What the list watcher was told it is: every host's ended rows, or
+    /// those of these hosts.
+    wanted_all: bool,
+    wanted: BTreeSet<String>,
+    /// The hosts whose ended rows are in (see
+    /// [`HostSessions::has_ended`]).
+    pub(super) ended_hosts: BTreeSet<String>,
     /// Remote hosts from `babysit hosts`.
     pub(super) hosts: Vec<String>,
     /// `babysit hosts` has answered once: `hosts` is the host set.
@@ -134,10 +152,15 @@ impl SessionList {
             sessions: Vec::new(),
             list_rev: 0,
             looked_up: None,
+            looking_up: None,
             listed: Arc::default(),
             base_hosts: vec!["local".to_owned()],
             configured_hosts: state.hosts,
             fixed_tx: None,
+            want_tx: None,
+            wanted_all: false,
+            wanted: BTreeSet::new(),
+            ended_hosts: BTreeSet::new(),
             hosts: Vec::new(),
             hosts_read: false,
             this_host: None,
@@ -171,8 +194,27 @@ impl SessionList {
             .map(|s| &**s)
     }
 
+    /// Whether `session` has a row: a list row, or the one looked up for
+    /// it (see [`Self::looked_up`]).
     pub(super) fn is_listed(&self, session: &SessionRef) -> bool {
-        self.row(session).is_some()
+        self.listed.contains(session)
+            || self
+                .looked_up
+                .as_ref()
+                .is_some_and(|r| r.host == session.host && r.id == session.id)
+    }
+
+    /// Whether the ended sessions the filter shows are being read: the
+    /// list is loaded (until then it is loading as a whole), the filter
+    /// shows ended sessions, and a host whose list is followed has not had
+    /// its ended rows read yet (`$.deck.ended_loading`).
+    pub(super) fn ended_loading(&self) -> bool {
+        self.list_loaded
+            && !self.filter.running_only
+            && self
+                .connected_hosts
+                .iter()
+                .any(|h| !self.ended_hosts.contains(h))
     }
 
     /// The list row of `session` when it comes from this run's list of
@@ -187,23 +229,39 @@ impl SessionList {
     }
 
     /// What a list watcher started again starts from: the rows of the
-    /// hosts whose list has not arrived in this run (the store's), and the
-    /// stored `babysit hosts` answer until one arrives.
+    /// hosts whose list has not arrived in this run (the store's), the
+    /// ended rows of the others (a new stream reports only the sessions
+    /// that have not finished; ended ones stay ended), and the stored
+    /// `babysit hosts` answer until one arrives.
     fn stored_seed(&self) -> ListSeed {
         let mut rows: BTreeMap<String, Vec<Arc<SessionInfo>>> = BTreeMap::new();
+        let mut ended: BTreeMap<String, Vec<Arc<SessionInfo>>> = BTreeMap::new();
         for row in &self.sessions {
             if self.unconfirmed.contains(&row.host) {
                 rows.entry(row.host.clone()).or_default().push(row.clone());
+            } else if row.ended_status().is_some() {
+                ended.entry(row.host.clone()).or_default().push(row.clone());
             }
         }
         let hosts = (!self.hosts_read && !self.hosts.is_empty()).then(|| self.hosts.clone());
-        ListSeed { hosts, rows }
+        ListSeed { hosts, rows, ended }
     }
 
     /// Whether `session`'s row is one kept from an earlier run (see
     /// [`Self::unconfirmed`]).
     pub(super) fn row_is_stored(&self, session: &SessionRef) -> bool {
         self.unconfirmed.contains(&session.host) && self.is_listed(session)
+    }
+
+    /// Whether `session`'s row may come only with its host's ended rows:
+    /// it has none, or only a stored one that says it ended (a host's
+    /// stream reports only the sessions that have not finished).
+    pub(super) fn needs_ended_row(&self, session: &SessionRef) -> bool {
+        !self.is_listed(session)
+            || (self.row_is_stored(session)
+                && self
+                    .row(session)
+                    .is_some_and(|r| r.ended_status().is_some()))
     }
 
     /// The session's title from its list row.
@@ -377,21 +435,36 @@ impl Engine {
             self.list.base_hosts = t.base_hosts();
             let (fixed_tx, fixed_rx) = mpsc::unbounded();
             self.list.fixed_tx = Some(fixed_tx);
+            // A watcher started again is told again what is needed.
+            let (want_tx, want_rx) = mpsc::unbounded();
+            self.list.want_tx = Some(want_tx);
+            self.list.wanted_all = false;
+            self.list.wanted.clear();
+            self.list.ended_hosts.clear();
             let fixed = self.list.fixed_hosts();
             let wake = self.wake.clone();
             // The first watcher starts from the store; one started again
             // (`reconnect`) from the stored rows still shown (and the
             // stored hosts, while `babysit hosts` has not answered), so
-            // they do not go before their hosts' lists arrive.
+            // they do not go before their hosts' lists arrive, and from
+            // the ended rows shown, until they are read again.
             let seed = self
                 .list
                 .seed
                 .take()
                 .unwrap_or_else(|| self.list.stored_seed());
+            let channels = Channels {
+                fixed: fixed_rx,
+                want: want_rx,
+            };
             self.pollers = vec![
-                self.spawn_task(|weak| watch_sessions(weak, t, fixed, fixed_rx, seed, wake)),
+                self.spawn_task(|weak| watch_sessions(weak, t, fixed, channels, seed, wake)),
                 self.spawn_task(|weak| read_this_host(weak, this_host)),
             ];
+            // What is needed now, before any host's stream starts (see
+            // `watch_sessions`): stored ended rows of the hosts whose ended
+            // rows are wanted stay until those arrive.
+            self.want_ended_rows();
         }
     }
 
@@ -448,6 +521,7 @@ impl Engine {
         // Entries kept from an earlier run go once their host's list says
         // whether their sessions still run.
         self.outbox_hosts_listed(&confirmed);
+        self.outbox_held_rows_changed(None);
         // Hosts report separately: a session waiting for its row opens once
         // the row is there.
         if let Some(p) = &self.pending_open
@@ -465,6 +539,102 @@ impl Engine {
         }
         self.follow_open_row();
         self.mark();
+    }
+
+    /// Asks the list watcher for the ended rows the engine needs (see
+    /// [`watch_host`]): every host's while the filter shows ended
+    /// sessions, and the host's of a session it has to know about (one
+    /// opened from a stored row, one being opened or restored, one with
+    /// outbox entries or kept dialogs) that has no row, or only a stored
+    /// one that says it ended: such a session may have ended before the
+    /// hosts' streams started, which report only the sessions that have
+    /// not finished. Asked before a host's first snapshot, its stored
+    /// ended rows stay until its ended rows arrive (see
+    /// [`crate::watch::HostSessions::apply`]). Not for a session just
+    /// started, whose row comes with the stream.
+    pub(super) fn want_ended_rows(&mut self) {
+        let list = &self.list;
+        let Some(tx) = &list.want_tx else { return };
+        if list.wanted_all {
+            return;
+        }
+        if !list.filter.running_only {
+            let _ = tx.unbounded_send(WantEnded::All);
+            self.list.wanted_all = true;
+            return;
+        }
+        let needs_ended = |s: &SessionRef| {
+            !list.ended_hosts.contains(&s.host)
+                && !list.wanted.contains(&s.host)
+                && list.needs_ended_row(s)
+                && !self.opened_live(s)
+        };
+        let mut hosts: BTreeSet<String> = BTreeSet::new();
+        let sessions = self
+            .open
+            .as_ref()
+            .filter(|o| o.unconfirmed)
+            .map(|o| &o.session)
+            .into_iter()
+            .chain(self.pending_open.as_ref().map(|p| &p.session))
+            .chain(&self.pending_restore)
+            .chain(self.outbox.entries.iter().map(|e| &e.session))
+            .chain(self.waiting.keys());
+        for s in sessions {
+            if needs_ended(s) {
+                hosts.insert(s.host.clone());
+            }
+        }
+        for host in &hosts {
+            let _ = tx.unbounded_send(WantEnded::Host(host.clone()));
+        }
+        self.list.wanted.extend(hosts);
+    }
+
+    /// Asks the list watcher for `host`'s ended rows (see
+    /// [`Self::want_ended_rows`]), unless it was asked or they are in.
+    pub(super) fn want_ended_of(&mut self, host: &str) {
+        let list = &mut self.list;
+        let Some(tx) = &list.want_tx else { return };
+        if list.wanted_all || list.wanted.contains(host) || list.ended_hosts.contains(host) {
+            return;
+        }
+        let _ = tx.unbounded_send(WantEnded::Host(host.to_owned()));
+        list.wanted.insert(host.to_owned());
+    }
+
+    /// Whether this run's list of `host` may still leave out sessions
+    /// that ended (before its stream started): its ended rows are wanted
+    /// (or would be) and not in. A session such a list does not have may
+    /// still be there: what is done about a missing row waits for them
+    /// (see [`Self::ended_rows_arrived`]).
+    pub(super) fn ended_rows_pending(&self, host: &str) -> bool {
+        self.list.want_tx.is_some() && !self.list.ended_hosts.contains(host)
+    }
+
+    /// Hosts' ended rows arrived: a link waiting for a session of such a
+    /// host whose list does not have it waits only `LINK_ROW_GRACE` more
+    /// (see [`Engine::open_link`]); the open session, when its row is
+    /// still missing, opens again read-only (see
+    /// [`Engine::follow_open_row`]); outbox entries waiting for their
+    /// sessions' rows go on.
+    fn ended_rows_arrived(&mut self, hosts: &BTreeSet<String>) {
+        if let Some(p) = &self.pending_open
+            && p.link
+            && hosts.contains(&p.session.host)
+            && !self.list.is_listed(&p.session)
+        {
+            let p = self.pending_open.take().expect("pending");
+            self.open_listed(p.session, true);
+        }
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|o| hosts.contains(&o.session.host))
+        {
+            self.follow_open_row();
+        }
+        self.outbox_held_rows_changed(Some(hosts));
     }
 
     fn set_hosts(&mut self, result: anyhow::Result<Vec<String>>) {
@@ -546,7 +716,7 @@ impl Engine {
         self.busy = Some(format!("connecting to {host}…"));
         self.mark();
         self.spawn_task(|weak| async move {
-            let r = transport.list(&host, SessionScope::All).await;
+            let r = transport.list(&host, SessionScope::ALL).await;
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
             e.busy = None;
@@ -665,6 +835,20 @@ async fn read_this_host(weak: Weak<RefCell<Engine>>, transport: SharedTransport)
     }
 }
 
+/// Whose ended rows the engine needs (see [`Engine::want_ended_rows`]).
+pub(super) enum WantEnded {
+    /// Every host's, those that come later too.
+    All,
+    Host(String),
+}
+
+/// What [`watch_sessions`] reads besides the hosts' events: the fixed
+/// hosts when they change, and whose ended rows are needed.
+struct Channels {
+    fixed: mpsc::UnboundedReceiver<Vec<String>>,
+    want: mpsc::UnboundedReceiver<WantEnded>,
+}
+
 /// What [`watch_sessions`] waits for.
 enum WatchMsg {
     /// `babysit hosts` answered, to a call made at the generation of the
@@ -673,13 +857,18 @@ enum WatchMsg {
     /// The fixed hosts changed (see [`SessionList::fixed_hosts`]).
     Fixed(Vec<String>),
     Event(String, HostEvent),
+    Want(WantEnded),
 }
 
 /// The host set, its watchers and what they reported.
 struct Watch {
     transport: SharedTransport,
     tx: mpsc::UnboundedSender<(String, HostEvent)>,
-    watchers: HashMap<String, Task<()>>,
+    /// Each host's watcher, and what tells it that its ended rows are
+    /// needed.
+    watchers: HashMap<String, (Task<()>, mpsc::UnboundedSender<()>)>,
+    /// Every host's ended rows are needed.
+    want_all: bool,
     state: HostSessions,
     /// The hosts followed whatever `babysit hosts` says.
     fixed: Vec<String>,
@@ -714,8 +903,23 @@ impl Watch {
         }
         let (t, tx, h) = (self.transport.clone(), self.tx.clone(), host.to_owned());
         let wake = self.wake.clone();
-        let task = ex.spawn(async move { watch_host(&t, h, tx, &wake).await });
-        self.watchers.insert(host.to_owned(), task);
+        let (want, want_rx) = mpsc::unbounded();
+        if self.want_all {
+            self.state.want_ended(host);
+        }
+        if self.state.wanted(host) {
+            let _ = want.unbounded_send(());
+        }
+        let task = ex.spawn(async move { watch_host(&t, h, tx, &wake, want_rx).await });
+        self.watchers.insert(host.to_owned(), (task, want));
+    }
+
+    /// `host`'s ended rows are needed (once it is followed, if it is not).
+    fn want(&mut self, host: &str) {
+        self.state.want_ended(host);
+        if let Some((_, want)) = self.watchers.get(host) {
+            let _ = want.unbounded_send(());
+        }
     }
 
     /// Applies `msg`. Returns true when it should be published at once: a
@@ -768,13 +972,27 @@ impl Watch {
                 }
                 true
             }
+            WatchMsg::Want(WantEnded::All) => {
+                self.want_all = true;
+                let hosts: Vec<String> = self.watchers.keys().cloned().collect();
+                for h in hosts {
+                    self.want(&h);
+                }
+                false
+            }
+            WatchMsg::Want(WantEnded::Host(host)) => {
+                self.want(&host);
+                false
+            }
             // Late events of a watcher that was removed.
             WatchMsg::Event(host, _) if !self.watchers.contains_key(&host) => false,
             WatchMsg::Event(host, ev) => {
-                let first = !self.state.reported(&host);
+                // A host's first report, and its ended rows (a session may
+                // wait for them), are published at once.
+                let first = !self.state.reported(&host) || matches!(ev, HostEvent::Ended(_));
                 // A host lists again after its stream failed: the network
                 // may work again.
-                if matches!(ev, HostEvent::Snapshot(_)) && self.state.is_down(&host) {
+                if matches!(ev, HostEvent::Snapshot { .. }) && self.state.is_down(&host) {
                     self.wake.notify();
                 }
                 self.changed |= self.state.apply(&host, ev);
@@ -847,13 +1065,18 @@ async fn watch_sessions(
     weak: Weak<RefCell<Engine>>,
     transport: SharedTransport,
     fixed: Vec<String>,
-    fixed_rx: mpsc::UnboundedReceiver<Vec<String>>,
+    channels: Channels,
     seed: ListSeed,
     wake: Wake,
 ) {
+    let Channels {
+        fixed: fixed_rx,
+        want: mut want_rx,
+    } = channels;
     let ListSeed {
         hosts: stored_hosts,
         rows: stored_rows,
+        ended: seed_ended,
     } = seed;
     let (tx, rx) = mpsc::unbounded::<(String, HostEvent)>();
     let (hosts_tx, hosts_rx) = mpsc::unbounded::<(u64, anyhow::Result<Vec<String>>)>();
@@ -864,7 +1087,8 @@ async fn watch_sessions(
         transport: transport.clone(),
         tx,
         watchers: HashMap::new(),
-        state: HostSessions::with_stored(stored_rows),
+        want_all: false,
+        state: HostSessions::with_stored(stored_rows, seed_ended),
         fixed: fixed.clone(),
         reported: None,
         known: None,
@@ -880,6 +1104,11 @@ async fn watch_sessions(
         Some(e) => e.borrow().ex.clone(),
         None => return,
     };
+    // What the engine needed when it started the watcher, before any
+    // host's stream starts.
+    while let Ok(want) = want_rx.try_recv() {
+        w.apply(&ex, WatchMsg::Want(want));
+    }
     for h in &fixed {
         w.watch(&ex, h);
     }
@@ -917,7 +1146,7 @@ async fn watch_sessions(
         rx.map(|(host, ev)| WatchMsg::Event(host, ev)),
         futures::stream::select(
             hosts_rx.map(|(at, r)| WatchMsg::Hosts(at, r)),
-            fixed_rx.map(WatchMsg::Fixed),
+            futures::stream::select(fixed_rx.map(WatchMsg::Fixed), want_rx.map(WatchMsg::Want)),
         ),
     );
     let mut loaded = false;
@@ -972,7 +1201,13 @@ async fn watch_sessions(
             e.list.seen.confirmed(now);
         }
         let list = &mut e.list;
-        list.connected_hosts = state.connected_hosts().cloned().collect();
+        let connected: BTreeSet<String> = state.connected_hosts().cloned().collect();
+        if connected != list.connected_hosts {
+            // `$.deck.ended_loading` follows them.
+            list.connected_hosts = connected;
+            e.mark();
+        }
+        let list = &mut e.list;
         for h in &list.connected_hosts {
             list.host_seen.insert(h.clone(), now);
         }
@@ -993,5 +1228,12 @@ async fn watch_sessions(
             e.set_sessions(state.rows(), now_loaded, &listed);
         }
         loaded = now_loaded;
+        let ended: BTreeSet<String> = state.ended_hosts().cloned().collect();
+        if ended != e.list.ended_hosts {
+            let arrived = ended.difference(&e.list.ended_hosts).cloned().collect();
+            e.list.ended_hosts = ended;
+            e.ended_rows_arrived(&arrived);
+            e.mark();
+        }
     }
 }

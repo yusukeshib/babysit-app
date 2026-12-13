@@ -7,29 +7,57 @@
 //! registry changes. [`HostSessions`] applies those lines; [`watch_host`]
 //! follows one host and reconnects when its stream ends.
 //!
-//! Only recent sessions are asked for ([`SessionScope::Recent`]: unfinished
-//! ones and those changed within a day), not a host's whole history. A
-//! babysit older than 0.28.0 rejects that command line and is asked for
-//! every session instead. A host whose babysit rejects the `events`
-//! command line even so (an older babysit) has its list polled instead,
-//! and `events` tried again from time to time.
+//! A stream starts with the sessions that have not finished only (a
+//! window of [`RUNNING_WINDOW`]: on the measured hosts 23 of 5,067 rows),
+//! and each `cmd` cut to [`CMD_MAX`] bytes (whole scripts otherwise, up to
+//! 22 KB a row). Sessions it reported stay reported as they end. A stream
+//! that reconnects asks for what changed since the last one last
+//! delivered, so sessions that ended meanwhile come with its snapshot. The
+//! ended sessions the list shows (those of [`SessionScope::RECENT`]) are
+//! read once per host with `babysit list`, only when the engine needs them
+//! ([`HostEvent::Ended`]). A babysit older than 0.32.0 rejects `--cmd-max`
+//! and is asked without it; one older than 0.28.0 rejects `--recent` and is
+//! asked for every session instead. A host whose babysit rejects the
+//! `events` command line even so (an older babysit) has its list polled
+//! instead, and `events` tried again from time to time.
 //!
 //! The pauses before a host is tried again after a failure end early when
 //! the engine's [`Wake`] says the network may work again; the polls of a
 //! host that answers keep their interval.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::AsyncReadExt as _;
-use futures::channel::mpsc::UnboundedSender;
+use futures::FutureExt as _;
+use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use serde_json::Value;
 
 use crate::framing::Framer;
 use crate::transport::{ProcessFailed, SessionInfo, SessionScope, Transport};
 use crate::wake::Wake;
+
+/// How many bytes of each `cmd` element the list asks for (`--cmd-max`,
+/// babysit 0.32.0): enough for the line the sidebar shows and to tell a
+/// session's kind by the program it runs.
+pub const CMD_MAX: usize = 512;
+/// The window of a host's first stream: the sessions that have not
+/// finished, and those that changed within it.
+const RUNNING_WINDOW: Duration = Duration::from_secs(1);
+/// Added to the time since a host's last stream last delivered, for the
+/// window of the stream that follows it: the time the new stream takes to
+/// connect (a tailnet connection alone may take 10 s, ssh longer) and
+/// babysit's scan interval. A stream whose snapshot takes longer than that
+/// (less a second) to arrive may leave out sessions that ended meanwhile:
+/// the host's ended rows are read again (see [`load_ended`]).
+const RECONNECT_MARGIN: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(60)
+};
 
 /// How often a host without `babysit events` has its list polled. (Short in
 /// tests.)
@@ -58,6 +86,10 @@ pub const RECONNECT_GRACE: Duration = if cfg!(test) {
 };
 /// What the list says of such a host after [`RECONNECT_GRACE`].
 pub const RECONNECTING: &str = "reconnecting\u{2026}";
+/// The longest pause before a host's ended rows are read again after a
+/// failure: their list is large (it may be what times out), and the wake
+/// still cuts the pause short.
+const ENDED_MAX_RETRY: Duration = Duration::from_secs(60);
 /// How long a host without `babysit events` is polled before `events` is
 /// tried again (its babysit may have been upgraded). (Short in tests.)
 const EVENTS_RETRY: Duration = if cfg!(test) {
@@ -69,10 +101,20 @@ const EVENTS_RETRY: Duration = if cfg!(test) {
 /// What a host's event stream said.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostEvent {
-    /// Every session of the host (replaces what was known).
-    Snapshot(Vec<SessionInfo>),
+    /// The sessions of the host in the stream's (or poll's) scope: they
+    /// replace what the stream reported. `ended`: the scope holds the
+    /// ended sessions the list shows ([`SessionScope::has_ended`]);
+    /// otherwise only those that have not finished or changed lately, and
+    /// the others come with [`HostEvent::Ended`].
+    Snapshot {
+        rows: Vec<SessionInfo>,
+        ended: bool,
+    },
     Changed(Box<SessionInfo>),
     Removed(String),
+    /// The host's sessions of [`SessionScope::RECENT`] (`babysit list`),
+    /// read when the engine needs its ended ones.
+    Ended(Vec<SessionInfo>),
     /// The stream ended or could not start; the last rows are kept.
     Disconnected(String),
     /// The stream of a host whose stream worked in this run ended: it
@@ -98,9 +140,10 @@ pub fn parse_event(host: &str, line: &[u8]) -> Option<HostEvent> {
     // Rows are taken out of the parsed line, not copied.
     match v.get("type").and_then(Value::as_str)? {
         "snapshot" => match v.get_mut("sessions")?.take() {
-            Value::Array(rows) => Some(HostEvent::Snapshot(
-                rows.into_iter().filter_map(row).collect(),
-            )),
+            Value::Array(rows) => Some(HostEvent::Snapshot {
+                rows: rows.into_iter().filter_map(row).collect(),
+                ended: true,
+            }),
             _ => None,
         },
         "changed" => row(v.get_mut("session")?.take()).map(|s| HostEvent::Changed(Box::new(s))),
@@ -118,9 +161,21 @@ pub fn parse_event(host: &str, line: &[u8]) -> Option<HostEvent> {
 
 /// Every host's sessions, by host and id. Rows are shared with the engine's
 /// list ([`Self::rows`]), not copied.
+///
+/// A host's rows are those its stream reported and, apart, its ended rows
+/// (read with `babysit list` when needed, or left out of a later snapshot
+/// of the stream once ended); a row the stream reported wins over its
+/// ended copy.
 #[derive(Debug, Clone, Default)]
 pub struct HostSessions {
     hosts: BTreeMap<String, BTreeMap<String, Arc<SessionInfo>>>,
+    /// Ended rows by host that the stream does not report.
+    ended: BTreeMap<String, BTreeMap<String, Arc<SessionInfo>>>,
+    /// Hosts whose ended rows are in: their list arrived
+    /// ([`HostEvent::Ended`]), or their stream reports them itself.
+    has_ended: BTreeSet<String>,
+    /// Hosts whose ended rows the engine needs (see [`Self::want_ended`]).
+    wanted: BTreeSet<String>,
     /// Hosts whose stream is down, with why.
     pub errors: BTreeMap<String, String>,
     /// Hosts reconnecting after their stream worked in this run (see
@@ -136,21 +191,74 @@ impl HostSessions {
     /// Starts with the rows `stored` keeps from an earlier run, by host:
     /// they show until the host's first snapshot replaces them, and do not
     /// count as the host's report ([`Self::reported`]) or as a followed
-    /// list ([`Self::any_connected`]).
-    pub fn with_stored(stored: BTreeMap<String, Vec<Arc<SessionInfo>>>) -> Self {
+    /// list ([`Self::any_connected`]). `ended`: ended rows of this run, by
+    /// host (those of a list watcher started again): kept apart as ended
+    /// rows the stream does not report, until the host's ended rows arrive
+    /// again (rows that have not ended are left out).
+    pub fn with_stored(
+        stored: BTreeMap<String, Vec<Arc<SessionInfo>>>,
+        ended: BTreeMap<String, Vec<Arc<SessionInfo>>>,
+    ) -> Self {
         let mut out = Self::default();
         for (host, rows) in stored {
             out.stored.insert(host.clone());
             let rows = rows.into_iter().map(|r| (r.id.clone(), r)).collect();
             out.hosts.insert(host, rows);
         }
+        for (host, rows) in ended {
+            let rows: BTreeMap<String, Arc<SessionInfo>> = rows
+                .into_iter()
+                .filter(|r| r.ended_status().is_some())
+                .map(|r| (r.id.clone(), r))
+                .collect();
+            if !rows.is_empty() {
+                out.ended.insert(host, rows);
+            }
+        }
         out
     }
 
+    /// The engine needs `host`'s ended rows: stored ended rows its first
+    /// snapshot leaves out stay until they arrive (see [`Self::apply`]).
+    pub fn want_ended(&mut self, host: &str) {
+        self.wanted.insert(host.to_owned());
+    }
+
+    /// Whether `host`'s ended rows are wanted (see [`Self::want_ended`]).
+    pub fn wanted(&self, host: &str) -> bool {
+        self.wanted.contains(host)
+    }
+
+    /// Whether `host`'s ended rows are in: their list arrived
+    /// ([`HostEvent::Ended`]), or its stream (or poll) reports them.
+    pub fn has_ended(&self, host: &str) -> bool {
+        self.has_ended.contains(host)
+    }
+
+    /// The hosts whose ended rows are in.
+    pub fn ended_hosts(&self) -> impl Iterator<Item = &String> {
+        self.has_ended.iter()
+    }
+
     /// Applies an event of `host`; returns whether the rows changed.
+    ///
+    /// A snapshot without the ended rows leaves out the sessions that
+    /// ended before its window: those the stream reported ended are kept
+    /// apart as ended rows (unless the host's list of them has them), and
+    /// those it reported running were removed (the window of a stream that
+    /// reconnects covers the time since the last one delivered). Stored
+    /// rows (an earlier run's) it leaves out go, except ended ones of a
+    /// host whose ended rows are wanted and not in yet: they stay until
+    /// those arrive. Only ended rows stay apart: one that has not ended is
+    /// the stream's to report.
+    ///
+    /// The ended rows of a host ([`HostEvent::Ended`]) are taken only for
+    /// sessions that ended: a session that runs is the stream's to report
+    /// (one its snapshot has not reported yet, or that a stream that is
+    /// down did not, would otherwise show as running for good).
     pub fn apply(&mut self, host: &str, event: HostEvent) -> bool {
         match event {
-            HostEvent::Snapshot(rows) => {
+            HostEvent::Snapshot { rows, ended } => {
                 self.errors.remove(host);
                 self.reconnecting.remove(host);
                 // Stored rows become this run's: a change, even when equal.
@@ -173,21 +281,85 @@ impl HostSessions {
                     })
                     .collect();
                 changed |= new.len() != old.len();
+                if ended {
+                    self.has_ended.insert(host.to_owned());
+                    changed |= self.ended.remove(host).is_some_and(|e| !e.is_empty());
+                } else {
+                    let keep_stored = self.wanted.contains(host) && !self.has_ended.contains(host);
+                    let aside = self.ended.entry(host.to_owned()).or_default();
+                    for id in new.keys() {
+                        changed |= aside.remove(id).is_some();
+                    }
+                    let before = aside.len();
+                    aside.retain(|_, r| r.ended_status().is_some());
+                    changed |= aside.len() != before;
+                    for (id, row) in old {
+                        if new.contains_key(&id) {
+                            continue;
+                        }
+                        let row_ended = row.ended_status().is_some();
+                        if was_stored {
+                            if row_ended && keep_stored {
+                                aside.entry(id).or_insert(row);
+                            }
+                        } else if row_ended {
+                            aside.insert(id, row);
+                        } else {
+                            aside.remove(&id);
+                        }
+                    }
+                }
                 self.hosts.insert(host.to_owned(), new);
                 changed
             }
             HostEvent::Changed(s) => {
+                let aside = self
+                    .ended
+                    .get_mut(host)
+                    .is_some_and(|e| e.remove(&s.id).is_some());
                 let rows = self.hosts.entry(host.to_owned()).or_default();
-                if rows.get(&s.id).is_some_and(|o| **o == *s) {
+                if !aside && rows.get(&s.id).is_some_and(|o| **o == *s) {
                     return false;
                 }
                 rows.insert(s.id.clone(), Arc::new(*s));
                 true
             }
-            HostEvent::Removed(id) => self
-                .hosts
-                .get_mut(host)
-                .is_some_and(|r| r.remove(&id).is_some()),
+            HostEvent::Removed(id) => {
+                let aside = self
+                    .ended
+                    .get_mut(host)
+                    .is_some_and(|e| e.remove(&id).is_some());
+                let reported = self
+                    .hosts
+                    .get_mut(host)
+                    .is_some_and(|r| r.remove(&id).is_some());
+                aside || reported
+            }
+            HostEvent::Ended(rows) => {
+                self.has_ended.insert(host.to_owned());
+                // The stream's rows are newer; stored ones are not.
+                let stream = self.hosts.get(host).filter(|_| !self.stored.contains(host));
+                let old = self.ended.remove(host).unwrap_or_default();
+                let mut changed = false;
+                let new: BTreeMap<String, Arc<SessionInfo>> = rows
+                    .into_iter()
+                    .filter(|s| s.ended_status().is_some())
+                    .filter(|s| !stream.is_some_and(|r| r.contains_key(&s.id)))
+                    .map(|s| {
+                        let row = match old.get(&s.id) {
+                            Some(o) if **o == s => o.clone(),
+                            _ => {
+                                changed = true;
+                                Arc::new(s)
+                            }
+                        };
+                        (row.id.clone(), row)
+                    })
+                    .collect();
+                changed |= new.len() != old.len();
+                self.ended.insert(host.to_owned(), new);
+                changed
+            }
             HostEvent::Disconnected(why) => {
                 self.errors.insert(host.to_owned(), why);
                 false
@@ -211,15 +383,35 @@ impl HostSessions {
         self.errors.remove(host);
         self.reconnecting.remove(host);
         self.stored.remove(host);
-        self.hosts.remove(host).is_some_and(|r| !r.is_empty())
+        self.has_ended.remove(host);
+        let ended = self.ended.remove(host).is_some_and(|r| !r.is_empty());
+        self.hosts.remove(host).is_some_and(|r| !r.is_empty()) || ended
     }
 
-    /// All rows (any order; the sidebar sorts them), shared.
+    /// All rows (any order; the sidebar sorts them), shared: each host's
+    /// reported rows, then its ended rows the stream does not report (a
+    /// stored host's ended rows, which are this run's, win over its stored
+    /// ones).
     pub fn rows(&self) -> Vec<Arc<SessionInfo>> {
-        self.hosts
-            .values()
-            .flat_map(|r| r.values().cloned())
-            .collect()
+        let none = BTreeMap::new();
+        let mut out = Vec::new();
+        let hosts: BTreeSet<&String> = self.hosts.keys().chain(self.ended.keys()).collect();
+        for host in hosts {
+            let reported = self.hosts.get(host).unwrap_or(&none);
+            let ended = self.ended.get(host).unwrap_or(&none);
+            let (first, then) = if self.stored.contains(host) {
+                (ended, reported)
+            } else {
+                (reported, ended)
+            };
+            out.extend(first.values().cloned());
+            out.extend(
+                then.iter()
+                    .filter(|(id, _)| !first.contains_key(*id))
+                    .map(|(_, r)| r.clone()),
+            );
+        }
+        out
     }
 
     /// Whether `host` has reported: its snapshot arrived, or its stream
@@ -259,51 +451,174 @@ enum StreamEnd {
     Closed,
     /// The stream ended, after `hello` or not, for `why`.
     Ended { hello: bool, why: String },
-    /// The host's babysit rejected the command line: it has no `events`
-    /// (or not its arguments). Or the transport has no events.
-    Unsupported,
+    /// The host's babysit rejected the command line (a usage error): it
+    /// has no `events`, or not its arguments.
+    Rejected,
+    /// The stream could not start (the transport has no events).
+    NoEvents,
+}
+
+/// What a host's babysit takes, as far as its watcher found out: shared
+/// by its stream (or poll) and the list of its ended rows.
+struct HostFlags {
+    /// `--cmd-max` (babysit 0.32.0).
+    cmd_max: Cell<bool>,
+    /// The stream (or poll) reports the host's ended rows itself (an older
+    /// babysit, asked for every session, or a poll).
+    has_ended: Cell<bool>,
+}
+
+impl HostFlags {
+    /// `scope` with `--cmd-max` when the host takes it.
+    fn scope(&self, scope: SessionScope) -> SessionScope {
+        scope.cmd_max(self.cmd_max.get().then_some(CMD_MAX))
+    }
+}
+
+/// A snapshot of a host's stream (or poll) was sent: what [`load_ended`]
+/// needs to know of it. `flags.has_ended` says whether it holds the ended
+/// rows.
+#[derive(Debug, Clone, Copy)]
+struct Delivered {
+    /// The stream followed one that delivered (its window covers the time
+    /// since): rows removed meanwhile, and ended rows that left the list's
+    /// window, are only found by reading the ended rows again.
+    reconnect: bool,
+    /// Its snapshot took so long to arrive that its window may not cover
+    /// the time since the last stream delivered (see
+    /// [`RECONNECT_MARGIN`]).
+    slow: bool,
+}
+
+/// Why [`load_ended`] may read a host's ended rows.
+enum Need {
+    /// The engine needs them.
+    Wanted,
+    Delivered(Delivered),
 }
 
 /// Follows `host`'s `babysit events` until the receiver goes away,
 /// reconnecting after a pause whenever the stream ends (backing off while
 /// it ends before `hello`). A stream that fails before `hello` is a host
 /// that is down or unreachable, unless babysit there rejected the command
-/// line (or the transport has no events). Such a host is asked for every
-/// session at once if it was asked for recent ones (a babysit older than
-/// 0.28.0); if it rejects that too, it has no `events`, and its list is
-/// polled every [`LIST_POLL_INTERVAL`], with `events` tried again every
-/// [`EVENTS_RETRY`]. `wake` ends the pause after a stream that ended early.
+/// line (or the transport has no events). Such a host is asked again
+/// without `--cmd-max` (a babysit older than 0.32.0), then for every
+/// session (older than 0.28.0); if it rejects that too, it has no
+/// `events`, and its list is polled every [`LIST_POLL_INTERVAL`], with
+/// `events` tried again every [`EVENTS_RETRY`]. A transport whose stream
+/// cannot start is asked for every session, then polled, the same way.
+/// `wake` ends the pause after a stream that ended early.
+///
+/// Its first stream asks for the sessions that have not finished
+/// ([`RUNNING_WINDOW`]); one that reconnects for those changed since the
+/// last stream (or poll) last delivered (plus [`RECONNECT_MARGIN`]; the
+/// list's window, [`SessionScope::RECENT`], once that is as long). The
+/// host's ended rows (`babysit list`, [`SessionScope::RECENT`], sent as
+/// [`HostEvent::Ended`]) are read after `want_ended` first says the engine
+/// needs them, unless its stream reports them itself, and again after each
+/// stream that reconnects without them (see [`load_ended`]).
 pub async fn watch_host<T: Transport>(
     transport: &T,
     host: String,
     events: UnboundedSender<(String, HostEvent)>,
     wake: &Wake,
+    want_ended: UnboundedReceiver<()>,
 ) {
     let send = |e: HostEvent| events.unbounded_send((host.clone(), e)).is_ok();
+    let flags = HostFlags {
+        cmd_max: Cell::new(true),
+        has_ended: Cell::new(false),
+    };
+    // The ids the stream removes while the ended rows are being read: the
+    // list may still have them.
+    let removed: RefCell<Option<BTreeSet<String>>> = RefCell::new(None);
+    let follow_send = |e: HostEvent| {
+        if let HostEvent::Removed(id) = &e
+            && let Some(ids) = removed.borrow_mut().as_mut()
+        {
+            ids.insert(id.clone());
+        }
+        send(e)
+    };
+    let (delivered, delivered_rx) = futures::channel::mpsc::unbounded();
+    let follow = follow_host(transport, &host, &follow_send, wake, &flags, &delivered);
+    let needs = futures::stream::select(
+        want_ended.map(|()| Need::Wanted),
+        delivered_rx.map(Need::Delivered),
+    );
+    // Reading the ended rows never ends the watcher.
+    let ended = load_ended(transport, &host, &send, wake, &flags, needs, &removed)
+        .then(|()| futures::future::pending::<()>());
+    futures::future::select(follow.boxed_local(), ended.boxed_local()).await;
+}
+
+/// The scope of a stream of a host whose last stream (or poll) last
+/// delivered at `last_seen` (`None`: none delivered its snapshot yet).
+/// Wall-clock time: an [`Instant`] stops while the device sleeps, and
+/// changes do not.
+fn stream_scope(last_seen: Option<SystemTime>) -> SessionScope {
+    let Some(at) = last_seen else {
+        return SessionScope::within(RUNNING_WINDOW);
+    };
+    match SystemTime::now().duration_since(at) {
+        Ok(gap) if gap + RECONNECT_MARGIN < SessionScope::RECENT_WINDOW => {
+            SessionScope::within(gap + RECONNECT_MARGIN)
+        }
+        // The clock went back, or the gap is as long as the list's window.
+        _ => SessionScope::RECENT,
+    }
+}
+
+/// The stream (or polls) of `host`: see [`watch_host`]. Each snapshot
+/// sent is told to `delivered`.
+async fn follow_host<T: Transport>(
+    transport: &T,
+    host: &str,
+    send: &impl Fn(HostEvent) -> bool,
+    wake: &Wake,
+    flags: &HostFlags,
+    delivered: &UnboundedSender<Delivered>,
+) {
     let mut delay = RETRY;
+    // When the last stream (or poll) that delivered its snapshot last
+    // delivered.
+    let mut last_seen: Option<SystemTime> = None;
     // Each falls back to every session once the host rejects `--recent`.
-    let mut events_scope = SessionScope::Recent;
-    let mut list_scope = SessionScope::Recent;
+    let mut events_all = false;
+    let mut list_all = false;
     // Its stream worked in this run (`hello`): an end is a reconnect.
     let mut worked = false;
     // While a host whose stream worked is down: since when (cleared by
     // the next `hello`), and whether the list says so yet.
     let down = Cell::new(None::<Instant>);
     let told = Cell::new(false);
-    let hello = || {
+    let on_hello = || {
         down.set(None);
         told.set(false);
     };
     loop {
-        let attempt = follow_events(transport, &host, events_scope, &send, &hello);
-        match with_grace(attempt, &down, &told, &send).await {
+        let scope = flags.scope(if events_all {
+            SessionScope::ALL
+        } else {
+            stream_scope(last_seen)
+        });
+        let stream = HostStream {
+            host,
+            scope,
+            send,
+            flags,
+            delivered,
+        };
+        let attempt = follow_events(transport, &stream, &mut last_seen, &on_hello);
+        match with_grace(attempt, &down, &told, send).await {
             StreamEnd::Closed => return,
             StreamEnd::Ended { hello, why } => {
                 if hello {
                     delay = RETRY;
                     // babysit ends its streams when it is upgraded: the
-                    // new one may take `--recent`.
-                    events_scope = SessionScope::Recent;
+                    // new one may take `--recent` and `--cmd-max`.
+                    events_all = false;
+                    flags.cmd_max.set(true);
                 }
                 worked |= hello;
                 let sent = if worked {
@@ -321,20 +636,21 @@ pub async fn watch_host<T: Transport>(
                 if !sent {
                     return;
                 }
-                with_grace(wake.sleep(delay), &down, &told, &send).await;
+                with_grace(wake.sleep(delay), &down, &told, send).await;
                 if !hello {
                     delay = (delay * 2).min(MAX_RETRY);
                 }
             }
-            StreamEnd::Unsupported if events_scope == SessionScope::Recent => {
-                events_scope = SessionScope::All;
-            }
-            StreamEnd::Unsupported => {
-                if !poll_host(transport, &host, &mut list_scope, &send, wake).await {
+            StreamEnd::Rejected if scope.cmd_max.is_some() => flags.cmd_max.set(false),
+            StreamEnd::Rejected | StreamEnd::NoEvents if !events_all => events_all = true,
+            StreamEnd::Rejected | StreamEnd::NoEvents => {
+                let polled = poll_host(transport, &stream, &mut list_all, wake, &mut last_seen);
+                if !polled.await {
                     return;
                 }
                 // The babysit there may have been upgraded meanwhile.
-                events_scope = SessionScope::Recent;
+                events_all = false;
+                flags.cmd_max.set(true);
             }
         }
     }
@@ -368,21 +684,132 @@ async fn with_grace<F: std::future::Future>(
     }
 }
 
-/// Reads one `babysit events` stream of `host` until it ends, sending what
-/// it says.
-async fn follow_events<T: Transport>(
+/// Reads `host`'s ended rows (see [`watch_host`]) when `needs` says to:
+/// once the engine first wants them, and again after a stream that
+/// reconnected without them while they are wanted (sessions removed
+/// meanwhile go, and those that left the list's window), or one whose
+/// snapshot was slow to arrive (it may have left out sessions that
+/// ended). Not while the stream (or poll) reports them itself. A list
+/// that fails is tried again after a pause (up to [`ENDED_MAX_RETRY`],
+/// cut short by `wake`; the failure is told once), a babysit that rejects
+/// `--cmd-max` is asked without it, and one that rejects `--recent` is
+/// asked for every session only once its stream took `--recent` (until
+/// then, the stream's snapshot is waited for: it is asked for every
+/// session too, and then holds the ended rows). The rows of sessions the
+/// stream removes (in `removed`) while the list is read are left out.
+/// Returns once `needs` ends.
+async fn load_ended<T: Transport>(
     transport: &T,
     host: &str,
-    scope: SessionScope,
     send: &impl Fn(HostEvent) -> bool,
+    wake: &Wake,
+    flags: &HostFlags,
+    mut needs: impl futures::Stream<Item = Need> + Unpin,
+    removed: &RefCell<Option<BTreeSet<String>>>,
+) {
+    let mut wanted = false;
+    // A read is due.
+    let mut due = false;
+    // The list rejected `--recent`: the stream's next snapshot says how to
+    // go on.
+    let mut wait_stream = false;
+    let mut all = false;
+    let mut delay = RETRY;
+    let mut failing = false;
+    loop {
+        while !due || wait_stream {
+            let Some(need) = needs.next().await else {
+                return;
+            };
+            match need {
+                Need::Wanted => {
+                    due |= !wanted;
+                    wanted = true;
+                }
+                Need::Delivered(d) => {
+                    // A stream that took `--recent`: the list is asked for
+                    // every session instead (one that did not holds the
+                    // ended rows).
+                    if std::mem::take(&mut wait_stream) {
+                        all = true;
+                    }
+                    due |= (wanted && d.reconnect) || d.slow;
+                }
+            }
+        }
+        if flags.has_ended.get() {
+            due = false;
+            continue;
+        }
+        let scope = flags.scope(if all {
+            SessionScope::ALL
+        } else {
+            SessionScope::RECENT
+        });
+        *removed.borrow_mut() = Some(BTreeSet::new());
+        let result = transport.list(host, scope).await;
+        let gone = removed.borrow_mut().take().unwrap_or_default();
+        match result {
+            Ok(mut rows) => {
+                rows.retain(|r| !gone.contains(&r.id));
+                if !send(HostEvent::Ended(rows)) {
+                    return;
+                }
+                due = false;
+                delay = RETRY;
+                failing = false;
+            }
+            Err(e) if is_usage_error(&e) && scope.cmd_max.is_some() => flags.cmd_max.set(false),
+            Err(e) if is_usage_error(&e) && !all => wait_stream = true,
+            Err(e) => {
+                if !std::mem::replace(&mut failing, true) {
+                    eprintln!("babysit-app: ended sessions of {host} (trying again): {e:#}");
+                }
+                wake.sleep(delay).await;
+                delay = (delay * 2).min(ENDED_MAX_RETRY);
+            }
+        }
+    }
+}
+
+/// What a host's stream (or poll) needs besides the transport: see
+/// [`follow_host`].
+struct HostStream<'a, S> {
+    host: &'a str,
+    /// The stream's scope (a poll's own is [`SessionScope::RECENT`] or
+    /// every session).
+    scope: SessionScope,
+    send: &'a S,
+    flags: &'a HostFlags,
+    delivered: &'a UnboundedSender<Delivered>,
+}
+
+/// Reads one `babysit events` stream (`s`) until it ends, sending what it
+/// says. `last_seen` moves on whenever it delivers after its snapshot;
+/// `flags.has_ended` follows the scope of its snapshot, which is told to
+/// `delivered` once sent.
+async fn follow_events<T: Transport, S: Fn(HostEvent) -> bool>(
+    transport: &T,
+    s: &HostStream<'_, S>,
+    last_seen: &mut Option<SystemTime>,
     on_hello: &impl Fn(),
 ) -> StreamEnd {
+    let HostStream {
+        host,
+        scope,
+        send,
+        flags,
+        delivered,
+    } = *s;
+    let requested = Instant::now();
+    // A stream after one that delivered: its window covers the time since.
+    let reconnect = last_seen.is_some();
     // A transport without events says so here.
-    let mut stream = match transport.events(host, scope) {
-        Ok(stream) => stream,
-        Err(_) => return StreamEnd::Unsupported,
+    let Ok(mut stream) = transport.events(host, scope) else {
+        return StreamEnd::NoEvents;
     };
     let mut hello = false;
+    let mut snapshot = false;
     let mut framer = Framer::new(0);
     let mut buf = vec![0u8; 64 * 1024];
     let why = loop {
@@ -391,25 +818,48 @@ async fn follow_events<T: Transport>(
             Err(e) => break format!("event stream failed: {e}"),
             Ok(n) => {
                 for frame in framer.push(&buf[..n]) {
-                    match parse_event(host, &frame.bytes) {
+                    let mut note = None;
+                    let event = match parse_event(host, &frame.bytes) {
                         Some(HostEvent::Hello) => {
                             hello = true;
                             on_hello();
+                            continue;
                         }
-                        Some(e) => {
-                            if !send(e) {
-                                return StreamEnd::Closed;
+                        Some(HostEvent::Snapshot { rows, .. }) => {
+                            snapshot = true;
+                            flags.has_ended.set(scope.has_ended());
+                            // babysit's window ends when it scans, up to
+                            // its interval after the snapshot was asked
+                            // for.
+                            let took = requested.elapsed() + Duration::from_secs(1);
+                            note = Some(Delivered {
+                                reconnect,
+                                slow: reconnect && !scope.has_ended() && took > RECONNECT_MARGIN,
+                            });
+                            HostEvent::Snapshot {
+                                rows,
+                                ended: scope.has_ended(),
                             }
                         }
-                        None => {}
+                        Some(e) => e,
+                        None => continue,
+                    };
+                    if !send(event) {
+                        return StreamEnd::Closed;
                     }
+                    if let Some(note) = note {
+                        let _ = delivered.unbounded_send(note);
+                    }
+                }
+                if snapshot {
+                    *last_seen = Some(SystemTime::now());
                 }
             }
         }
     };
     match stream.guard.finish().await {
         Ok(()) => StreamEnd::Ended { hello, why },
-        Err(e) if !hello && is_usage_error(&e) => StreamEnd::Unsupported,
+        Err(e) if !hello && is_usage_error(&e) => StreamEnd::Rejected,
         Err(e) => StreamEnd::Ended {
             hello,
             why: format!("{why}: {e:#}"),
@@ -417,28 +867,49 @@ async fn follow_events<T: Transport>(
     }
 }
 
-/// Polls `babysit list` of `host` for the sessions in `scope`, at once and
-/// then every [`LIST_POLL_INTERVAL`] (backing off while it fails, a pause
-/// `wake` ends), for [`EVENTS_RETRY`]; false when the receiver went away.
-/// A host that rejects recent sessions is asked for every session from
-/// then on.
-async fn poll_host<T: Transport>(
+/// Polls `babysit list` of `s.host` for the sessions of
+/// [`SessionScope::RECENT`] (every session with `all`), at once and then
+/// every [`LIST_POLL_INTERVAL`] (backing off while it fails, a pause `wake`
+/// ends), for [`EVENTS_RETRY`]; false when the receiver went away. A host
+/// that rejects `--cmd-max` is asked without it, and one that rejects
+/// recent sessions for every session, from then on. Each poll that answers
+/// moves `last_seen` on (the next stream's window starts there) and is
+/// told to `s.delivered`.
+async fn poll_host<T: Transport, S: Fn(HostEvent) -> bool>(
     transport: &T,
-    host: &str,
-    scope: &mut SessionScope,
-    send: &impl Fn(HostEvent) -> bool,
+    s: &HostStream<'_, S>,
+    all: &mut bool,
     wake: &Wake,
+    last_seen: &mut Option<SystemTime>,
 ) -> bool {
+    let HostStream {
+        host,
+        send,
+        flags,
+        delivered,
+        ..
+    } = *s;
     let until = Instant::now() + EVENTS_RETRY;
     let mut delay = LIST_POLL_INTERVAL;
     loop {
-        let (event, failed) = match transport.list(host, *scope).await {
+        let scope = flags.scope(if *all {
+            SessionScope::ALL
+        } else {
+            SessionScope::RECENT
+        });
+        let (event, failed) = match transport.list(host, scope).await {
             Ok(rows) => {
                 delay = LIST_POLL_INTERVAL;
-                (HostEvent::Snapshot(rows), false)
+                flags.has_ended.set(true);
+                *last_seen = Some(SystemTime::now());
+                (HostEvent::Snapshot { rows, ended: true }, false)
             }
-            Err(e) if *scope == SessionScope::Recent && is_usage_error(&e) => {
-                *scope = SessionScope::All;
+            Err(e) if scope.cmd_max.is_some() && is_usage_error(&e) => {
+                flags.cmd_max.set(false);
+                continue;
+            }
+            Err(e) if !*all && is_usage_error(&e) => {
+                *all = true;
                 continue;
             }
             Err(e) => {
@@ -449,6 +920,12 @@ async fn poll_host<T: Transport>(
         };
         if !send(event) {
             return false;
+        }
+        if !failed {
+            let _ = delivered.unbounded_send(Delivered {
+                reconnect: false,
+                slow: false,
+            });
         }
         let wait = delay.min(until.saturating_duration_since(Instant::now()));
         if failed {
@@ -506,7 +983,7 @@ mod tests {
     fn rows_that_are_not_objects_are_dropped() {
         let snap =
             br#"{"type":"snapshot","sessions":["abc",42,null,{"id":"a","state":"running"}]}"#;
-        let Some(HostEvent::Snapshot(rows)) = parse_event("ts://h", snap) else {
+        let Some(HostEvent::Snapshot { rows, .. }) = parse_event("ts://h", snap) else {
             panic!("a snapshot");
         };
         assert_eq!(rows.len(), 1);
@@ -521,12 +998,145 @@ mod tests {
         }
     }
 
+    fn row(id: &str, state: &str) -> SessionInfo {
+        let mut r = SessionInfo::from_value(serde_json::json!({"id": id, "state": state})).unwrap();
+        r.host = "ts://h".into();
+        r
+    }
+
+    fn ids(s: &HostSessions) -> Vec<(String, String)> {
+        let mut out: Vec<_> = s
+            .rows()
+            .iter()
+            .map(|r| (r.id.clone(), r.state.clone()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect()
+    }
+
+    /// A stream of running sessions and the host's ended rows (its list)
+    /// merge: the stream's row wins, rows it reported ended stay when a
+    /// later snapshot leaves them out, rows it reported running and a
+    /// later snapshot leaves out were removed.
+    #[test]
+    fn ended_rows_merge_with_the_stream() {
+        let h = "ts://h";
+        let mut s = HostSessions::default();
+        let partial = |rows: Vec<SessionInfo>| HostEvent::Snapshot { rows, ended: false };
+        assert!(s.apply(h, partial(vec![row("a", "running"), row("c", "running")])));
+        assert!(!s.has_ended(h));
+        // The list is older than the stream for `a`.
+        assert!(s.apply(
+            h,
+            HostEvent::Ended(vec![row("a", "exited"), row("b", "exited")])
+        ));
+        assert!(s.has_ended(h));
+        assert_eq!(
+            ids(&s),
+            pairs(&[("a", "running"), ("b", "exited"), ("c", "running")])
+        );
+        assert!(s.apply(h, HostEvent::Changed(Box::new(row("a", "exited")))));
+        // A stream that reconnects: `a` ended before its window, `c` is
+        // gone.
+        assert!(s.apply(h, partial(vec![row("d", "running")])));
+        assert_eq!(
+            ids(&s),
+            pairs(&[("a", "exited"), ("b", "exited"), ("d", "running")])
+        );
+        // A session the stream reports again (it started again) is the
+        // stream's.
+        assert!(s.apply(h, HostEvent::Changed(Box::new(row("b", "running")))));
+        assert_eq!(
+            ids(&s),
+            pairs(&[("a", "exited"), ("b", "running"), ("d", "running")])
+        );
+        // Removed from either.
+        assert!(s.apply(h, HostEvent::Removed("a".into())));
+        assert!(s.apply(h, HostEvent::Removed("b".into())));
+        assert_eq!(ids(&s), pairs(&[("d", "running")]));
+        // A snapshot with the ended rows replaces them all.
+        s.apply(h, HostEvent::Ended(vec![row("e", "exited")]));
+        assert!(s.apply(
+            h,
+            HostEvent::Snapshot {
+                rows: vec![row("f", "exited")],
+                ended: true
+            }
+        ));
+        assert_eq!(ids(&s), pairs(&[("f", "exited")]));
+        assert!(s.remove_host(h));
+        assert!(!s.has_ended(h));
+    }
+
+    /// Stored rows (an earlier run's) go with the first snapshot, except
+    /// the ended ones of a host whose ended rows are wanted and not in:
+    /// they show until those arrive, which win over them.
+    #[test]
+    fn stored_ended_rows_stay_until_the_ended_rows_arrive_when_wanted() {
+        let h = "ts://h";
+        let stored = || {
+            BTreeMap::from([(
+                h.to_owned(),
+                vec![
+                    Arc::new(row("run", "running")),
+                    Arc::new(row("old", "exited")),
+                    Arc::new(row("gone", "exited")),
+                ],
+            )])
+        };
+        let first = || HostEvent::Snapshot {
+            rows: vec![row("new", "running")],
+            ended: false,
+        };
+        let mut s = HostSessions::with_stored(stored(), BTreeMap::new());
+        s.apply(h, first());
+        assert_eq!(ids(&s), pairs(&[("new", "running")]));
+
+        let mut s = HostSessions::with_stored(stored(), BTreeMap::new());
+        s.want_ended(h);
+        // Before the snapshot, the list's rows win over the stored ones.
+        s.apply(
+            h,
+            HostEvent::Ended(vec![row("old", "killed"), row("other", "exited")]),
+        );
+        assert_eq!(
+            ids(&s),
+            pairs(&[
+                ("gone", "exited"),
+                ("old", "killed"),
+                ("other", "exited"),
+                ("run", "running")
+            ])
+        );
+        s.apply(h, first());
+        assert_eq!(
+            ids(&s),
+            pairs(&[("new", "running"), ("old", "killed"), ("other", "exited")])
+        );
+
+        let mut s = HostSessions::with_stored(stored(), BTreeMap::new());
+        s.want_ended(h);
+        s.apply(h, first());
+        assert_eq!(
+            ids(&s),
+            pairs(&[("gone", "exited"), ("new", "running"), ("old", "exited")])
+        );
+        s.apply(h, HostEvent::Ended(vec![row("old", "exited")]));
+        assert_eq!(ids(&s), pairs(&[("new", "running"), ("old", "exited")]));
+    }
+
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use anyhow::Result;
-    use futures::future::{Either, FutureExt as _, select};
+    use futures::future::{Either, select};
 
     use crate::transport::{
         Attachment, LogStream, RunSpec, SessionRef, SessionStatus, StreamGuard,
@@ -541,59 +1151,99 @@ mod tests {
         Works,
         /// Says `hello` and a snapshot, then ends.
         Ends,
+        /// Says what the test feeds it (see [`Host::feed`]), never ending.
+        Fed,
     }
 
-    /// What an older babysit says to `--recent`.
-    fn rejects_recent(command: &str) -> ProcessFailed {
+    /// What an older babysit says to an argument it does not take.
+    fn rejects(command: &str, flag: &str) -> ProcessFailed {
         ProcessFailed {
             command: command.into(),
             code: Some(2),
-            stderr: "error: unexpected argument '--recent' found\n\nUsage: babysit list [OPTIONS]"
-                .into(),
+            stderr: format!(
+                "error: unexpected argument '{flag}' found\n\nUsage: babysit list [OPTIONS]"
+            ),
         }
     }
 
     /// A host whose `events` streams do what `streams` says, in order (the
     /// last one again and again). Without `recent` (a babysit older than
-    /// 0.28.0) it rejects [`SessionScope::Recent`] before anything else.
+    /// 0.28.0) it rejects `--recent`, and without `cmd_max` (older than
+    /// 0.32.0) `--cmd-max`, before anything else.
     struct Host {
         recent: bool,
+        cmd_max: bool,
         streams: Mutex<VecDeque<Stream>>,
-        /// Calls that were not rejected for `--recent`.
+        /// Calls that were not rejected for their arguments.
         events: AtomicUsize,
         lists: AtomicUsize,
-        /// Calls rejected for `--recent`.
+        /// Calls rejected for their arguments.
         rejected: AtomicUsize,
-        /// The scope of every call that was not rejected for `--recent`.
+        /// The scope of every call that was not rejected for its arguments.
         scopes: Mutex<Vec<(&'static str, SessionScope)>>,
+        /// `events` cannot start (fails at once, as a transport without
+        /// events does).
+        no_events: bool,
+        /// What feeds the last [`Stream::Fed`] stream.
+        fed: Mutex<Option<UnboundedSender<Vec<u8>>>>,
+        /// `list` calls that were not rejected wait while set.
+        hold_list: std::sync::atomic::AtomicBool,
+        /// `list` calls not rejected, as they start (`lists` counts those
+        /// that answered).
+        lists_started: AtomicUsize,
     }
 
     impl Host {
         fn new(streams: impl IntoIterator<Item = Stream>) -> Self {
             Self {
                 recent: true,
+                cmd_max: true,
                 streams: Mutex::new(streams.into_iter().collect()),
                 events: AtomicUsize::new(0),
                 lists: AtomicUsize::new(0),
                 rejected: AtomicUsize::new(0),
                 scopes: Mutex::new(Vec::new()),
+                no_events: false,
+                fed: Mutex::new(None),
+                hold_list: std::sync::atomic::AtomicBool::new(false),
+                lists_started: AtomicUsize::new(0),
             }
         }
 
-        /// A babysit older than 0.28.0.
+        /// Feeds the last [`Stream::Fed`] stream `bytes`.
+        fn feed(&self, bytes: &[u8]) {
+            let fed = self.fed.lock().unwrap();
+            fed.as_ref()
+                .expect("a fed stream")
+                .unbounded_send(bytes.to_vec())
+                .unwrap();
+        }
+
+        /// A babysit older than 0.28.0 (without `--cmd-max` either).
         fn without_recent(mut self) -> Self {
             self.recent = false;
+            self.cmd_max = false;
             self
         }
 
-        /// Whether a call in `scope` is rejected for `--recent`; records it.
-        fn rejects(&self, call: &'static str, scope: SessionScope) -> bool {
-            if scope == SessionScope::Recent && !self.recent {
-                self.rejected.fetch_add(1, Ordering::SeqCst);
-                return true;
-            }
-            self.scopes.lock().unwrap().push((call, scope));
-            false
+        /// A babysit older than 0.32.0.
+        fn without_cmd_max(mut self) -> Self {
+            self.cmd_max = false;
+            self
+        }
+
+        /// What a call in `scope` is rejected for; records it.
+        fn rejects(&self, call: &'static str, scope: SessionScope) -> Option<ProcessFailed> {
+            let flag = if scope.cmd_max.is_some() && !self.cmd_max {
+                "--cmd-max"
+            } else if scope.recent.is_some() && !self.recent {
+                "--recent"
+            } else {
+                self.scopes.lock().unwrap().push((call, scope));
+                return None;
+            };
+            self.rejected.fetch_add(1, Ordering::SeqCst);
+            Some(rejects(&format!("babysit {call}"), flag))
         }
 
         fn scopes(&self) -> Vec<(&'static str, SessionScope)> {
@@ -648,10 +1298,13 @@ mod tests {
             anyhow::bail!("not here")
         }
         fn events(&self, _: &str, scope: SessionScope) -> Result<LogStream> {
-            if self.rejects("events", scope) {
+            if self.no_events {
+                anyhow::bail!("no session events here");
+            }
+            if let Some(rejected) = self.rejects("events", scope) {
                 return Ok(LogStream {
                     reader: Box::pin(futures::io::Cursor::new(Vec::new())),
-                    guard: Box::new(Fails(rejects_recent("babysit events"))),
+                    guard: Box::new(Fails(rejected)),
                 });
             }
             self.events.fetch_add(1, Ordering::SeqCst);
@@ -676,14 +1329,27 @@ mod tests {
                     reader: Box::pin(futures::io::Cursor::new(SNAPSHOT.to_vec())),
                     guard: Box::new(()),
                 },
+                Stream::Fed => {
+                    use futures::TryStreamExt as _;
+                    let (tx, rx) = futures::channel::mpsc::unbounded::<Vec<u8>>();
+                    *self.fed.lock().unwrap() = Some(tx);
+                    LogStream {
+                        reader: Box::pin(rx.map(Ok::<_, std::io::Error>).into_async_read()),
+                        guard: Box::new(()),
+                    }
+                }
             })
         }
         async fn list(&self, _: &str, scope: SessionScope) -> Result<Vec<SessionInfo>> {
-            if self.rejects("list", scope) {
-                return Err(rejects_recent("babysit").into());
+            if let Some(rejected) = self.rejects("list", scope) {
+                return Err(rejected.into());
+            }
+            self.lists_started.fetch_add(1, Ordering::SeqCst);
+            while self.hold_list.load(Ordering::SeqCst) {
+                async_io::Timer::after(Duration::from_millis(5)).await;
             }
             self.lists.fetch_add(1, Ordering::SeqCst);
-            Ok(Vec::new())
+            Ok(vec![row("ended", "exited")])
         }
         async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
             Ok(Vec::new())
@@ -697,19 +1363,23 @@ mod tests {
     }
 
     /// Runs `watch_host` on `host` until `done` holds (checked every 20 ms,
-    /// for at most 5 s); returns the events it sent.
+    /// for at most 5 s); returns the events it sent. Its ended rows are
+    /// never wanted.
     fn watch_until(host: &Host, done: impl FnMut(&Host) -> bool) -> Vec<HostEvent> {
-        watch_until_with(host, &Wake::default(), done)
+        let (_want, want_rx) = futures::channel::mpsc::unbounded();
+        watch_until_with(host, &Wake::default(), want_rx, done)
     }
 
-    /// [`watch_until`] with `wake`.
+    /// [`watch_until`] with `wake`, and its ended rows wanted as `want`
+    /// says.
     fn watch_until_with(
         host: &Host,
         wake: &Wake,
+        want: UnboundedReceiver<()>,
         mut done: impl FnMut(&Host) -> bool,
     ) -> Vec<HostEvent> {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let watch = watch_host(host, "ts://h".into(), tx, wake).boxed_local();
+        let watch = watch_host(host, "ts://h".into(), tx, wake, want).boxed_local();
         let check = async {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !done(host) {
@@ -727,6 +1397,11 @@ mod tests {
             seen.push(e);
         }
         seen
+    }
+
+    /// The scope of a first stream of a current babysit.
+    fn running() -> SessionScope {
+        SessionScope::within(RUNNING_WINDOW).cmd_max(Some(CMD_MAX))
     }
 
     /// A stream that fails before `hello` for any reason but a rejected
@@ -747,6 +1422,13 @@ mod tests {
             ),
             "{seen:?}"
         );
+        // None of them delivered a snapshot: each asks for running
+        // sessions.
+        assert!(
+            host.scopes().iter().all(|(_, s)| *s == running()),
+            "{:?}",
+            host.scopes()
+        );
     }
 
     /// The wake ends the pause before a failed stream is tried again: ten
@@ -761,7 +1443,8 @@ mod tests {
         })]);
         let wake = Wake::default();
         let started = Instant::now();
-        watch_until_with(&host, &wake, |h| {
+        let (_want, want_rx) = futures::channel::mpsc::unbounded();
+        watch_until_with(&host, &wake, want_rx, |h| {
             wake.notify();
             h.events.load(Ordering::SeqCst) >= 10
         });
@@ -775,7 +1458,8 @@ mod tests {
         let host = Host::new([Stream::Works]);
         let wake = Wake::default();
         let mut checks = 0;
-        watch_until_with(&host, &wake, |_| {
+        let (_want, want_rx) = futures::channel::mpsc::unbounded();
+        watch_until_with(&host, &wake, want_rx, |_| {
             wake.notify();
             checks += 1;
             checks >= 10
@@ -785,7 +1469,8 @@ mod tests {
 
     /// A babysit without `events` (a usage error) has its list polled, and
     /// `events` tried again later: once it says `hello`, polling stops.
-    /// Being older than 0.28.0, it is asked for every session.
+    /// Being older than 0.28.0, it is asked for every session, without
+    /// `--cmd-max`.
     #[test]
     fn a_polled_host_goes_back_to_events() {
         let host = Host::without_recent(Host::new([
@@ -800,7 +1485,7 @@ mod tests {
         ]));
         // Once `events` works again, for twice the retry interval.
         let mut back: Option<(Instant, usize)> = None;
-        watch_until(&host, |h| {
+        let seen = watch_until(&host, |h| {
             if h.events.load(Ordering::SeqCst) < 2 {
                 return false;
             }
@@ -813,13 +1498,21 @@ mod tests {
         assert_eq!(host.lists.load(Ordering::SeqCst), lists, "polling stopped");
         assert_eq!(host.events.load(Ordering::SeqCst), 2);
         assert!(
-            host.scopes().iter().all(|(_, s)| *s == SessionScope::All),
+            host.scopes().iter().all(|(_, s)| *s == SessionScope::ALL),
             "{:?}",
             host.scopes()
         );
-        // `events --recent` before each `events`, and `list --recent` once:
-        // the list falls back for good.
-        assert_eq!(host.rejected.load(Ordering::SeqCst), 3);
+        // `--cmd-max` and `--recent` before the first `events`, the list's
+        // `--recent` once (`--cmd-max` was known then), and both again
+        // before the second `events` (the babysit there may have been
+        // upgraded while it was polled).
+        assert_eq!(host.rejected.load(Ordering::SeqCst), 5);
+        // A poll holds the ended rows.
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, HostEvent::Snapshot { ended: true, .. })),
+            "{seen:?}"
+        );
     }
 
     /// The events `seen` applied to a fresh [`HostSessions`].
@@ -905,35 +1598,338 @@ mod tests {
         );
     }
 
-    /// A current babysit is asked for recent sessions only.
+    /// A current babysit is asked for running sessions only, with cut
+    /// command lines; its ended rows are not read unless wanted.
     #[test]
-    fn a_host_is_asked_for_recent_sessions() {
+    fn a_host_is_asked_for_running_sessions() {
         let host = Host::new([Stream::Works]);
         let seen = watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 1);
-        assert!(seen.iter().any(|e| matches!(e, HostEvent::Snapshot(_))));
-        assert_eq!(host.scopes(), [("events", SessionScope::Recent)]);
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, HostEvent::Snapshot { ended: false, .. })),
+            "{seen:?}"
+        );
+        assert_eq!(host.scopes(), [("events", running())]);
+        assert_eq!(running().recent, Some(Duration::from_secs(1)));
         assert_eq!(host.rejected.load(Ordering::SeqCst), 0);
+        assert_eq!(host.lists.load(Ordering::SeqCst), 0);
+    }
+
+    /// A babysit older than 0.32.0 rejects `--cmd-max`: asked again without
+    /// it, the list of its ended rows too.
+    #[test]
+    fn a_host_without_cmd_max_is_asked_without_it() {
+        let host = Host::without_cmd_max(Host::new([Stream::Works]));
+        let (want, want_rx) = futures::channel::mpsc::unbounded();
+        let mut wanted = false;
+        let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
+            if h.events.load(Ordering::SeqCst) >= 1 && !std::mem::replace(&mut wanted, true) {
+                want.unbounded_send(()).unwrap();
+            }
+            h.lists.load(Ordering::SeqCst) >= 1
+        });
+        assert_eq!(
+            host.scopes(),
+            [
+                ("events", SessionScope::within(RUNNING_WINDOW)),
+                ("list", SessionScope::RECENT)
+            ]
+        );
+        assert_eq!(host.rejected.load(Ordering::SeqCst), 1);
+        assert!(seen.iter().any(|e| matches!(e, HostEvent::Ended(_))));
     }
 
     /// A babysit with `events` but older than 0.28.0 rejects `--recent`:
     /// it streams every session at once, without polling. Its streams are
     /// asked for recent sessions again after one ends (it may have been
-    /// upgraded).
+    /// upgraded). Its stream holds the ended rows: they are not listed
+    /// when wanted.
     #[test]
     fn an_older_host_streams_every_session() {
         let host = Host::without_recent(Host::new([Stream::Ends, Stream::Works]));
-        let seen = watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 2);
+        let (want, want_rx) = futures::channel::mpsc::unbounded();
+        want.unbounded_send(()).unwrap();
+        let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
+            h.events.load(Ordering::SeqCst) >= 2
+        });
         assert_eq!(
             seen.iter()
-                .filter(|e| matches!(e, HostEvent::Snapshot(_)))
+                .filter(|e| matches!(e, HostEvent::Snapshot { ended: true, .. }))
                 .count(),
             2
         );
         assert_eq!(
-            host.scopes(),
-            [("events", SessionScope::All), ("events", SessionScope::All)]
+            host.scopes()
+                .into_iter()
+                .filter(|(call, _)| *call == "events")
+                .collect::<Vec<_>>(),
+            [("events", SessionScope::ALL), ("events", SessionScope::ALL)]
         );
-        assert_eq!(host.rejected.load(Ordering::SeqCst), 2);
+        assert_eq!(host.events.load(Ordering::SeqCst), 2);
+        assert!(!seen.iter().any(|e| matches!(e, HostEvent::Ended(_))));
+    }
+
+    /// A stream that reconnects asks for the sessions changed since the
+    /// last one delivered (with a margin), so those that ended meanwhile
+    /// come with its snapshot.
+    #[test]
+    fn a_reconnecting_stream_asks_for_what_changed_since() {
+        let host = Host::new([Stream::Ends, Stream::Works]);
+        watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 2);
+        // Its ended rows are not wanted: not read.
         assert_eq!(host.lists.load(Ordering::SeqCst), 0);
+        let scopes = host.scopes();
+        assert_eq!(scopes[0], ("events", running()));
+        let again = scopes[1].1;
+        let within = again.recent.unwrap();
+        assert!(
+            within >= RECONNECT_MARGIN && within <= RECONNECT_MARGIN + Duration::from_secs(2),
+            "{again:?}"
+        );
+        assert_eq!(again.cmd_max, Some(CMD_MAX));
+        // A gap as long as the list's window asks for that window.
+        let long_ago = SystemTime::now() - SessionScope::RECENT_WINDOW;
+        assert_eq!(stream_scope(Some(long_ago)), SessionScope::RECENT);
+        assert!(SessionScope::RECENT.has_ended());
+        assert!(!again.has_ended());
+    }
+
+    /// The ended rows are read once, when first wanted, with the list's
+    /// window and cut command lines.
+    #[test]
+    fn ended_rows_are_read_once_when_wanted() {
+        let host = Host::new([Stream::Works]);
+        let (want, want_rx) = futures::channel::mpsc::unbounded();
+        let mut checks = 0;
+        let seen = watch_until_with(&host, &Wake::default(), want_rx, |_| {
+            checks += 1;
+            if checks == 3 || checks == 6 {
+                // Gone once they are read.
+                let _ = want.unbounded_send(());
+            }
+            checks >= 12
+        });
+        assert_eq!(host.lists.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            host.scopes(),
+            [
+                ("events", running()),
+                ("list", SessionScope::RECENT.cmd_max(Some(CMD_MAX)))
+            ]
+        );
+        let ended: Vec<_> = seen
+            .iter()
+            .filter_map(|e| match e {
+                HostEvent::Ended(rows) => Some(rows.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended, [1]);
+    }
+
+    /// The ended rows hold only sessions that ended: one that runs is the
+    /// stream's to report (its snapshot may not be in yet, or the stream
+    /// may be down), and does not show as running for good when the
+    /// stream leaves it out.
+    #[test]
+    fn ended_rows_hold_only_sessions_that_ended() {
+        let h = "ts://h";
+        let mut s = HostSessions::default();
+        s.apply(
+            h,
+            HostEvent::Ended(vec![row("run", "running"), row("old", "exited")]),
+        );
+        assert_eq!(ids(&s), pairs(&[("old", "exited")]));
+        s.apply(
+            h,
+            HostEvent::Snapshot {
+                rows: vec![row("new", "running")],
+                ended: false,
+            },
+        );
+        assert_eq!(ids(&s), pairs(&[("new", "running"), ("old", "exited")]));
+        // A list watcher started again keeps only the ended rows it is
+        // given.
+        let ended = BTreeMap::from([(
+            h.to_owned(),
+            vec![
+                Arc::new(row("run", "running")),
+                Arc::new(row("old", "exited")),
+            ],
+        )]);
+        let s = HostSessions::with_stored(BTreeMap::new(), ended);
+        assert_eq!(ids(&s), pairs(&[("old", "exited")]));
+        assert!(!s.has_ended(h));
+    }
+
+    /// A session the stream removes while the host's ended rows are being
+    /// read does not come back with them.
+    #[test]
+    fn a_session_removed_while_the_ended_rows_are_read_stays_removed() {
+        let host = Host::new([Stream::Fed]);
+        host.hold_list.store(true, Ordering::SeqCst);
+        let (want, want_rx) = futures::channel::mpsc::unbounded();
+        want.unbounded_send(()).unwrap();
+        let mut step = 0;
+        let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
+            step += 1;
+            match step {
+                1 => {
+                    h.feed(SNAPSHOT);
+                    false
+                }
+                _ if h.lists_started.load(Ordering::SeqCst) == 0 => false,
+                _ if h.hold_list.load(Ordering::SeqCst) => {
+                    h.feed(b"{\"type\":\"removed\",\"id\":\"ended\"}\n");
+                    // Once the stream has delivered it.
+                    h.hold_list.store(false, Ordering::SeqCst);
+                    false
+                }
+                _ => h.lists.load(Ordering::SeqCst) >= 1 && step > 20,
+            }
+        });
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, HostEvent::Removed(id) if id == "ended")),
+            "{seen:?}"
+        );
+        let ended: Vec<_> = seen
+            .iter()
+            .filter_map(|e| match e {
+                HostEvent::Ended(rows) => Some(rows.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended, [0], "{seen:?}");
+    }
+
+    /// A stream that reconnects while the host's ended rows are wanted has
+    /// them read again (sessions removed meanwhile go, and those that left
+    /// the list's window).
+    #[test]
+    fn a_reconnect_reads_the_wanted_ended_rows_again() {
+        let host = Host::new([Stream::Ends, Stream::Works]);
+        let (want, want_rx) = futures::channel::mpsc::unbounded();
+        want.unbounded_send(()).unwrap();
+        let mut checks = 0;
+        let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
+            if h.lists.load(Ordering::SeqCst) >= 2 {
+                checks += 1;
+            }
+            checks >= 5
+        });
+        assert_eq!(host.events.load(Ordering::SeqCst), 2);
+        assert_eq!(host.lists.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            seen.iter()
+                .filter(|e| matches!(e, HostEvent::Ended(_)))
+                .count(),
+            2
+        );
+    }
+
+    /// A stream that reconnects and whose snapshot takes longer than its
+    /// window's margin to arrive may leave out sessions that ended: the
+    /// host's ended rows are read, though not wanted.
+    #[test]
+    fn a_slow_reconnect_reads_the_ended_rows() {
+        let host = Host::new([Stream::Ends, Stream::Fed]);
+        let mut fed_at: Option<Instant> = None;
+        let mut fed = false;
+        let seen = watch_until(&host, |h| {
+            if h.events.load(Ordering::SeqCst) < 2 {
+                return false;
+            }
+            let at = *fed_at.get_or_insert_with(Instant::now);
+            if !fed && at.elapsed() > RECONNECT_MARGIN - Duration::from_millis(900) {
+                h.feed(SNAPSHOT);
+                fed = true;
+            }
+            h.lists.load(Ordering::SeqCst) >= 1
+        });
+        assert!(
+            seen.iter().any(|e| matches!(e, HostEvent::Ended(_))),
+            "{seen:?}"
+        );
+        assert_eq!(
+            host.scopes().last(),
+            Some(&("list", SessionScope::RECENT.cmd_max(Some(CMD_MAX))))
+        );
+    }
+
+    /// A host's list polled meanwhile moves the window of its next stream
+    /// on: it asks for what changed since the last poll, not only for the
+    /// sessions that have not finished. It is asked with `--cmd-max` again
+    /// (its babysit may have been upgraded).
+    #[test]
+    fn polls_move_the_next_streams_window_on() {
+        let no_events = || {
+            Stream::Fails(ProcessFailed {
+                command: "babysit events".into(),
+                code: Some(2),
+                stderr:
+                    "error: unrecognized subcommand 'events'\n\nUsage: babysit [OPTIONS] <COMMAND>"
+                        .into(),
+            })
+        };
+        let host = Host::new([no_events(), no_events(), no_events(), Stream::Works]);
+        watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 4);
+        let events: Vec<SessionScope> = host
+            .scopes()
+            .into_iter()
+            .filter(|(call, _)| *call == "events")
+            .map(|(_, s)| s)
+            .collect();
+        let last = *events.last().unwrap();
+        let within = last.recent.unwrap();
+        assert!(
+            within >= RECONNECT_MARGIN && within <= RECONNECT_MARGIN + Duration::from_secs(2),
+            "{events:?}"
+        );
+        assert_eq!(last.cmd_max, Some(CMD_MAX));
+    }
+
+    /// A transport whose stream cannot start (no events) is polled with
+    /// `--cmd-max`: only a usage error says the host does not take it.
+    #[test]
+    fn a_stream_that_cannot_start_keeps_cmd_max() {
+        let mut host = Host::new([Stream::Works]);
+        host.no_events = true;
+        watch_until(&host, |h| h.lists.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            host.scopes()[0],
+            ("list", SessionScope::RECENT.cmd_max(Some(CMD_MAX)))
+        );
+        assert_eq!(host.rejected.load(Ordering::SeqCst), 0);
+    }
+
+    /// A babysit older than 0.28.0 rejects the ended rows' `--recent`:
+    /// they are not listed for every session while its stream (asked for
+    /// every session too) has not delivered its snapshot, which holds
+    /// them.
+    #[test]
+    fn an_older_host_waits_for_its_stream_before_listing_every_session() {
+        let host = Host::without_recent(Host::new([Stream::Fed]));
+        let (want, want_rx) = futures::channel::mpsc::unbounded();
+        want.unbounded_send(()).unwrap();
+        let mut checks = 0;
+        let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
+            checks += 1;
+            if checks == 10 {
+                h.feed(SNAPSHOT);
+            }
+            checks >= 15
+        });
+        assert!(
+            !host.scopes().iter().any(|(call, _)| *call == "list"),
+            "{:?}",
+            host.scopes()
+        );
+        assert!(!seen.iter().any(|e| matches!(e, HostEvent::Ended(_))));
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, HostEvent::Snapshot { ended: true, .. })),
+            "{seen:?}"
+        );
     }
 }

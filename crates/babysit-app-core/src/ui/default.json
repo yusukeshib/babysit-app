@@ -105,6 +105,16 @@
             ]
           },
           {
+            "id": "sidebar-ended-loading",
+            "type": "row",
+            "padding_x": 18,
+            "padding_y": 6,
+            "visible": "$.deck.ended_loading",
+            "children": [
+              { "id": "sidebar-ended-loading-text", "type": "text", "text": "Loading ended sessions…", "style": "tertiary" }
+            ]
+          },
+          {
             "id": "sessions",
             "type": "virtual_list",
             "items": "$.sessions",
