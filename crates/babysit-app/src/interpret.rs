@@ -85,6 +85,13 @@ pub struct Env {
     pub inert: bool,
     /// Inside a `toast_stack`: toasts are placed by the stack.
     pub in_toast_stack: bool,
+    /// A touch screen in a compact width (an iPhone): sheets come up from
+    /// the bottom edge.
+    pub compact: bool,
+    /// The window's safe area insets (the status bar, the home indicator
+    /// and the keyboard; zero on the Mac): a sheet's backdrop covers them,
+    /// and a bottom sheet keeps its content above them.
+    pub safe_area: Edges<Pixels>,
 }
 
 impl Env {
@@ -1402,24 +1409,15 @@ fn tag_dots(v: &Value, env: &Env, cx: &App) -> AnyElement {
 }
 
 fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
-    let pal = Palette::global(cx);
-    let mut backdrop = div()
-        .id(env.element_id(&node.id))
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        // A narrow window (a phone) keeps the sheet inside it.
-        .px(px(12.))
-        .bg(pal.backdrop);
-    if let Some(a) = &p.dismiss
-        && let Some(h) = env.on_action(a)
-    {
-        backdrop = backdrop.on_click(h);
+    if env.touch && env.compact {
+        return bottom_sheet(node, p, env, cx);
     }
+    let pal = Palette::global(cx);
+    let mut backdrop = sheet_backdrop(node, p, env, cx)
+        .items_center()
+        // A narrow window keeps the sheet inside it.
+        .px(px(12.));
+    backdrop = backdrop.pt(env.safe_area.top);
     let card = div()
         .id(env.element_id(&format!("{}-card", node.id)))
         .mt(px(TITLEBAR_HEIGHT))
@@ -1428,8 +1426,9 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(p.gap.unwrap_or(12.)));
-    // iOS: the sheet's own bar (Cancel, title, action) is its top edge;
-    // an elevated grouped background, as the system's sheets have.
+    // iOS (an iPad's form sheet): the sheet's own bar (Cancel, title,
+    // action) is its top edge; an elevated grouped background, as the
+    // system's sheets have.
     let card = if env.touch {
         card.pt(px(2.))
             .px(px(16.))
@@ -1446,6 +1445,70 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
         // Clicks inside the sheet do not dismiss it.
         .on_click(|_, _, cx| cx.stop_propagation())
         .children(children(node, env, cx));
+    // Over the session list drawer (priority 0), under menus (2).
+    deferred(keep_mouse_down(backdrop.child(card)))
+        .with_priority(1)
+        .into_any_element()
+}
+
+/// A sheet's dimmed backdrop over the whole window, the safe area too
+/// (it runs the sheet's `dismiss` when clicked).
+fn sheet_backdrop(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> Stateful<Div> {
+    let pal = Palette::global(cx);
+    let s = env.safe_area;
+    let mut backdrop = div()
+        .id(env.element_id(&node.id))
+        .absolute()
+        .top(-s.top)
+        .bottom(-s.bottom)
+        .left(-s.left)
+        .right(-s.right)
+        .flex()
+        .flex_col()
+        .bg(pal.backdrop);
+    if let Some(a) = &p.dismiss
+        && let Some(h) = env.on_action(a)
+    {
+        backdrop = backdrop.on_click(h);
+    }
+    backdrop
+}
+
+/// An iPhone's sheet: a card across the width that comes up from the
+/// bottom edge (300 ms, ease-out; at once with reduced motion), its top
+/// corners rounded, its content above the home indicator and the
+/// keyboard.
+fn bottom_sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
+    let pal = Palette::global(cx);
+    let s = env.safe_area;
+    let backdrop = sheet_backdrop(node, p, env, cx).justify_end();
+    let card = div()
+        .id(env.element_id(&format!("{}-card", node.id)))
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(p.gap.unwrap_or(12.)))
+        .pt(px(2.))
+        .pl(s.left + px(16.))
+        .pr(s.right + px(16.))
+        .pb(s.bottom + px(20.))
+        .bg(pal.card)
+        .rounded_t(px(12.))
+        .shadow_lg()
+        // Clicks inside the sheet do not dismiss it.
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .children(children(node, env, cx));
+    let card = if cx.reduce_motion() {
+        card.into_any_element()
+    } else {
+        card.relative()
+            .with_animation(
+                env.element_id(&format!("{}-rise", node.id)),
+                Animation::new(std::time::Duration::from_millis(300)).with_easing(ease_out_quint()),
+                |card, t| card.top(px((1. - t) * 600.)),
+            )
+            .into_any_element()
+    };
     // Over the session list drawer (priority 0), under menus (2).
     deferred(keep_mouse_down(backdrop.child(card)))
         .with_priority(1)

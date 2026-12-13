@@ -912,6 +912,8 @@ impl WindowView {
             selectable: true,
             inert: false,
             in_toast_stack: false,
+            compact: self.compact,
+            safe_area: Edges::default(),
         }
     }
 }
@@ -943,6 +945,12 @@ impl Render for WindowView {
         // keyboard (none on the Mac).
         let insets = window.insets();
         let bottom = insets.safe_area.bottom.max(insets.ime.bottom);
+        env.safe_area = Edges {
+            top: insets.safe_area.top,
+            bottom,
+            left: insets.safe_area.left,
+            right: insets.safe_area.right,
+        };
         let weak = cx.entity().downgrade();
         // On a touch screen the padding above and below takes the color of
         // the page shown (the Mac keeps its translucent window).

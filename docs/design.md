@@ -364,7 +364,7 @@ app comes back to the foreground. SF Pro and SF Mono as on the Mac.
 | `title` | the header's title, a sheet's heading | 13 semibold | Headline (17 semibold) |
 | list row | a session's title in the list | 13 (`body`) | Body (17) |
 | `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Body (17) |
-| `headline` | a host's section header | 11 semibold, secondary | Title 3, semibold (20), label color |
+| `headline` | a host's section header | 11 semibold, secondary | Headline (17 semibold), secondary |
 | `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Footnote (13) |
 | `code`, `diff` | commands, results, diffs | 12 mono | Subheadline, mono (15) |
 | `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Subheadline, mono, bold (15) |
@@ -372,8 +372,9 @@ app comes back to the foreground. SF Pro and SF Mono as on the Mac.
 The iOS sizes start from the system's text styles, not from the Mac's:
 text to read is Body (17), as in Messages, Mail and Notes, so the user's
 messages, replies and thinking are one size with the list and the
-controls. A host's section header is a prominent list header, as the
-collapsible sections of Files and Mail have (Title 3). Secondary lines
+controls. A host's section header is Headline: the size of the rows it
+heads, set apart by weight and the secondary color, never larger than
+them. Secondary lines
 (subtitles, the status line, timestamps) are Footnote (13), the smallest
 size the app uses for text; Caption is not used. Code stays one step
 below Body, as it is on the Mac (12 against 13), at Subheadline (15).
@@ -439,7 +440,7 @@ the same on both. The UI definition names the differing ones by role
   New Session sheet. While there is no host, a short explanation and a
   one-line field (`ts://name`) with an Add button take the first one; the
   others are found through it. One section per host: its name as a section
-  header (Title 3, semibold) with the collapse chevron; no
+  header (Headline, secondary) with the collapse chevron; no
   button on the header. Rows: the kind icon (20, secondary), the title
   (Body) and the attention dot at the trailing edge. A tap opens
   the session; a pressed row turns `systemFill`. Finished sessions are

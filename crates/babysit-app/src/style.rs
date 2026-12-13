@@ -447,9 +447,6 @@ impl Palette {
             | TextStyle::Code
             | TextStyle::CodeStrong
             | TextStyle::Diff => self.label,
-            // iOS: a section header as the system's prominent ones (Files,
-            // Mail), in the label color.
-            TextStyle::Headline if cfg!(target_os = "ios") => self.label,
             TextStyle::Headline
             | TextStyle::Secondary
             | TextStyle::Caption
@@ -469,7 +466,7 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
         return match s {
             TextStyle::LargeTitle => (t.large_title, FontWeight::BOLD, false),
             TextStyle::Title => (t.headline, FontWeight::SEMIBOLD, false),
-            TextStyle::Headline => (t.title3, FontWeight::SEMIBOLD, false),
+            TextStyle::Headline => (t.headline, FontWeight::SEMIBOLD, false),
             TextStyle::Body | TextStyle::Secondary | TextStyle::Error => {
                 (t.body, FontWeight::NORMAL, false)
             }
@@ -515,7 +512,6 @@ pub mod dynamic_type {
     use objc2_ui_kit::{
         UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
         UIFontTextStyleHeadline, UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
-        UIFontTextStyleTitle3,
     };
 
     /// The point sizes of the text styles the app uses.
@@ -523,8 +519,6 @@ pub mod dynamic_type {
     pub struct Sizes {
         /// Large Title (34 pt at the default setting).
         pub large_title: f32,
-        /// Title 3 (20 pt).
-        pub title3: f32,
         /// Headline (17 pt, semibold).
         pub headline: f32,
         /// Body (17 pt).
@@ -553,7 +547,6 @@ pub mod dynamic_type {
         let s = unsafe {
             Sizes {
                 large_title: size(UIFontTextStyleLargeTitle),
-                title3: size(UIFontTextStyleTitle3),
                 headline: size(UIFontTextStyleHeadline),
                 body: size(UIFontTextStyleBody),
                 subheadline: size(UIFontTextStyleSubheadline),
