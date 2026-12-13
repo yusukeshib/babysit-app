@@ -557,7 +557,7 @@ refused.
   `$.session.stale_text` says how old its transcript is while
   its connection does not work after it worked, e.g. `updated 3 min ago`,
   empty otherwise; `$.session.status_text` says how the connection is
-  (`reconnecting from offset N`, an error, `session exited …`) and
+  (`reconnecting…`, an error, `session exited …`) and
   `$.session.connection_note` what a reconnect is doing (`status failed,
   retrying: …`), empty once live: the connection's state is the header's,
   never the transcript's, except the session's exit, its last line),

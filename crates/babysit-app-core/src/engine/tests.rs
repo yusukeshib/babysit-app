@@ -2185,7 +2185,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     let d = deck.data();
     assert_eq!(d["session"]["status"], "reconnecting");
     assert_eq!(d["session"]["reconnect_offset"], 4242);
-    assert_eq!(d["session"]["status_text"], "reconnecting from offset 4242");
+    assert_eq!(d["session"]["status_text"], "reconnecting…");
     // In the header, not the transcript.
     let notices = |d: &Value| {
         items(d)

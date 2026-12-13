@@ -136,7 +136,7 @@ pub struct SessionData {
     /// none, connecting, loading (a read-only backlog is being read),
     /// live, reconnecting, exited, error.
     status: Status,
-    /// Human-readable status, e.g. `reconnecting from offset 1234`,
+    /// Human-readable status, e.g. `reconnecting…`,
     /// `loading history… 40%` or `session exited (killed, exit code 143)`.
     status_text: String,
     /// How old what the session shows is while its connection does not
@@ -244,10 +244,7 @@ impl Connection {
                 Some(p) => (Status::Loading, format!("loading history… {p}%")),
                 None => (Status::Live, "live".to_owned()),
             },
-            ConnState::Reconnecting { offset } => (
-                Status::Reconnecting,
-                format!("reconnecting from offset {offset}"),
-            ),
+            ConnState::Reconnecting { .. } => (Status::Reconnecting, "reconnecting…".to_owned()),
             ConnState::Exited(s) => (Status::Exited, format!("session {}", exit_text(s))),
             ConnState::Error(e) => (Status::Error, format!("error: {e}")),
         }
