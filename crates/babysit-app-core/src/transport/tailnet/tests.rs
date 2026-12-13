@@ -749,20 +749,61 @@ fn dials_give_up_after_the_limit_with_the_last_failure() {
 #[test]
 fn a_network_change_restarts_the_limit() {
     let redial = Arc::new(event_listener::Event::new());
-    let notifier = notify_after(&redial, Duration::from_millis(100));
+    let notifier = notify_after(&redial, Duration::from_millis(200));
     let (r, took) = fake_dial(
         |n| {
             if n == 0 {
                 Fake::Hang
             } else {
-                Fake::After(Duration::from_millis(150))
+                Fake::After(Duration::from_millis(300))
             }
         },
         &redial,
         Duration::from_secs(60),
-        Duration::from_millis(200),
+        Duration::from_millis(400),
     );
     notifier.join().unwrap();
     assert_eq!(r.unwrap(), (1, 2));
-    assert!(took >= Duration::from_millis(200), "{took:?}");
+    assert!(took >= Duration::from_millis(400), "{took:?}");
+}
+
+/// Only the newest dials wait: an older one is dropped for a new one.
+#[test]
+fn the_oldest_dial_is_dropped_for_a_new_one() {
+    let redial = event_listener::Event::new();
+    let (r, _) = fake_dial(
+        // The first would connect after two more started: dropped by then.
+        |n| {
+            if n == 0 {
+                Fake::After(Duration::from_millis(150))
+            } else {
+                Fake::Hang
+            }
+        },
+        &redial,
+        Duration::from_millis(50),
+        Duration::from_millis(300),
+    );
+    assert!(matches!(r, Err(DialError::TimedOut { .. })), "{r:?}");
+}
+
+/// A network change drops the dials waiting on the old path.
+#[test]
+fn a_network_change_drops_the_waiting_dials() {
+    let redial = Arc::new(event_listener::Event::new());
+    let notifier = notify_after(&redial, Duration::from_millis(30));
+    let (r, _) = fake_dial(
+        |n| {
+            if n == 0 {
+                Fake::After(Duration::from_millis(500))
+            } else {
+                Fake::Hang
+            }
+        },
+        &redial,
+        Duration::from_secs(60),
+        Duration::from_secs(1),
+    );
+    notifier.join().unwrap();
+    assert!(matches!(r, Err(DialError::TimedOut { .. })), "{r:?}");
 }

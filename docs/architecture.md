@@ -43,9 +43,10 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     a JSON header line with the arguments, then length-prefixed frames for
     stdin, stdout, stderr (zstd-compressed when asked), the exit code and
     pings (every 3 s; it gives up after 10 s of silence). A dial left
-    unanswered gets another alongside it every 2 s, and at once when the
-    network path changes (`TailnetTransport::network_changed`, called by
-    the iOS window); the first to connect is used, a refused one fails at
+    unanswered gets another alongside it every 2 s (two wait at most, the
+    oldest is dropped), and the waiting ones are replaced by a new one at
+    once when the network path changes (`TailnetTransport::network_changed`,
+    called by the iOS window); the first to connect is used, a refused one fails at
     once, and connecting gives up after 10 s (since the last change).
     Short calls and
     uploads (`write_file`, without the short calls' time limit) run on the
@@ -690,7 +691,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   after an answer and the watchdog keep their time, and no connection is
   dropped (unlike `reconnect`: the tailnet's TCP connections can outlive
   a change of path). The tailnet transport is told of the change as well:
-  its dials still waiting for an answer start another at once.
+  its dials still waiting for an answer are replaced by a new one.
 - **Diagnostics** (`diag`): lifecycle phases, network changes, connects
   that were slow, needed more than one dial or failed, failed streams
   and the open session's connection state are written as lines to

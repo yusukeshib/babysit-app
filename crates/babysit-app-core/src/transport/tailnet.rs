@@ -18,9 +18,11 @@
 //! MagicDNS name `babysit-<name>`.
 //!
 //! A dial that goes unanswered is not waited out alone ([`dial`]): another
-//! one starts alongside it every [`DIAL_INTERVAL`], and at once when the
-//! network path changes ([`TailnetTransport::network_changed`]), and the
-//! first to connect is used. A dial sent while the network does not work
+//! one starts every [`DIAL_INTERVAL`] alongside the newest still waiting
+//! ([`DIALS_KEPT`] at most; older ones are dropped), the first to connect
+//! is used, and when the network path changes
+//! ([`TailnetTransport::network_changed`]) the waiting dials are dropped
+//! for a new one. A dial sent while the network does not work
 //! yet (an iPhone back in the foreground, before its Tailscale tunnel
 //! carries packets again) may never be answered; the next one is.
 //! Connections already made are left alone.
@@ -91,6 +93,9 @@ pub const KEEPALIVE_TIMEOUT: Duration = if cfg!(test) {
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a dial may go unanswered before another starts alongside it.
 const DIAL_INTERVAL: Duration = Duration::from_secs(2);
+/// How many dials of one connect wait at most: the newest ones (each gets
+/// at least `DIALS_KEPT * DIAL_INTERVAL`).
+const DIALS_KEPT: usize = 2;
 /// Connects that took this long are written to the diagnostics.
 const SLOW_CONNECT: Duration = Duration::from_secs(1);
 /// How much of the end of a command's stderr is kept for its error
@@ -117,8 +122,8 @@ pub struct TailnetTransport {
     addrs: Arc<Mutex<HashMap<String, SocketAddr>>>,
     /// Hosts whose babysit rejected [`Transport::log_with`]'s flags.
     filterless: FilterlessHosts,
-    /// Notified when the network path changes: the dials waiting then start
-    /// another at once.
+    /// Notified when the network path changes: the dials waiting then are
+    /// dropped for a new one.
     redial: Arc<event_listener::Event>,
 }
 
@@ -139,8 +144,8 @@ impl TailnetTransport {
         self.addrs.lock().ok().and_then(|a| a.get(host).copied())
     }
 
-    /// The network path changed (the system says so): every dial waiting
-    /// for an answer starts another at once, and may take
+    /// The network path changed (the system says so): the dials waiting
+    /// for an answer are dropped for a new one, which may take
     /// [`CONNECT_TIMEOUT`] from now. Connections already made stay.
     pub fn network_changed(&self) {
         self.redial.notify(usize::MAX);
@@ -460,10 +465,12 @@ enum DialError {
 
 /// Dials with `attempt` until one connects, and returns it with the
 /// number of dials started. While none has connected, another starts
-/// alongside the ones still waiting every `interval`, and at once when
-/// `redial` is notified (the network path changed), which also restarts
-/// the `limit`. A refused dial fails at once; other failures wait for the
-/// next dial.
+/// every `interval`, alongside the newest [`DIALS_KEPT`]` - 1` still
+/// waiting (older ones are dropped: a dial unanswered that long was most
+/// likely sent where nothing answers). When `redial` is notified (the
+/// network path changed), every waiting dial is dropped (it went out on
+/// the old path), one starts at once, and the `limit` restarts. A refused
+/// dial fails at once; other failures wait for the next dial.
 async fn dial<T, F, Fut>(
     attempt: F,
     redial: &event_listener::Event,
@@ -474,7 +481,7 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = std::io::Result<T>>,
 {
-    use futures::stream::FuturesUnordered;
+    use std::collections::VecDeque;
     use std::task::Poll;
 
     enum Step<T> {
@@ -484,24 +491,34 @@ where
         Changed,
         TimedOut,
     }
-    let mut pending = FuturesUnordered::new();
+    let mut pending: VecDeque<std::pin::Pin<Box<Fut>>> = VecDeque::new();
     let mut attempts = 0u32;
     let mut last = None;
     let mut deadline = async_io::Timer::after(limit);
     // Listening before the first dial: a change while it starts counts.
     let mut changed = redial.listen();
     loop {
-        pending.push(attempt());
+        if pending.len() >= DIALS_KEPT {
+            pending.pop_front();
+        }
+        pending.push_back(Box::pin(attempt()));
         attempts += 1;
         let mut next = async_io::Timer::after(interval);
         let step = futures::future::poll_fn(|cx| {
-            while let Poll::Ready(Some(r)) = pending.poll_next_unpin(cx) {
-                match r {
-                    Ok(t) => return Poll::Ready(Step::Connected(t)),
-                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                        return Poll::Ready(Step::Refused(e));
+            let mut i = 0;
+            while i < pending.len() {
+                match pending[i].as_mut().poll(cx) {
+                    Poll::Pending => i += 1,
+                    Poll::Ready(r) => {
+                        drop(pending.remove(i));
+                        match r {
+                            Ok(t) => return Poll::Ready(Step::Connected(t)),
+                            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                                return Poll::Ready(Step::Refused(e));
+                            }
+                            Err(e) => last = Some(e),
+                        }
                     }
-                    Err(e) => last = Some(e),
                 }
             }
             if changed.poll_unpin(cx).is_ready() {
@@ -521,6 +538,7 @@ where
             Step::Refused(e) => return Err(DialError::Failed(e)),
             Step::Next => {}
             Step::Changed => {
+                pending.clear();
                 changed = redial.listen();
                 deadline = async_io::Timer::after(limit);
             }
