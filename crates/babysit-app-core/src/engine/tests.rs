@@ -2118,7 +2118,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     assert_eq!(d["session"]["connected"], false);
     assert_eq!(d["session"]["can_send"], true);
     assert!(!disabled(&d, "input"), "input disabled while connecting");
-    assert!(shown(&d, "not-connected-text"));
+    assert!(shown(&d, "header-link-waiting"));
     // An empty prompt is not sent.
     assert!(
         deck.act(json!({"name": "send_prompt", "text": " \n"}))
@@ -2156,7 +2156,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     let d = deck.data();
     assert_eq!(d["session"]["connected"], true);
     assert!(!disabled(&d, "input"), "input disabled while live");
-    assert!(!shown(&d, "not-connected-text"));
+    assert!(shown(&d, "header-link-live"));
     // Abort is shown only while there is a run to abort.
     assert_eq!(d["session"]["can_abort"], false);
     // The first prompt names the untitled session, and the label follows.
@@ -5507,7 +5507,7 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     deck.inject(vec![Update::State(ConnState::Reconnecting { offset: 0 })]);
     let d = deck.data();
     assert_eq!(stale(&d), "updated just now");
-    assert!(shown(&d, "header-stale"));
+    assert!(shown(&d, "header-link-waiting"));
     // The clock publishes it again only when it reads differently.
     let (texts, patches) = deck.h.with(|e| {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -5559,7 +5559,7 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     }))]);
     let d = deck.data();
     assert_eq!(stale(&d), "");
-    assert!(!shown(&d, "header-stale"));
+    assert!(shown(&d, "header-link-ended"));
 }
 
 /// A deck transcript kept when switched away from is as old as when it
@@ -5603,7 +5603,7 @@ fn the_list_says_how_old_it_is_while_offline() {
     assert_eq!(deck.data()["deck"]["list_stale_text"], "");
     fake.fail_lists.store(true, Ordering::SeqCst);
     let d = deck.wait_data("the list offline", |d| {
-        d["deck"]["list_stale_text"] == "offline · list updated just now"
+        d["deck"]["list_stale_text"] == "list updated just now"
     });
     assert!(!sessions(&d).is_empty(), "the rows stay");
     assert!(shown(&d, "list-stale"));
@@ -5613,7 +5613,7 @@ fn the_list_says_how_old_it_is_while_offline() {
     });
     assert_eq!(
         deck.data()["deck"]["list_stale_text"],
-        "offline · list updated 3 min ago"
+        "list updated 3 min ago"
     );
     fake.fail_lists.store(false, Ordering::SeqCst);
     let d = deck.wait_data("the list back", |d| d["deck"]["list_stale_text"] == "");
@@ -6493,10 +6493,7 @@ fn the_stored_list_shows_at_once_until_the_hosts_list() {
     let deck = with_store(&fake, &dir);
     let d = deck.data();
     assert_eq!(deck.h.with(|e| e.list.sessions.len()), n);
-    assert_eq!(
-        d["deck"]["list_stale_text"],
-        "offline · list updated 3 min ago"
-    );
+    assert_eq!(d["deck"]["list_stale_text"], "list updated 3 min ago");
     assert_eq!(d["hosts"], hosts);
     assert!(row(&d, "local", "s1")["running"] == true);
     // The session opened last, a deck session its stored row says runs,
@@ -6514,10 +6511,7 @@ fn the_stored_list_shows_at_once_until_the_hosts_list() {
     // Every host failed: still the stored rows, still as old.
     let d = deck.wait_data("every host failed", |d| d["deck"]["list_loaded"] == true);
     assert_eq!(deck.h.with(|e| e.list.sessions.len()), n);
-    assert_eq!(
-        d["deck"]["list_stale_text"],
-        "offline · list updated 3 min ago"
-    );
+    assert_eq!(d["deck"]["list_stale_text"], "list updated 3 min ago");
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(fake.log(|l| l.attaches.len()), attaches);
     assert!(fake.keyed_calls().is_empty(), "nothing sent");
@@ -7856,7 +7850,7 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
     assert_eq!(s["needs_attention"], false);
     assert_eq!(s["view"], "transcript");
     assert_composer(&d, true);
-    assert!(!shown(&d, "not-connected-text"));
+    assert!(shown(&d, "header-link-live"));
     assert!(items(&d).iter().any(|i| i["text"] == "first question"));
     assert_eq!(d["current"]["stats"]["model_text"], "claude-sonnet-4-5");
     assert_eq!(d["current"]["stats"]["cost_text"], "$0.250");

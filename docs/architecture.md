@@ -320,8 +320,12 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   says nothing while it reconnects, and only `<host>: reconnecting…`
   (without the raw reason, which goes to stderr) once it has been down
   15 s. A host that never connected in this run shows its error at once.
-  The default layout shows no such text: the host's section header says
-  "Not connected" (`item.offline`, with the reason as `item.error`).
+  The default layout shows no such text: the host's section header has a
+  dot before the host's name, green while its list is followed
+  (`item.connected`), orange and pulsing while its stream is being made
+  (`item.connecting`: at start, and while it reconnects within those
+  15 s) and red once it failed (`item.offline`, with the reason as
+  `item.error`).
   At start, the rows and the `babysit hosts` answer the store kept
   show at once: the stored hosts are followed at once (until `babysit
   hosts` answers, so on iOS no host waits for that call), and each
@@ -430,6 +434,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   error) and `$.session.connection_note` (the first failed
   `status` of it, commands unanswered, the transcript loaded again),
   however many attaches it takes; the attach that works clears them.
+  The default layout shows only a dot by the host in the header
+  (`$.session.link_live`, `link_waiting`, `link_failed`, `link_ended`:
+  green, pulsing orange, red, gray).
   The session's exit is the transcript's last line. Prompts and dialog answers go
   through the outbox (below), connected or not. Every other command
   (`abort`, `clear_queue`, the definition's `send_rpc`, and a prompt too
@@ -730,8 +737,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   `$.session.stale_text` says how old its transcript is (`updated just
   now`, `updated 3 min ago`, `updated 2 h ago`), and while the list has
   rows but no host's list is followed (every stream failed),
-  `$.deck.list_stale_text` says how old they are (`offline · list
-  updated 3 min ago`); both are empty otherwise, before a connection
+  `$.deck.list_stale_text` says how old they are (`list updated 3 min
+  ago`, after a red dot in the default layout); both are empty otherwise, before a connection
   ever worked, and for a session that exited. The time is when the
   connection was last known to work: when it last delivered, or the
   engine's clock last ticked while it was up. A tick more than 3 s after
