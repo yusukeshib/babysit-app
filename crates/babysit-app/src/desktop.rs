@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use babysit_app_core::driver::ConnState;
 use babysit_app_core::framing::Framer;
 use babysit_app_core::link;
 use babysit_app_core::pi::reducer::{Transcript, apply};
 use babysit_app_core::pi::rpc::Line;
-use babysit_app_core::pi::sync::ConnState;
 use babysit_app_core::transport::{CliTransport, SessionRef, SharedTransport, parse_list};
 use babysit_app_core::ui;
 use clap::{Parser, Subcommand};

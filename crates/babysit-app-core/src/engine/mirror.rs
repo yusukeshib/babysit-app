@@ -87,8 +87,8 @@ use super::stale::Seen;
 use super::store::{dialog_value, parse_dialog};
 use crate::pi::reducer::{DialogScan, OpenDialog, Transcript};
 use crate::pi::rpc::Line;
-use crate::pi::sync::Update;
 use crate::transport::SessionRef;
+use crate::update::Update;
 
 /// The most sessions mirrored.
 pub(super) const MAX_MIRRORS: usize = 20;

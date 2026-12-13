@@ -18,7 +18,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::{Engine, Reply};
-use crate::pi::reducer::NoticeLevel;
+use crate::driver::NoticeLevel;
 use crate::sessions::{self, SessionKind};
 use crate::transport::{
     ProcessFailed, RunSpec, SessionRef, SessionScope, SharedTransport, Transport as _,

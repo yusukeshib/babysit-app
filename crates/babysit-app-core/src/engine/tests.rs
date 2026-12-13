@@ -19,9 +19,9 @@ use super::open::Body;
 use super::{
     Action, Engine, EngineHandle, Event, Method, Reply, SessionHeader, StateFile, View, patch,
 };
-use crate::pi::reducer::{DialogScan, NoticeLevel, OpenDialog};
+use crate::driver::{ConnState, NoticeLevel};
+use crate::pi::reducer::{DialogScan, OpenDialog};
 use crate::pi::rpc::{DialogAnswer, Line};
-use crate::pi::sync::{ConnState, Update};
 use crate::screen::{Screen, parse_screenshot};
 use crate::transport::{
     Attachment, LogStream, RunSpec, SessionInfo, SessionRef, SessionState, SessionStatus,
@@ -30,6 +30,7 @@ use crate::transport::{
 use crate::ui::action::{self as ui_action, Resolved};
 use crate::ui::path::{self, Scope};
 use crate::ui::{ActionProp, Definition, Node, NodeKind};
+use crate::update::Update;
 
 const LIST_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/babysit-list-all-hosts.json");
 const ALL_KINDS: &[u8] = include_bytes!("../../tests/fixtures/babysit-list-all-kinds.json");

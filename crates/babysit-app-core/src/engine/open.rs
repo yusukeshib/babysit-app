@@ -24,15 +24,13 @@ use super::cache::Cached;
 use super::mirror::{self, Mirrored, Recorder, Source};
 use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
+use crate::driver::{ConnState, NoticeLevel};
 use crate::filter::SavedView;
 use crate::framing::Frame;
 use crate::pi::TRANSCRIPT_SKIP;
-use crate::pi::reducer::{DialogScan, NoticeLevel, OpenDialog, Transcript, apply};
+use crate::pi::reducer::{DialogScan, OpenDialog, Transcript, apply};
 use crate::pi::rpc::{DialogAnswer, Kind, Line, Response, command};
-use crate::pi::sync::{
-    Command, ConnState, Start, SyncState, Update, client_prefix, gap_source, line_source,
-    run_session_from,
-};
+use crate::pi::sync::{Command, Start, SyncState, client_prefix, run_session_from};
 use crate::screen::Screen;
 use crate::sessions::{SessionKind, classify};
 use crate::tail::{
@@ -40,6 +38,7 @@ use crate::tail::{
     run_tail, strip_ansi,
 };
 use crate::transport::{SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _};
+use crate::update::{Update, gap_source, line_source};
 
 /// Who waits for a session's row from its host's full list (see
 /// [`Engine::look_up_session`]).

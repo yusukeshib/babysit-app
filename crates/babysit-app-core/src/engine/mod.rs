@@ -74,7 +74,7 @@
 //! that row says.
 //!
 //! A session whose row says it no longer runs is never followed: its driver
-//! is told ([`crate::pi::sync::EndSignal`]) and reads only what is there. A
+//! is told ([`crate::driver::EndSignal`]) and reads only what is there. A
 //! row the [`store`] kept from an earlier run tells the kind, not whether
 //! the session runs: until its host's list arrives, a deck session it says
 //! runs opens without a driver, anything else read-only without being told

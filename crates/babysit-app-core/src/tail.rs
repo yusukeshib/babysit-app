@@ -1603,11 +1603,11 @@ mod tests {
 
     use crate::driver::RETRY_MAX;
     use crate::driver::testing::Clock;
-    use crate::pi::sync::Update;
     use crate::transport::LogFlags;
     use crate::transport::{
         Attachment, LogStream, RunSpec, SessionInfo, SessionState, StreamGuard,
     };
+    use crate::update::Update;
 
     /// One `log` stream of [`Logs`].
     struct Opened {

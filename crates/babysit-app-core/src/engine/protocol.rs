@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::View;
+use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
-use crate::pi::reducer::NoticeLevel;
 use crate::pi::rpc::DialogAnswer;
 use crate::sessions::Direction;
 use crate::tags::TagColor;

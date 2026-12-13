@@ -21,8 +21,8 @@ use serde_json::json;
 
 use super::stale::Seen;
 use super::{Engine, Reply, StateFile, now_secs};
+use crate::driver::NoticeLevel;
 use crate::filter::{Filter, SavedSession, SavedState};
-use crate::pi::reducer::NoticeLevel;
 use crate::sessions::{self, Direction, POLL_INTERVAL};
 use crate::tags::{self, TagColor, Tags};
 use crate::transport::{SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _};
