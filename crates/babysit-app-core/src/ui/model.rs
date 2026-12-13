@@ -339,7 +339,7 @@ pub struct TagProps {
 /// (e.g. `$.current.footer.spans`, or a tool item's `item.links`). A run
 /// with a `url` is a link in the accent color: a click opens it
 /// (`babysit://open` URLs in this window, others with the system) and does
-/// nothing else (inside a collapsible's header it does not toggle). `tint`
+/// nothing else (inside a collapsible's toggle target it does not toggle). `tint`
 /// colors a run, `quiet` makes it tertiary. The line is cut at the end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -413,8 +413,8 @@ pub struct TextProps {
     /// }}`). When it is not empty, the text is a link: in the accent
     /// color, with the URL as its tooltip; a click opens it as a `spans`
     /// link does (`babysit://open` URLs in this window, others with the
-    /// system) and does nothing else (inside a collapsible's header it does
-    /// not toggle). Only the text is the link: the room `grow` adds is not.
+    /// system) and does nothing else (inside a collapsible's toggle target
+    /// it does not toggle). Only the text is the link: the room `grow` adds is not.
     /// Empty: plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -453,9 +453,11 @@ pub struct MarkdownProps {
     pub breaks: bool,
 }
 
-/// A container whose first child is the header (always shown; clicking it
-/// toggles) and whose other children are the body, shown while open. The
-/// open state is kept per node id (per list item inside templates).
+/// A container whose first child is the header (always shown) and whose
+/// other children are the body, shown while open. A chevron before the
+/// header and the header's toggle target (`toggle`, else its leading
+/// element) toggle it; the rest of the header does not. The open state is
+/// kept per node id (per list item inside templates).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CollapsibleProps {
@@ -467,6 +469,13 @@ pub struct CollapsibleProps {
     /// while closed, instead of the other (body) children. Default: 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<u32>,
+    /// The id of the node in the header that toggles the collapsible, with
+    /// the chevron (a button-like label such as a tool's name; not inside a
+    /// `for_each`). Default: the header's leading element (the header, or
+    /// for a `row` or `column` the leading element of its first shown
+    /// child; none when that is a `for_each`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle: Option<String>,
     /// Space between the header and the body children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<Px>,

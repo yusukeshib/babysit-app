@@ -162,15 +162,20 @@ skipped.
 - **Transcript**: the fonts above. The user's messages are on an accent-tinted band.
   Thinking is dim italic. A tool call is a one-line header (tool name,
   summary, links, status) that expands to its arguments and result on a
-  click. The tool name stands out by a color, system purple, at the
+  click on its chevron or its tool name. The tool name stands out by a color, system purple, at the
   normal weight (`code`): not blue or the accent, which mean a link, as it
   is not one. The summary is plain text. The links a tool result carries
   (`details.links`, such as a babysit session's id) are accent text
   after the summary, separated by a quiet ` · `. They show collapsed or
   open, and a click on a link
-  opens it and does not toggle the block; the rest of the header (the
-  chevron, the tool name, the room beside the summary, the status) still
-  toggles it. The summary is cut before the links are.
+  opens it and does not toggle the block. Only the chevron and the tool
+  name are a button (the pointer cursor, a click or tap toggles the
+  block); the rest of the header (the summary, the room beside it, the
+  status) does nothing on a click, so reading or selecting it never
+  toggles the block by accident. Other collapsibles follow the same rule
+  with their header's leading label (a message's role, a raw record's
+  type, the running children's summary line). The summary is cut before
+  the links are.
   Collapsed, a block shows what pi's terminal interface shows for pi's
   built-in tools: an `edit` its diff (always), a `write` the first 10
   lines of the content, a `bash` the last 5 lines of its output (also
@@ -312,9 +317,9 @@ skipped.
   (messages, replies, thinking, tool headers, arguments, results, diffs,
   notices), the header's title and subtitle or a log selects it, a double
   click selects a word, and ⌘C copies it (the composer keeps focus). A
-  drag on a tool header selects its text instead of expanding the block;
-  a click still toggles it, and a press on the header's text does not
-  move the window. Sidebar rows and buttons stay controls: they are
+  drag on a tool header selects its text instead of expanding the block
+  (also from the tool name, whose click toggles it), and a press on the
+  header's text does not move the window. Sidebar rows and buttons stay controls: they are
   clicked, not selected from.
 - **Dropped files** (from Finder) onto the session pane go into the
   composer at the cursor as their absolute paths, separated by spaces and

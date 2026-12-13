@@ -188,8 +188,8 @@ enum NodeSchema {
         #[serde(default)]
         children: Vec<NodeSchema>,
     },
-    /// Expandable block: the first child is the header (click toggles), the
-    /// others are the body.
+    /// Expandable block: the first child is the header (a click on the
+    /// chevron or on the `toggle` target toggles), the others are the body.
     Collapsible {
         #[serde(flatten)]
         common: Common,

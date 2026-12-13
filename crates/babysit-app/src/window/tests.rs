@@ -610,7 +610,7 @@ fn collapsible_state_is_per_session(cx: &mut TestAppContext) {
 }
 
 /// An edit block starts open with its diff (as pi shows it); a click on its
-/// header collapses it to the header alone, new output keeps it collapsed,
+/// chevron collapses it to the header alone, new output keeps it collapsed,
 /// and another click opens it again.
 #[gpui_kit::test]
 fn an_edit_block_starts_open_and_collapses_to_its_header(cx: &mut TestAppContext) {
@@ -630,7 +630,7 @@ fn an_edit_block_starts_open_and_collapses_to_its_header(cx: &mut TestAppContext
         json!({"path": format!("src/{n}.rs"),
         "edits": [{"oldText": format!("old {n}\nold {n}"), "newText": format!("new {n}")}]})
     };
-    // Waits for `n` finished tools; their header element ids.
+    // Waits for `n` finished tools; their chevrons' element ids.
     let tools = |cx: &mut VisualTestContext, n: usize| {
         settle(cx, &view, "the tools", |v, _| {
             v.data()["current"]["items"]
@@ -688,8 +688,7 @@ fn an_edit_block_starts_open_and_collapses_to_its_header(cx: &mut TestAppContext
 
 /// A tool result's links are drawn in the block's header, collapsed and
 /// open. A click on one opens it (a `babysit://open` link its session in
-/// the window) and does not toggle the block; a click elsewhere on the
-/// header does.
+/// the window) and does not toggle the block; a click on the chevron does.
 #[gpui_kit::test]
 fn tool_links_in_the_header_open_without_toggling(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
@@ -717,6 +716,7 @@ fn tool_links_in_the_header_open_without_toggling(cx: &mut TestAppContext) {
         .unwrap()["key"]
         .clone();
     let block = format!("transcript-{key}-tool-block");
+    let head_id = format!("{block}-head");
     let toggle = format!("{block}-toggle");
     let link = |i: usize| format!("transcript-{key}-tool-links-run-{i}");
     let bounds = |cx: &mut VisualTestContext, id: &str| {
@@ -730,7 +730,7 @@ fn tool_links_in_the_header_open_without_toggling(cx: &mut TestAppContext) {
         view.read_with(cx, |v, _| v.expanded.get(block.as_str()).copied())
     };
     // Both links are in the header, the second after the first.
-    let head = bounds(cx, &toggle);
+    let head = bounds(cx, &head_id);
     let (docs, s2) = (bounds(cx, &link(0)), bounds(cx, &link(1)));
     for l in [docs, s2] {
         assert!(
@@ -754,13 +754,17 @@ fn tool_links_in_the_header_open_without_toggling(cx: &mut TestAppContext) {
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
     assert_eq!(expanded(cx), None, "a link click does not toggle");
 
-    // A click on the header elsewhere (its chevron) opens the block; the
-    // links stay in the header.
-    let chevron = gpui_kit::point(head.left() + gpui_kit::px(5.), head.center().y);
-    cx.simulate_click(chevron, gpui_kit::Modifiers::none());
+    // A click on the chevron opens the block; the links stay in the
+    // header.
+    let chevron = bounds(cx, &toggle);
+    assert!(
+        head.contains(&chevron.center()),
+        "the chevron is in the header"
+    );
+    cx.simulate_click(chevron.center(), gpui_kit::Modifiers::none());
     redraw(cx, &view);
-    assert_eq!(expanded(cx), Some(true), "the header toggles");
-    let head = bounds(cx, &toggle);
+    assert_eq!(expanded(cx), Some(true), "the chevron toggles");
+    let head = bounds(cx, &head_id);
     let s2 = bounds(cx, &link(1));
     assert!(head.contains(&s2.center()), "open, the links stay");
 
@@ -775,8 +779,8 @@ fn tool_links_in_the_header_open_without_toggling(cx: &mut TestAppContext) {
 }
 
 /// A tool's file path: its context menu downloads the file from the open
-/// session, a click still toggles the block, and a press dragged away
-/// becomes a drag out of the window (none in tests: no AppKit view).
+/// session, and a press dragged away becomes a drag out of the window
+/// (none in tests: no AppKit view).
 #[cfg(target_os = "macos")]
 #[gpui_kit::test]
 fn a_tool_file_path_downloads_from_its_context_menu(cx: &mut TestAppContext) {
@@ -914,7 +918,7 @@ fn a_local_link_in_a_remote_transcript_opens_on_that_host(cx: &mut TestAppContex
 
 /// A tool result with exactly one link shows it after the summary, as it
 /// shows two or more; the summary stays plain text. A click on the link
-/// opens it and does not toggle the block; a click on the summary does.
+/// opens it and does not toggle the block.
 #[gpui_kit::test]
 fn one_tool_link_is_shown_after_the_summary(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
@@ -941,7 +945,6 @@ fn one_tool_link_is_shown_after_the_summary(cx: &mut TestAppContext) {
         .unwrap()["key"]
         .clone();
     let block = format!("transcript-{key}-tool-block");
-    let toggle = format!("{block}-toggle");
     let bounds = |cx: &mut VisualTestContext, id: &str| {
         cx.update(|window, _| {
             find(window, &[], &id.to_owned().into())
@@ -952,7 +955,7 @@ fn one_tool_link_is_shown_after_the_summary(cx: &mut TestAppContext) {
     let expanded = |cx: &mut VisualTestContext| {
         view.read_with(cx, |v, _| v.expanded.get(block.as_str()).copied())
     };
-    let head = bounds(cx, &toggle);
+    let head = bounds(cx, &format!("{block}-head"));
     let link = bounds(cx, &format!("transcript-{key}-tool-links-run-0"));
     assert!(
         head.contains(&link.center()),
@@ -974,13 +977,79 @@ fn one_tool_link_is_shown_after_the_summary(cx: &mut TestAppContext) {
         Some("https://example.com/job-1")
     );
     assert_eq!(expanded(cx), None, "a link click does not toggle");
+}
 
-    // A click left of the link, on the summary's side, toggles.
-    let left = gpui_kit::point(head.left() + gpui_kit::px(120.), head.center().y);
-    assert!(left.x < link.left(), "the summary is before the link");
-    cx.simulate_click(left, gpui_kit::Modifiers::none());
+/// Only a collapsible's chevron and its toggle target (a tool's name)
+/// toggle it: a click on the summary, the room beside it or the status
+/// does not.
+#[gpui_kit::test]
+fn only_the_chevron_and_the_tool_name_toggle_a_tool_block(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    fake.output(&json!({"type": "tool_execution_start", "toolCallId": "c1",
+        "toolName": "job", "args": {"description": "Start the job", "command": "x"}}));
+    fake.output(&json!({"type": "tool_execution_end", "toolCallId": "c1",
+        "toolName": "job", "isError": false, "durationMs": 1200, "result": {"content":
+        [{"type": "text", "text": "started"}]}}));
+    settle(cx, &view, "the tool", |v, _| {
+        v.data()["current"]["items"].as_array().is_some_and(|i| {
+            i.iter()
+                .any(|i| i["kind"] == "tool" && i["status"] == "done")
+        })
+    });
     redraw(cx, &view);
-    assert_eq!(expanded(cx), Some(true), "the summary toggles");
+    let key = data(cx, &view)["current"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "tool")
+        .unwrap()["key"]
+        .clone();
+    let block = format!("transcript-{key}-tool-block");
+    let bounds = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| {
+            find(window, &[], &id.to_owned().into())
+                .unwrap_or_else(|| panic!("{id} is drawn"))
+                .bounds()
+        })
+    };
+    let expanded = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.expanded.get(block.as_str()).copied())
+    };
+    let click = |cx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>| {
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        redraw(cx, &view);
+    };
+    let head = bounds(cx, &format!("{block}-head"));
+    let chevron = bounds(cx, &format!("{block}-toggle"));
+    let name = bounds(cx, &format!("{block}-toggle-label"));
+    // The chevron, then the name, meet at the header's left edge.
+    assert_eq!(chevron.left(), head.left());
+    assert_eq!(chevron.right(), name.left(), "no gap between them");
+    assert!(
+        name.right() < head.left() + gpui_kit::px(80.),
+        "the name's button is as wide as the name: {name:?} in {head:?}"
+    );
+
+    // The summary, the room beside it and the status do not toggle.
+    let y = head.center().y;
+    for x in [
+        name.right() + gpui_kit::px(30.),
+        head.center().x,
+        head.right() - gpui_kit::px(4.),
+    ] {
+        click(cx, gpui_kit::point(x, y));
+        assert_eq!(expanded(cx), None, "a click at {x:?} does not toggle");
+    }
+
+    // The name and the chevron do.
+    click(cx, name.center());
+    assert_eq!(expanded(cx), Some(true), "the name toggles");
+    let chevron = bounds(cx, &format!("{block}-toggle"));
+    click(cx, chevron.center());
+    assert_eq!(expanded(cx), Some(false), "the chevron toggles");
 }
 
 #[gpui_kit::test]

@@ -912,6 +912,7 @@ impl WindowView {
             selectable: true,
             inert: false,
             in_toast_stack: false,
+            toggle: None,
             compact: self.compact,
             safe_area: Edges::default(),
         }
