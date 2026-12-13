@@ -148,6 +148,15 @@ pub struct SessionData {
     /// Human-readable status, e.g. `reconnecting…`,
     /// `loading history… 40%` or `session exited (killed, exit code 143)`.
     status_text: String,
+    /// The connection at a glance, one flag at a time (none with no
+    /// session open): it works (`live`, `loading`), it is being made
+    /// (`connecting`, `reconnecting`), it failed (`error`), or the
+    /// session ended (`exited`). The default layout draws them as a
+    /// green, a pulsing orange, a red and a gray dot.
+    link_live: bool,
+    link_waiting: bool,
+    link_failed: bool,
+    link_ended: bool,
     /// How old what the session shows is while its connection does not
     /// work (reconnecting, connecting again, error) after it worked:
     /// `updated just now`, `updated 3 min ago`, `updated 2 h ago`, from
@@ -228,6 +237,10 @@ impl SessionData {
             id: String::new(),
             status: Status::None,
             status_text: String::new(),
+            link_live: false,
+            link_waiting: false,
+            link_failed: false,
+            link_ended: false,
             stale_text: String::new(),
             connection_note: String::new(),
             outbox: Vec::new(),
@@ -315,6 +328,10 @@ impl Connection {
             stop_label: stop_label(stop_pending),
             host: self.host.clone(),
             id: self.id.clone(),
+            link_live: matches!(status, Status::Live | Status::Loading),
+            link_waiting: matches!(status, Status::Connecting | Status::Reconnecting),
+            link_failed: status == Status::Error,
+            link_ended: status == Status::Exited,
             status,
             status_text,
             stale_text: String::new(),
@@ -431,7 +448,8 @@ pub struct DeckData<'a> {
     ended_loading: bool,
     /// While the list has rows but no host's list is followed (every
     /// stream failed): how old the rows are, from when a host's list was
-    /// last known to be followed, e.g. `offline · list updated 3 min ago`.
+    /// last known to be followed, e.g. `list updated 3 min ago` (the
+    /// default layout puts a red dot before it).
     /// Empty otherwise.
     list_stale_text: String,
     /// A started action is in progress (e.g. starting a session).
@@ -677,7 +695,7 @@ impl Engine {
         }
         match self.list.seen.updated_text(self.clock) {
             t if t.is_empty() => t,
-            t => format!("offline · list {t}"),
+            t => format!("list {t}"),
         }
     }
 
@@ -811,7 +829,10 @@ impl Engine {
             shown,
             &hosts,
             &self.list.collapsed_hosts,
-            &self.list.host_errors,
+            sessions::HostStates {
+                errors: &self.list.host_errors,
+                connected: &self.list.connected_hosts,
+            },
             sessions::RowMarks {
                 selected: self.current_ref().as_ref(),
                 stop_pending,

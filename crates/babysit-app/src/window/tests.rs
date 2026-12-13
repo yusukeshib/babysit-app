@@ -1773,7 +1773,7 @@ fn an_ended_deck_session_has_no_composer(cx: &mut TestAppContext) {
         v.data()["session"]["status"] == "connecting"
     });
     redraw(cx, &view);
-    assert!(shown(cx, "input") && shown(cx, "not-connected-text"));
+    assert!(shown(cx, "input") && shown(cx, "header-link-waiting"));
     assert!(!shown(cx, "session-ended"));
     live_s1(cx, &view, &fake);
     fake.output(&json!({"type": "agent_start"}));

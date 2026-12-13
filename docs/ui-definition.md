@@ -394,7 +394,9 @@ refused.
 - **Progress bars**: a `progress` node draws a bar for `value`, a path
   to the fraction done (0 to 1); a value that is not a number draws an
   indeterminate bar. `width` fixes its width, else it fills the row.
-  The `spinner` symbol of an `icon` turns.
+  The `spinner` symbol of an `icon` turns. An `icon` with `"pulse":
+  true` fades out and back in for as long as it shows (something under
+  way; the default layout's orange connection dots).
 - **History**: the window keeps the sessions it showed, as a browser
   does, in memory: every change of the open session is a visit (a click
   in the sidebar, `open_adjacent_session`, a `babysit://` link, a new
@@ -569,7 +571,12 @@ refused.
   (`reconnecting…`, an error, `session exited …`) and
   `$.session.connection_note` what a reconnect is doing (`status failed,
   retrying: …`), empty once live: the connection's state is the header's,
-  never the transcript's, except the session's exit, its last line),
+  never the transcript's, except the session's exit, its last line;
+  `$.session.link_live`, `link_waiting`, `link_failed` and `link_ended`
+  say the same at a glance, one at a time (live or loading; connecting
+  or reconnecting; error; exited), which the default layout draws as a
+  green, a pulsing orange, a red and a gray dot before the host, the
+  header's only other text),
   `$.current` (its transcript items, by `kind`; `$.current.stats` is
   pi's footer status line, a Claude session's has only its
   `model_text` and `cost_text`, and `state`, `extension` and `queue` are
@@ -596,7 +603,10 @@ refused.
   `list_loaded` once every host reported its running sessions,
   `ended_loading` while the filter shows ended sessions and some host's
   are still being read, `list_stale_text`: how old the rows are while no host's list is
-  followed, e.g. `offline · list updated 3 min ago`, empty otherwise;
+  followed, e.g. `list updated 3 min ago` (after a red dot in the
+  default layout), empty otherwise; host rows have `connected`,
+  `connecting` and `offline`, one at a time (followed; being connected;
+  failed, with `error`);
   a host whose list stream worked in this run and ended is not an error
   while it reconnects, only after 15 s down (`<host>: reconnecting…`);
   busy, `notices`: the engine's notices, newest first, at most 3, each

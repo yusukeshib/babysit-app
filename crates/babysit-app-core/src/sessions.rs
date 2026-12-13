@@ -169,10 +169,25 @@ pub struct HostRow<'a> {
     /// are none.
     count: usize,
     empty: bool,
+    /// The host's list is followed now (its stream works).
+    connected: bool,
+    /// Neither followed nor failed: its stream is being made (at start,
+    /// or again after it ended, until it has been down long enough to
+    /// count as failed).
+    connecting: bool,
     /// The host's list is not followed now (its watch failed: the host
     /// is asleep, off the tailnet, or its babysit failed), and why.
     offline: bool,
     error: Option<&'a str>,
+}
+
+/// The state of each host's list, for its section header.
+#[derive(Debug, Clone, Copy)]
+pub struct HostStates<'a> {
+    /// Why each host whose list is not followed failed.
+    pub errors: &'a BTreeMap<String, String>,
+    /// The hosts whose list is followed now.
+    pub connected: &'a std::collections::BTreeSet<String>,
 }
 
 /// A session.
@@ -639,7 +654,7 @@ pub fn sidebar_items<'a>(
     shown: &[&'a SessionInfo],
     hosts: &'a [String],
     collapsed: &[String],
-    errors: &'a BTreeMap<String, String>,
+    states: HostStates<'a>,
     marks: RowMarks<'_>,
     tags: &Tags,
     with_raw: bool,
@@ -662,8 +677,10 @@ pub fn sidebar_items<'a>(
             collapsed: is_collapsed,
             count: rows.len(),
             empty: rows.is_empty(),
-            offline: errors.contains_key(host),
-            error: errors.get(host).map(String::as_str),
+            connected: states.connected.contains(host),
+            connecting: !states.connected.contains(host) && !states.errors.contains_key(host),
+            offline: states.errors.contains_key(host),
+            error: states.errors.get(host).map(String::as_str),
         }));
         if !is_collapsed {
             out.extend(rows.into_iter().map(SidebarItem::Session));
@@ -698,11 +715,16 @@ mod tests {
         let shown: Vec<&SessionInfo> = list.iter().collect();
         let hosts = vec!["local".to_owned(), "ts://a".to_owned(), "ts://b".to_owned()];
         let errors = BTreeMap::from([("ts://b".to_owned(), "event stream ended".to_owned())]);
+        let connected = std::collections::BTreeSet::from(["local".to_owned()]);
+        let states = HostStates {
+            errors: &errors,
+            connected: &connected,
+        };
         let items = values(sidebar_items(
             &shown,
             &hosts,
             &[],
-            &errors,
+            states,
             RowMarks::default(),
             &Tags::default(),
             true,
@@ -723,17 +745,21 @@ mod tests {
         assert_eq!(items[2]["label"], "a");
         assert_eq!(items[2]["count"], 2);
         assert_eq!(items[5]["empty"], true);
-        // A host whose list is not followed says so on its header.
-        assert_eq!(items[0]["offline"], false);
-        assert_eq!(items[5]["offline"], true);
+        // Each header says whether its host's list is followed, being
+        // connected, or failed (and why).
+        let state = |i: usize| {
+            ["connected", "connecting", "offline"].map(|k| items[i][k].as_bool().unwrap())
+        };
+        assert_eq!(state(0), [true, false, false]);
+        assert_eq!(state(2), [false, true, false]);
+        assert_eq!(state(5), [false, false, true]);
         assert_eq!(items[5]["error"], "event stream ended");
 
-        let errors = BTreeMap::from([("ts://b".to_owned(), "event stream ended".to_owned())]);
         let items = values(sidebar_items(
             &shown,
             &hosts,
             &["ts://a".to_owned()],
-            &errors,
+            states,
             RowMarks::default(),
             &Tags::default(),
             true,
@@ -896,7 +922,10 @@ mod tests {
             &shown,
             &hosts,
             &[],
-            &errors,
+            HostStates {
+                errors: &errors,
+                connected: &Default::default(),
+            },
             RowMarks::default(),
             &Tags::default(),
             false,

@@ -239,6 +239,9 @@ fn selects_text(e: &ClickEvent, window: &mut Window, cx: &mut App) -> bool {
 
 const LAPTOP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg>"#;
 const FILTER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>"#;
+/// One fade out and back in of an icon with `pulse`.
+const PULSE: std::time::Duration = std::time::Duration::from_millis(1600);
+
 const DOT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="5"/></svg>"#;
 const PENCIL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>"#;
 /// Lucide `workflow`: a parent node linked down to a child node.
@@ -2233,6 +2236,17 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         .with_size(px(size)),
                 )
                 .into_any_element()
+            } else if p.pulse {
+                // Breathing, as long as it shows.
+                d.child(icon_el(p.symbol, color, size))
+                    .with_animation(
+                        env.element_id(&format!("{}-pulse", node.id)),
+                        Animation::new(PULSE)
+                            .repeat()
+                            .with_easing(pulsating_between(0.25, 1.)),
+                        |d, delta| d.opacity(delta),
+                    )
+                    .into_any_element()
             } else {
                 d.child(icon_el(p.symbol, color, size)).into_any_element()
             }

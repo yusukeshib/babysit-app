@@ -79,8 +79,11 @@
             "type": "row",
             "padding_x": 18,
             "padding_y": 4,
+            "gap": 4,
+            "align": "center",
             "visible": "$.deck.list_stale_text",
             "children": [
+              { "id": "list-stale-dot", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red" },
               { "id": "list-stale-text", "type": "text", "text": "{{ $.deck.list_stale_text }}", "style": "caption", "truncate": true, "grow": true }
             ]
           },
@@ -214,11 +217,14 @@
                     "id": "nav-subtitle-row",
                     "type": "row",
                     "gap": 4,
+                    "align": "center",
                     "justify": "center",
                     "children": [
-                      { "id": "nav-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true },
-                      { "id": "nav-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "truncate": true, "visible": "$.session.stale_text" },
-                      { "id": "nav-connection", "type": "text", "text": "· {{ $.session.connection_note }}", "style": "caption", "truncate": true, "visible": "$.session.connection_note" }
+                      { "id": "nav-link-live", "type": "icon", "symbol": "dot", "style": "caption", "tint": "green", "visible": "$.session.link_live" },
+                      { "id": "nav-link-waiting", "type": "icon", "symbol": "dot", "style": "caption", "tint": "orange", "pulse": true, "visible": "$.session.link_waiting" },
+                      { "id": "nav-link-failed", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red", "visible": "$.session.link_failed" },
+                      { "id": "nav-link-ended", "type": "icon", "symbol": "dot", "style": "tertiary", "visible": "$.session.link_ended" },
+                      { "id": "nav-subtitle", "type": "text", "text": "{{ $.session.host_label }}", "style": "caption", "truncate": true }
                     ]
                   }
                 ]
@@ -303,10 +309,11 @@
                     "gap": 4,
                     "align": "center",
                     "children": [
-                      { "id": "header-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.kind_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true, "visible": "!$.session.title" },
-                      { "id": "header-subtitle-id", "type": "text", "text": "{{ $.session.id }} · {{ $.session.host_label }} · {{ $.session.kind_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true, "visible": "$.session.title" },
-                      { "id": "header-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "visible": "$.session.stale_text" },
-                      { "id": "header-connection", "type": "text", "text": "· {{ $.session.connection_note }}", "style": "caption", "truncate": true, "visible": "$.session.connection_note" }
+                      { "id": "header-link-live", "type": "icon", "symbol": "dot", "style": "caption", "tint": "green", "visible": "$.session.link_live" },
+                      { "id": "header-link-waiting", "type": "icon", "symbol": "dot", "style": "caption", "tint": "orange", "pulse": true, "visible": "$.session.link_waiting" },
+                      { "id": "header-link-failed", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red", "visible": "$.session.link_failed" },
+                      { "id": "header-link-ended", "type": "icon", "symbol": "dot", "style": "tertiary", "visible": "$.session.link_ended" },
+                      { "id": "header-subtitle", "type": "text", "text": "{{ $.session.host_label }}", "style": "caption", "truncate": true }
                     ]
                   }
                 ]
@@ -512,7 +519,6 @@
                   }
                 ]
               },
-              { "id": "not-connected-text", "type": "text", "text": "Not connected ({{ $.session.status_text }})", "style": "secondary", "visible": "$.session.disconnected" },
               {
                 "id": "composer-slot",
                 "type": "column",
@@ -829,8 +835,10 @@
                   { "id": "host-remote", "type": "icon", "symbol": "globe", "style": "secondary", "visible": "!item.local" }
                 ]
               },
+              { "id": "host-connected", "type": "icon", "symbol": "dot", "style": "caption", "tint": "green", "visible": "item.connected" },
+              { "id": "host-connecting", "type": "icon", "symbol": "dot", "style": "caption", "tint": "orange", "pulse": true, "visible": "item.connecting" },
+              { "id": "host-offline", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red", "visible": "item.offline" },
               { "id": "host-label", "type": "text", "text": "{{ item.label }}", "style": "headline", "truncate": true, "grow": true },
-              { "id": "host-offline", "type": "text", "text": "Not connected", "style": "tertiary", "visible": "item.offline" },
               { "id": "host-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary", "visible": "item.collapsed" },
               {
                 "id": "host-new-slot",

@@ -84,6 +84,9 @@ struct SidebarInputs {
     /// The hosts whose list cannot be read, with why (their host rows'
     /// `offline` and `error`), which change without the list.
     host_errors: std::collections::BTreeMap<String, String>,
+    /// The hosts whose list is followed (their host rows' `connected`
+    /// and `connecting`).
+    connected_hosts: std::collections::BTreeSet<String>,
 }
 
 /// What the published data model was built from (see [`Engine::changes`]).
@@ -236,6 +239,7 @@ impl Engine {
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),
             host_errors: self.list.host_errors.clone(),
+            connected_hosts: self.list.connected_hosts.clone(),
         };
         let log = (self.log_revision(), self.replaying());
         let children = (self.list.list_rev, self.current_ref(), self.clock);

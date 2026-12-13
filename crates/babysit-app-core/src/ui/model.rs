@@ -454,6 +454,10 @@ pub struct IconProps {
     /// A system color instead of the role's color.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<Tint>,
+    /// Fades out and back in, again and again: something is under way
+    /// (e.g. a connection being made).
+    #[serde(default)]
+    pub pulse: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
