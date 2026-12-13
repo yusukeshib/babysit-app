@@ -38,6 +38,8 @@ const ALL_KINDS: &[u8] = include_bytes!("../../tests/fixtures/babysit-list-all-k
 struct Log {
     /// The hosts of `babysit events` calls (with `events_live`).
     events: Vec<String>,
+    /// The scopes of those calls, in the same order.
+    event_scopes: Vec<crate::transport::SessionScope>,
     attaches: Vec<SessionRef>,
     /// The offset of each attach.
     attach_since: Vec<u64>,
@@ -106,6 +108,9 @@ struct Fake {
     /// With `events_live`, streams started while set say nothing until
     /// [`Fake::release_events`].
     hold_events: Arc<AtomicBool>,
+    /// With `events_live`, the streams of these hosts end at once, before
+    /// `hello` (the host cannot be reached).
+    fail_events: Arc<Mutex<Vec<String>>>,
     held_events: Arc<Mutex<Vec<HeldStream>>>,
     /// `babysit send --key`: how the next calls go, and what it recorded.
     keyed: Arc<Mutex<Keyed>>,
@@ -212,6 +217,7 @@ impl Fake {
             events_live: Arc::default(),
             hold_lists: Arc::default(),
             hold_events: Arc::default(),
+            fail_events: Arc::default(),
             held_events: Arc::default(),
             keyed: Arc::default(),
             lose_runs: Arc::default(),
@@ -444,6 +450,16 @@ impl Transport for Fake {
     }
     fn events(&self, host: &str, scope: crate::transport::SessionScope) -> Result<LogStream> {
         if self.events_live.load(Ordering::SeqCst) {
+            if self.fail_events.lock().unwrap().iter().any(|h| h == host) {
+                return Ok(LogStream {
+                    reader: Box::pin(Output {
+                        bytes: Vec::new(),
+                        follow: false,
+                        more: None,
+                    }),
+                    guard: Box::new(()),
+                });
+            }
             let rows: Vec<Value> = self
                 .rows
                 .lock()
@@ -456,7 +472,11 @@ impl Transport for Fake {
             bytes.push('\n');
             bytes.push_str(&json!({"type": "snapshot", "sessions": rows}).to_string());
             bytes.push('\n');
-            self.log.lock().unwrap().events.push(host.to_owned());
+            {
+                let mut log = self.log.lock().unwrap();
+                log.events.push(host.to_owned());
+                log.event_scopes.push(scope);
+            }
             let mut more = None;
             let mut bytes = bytes.into_bytes();
             if self.hold_events.load(Ordering::SeqCst) {
@@ -7332,6 +7352,70 @@ fn reconnect_keeps_the_ended_rows() {
     assert_eq!(d["session"]["id"], "r1");
     assert_eq!(d["session"]["title"], "an old task");
     fake.hold_lists.store(false, Ordering::SeqCst);
+}
+
+/// `reconnect` (on iOS, whenever the app comes back to the foreground)
+/// keeps every row shown, of every host, until the host's new stream
+/// reports: a host that cannot be reached meanwhile keeps its rows, as
+/// after a restart. Each host's new stream asks for what changed since its
+/// list was last followed (not only for the sessions that have not
+/// finished), so sessions that ended meanwhile come as ended.
+#[test]
+fn reconnect_keeps_every_row_until_the_hosts_report_again() {
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "x1", "host": "ts://h1", "namespace": "work",
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    fake.events_live.store(true, Ordering::SeqCst);
+    let deck = Deck::new(&fake);
+    let ids = |d: &Value| -> std::collections::BTreeSet<String> {
+        sessions(d)
+            .iter()
+            .map(|r| {
+                format!(
+                    "{}/{}",
+                    r["host"].as_str().unwrap(),
+                    r["id"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    let d = deck.wait_data("h1's row", |d| ids(d).contains("ts://h1/x1"));
+    let shown = ids(&d);
+    assert!(shown.contains("local/s1"));
+    // Followed for a moment.
+    std::thread::sleep(Duration::from_millis(1100));
+    let first: Vec<_> = fake.log(|l| l.event_scopes.clone());
+    assert!(
+        first
+            .iter()
+            .all(|s| s.recent == Some(Duration::from_secs(1)))
+    );
+    let streams = first.len();
+
+    fake.fail_events.lock().unwrap().push("ts://h1".to_owned());
+    deck.act(json!({"name": "reconnect"})).unwrap();
+    deck.wait("local's new stream", |f| {
+        f.log(|l| l.events[streams..].iter().any(|h| h == "local"))
+    });
+    // The others reported again, h1 failed.
+    deck.wait_data("h1's failure", |d| {
+        d["deck"]["list_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("event stream ended"))
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(ids(&deck.data()), shown, "every row stays");
+    let again: Vec<_> = fake.log(|l| l.event_scopes[streams..].to_vec());
+    assert!(!again.is_empty());
+    for scope in &again {
+        assert!(scope.recent.unwrap() > Duration::from_secs(1), "{scope:?}");
+        assert!(!scope.has_ended(), "{scope:?}");
+    }
+    fake.fail_events.lock().unwrap().clear();
+    deck.wait_data("h1 again", |d| d["deck"]["list_error"].is_null());
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(ids(&deck.data()), shown);
 }
 
 /// A mirror whose last record was cut off (the app ended while it was
