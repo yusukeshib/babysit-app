@@ -214,8 +214,25 @@ refused.
   Session runs the key bound to `begin_new_session` and shows it (the
   definition's keys are bound before the menus are set, from launch on).
 - **Selectable text**: `text`, `markdown` and `raw_json` can be selected
-  and copied (⌘C), except inside a `pressable`. A collapsible's header
-  toggles on a click, not on a drag that selects its text.
+  and copied (⌘C), except inside a `pressable`. A collapsible's toggle
+  target toggles on a click, not on a drag that selects its text.
+- **Toggle targets**: a `collapsible` opens and closes only on a click (a
+  tap on iOS) on its chevron or on its toggle target, both with the
+  pointer cursor; the rest of the header (a summary, the room beside it,
+  a status) does nothing on a click, so a click there never toggles the
+  block by accident, and its text is selected by a drag. The target is
+  the header node named by the collapsible's `toggle` (its id, e.g.
+  `"toggle": "tool-name"`; a node of the header, not inside a
+  `for_each`, or the checker reports an error). Without `toggle` it is
+  the header's leading element: the header itself, or for a `row` or
+  `column` the leading element of its first shown child (none when that
+  is a `for_each`: then the chevron alone toggles). Only the target's own
+  box is the button (as wide as its content, or the remaining room with
+  `grow`). The default tool template names the tool's name; the message,
+  raw and running-children collapsibles and items without a template use
+  the leading element (the role, the type, the summary line, the kind).
+  Element ids: `{id}-toggle` is the chevron, `{id}-toggle-label` the
+  target, `{id}-head` the whole header row.
 - **Collapsed previews**: a `collapsible` with `"preview": N` shows its
   first N children after the header while it is closed, instead of the
   others (the body, shown while open). The default tool template uses it
@@ -240,7 +257,7 @@ refused.
   and `https` links open with the system, and links of any other scheme
   or that are not URLs do not open), `tint` colors a run
   and `quiet` makes it tertiary. A click on a link does nothing else: in
-  a collapsible's header it does not toggle the block. `separator` is
+  a collapsible's toggle target it does not toggle the block. `separator` is
   plain text drawn between the runs in the tertiary color (e.g. `" · "`).
   It keeps a line's height without runs. `$.current.footer` is the
   status line (pi's stats, then the extensions' statuses and one-line
@@ -250,10 +267,11 @@ refused.
   interpolation, e.g. `"url": "{{ item.summary_url }}"`) is a link while
   the URL is not empty: in the accent color with the pointer cursor and
   the URL as its tooltip, opening as a `spans` link does on a click, which
-  does nothing else (in a collapsible's header it does not toggle). It
-  still truncates like plain text; with `grow` it takes the remaining
-  room, but only the text is the link, so a click beside it reaches what
-  is under it (the header toggles). An empty `url` leaves it plain text.
+  does nothing else (in a collapsible's toggle target it does not
+  toggle). It still truncates like plain text; with `grow` it takes the
+  remaining room, but only the text is the link, so a click beside it
+  reaches what is under it (a toggle target toggles). An empty `url`
+  leaves it plain text.
 - **File text** (Mac): a `text` node with a `file` (`{{ path }}`
   interpolation, e.g. `"file": "{{ item.file }}"`) names a file on the
   open session's host while the path is not empty. Its context menu has
@@ -263,7 +281,7 @@ refused.
   downloaded where it is dropped. A relative path starts at the session's
   working directory, `~` at the home directory there; the host needs
   babysit 0.26.0 (`babysit cat`). The text is not selectable; a click
-  still reaches what is under it (a collapsible's header toggles). With
+  still reaches what is under it (a collapsible's toggle target toggles). With
   `grow` only the text is the file. On iOS it is plain text. A tool item's
   `item.file` is the `path` or `file_path` argument its summary shows, in
   full (empty when the summary is something else); the default tool
@@ -378,8 +396,10 @@ refused.
   host sections), stopping at either end; when no row is the open
   session's, `next` opens the first row and `previous` the last.
 - **Images**: clicking an image of an `images` node opens it in the
-  window's preview sheet, where a pinch or a double click zooms it (Esc,
-  its close button, or a click outside it while not zoomed in closes it).
+  window's preview, where a pinch or a double click (double tap) zooms it
+  (Esc or its close button closes it; on the Mac also a click outside it
+  while not zoomed in, on iOS a drag away or a pinch well below its
+  fitted size; see [design.md](design.md)).
   On the Mac an image, in the transcript or the preview, downloads as a
   file text does (Download in its context menu, to ~/Downloads, or
   dragged out of the window), named `image-<hash>.<ext>`.

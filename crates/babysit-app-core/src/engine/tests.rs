@@ -1159,7 +1159,8 @@ fn new_session_runs_pi_and_opens_it() {
     assert_eq!(d["session"]["id"], new1.as_str());
     assert_eq!(d["session"]["kind"], "deck");
     assert_eq!(d["deck"]["busy"], Value::Null);
-    assert_eq!(d["deck"]["notices"][0]["level"], "info");
+    // No notice: the session opening says it started.
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
     // The list is refreshed and shows the new session, selected.
     deck.wait_data("the new row", |d| {
         sessions(d)
@@ -1244,7 +1245,8 @@ fn stop_session_kills_the_named_session() {
     });
     assert!(fake.log(|l| l.lists) > lists_before, "list refreshed");
     assert_eq!(row(&d, &r_ref.host, &r_ref.id)["running"], false);
-    assert_eq!(d["deck"]["notices"][0]["level"], "info");
+    // No notice: the row (and the header) say it ended.
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
     assert_eq!(d["deck"]["busy"], Value::Null);
 
     // Another row.
@@ -2539,6 +2541,34 @@ fn an_ended_process_is_screenshot_once() {
     deck.wait("the second screenshot", |f| {
         f.log(|l| l.screenshots.len()) == 2
     });
+}
+
+/// The process view chosen last is the one every process opens with.
+#[test]
+fn processes_open_in_the_view_chosen_last() {
+    let fake = Fake::new();
+    for id in ["p", "q"] {
+        fake.put_row(row_json(id, "work", &["sleep", "9"], "running", "running"));
+    }
+    let deck = Deck::new(&fake);
+    deck.open("local", "p");
+    assert_eq!(deck.data()["session"]["view"], "log");
+    deck.act(json!({"name": "set_view", "view": "screen"}))
+        .unwrap();
+    assert_eq!(
+        deck.h.with(|e| e.list.process_view),
+        crate::filter::SavedView::Screen
+    );
+    // Another process opens in the Screen view, and polls screenshots.
+    deck.open("local", "q");
+    let d = deck.wait_data("q's screen", |d| {
+        d["session"]["id"] == "q" && d["screen"]["loaded"] == true
+    });
+    assert_eq!(d["session"]["view"], "screen");
+    deck.act(json!({"name": "set_view", "view": "log"}))
+        .unwrap();
+    deck.open("local", "p");
+    assert_eq!(deck.data()["session"]["view"], "log");
 }
 
 #[test]

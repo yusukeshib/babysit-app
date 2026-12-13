@@ -2,8 +2,10 @@
 //! Rename, the busy state, and their notices.
 //!
 //! One error path: an action that fails shows why in `$.deck.notices` (an
-//! error, a toast) and answers with it ([`Engine::fail`]); an outcome worth
-//! telling is an info notice ([`Engine::notify`]). A command the app could
+//! error, a toast) and answers with it ([`Engine::fail`]). An action that
+//! succeeds says nothing when its result shows by itself: a new session
+//! opens, a stopped one dims and its header says it ended, a renamed one
+//! shows its title. A command the app could
 //! not send to the open session is a warning notice too (see
 //! [`Engine::send`]); the open session's connection shows in its header
 //! (`$.session.status_text`), and its exit in its transcript. An action for a session
@@ -248,7 +250,7 @@ impl Engine {
             e.busy = None;
             let result = match r {
                 Ok(s) => {
-                    e.notify(NoticeLevel::Info, format!("started {} on {}", s.id, s.host));
+                    // No notice: the session opens, which says it started.
                     let started = json!({"host": s.host, "id": s.id});
                     // The user's latest open: a session still waiting for
                     // its row must not replace this one when the row comes
@@ -306,14 +308,10 @@ impl Engine {
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
             e.busy = None;
+            // No notice on success: the row dims and the header says the
+            // session ended.
             let result = match r {
-                Ok(()) => {
-                    e.notify(
-                        NoticeLevel::Info,
-                        format!("stopped {} on {}", session.id, session.host),
-                    );
-                    Ok(json!({}))
-                }
+                Ok(()) => Ok(json!({})),
                 Err(err) => e
                     .fail(format!(
                         "stopping {} on {} failed: {err:#}",

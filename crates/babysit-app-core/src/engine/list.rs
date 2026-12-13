@@ -135,6 +135,8 @@ pub(super) struct SessionList {
     state_file: Option<StateFile>,
     /// Hosts whose sidebar section is closed (persisted).
     pub(super) collapsed_hosts: Vec<String>,
+    /// The view a process opens with (the one chosen last), persisted.
+    pub(super) process_view: crate::filter::SavedView,
     /// The session opened last (persisted).
     pub(super) last_session: Option<SessionRef>,
     /// Color tags of sessions (persisted).
@@ -184,6 +186,7 @@ impl SessionList {
             filter: state.filter,
             state_file,
             collapsed_hosts: state.collapsed_hosts,
+            process_view: state.process_view,
             last_session: state.last_session.map(|s| SessionRef::new(s.host, s.id)),
             tags: state.tags,
             tags_rev: 0,
@@ -368,6 +371,7 @@ impl SessionList {
             }),
             tags: self.tags.clone(),
             hosts: self.configured_hosts.clone(),
+            process_view: self.process_view,
         };
         // Through a file beside it, renamed over it once complete: a crash
         // or a full disk while writing leaves the old file, never a part.

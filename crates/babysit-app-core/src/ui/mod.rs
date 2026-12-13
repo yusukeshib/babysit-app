@@ -134,6 +134,48 @@ impl Node {
         };
         visible && !hidden
     }
+
+    /// For a `collapsible`, the node in its header that toggles it with
+    /// the chevron in `scope`: the one its `toggle` names, else the
+    /// header's leading element ([`Node::leading`]). `None` for other
+    /// nodes and when there is no such node.
+    pub fn toggle_target(&self, scope: path::Scope<'_>) -> Option<&Node> {
+        let NodeKind::Collapsible(p) = &self.kind else {
+            return None;
+        };
+        let header = self.children.first()?;
+        match &p.toggle {
+            Some(id) => header.find_outside_each(id),
+            None => header.leading(scope),
+        }
+    }
+
+    /// The leading element of a node in `scope`: the node itself, or for a
+    /// `row` or `column` the leading element of its first shown child
+    /// (`None` when it has none or that child is a `for_each`).
+    pub fn leading(&self, scope: path::Scope<'_>) -> Option<&Node> {
+        match &self.kind {
+            NodeKind::Row(_) | NodeKind::Column(_) => self
+                .children
+                .iter()
+                .find(|c| c.shown_in(scope))?
+                .leading(scope),
+            NodeKind::ForEach(_) => None,
+            _ => Some(self),
+        }
+    }
+
+    /// The node with id `id` in this subtree, not inside a `for_each`
+    /// (there it would be drawn once per element).
+    pub fn find_outside_each(&self, id: &str) -> Option<&Node> {
+        if matches!(self.kind, NodeKind::ForEach(_)) {
+            return None;
+        }
+        if self.id == id {
+            return Some(self);
+        }
+        self.children.iter().find_map(|c| c.find_outside_each(id))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

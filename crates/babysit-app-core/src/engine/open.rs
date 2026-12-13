@@ -24,6 +24,7 @@ use super::cache::Cached;
 use super::mirror::{self, Mirrored, Recorder, Source};
 use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
+use crate::filter::SavedView;
 use crate::framing::Frame;
 use crate::pi::TRANSCRIPT_SKIP;
 use crate::pi::reducer::{DialogScan, NoticeLevel, OpenDialog, Transcript, apply};
@@ -285,11 +286,12 @@ pub(super) enum ProcessView {
 impl Body {
     /// The body of a session opened with `conn` (its driver's `commands`
     /// and `start` for a deck session), whose transcript was built from
-    /// `replay` (a kept one's, or none yet).
+    /// `replay` (a kept one's, or none yet); a process shows `process_view`.
     fn new(
         conn: &Connection,
         deck: Option<(mpsc::UnboundedSender<Command>, &Start)>,
         replay: Replay,
+        process_view: SavedView,
     ) -> Self {
         if conn.control {
             // Without a driver (`ui render`): nothing reads the commands.
@@ -307,7 +309,10 @@ impl Body {
             }
         } else if conn.kind == SessionKind::Process {
             Body::Process(Process {
-                view: ProcessView::Log,
+                view: match process_view {
+                    SavedView::Log => ProcessView::Log,
+                    SavedView::Screen => ProcessView::Screen,
+                },
                 log: LogBuffer::default(),
                 log_from: None,
                 log_loading: None,
@@ -339,7 +344,7 @@ impl OpenSession {
     pub(super) fn detached(conn: Connection, transcript: Transcript) -> Self {
         Self {
             session: conn.session_ref(),
-            body: Body::new(&conn, None, Replay::default()),
+            body: Body::new(&conn, None, Replay::default(), SavedView::Log),
             conn,
             driver: None,
             transcript,
@@ -908,7 +913,7 @@ impl Engine {
             self.mirror_opened(&session, None);
             self.open = Some(OpenSession {
                 session,
-                body: Body::new(&conn, None, replay),
+                body: Body::new(&conn, None, replay, self.list.process_view),
                 conn,
                 driver: None,
                 transcript,
@@ -1089,7 +1094,12 @@ impl Engine {
         });
         self.open = Some(OpenSession {
             session,
-            body: Body::new(&conn, commands.map(|c| (c, &start)), replay),
+            body: Body::new(
+                &conn,
+                commands.map(|c| (c, &start)),
+                replay,
+                self.list.process_view,
+            ),
             conn,
             driver: Some(Driver {
                 end,
@@ -1106,6 +1116,8 @@ impl Engine {
         // A kept transcript's dialogs may have timed out while away.
         self.track_dialogs();
         self.outbox_opened();
+        // A process opened in the Screen view (the view chosen last).
+        self.sync_screen_poller();
         self.mark();
     }
 
@@ -2081,38 +2093,57 @@ impl Engine {
     }
 
     /// Switches the open session's view. Log and Screen exist for processes
-    /// only; the Screen view polls screenshots while shown.
+    /// only; the Screen view polls screenshots while shown. The process
+    /// view chosen is the one every process opens with from then on
+    /// (`process_view` in `state.json`).
     pub(super) fn set_view(&mut self, view: View) -> Result<(), String> {
         let Some(open) = self.open.as_mut() else {
             return self.fail("set_view: no session is open");
         };
-        let has_driver = open.driver.is_some();
-        let session = open.session.clone();
         let kind = open.conn.kind;
-        let p = match (&mut open.body, view) {
+        let chosen = match (&mut open.body, view) {
             (Body::Deck { .. } | Body::Replay(_), View::Transcript) => return Ok(()),
             (Body::Process(p), View::Log) => {
                 p.view = ProcessView::Log;
-                p
+                SavedView::Log
             }
             (Body::Process(p), View::Screen) => {
                 p.view = ProcessView::Screen;
-                p
+                SavedView::Screen
             }
             (_, v) => {
                 let (v, kind) = (v.as_str(), kind.as_str());
                 return self.fail(format!("set_view: no `{v}` view for {kind} sessions"));
             }
         };
+        if self.list.process_view != chosen {
+            self.list.process_view = chosen;
+            self.save_state();
+        }
+        self.sync_screen_poller();
+        Ok(())
+    }
+
+    /// Polls screenshots while the open process (one with a driver) shows
+    /// its Screen view, and stops otherwise.
+    pub(super) fn sync_screen_poller(&mut self) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let has_driver = open.driver.is_some();
+        let session = open.session.clone();
+        let Body::Process(p) = &mut open.body else {
+            return;
+        };
         let Some(transport) = self.transport.clone().filter(|_| has_driver) else {
-            return Ok(());
+            return;
         };
         if p.view != ProcessView::Screen {
             p.poller = None;
-            return Ok(());
+            return;
         }
         if p.poller.is_some() {
-            return Ok(());
+            return;
         }
         let poller = self.spawn_task(|weak| async move {
             loop {
@@ -2158,7 +2189,6 @@ impl Engine {
         if let Some(p) = self.open.as_mut().and_then(OpenSession::process_mut) {
             p.poller = Some(poller);
         }
-        Ok(())
     }
 }
 

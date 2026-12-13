@@ -1203,6 +1203,17 @@ impl Checker {
                         )),
                     );
                 }
+                // The toggle target: a node of the header, drawn once.
+                if let Some(id) = &t.toggle
+                    && let Some(header) = children.first()
+                    && header.find_outside_each(id).is_none()
+                {
+                    self.error(
+                        &format!("{p}/toggle"),
+                        format!("toggle `{id}` is not a node of the header (outside a `for_each`)"),
+                        Some(format!("the id of a node in the header `{}`", header.id)),
+                    );
+                }
                 if !obj
                     .get("children")
                     .is_some_and(|c| c.as_array().is_some_and(|a| !a.is_empty()))
@@ -2817,6 +2828,55 @@ mod tests {
             "/layout/children/2/open",
         ] {
             assert!(p.contains(&e(want)), "{want} missing in {p:?}");
+        }
+    }
+
+    /// A collapsible's `toggle` names a node of its header outside a
+    /// `for_each`; the target defaults to the header's leading element.
+    #[test]
+    fn collapsible_toggle_target() {
+        let def = |toggle: &str| {
+            format!(
+                r#"{{"version": 1, "layout": {{"id": "root", "type": "column", "children": [
+                {{"id": "c", "type": "collapsible", {toggle} "children": [
+                    {{"id": "head", "type": "row", "children": [
+                        {{"id": "gone", "type": "text", "text": "x", "visible": "$.session.open"}},
+                        {{"id": "name", "type": "text", "text": "name"}},
+                        {{"id": "each", "type": "for_each", "items": "$.children", "children": [
+                            {{"id": "child", "type": "text", "text": "{{{{ item.label }}}}"}}
+                        ]}}
+                    ]}},
+                    {{"id": "body", "type": "text", "text": "body"}}
+                ]}}
+            ]}}}}"#
+            )
+        };
+        let target = |toggle: &str, data: Value| {
+            let c = check(&def(toggle));
+            assert!(c.issues.is_empty(), "{:#?}", c.issues);
+            let d = c.definition.unwrap();
+            let node = &d.layout.children[0];
+            node.toggle_target(path::Scope::new(&data))
+                .map(|n| n.id.clone())
+        };
+        let open = json!({"session": {"open": true}});
+        let closed = json!({"session": {"open": false}});
+        assert_eq!(
+            target(r#""toggle": "name","#, open.clone()).as_deref(),
+            Some("name")
+        );
+        // Without `toggle`: the first shown leaf of the header.
+        assert_eq!(target("", open).as_deref(), Some("gone"));
+        assert_eq!(target("", closed).as_deref(), Some("name"));
+
+        let e = |s: &str| (Severity::Error, s.to_owned());
+        for bad in [
+            r#""toggle": "body","#,
+            r#""toggle": "child","#,
+            r#""toggle": "each","#,
+        ] {
+            let p = pointers(&def(bad));
+            assert!(p.contains(&e("/layout/children/0/toggle")), "{bad}: {p:?}");
         }
     }
 

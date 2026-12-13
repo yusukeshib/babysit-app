@@ -933,6 +933,7 @@
             "gap": 6,
             "open": "item.has_diff",
             "preview": 1,
+            "toggle": "tool-name",
             "children": [
               {
                 "id": "tool-head",

@@ -92,6 +92,66 @@ pub struct Env {
     /// and the keyboard; zero on the Mac): a sheet's backdrop covers them,
     /// and a bottom sheet keeps its content above them.
     pub safe_area: Edges<Pixels>,
+    /// Inside a collapsible's header: the collapsible's toggle, whose
+    /// target node ([`Toggle::target`]) is drawn as a button toggling it.
+    pub toggle: Option<Rc<Toggle>>,
+}
+
+/// The toggle of a collapsible being drawn: its chevron and its target (a
+/// node of its header) are buttons that open or close it.
+pub struct Toggle {
+    /// The collapsible's element id (its open state's key in the view).
+    key: SharedString,
+    open: bool,
+    /// The JSON pointer of the target node (the chevron's partner), if any.
+    target: Option<String>,
+}
+
+impl Toggle {
+    /// `child` as a button toggling the collapsible, with element id `id`:
+    /// a click (not a drag or a double click that selects text) toggles
+    /// it.
+    fn button(&self, id: SharedString, child: impl IntoElement, env: &Env) -> Stateful<Div> {
+        let mut d = div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .min_w_0()
+            .cursor_pointer()
+            .child(child);
+        if let Some(view) = env.view.clone() {
+            let key = self.key.clone();
+            let open = self.open;
+            let list_item = env.list_item.clone();
+            d = d.on_click(move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
+                // A drag (or double click) on the target selects its text.
+                if selects_text(e, window, cx) {
+                    return;
+                }
+                let _ = view.update(cx, |v, cx| {
+                    v.set_expanded(key.clone(), !open, list_item.clone(), cx)
+                });
+            });
+        }
+        d
+    }
+
+    /// The target `el` (drawn from a node that grows with `grow`) as the
+    /// header's toggle button, element id `{key}-toggle-label`. Only the
+    /// element's own box is the button: in a column or block it is not
+    /// stretched across the header.
+    fn label(&self, el: AnyElement, grow: bool, env: &Env) -> AnyElement {
+        let mut button = self
+            .button(format!("{}-toggle-label", self.key).into(), el, env)
+            .test_support();
+        let mut slot = div().flex().flex_row().items_center().min_w_0();
+        if grow {
+            button = button.flex_1();
+            slot = slot.flex_1();
+        }
+        slot.child(button).into_any_element()
+    }
 }
 
 impl Env {
@@ -793,14 +853,19 @@ impl ImageCache {
     }
 }
 
-/// A collapsible block: `header` always, then `body(open)` (the body while
-/// open, a preview or nothing while closed). Clicking the header toggles
-/// the open state kept by the view under `key`.
+/// A collapsible block: `header(toggle)` always, then `body(open)` (the
+/// body while open, a preview or nothing while closed). The chevron before
+/// the header (element id `{key}-toggle`) and the header's toggle target
+/// (drawn by `header` with [`Toggle::label`]) toggle the open state kept by
+/// the view under `key`; the rest of the header (element id `{key}-head`)
+/// does not, so it can be read, selected and clicked around safely.
+#[allow(clippy::too_many_arguments)]
 fn collapsible(
     key: SharedString,
     open: bool,
+    target: Option<String>,
     props: &babysit_app_core::ui::CollapsibleProps,
-    header: AnyElement,
+    header: impl FnOnce(Rc<Toggle>) -> AnyElement,
     body: impl FnOnce(bool) -> Vec<AnyElement>,
     env: &Env,
     cx: &App,
@@ -811,34 +876,33 @@ fn collapsible(
     } else {
         Symbol::ChevronRight
     };
-    let chevron = 11. * env.scale;
-    let mut head = div()
-        .id(SharedString::from(format!("{key}-toggle")))
+    let size = 11. * env.scale;
+    let toggle = Rc::new(Toggle {
+        key: key.clone(),
+        open,
+        target,
+    });
+    // The chevron's button spans the header's height and the space up to
+    // the header, so it meets a leading target.
+    let chevron = toggle
+        .button(
+            format!("{key}-toggle").into(),
+            icon_el(symbol, p.tertiary, size),
+            env,
+        )
+        .flex_none()
+        .self_stretch()
+        .w(px(size + 5.))
+        .pr(px(4.))
+        .test_support();
+    let head = div()
+        .id(SharedString::from(format!("{key}-head")))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.))
         .min_w_0()
-        .cursor_pointer()
-        .child(
-            div()
-                .flex_none()
-                .w(px(chevron + 1.))
-                .child(icon_el(symbol, p.tertiary, chevron)),
-        )
-        .child(div().flex_1().min_w_0().child(header));
-    if let Some(view) = env.view.clone() {
-        let list_item = env.list_item.clone();
-        head = head.on_click(move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
-            // A drag (or double click) on the header selects its text.
-            if selects_text(e, window, cx) {
-                return;
-            }
-            let _ = view.update(cx, |v, cx| {
-                v.set_expanded(key.clone(), !open, list_item.clone(), cx)
-            });
-        });
-    }
+        .child(chevron)
+        .child(div().flex_1().min_w_0().child(header(toggle)));
     let mut c = Collapsible::new().open(open).child(head.test_support());
     for b in body(open) {
         let b = div().pl(px(16.)).child(b);
@@ -882,8 +946,10 @@ fn untemplated(item: &Value, env: &Env, cx: &App) -> AnyElement {
     collapsible(
         key,
         open,
+        None,
         &props,
-        header,
+        // The label is the target (as a definition's leading element).
+        |toggle| toggle.label(header, false, env),
         |open| {
             if !open {
                 return Vec::new();
@@ -1003,7 +1069,7 @@ fn text_with(
 /// does nothing else. With `grow`, an outer box takes the remaining room
 /// and the link is only as wide as its text (cut when the room is too
 /// narrow), so a click beside it still reaches what is under it (a
-/// collapsible's header toggles).
+/// collapsible's toggle target toggles).
 fn link_text(
     id: SharedString,
     text: String,
@@ -1027,8 +1093,8 @@ fn link_text(
         .cursor_pointer()
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .on_click(move |_, _, cx| {
-            // The click is the link's alone (a collapsible's header under
-            // it does not toggle).
+            // The click is the link's alone (a collapsible's toggle target
+            // under it does not toggle).
             cx.stop_propagation();
             open_link(&url, view.as_ref(), cx);
         })
@@ -1488,7 +1554,7 @@ fn spans(node: &Node, p: &babysit_app_core::ui::SpansProps, env: &Env, cx: &App)
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         // The click is the link's alone (a collapsible's
-                        // header under it does not toggle).
+                        // toggle target under it does not toggle).
                         cx.stop_propagation();
                         open_link(&url, view.as_ref(), cx);
                     })
@@ -1841,6 +1907,34 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
     if !shown(node, env) {
         return div().into_any_element();
     }
+    // A collapsible's toggle target: drawn as a button (its content not,
+    // so nothing inside it is a target again).
+    if let Some(toggle) = env
+        .toggle
+        .as_ref()
+        .filter(|t| t.target.as_deref() == Some(node.pointer.as_str()))
+    {
+        let toggle = toggle.clone();
+        let mut inner = env.clone();
+        inner.toggle = None;
+        let el = render_shown(node, &inner, cx);
+        return toggle.label(el, grows(node, env), env);
+    }
+    render_shown(node, env, cx)
+}
+
+/// Whether `node` takes the remaining room of its row or column.
+fn grows(node: &Node, env: &Env) -> bool {
+    match &node.kind {
+        NodeKind::Row(p) | NodeKind::Column(p) => p.grow || env.condition(&p.fill),
+        NodeKind::Text(p) => p.grow,
+        NodeKind::Spans(p) => p.grow,
+        _ => false,
+    }
+}
+
+/// A shown node.
+fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
     let pal = Palette::global(cx);
     match &node.kind {
         NodeKind::Row(p) | NodeKind::Column(p) => {
@@ -2036,16 +2130,27 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .unwrap_or_else(|| {
                     !(env.touch && env.list_item.is_some()) && env.condition(&p.open)
                 });
+            let target = node.toggle_target(env.scope()).map(|n| n.pointer.clone());
+            // The toggle reaches the header alone (not the body, nor a
+            // collapsible's header this one is in).
+            let mut inner = env.clone();
+            inner.toggle = None;
+            let env = &inner;
             let mut kids = node.children.iter();
-            let header = match kids.next() {
-                Some(h) => render_node(h, env, cx),
-                None => div().into_any_element(),
-            };
+            let head = kids.next();
             collapsible(
                 key,
                 open,
+                target,
                 p,
-                header,
+                |toggle| match head {
+                    Some(h) => {
+                        let mut env = env.clone();
+                        env.toggle = Some(toggle);
+                        render_node(h, &env, cx)
+                    }
+                    None => div().into_any_element(),
+                },
                 |open| {
                     // The first `preview` body children show while it is
                     // closed, the others while it is open.

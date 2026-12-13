@@ -132,10 +132,15 @@ skipped.
   "Verifying babysit 0.1.N…", and the result ("babysit 0.1.N is ready",
   "babysit 0.1.N is up to date", or "Could not check for updates" with
   the error in red under it) in the same toast; checks the app runs on
-  its own stay silent until an update is ready. Every one-shot result of
-  something the user did is such a toast too: Stop, Rename, New Session,
-  Add Host, a link not found, an upload or download, a command the app
-  could not send, an action refused. Toasts stack under each other,
+  its own stay silent until an update is ready. A one-shot result of
+  something the user did is such a toast too, unless the window already
+  shows it: a failed Stop, Rename, New Session or Add Host, a link not
+  found, an upload's progress and failure (and its paths when they could
+  not go in the composer), a finished download, a command the app could
+  not send, an action refused. A success that shows by itself has no
+  toast: a new session opens, a stopped one dims and its header says it
+  ended, a renamed one shows its title, uploaded paths appear in the
+  composer. Toasts stack under each other,
   newest on top, three at most (an older one goes); one has an icon by
   level (an `i` for info, a check for success, the orange warning sign
   for warnings and errors, a spinner for progress), its text, the error
@@ -157,15 +162,20 @@ skipped.
 - **Transcript**: the fonts above. The user's messages are on an accent-tinted band.
   Thinking is dim italic. A tool call is a one-line header (tool name,
   summary, links, status) that expands to its arguments and result on a
-  click. The tool name stands out by a color, system purple, at the
+  click on its chevron or its tool name. The tool name stands out by a color, system purple, at the
   normal weight (`code`): not blue or the accent, which mean a link, as it
   is not one. The summary is plain text. The links a tool result carries
   (`details.links`, such as a babysit session's id) are accent text
   after the summary, separated by a quiet ` · `. They show collapsed or
   open, and a click on a link
-  opens it and does not toggle the block; the rest of the header (the
-  chevron, the tool name, the room beside the summary, the status) still
-  toggles it. The summary is cut before the links are.
+  opens it and does not toggle the block. Only the chevron and the tool
+  name are a button (the pointer cursor, a click or tap toggles the
+  block); the rest of the header (the summary, the room beside it, the
+  status) does nothing on a click, so reading or selecting it never
+  toggles the block by accident. Other collapsibles follow the same rule
+  with their header's leading label (a message's role, a raw record's
+  type, the running children's summary line). The summary is cut before
+  the links are.
   Collapsed, a block shows what pi's terminal interface shows for pi's
   built-in tools: an `edit` its diff (always), a `write` the first 10
   lines of the content, a `bash` the last 5 lines of its output (also
@@ -181,13 +191,23 @@ skipped.
   its summary and, collapsed, the header alone; its command, other
   arguments and result are in the body. Images in a
   result (e.g. `read` of a screenshot) show below the header even while it
-  is collapsed, as in pi's TUI. Clicking an image opens a preview sheet
-  with the image as large as fits the window (its aspect kept). A pinch
-  (a trackpad's, or two fingers on iOS) zooms it about the fingers, up to
-  8x; a double click or double tap toggles 2.5x at that point; a scroll
-  (one finger on a touch screen) moves it while zoomed in, never past its
-  edges. Esc or the close button closes it, and so does a click outside
-  the image unless it is zoomed in. On the Mac an image, and a file path a tool
+  is collapsed, as in pi's TUI. Clicking an image opens a preview. On the
+  Mac it is a sheet: the image as large as fits the window inside a
+  margin (its aspect kept) over a dimmed backdrop; a trackpad's pinch
+  zooms it about the pointer, up to 8x; a double click toggles 2.5x at
+  that point (animated); a scroll moves it while zoomed in, never past its
+  edges; a click outside the image closes it unless it is zoomed in. On
+  iOS it is a viewer as in Photos: the image contained in the whole
+  screen over black, with a round close button in the safe area's top
+  right corner that a tap shows or hides. Two fingers zoom it about
+  them and move it with them; past the fitted size or 8x, or past an
+  edge, it gives way less and springs back on release, and released
+  well below the fitted size (0.7x) it closes. One finger moves the
+  zoomed image in any direction, coasting when thrown and stopping at
+  the edges; at the fitted size it drags the image away, the backdrop
+  fading as it goes: released far enough up or down, or thrown, the
+  preview closes, else the image springs back. A double tap toggles
+  2.5x at that point. Esc or the close button always closes it. On the Mac an image, and a file path a tool
   names, has Download in its context menu (to ~/Downloads, as Safari
   saves) and can be dragged out of the window to the Finder, where the
   file is downloaded from the session's host once it is dropped.
@@ -297,9 +317,9 @@ skipped.
   (messages, replies, thinking, tool headers, arguments, results, diffs,
   notices), the header's title and subtitle or a log selects it, a double
   click selects a word, and ⌘C copies it (the composer keeps focus). A
-  drag on a tool header selects its text instead of expanding the block;
-  a click still toggles it, and a press on the header's text does not
-  move the window. Sidebar rows and buttons stay controls: they are
+  drag on a tool header selects its text instead of expanding the block
+  (also from the tool name, whose click toggles it), and a press on the
+  header's text does not move the window. Sidebar rows and buttons stay controls: they are
   clicked, not selected from.
 - **Dropped files** (from Finder) onto the session pane go into the
   composer at the cursor as their absolute paths, separated by spaces and
@@ -313,7 +333,7 @@ skipped.
   is taken), one after the other in the background, with "Uploading
   NAME…" in a progress toast; then their paths on that host are
   inserted the same way, where they were dropped (at the cursor if the
-  text changed meanwhile), and a toast says "Uploaded NAME to HOST".
+  text changed meanwhile), with no toast: the paths say it worked.
   A folder is not uploaded, and a failed upload is not inserted: each
   is an error toast ("Couldn't upload NAME: …"; an older babysit:
   "the babysit on HOST cannot receive files: it needs babysit 0.27.0 or
@@ -455,7 +475,9 @@ the same on both. The UI definition names the differing ones by role
   the drawer when that is open). Center: the title
   (Headline, one line) over the subtitle (host · status; Subheadline,
   secondary). Nothing trailing. A process's views (Log, Screen) are a
-  row of buttons under the bar.
+  row of buttons under the bar. The view chosen last is the one every
+  process opens with (one setting for all, in `state.json`), on the Mac
+  too.
 - **Menus** (`+`, filter): iOS pull-down menus,
   opened from their button and aligned with it (below it, or above it
   near the bottom): 250 wide, rows 44 high with Body text and an optional
