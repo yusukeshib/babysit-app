@@ -1811,7 +1811,8 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 // A phone screen is too small for transcript blocks open
                 // by default (an edit's diff): on a touch screen every
                 // block in a list starts closed and opens on a tap. One in
-                // the layout (the running children) follows `open`.
+                // the layout (the running children, closed on a touch
+                // screen too) follows `open`.
                 .unwrap_or_else(|| {
                     !(env.touch && env.list_item.is_some()) && env.condition(&p.open)
                 });
