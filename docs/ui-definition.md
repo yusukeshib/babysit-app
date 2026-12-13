@@ -290,9 +290,9 @@ refused.
   click outside runs its `dismiss`. A sheet without a textarea takes the
   keys from the composer while it is shown. `ui check` reports a `focus`
   that names no textarea of the sheet.
-- **Stop confirmation**: the first `stop_session` of a session the app
-  does not control sets `$.deck.confirm_stop` (`host`, `host_label`, `id`,
-  `label`, `kind`); a second one kills it, and `cancel_stop` (or any other
+- **Stop confirmation**: the first `stop_session` of any session sets
+  `$.deck.confirm_stop` (`host`, `host_label`, `id`, `label`, `kind`, and
+  `read_only` for a session the app did not start); a second one kills it, and `cancel_stop` (or any other
   action but `load_earlier`) drops it. The default definition asks in a
   sheet.
 - **Color tags**: a `tag` node (`{"type": "tag", "value": "item.tag"}`)

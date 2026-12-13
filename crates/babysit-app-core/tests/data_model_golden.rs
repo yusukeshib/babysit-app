@@ -27,7 +27,8 @@
 //! `dropped` or `truncated`), for notices as toasts (`$.deck.notices`
 //! instead of `$.deck.notice`, a refused command no longer a transcript
 //! notice, `$.session.connection_note`), and for the ended sessions read
-//! when needed (`$.deck.ended_loading`).
+//! when needed (`$.deck.ended_loading`), and for every Stop asking first
+//! (`$.deck.confirm_stop.read_only`).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

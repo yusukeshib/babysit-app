@@ -105,8 +105,7 @@ pub enum Action {
     NewSession {
         host: String,
     },
-    /// Kill a session. A session that is not a deck session needs a second,
-    /// confirming call with no other action than [`Action::LoadEarlier`]
+    /// Kill a session. Every session needs a second, confirming call with no other action than [`Action::LoadEarlier`]
     /// (which a list scrolled to its start runs),
     /// [`Action::NetworkChanged`] (which the system's network does) or
     /// [`Action::Flush`] (which the app going away does) in between, at

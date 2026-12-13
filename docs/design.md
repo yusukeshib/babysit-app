@@ -106,10 +106,10 @@ skipped.
   Orange, Yellow, Green, Blue, Purple, Gray). A session has at most one
   color: clicking a dot sets it, clicking the checked dot clears it.
   The app keeps the colors in `state.json`; the filter also matches color
-  names (`red`). Stop kills a session the app started at once; for any
-  other session (one the app only reads) it first asks in a sheet, as a
-  Mac app confirms a destructive action: “Stop “title”?” with Cancel
-  (Esc) and a destructive Stop button. When a verified update of the app is ready, it
+  names (`red`). Stop always asks first in a sheet, as a Mac app
+  confirms a destructive action: “Stop “title”?” with Cancel (Esc) and a
+  destructive Stop button; for a session the app did not start (one it
+  only reads), the sheet adds that its owner may still need it. When a verified update of the app is ready, it
   shows as a toast floating
   at the top center of the window, over the content (nothing moves): a
   pill on a translucent material (dark in dark mode, light in light mode)

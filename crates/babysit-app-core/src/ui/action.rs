@@ -238,8 +238,8 @@ pub enum ActionSpec {
     /// Close the new-session sheet.
     CancelNewSession {},
     /// Kill a session (`session`/`host`, the template item, or the open
-    /// one) with babysit kill. Sessions that are not deck sessions need a
-    /// second, confirming Stop: the first sets `$.deck.confirm_stop` (the
+    /// one) with babysit kill. Every session needs a second, confirming
+    /// Stop: the first sets `$.deck.confirm_stop` (the
     /// default definition shows a confirmation sheet).
     StopSession {
         /// Host of `session` (default `local`).

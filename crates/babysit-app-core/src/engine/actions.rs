@@ -102,7 +102,7 @@ pub(super) struct Notice {
     pub(super) text: String,
 }
 
-/// A Stop of a read-only session waiting for its confirming call
+/// A Stop waiting for its confirming call
 /// (`$.deck.confirm_stop`, and the session row's `stop_pending`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PendingStop {
@@ -270,12 +270,13 @@ impl Engine {
     }
 
     /// Kills `session` (`babysit kill`). Only ever runs from an explicit
-    /// action. A session that is not a deck session needs a second,
-    /// confirming Stop (no other action than `load_earlier` in between), at
-    /// least [`CONFIRM_DELAY`] after the first: a sooner one is the second
-    /// click of a double-click, and is ignored (the Stop stays pending). While
-    /// it waits, `$.deck.confirm_stop` names it (the default definition
-    /// asks in a sheet).
+    /// action. Killing cannot be undone, so every session, the app's own
+    /// too, needs a second, confirming Stop (no other action than
+    /// `load_earlier` in between), at least [`CONFIRM_DELAY`] after the
+    /// first: a sooner one is the second click of a double-click, and is
+    /// ignored (the Stop stays pending). While it waits,
+    /// `$.deck.confirm_stop` names it (the default definition asks in a
+    /// sheet).
     pub(super) fn stop_session(&mut self, session: SessionRef, reply: Reply) {
         let Some(transport) = self.transport.clone() else {
             return self.fail_reply(reply, "cannot stop sessions here (no transport)");
@@ -284,20 +285,17 @@ impl Engine {
             let text = format!("busy: {busy}");
             return self.fail_reply(reply, text);
         }
-        let kind = self.kind_of(&session);
         let pending = self.pending_stop.as_ref().filter(|p| p.session == session);
-        if kind.is_read_only() {
-            match pending {
-                // The second click of a double-click.
-                Some(p) if p.at.elapsed() < CONFIRM_DELAY => {
-                    return self.done(reply, Ok(json!({"confirm": true})));
-                }
-                Some(_) => {}
-                None => {
-                    // Kept until confirmed (or another action cancels it).
-                    self.pending_stop = Some(PendingStop::new(session));
-                    return self.done(reply, Ok(json!({"confirm": true})));
-                }
+        match pending {
+            // The second click of a double-click.
+            Some(p) if p.at.elapsed() < CONFIRM_DELAY => {
+                return self.done(reply, Ok(json!({"confirm": true})));
+            }
+            Some(_) => {}
+            None => {
+                // Kept until confirmed (or another action cancels it).
+                self.pending_stop = Some(PendingStop::new(session));
+                return self.done(reply, Ok(json!({"confirm": true})));
             }
         }
         self.pending_stop = None;

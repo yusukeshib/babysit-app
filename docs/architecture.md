@@ -863,8 +863,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   wake); babysit refusing it because the id exists counts as started
   when that id's row is in `pi-rpc`. So a lost answer never starts two
   sessions.
-- **Stop** runs `babysit kill` only from an explicit action. Sessions the app
-  does not control need a second, confirming Stop; a confirming Stop less
+- **Stop** runs `babysit kill` only from an explicit action. Every session,
+  the app's own too, needs a second, confirming Stop; a confirming Stop less
   than 500 ms after the first is the second click of a double-click and is
   ignored. Closing the window never stops a session.
 - **`ui render --live`** only observes: its engine opens every session
