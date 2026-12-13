@@ -363,17 +363,21 @@ app comes back to the foreground. SF Pro and SF Mono as on the Mac.
 | large title | the list page's title | (none) | Large Title, bold (34) |
 | `title` | the header's title, a sheet's heading | 13 semibold | Headline (17 semibold) |
 | list row | a session's title in the list | 13 (`body`) | Body (17) |
-| `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Subheadline (15) |
-| `headline` | a host's section header | 11 semibold | Footnote, semibold (13) |
-| `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Caption 1 (12) |
-| `code`, `diff` | commands, results, diffs | 12 mono | Footnote, SF Mono (13) |
-| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Footnote, SF Mono, bold (13) |
+| `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Body (17) |
+| `headline` | a host's section header | 11 semibold, secondary | Title 3, semibold (20), label color |
+| `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Footnote (13) |
+| `code`, `diff` | commands, results, diffs | 12 mono | Subheadline, mono (15) |
+| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Subheadline, mono, bold (15) |
 
-Transcript text is one step below Body on purpose: a transcript is dense
-and long, as a document is, while the list and the controls stay at
-Body. The user's messages, replies and thinking are all `body`: they
-are one size (on the Mac too): Subheadline (15), chosen over 14 by
-comparing both on an iPhone. ⌘+ / ⌘- do not exist on iOS; the system setting replaces them.
+The iOS sizes start from the system's text styles, not from the Mac's:
+text to read is Body (17), as in Messages, Mail and Notes, so the user's
+messages, replies and thinking are one size with the list and the
+controls. A host's section header is a prominent list header, as the
+collapsible sections of Files and Mail have (Title 3). Secondary lines
+(subtitles, the status line, timestamps) are Footnote (13), the smallest
+size the app uses for text; Caption is not used. Code stays one step
+below Body, as it is on the Mac (12 against 13), at Subheadline (15).
+⌘+ / ⌘- do not exist on iOS; the system setting replaces them.
 
 ### Color
 
@@ -382,8 +386,8 @@ contrast are the system's:
 
 | Role | iOS |
 |---|---|
-| Content background | `systemBackground` |
-| Sidebar (iPad), list on iPhone | `systemBackground`; grouped cards on `systemGroupedBackground` |
+| Content background | `systemBackground` at the elevated level (dark: #1C1C1E, a dark gray as the Mac's content, not black) |
+| Sidebar (iPad), list on iPhone | the same; cards, sheets and menus one level up (dark: #2C2C2E) |
 | Label, secondary, tertiary | `label`, `secondaryLabel`, `tertiaryLabel` |
 | Separator | `separator` |
 | Accent (tint) | `systemBlue` (iOS has no user accent color) |
@@ -435,7 +439,7 @@ the same on both. The UI definition names the differing ones by role
   New Session sheet. While there is no host, a short explanation and a
   one-line field (`ts://name`) with an Add button take the first one; the
   others are found through it. One section per host: its name as a section
-  header (Footnote, semibold, secondary) with the collapse chevron; no
+  header (Title 3, semibold) with the collapse chevron; no
   button on the header. Rows: the kind icon (20, secondary), the title
   (Body) and the attention dot at the trailing edge. A tap opens
   the session; a pressed row turns `systemFill`. Finished sessions are
@@ -447,7 +451,7 @@ the same on both. The UI definition names the differing ones by role
   Links between sessions (a babysit tool's session ids) make this the
   main way around. The edge swipe goes back, as Safari's does (it closes
   the drawer when that is open). Center: the title
-  (Headline, one line) over the subtitle (host · status; Caption 1,
+  (Headline, one line) over the subtitle (host · status; Footnote,
   secondary). Nothing trailing. A process's views (Log, Screen) are a
   row of buttons under the bar.
 - **Menus** (`+`, filter): iOS pull-down menus,
@@ -466,10 +470,10 @@ the same on both. The UI definition names the differing ones by role
   tapped, not when a session opens.
 - **Status line**: one line under the composer. The context usage comes
   first and is always shown, the most important number of a session:
-  the percentage (`46%`, Footnote semibold) and "context", gray, orange
+  the percentage (`46%`, Headline) and "context", gray, orange
   over 70 % and red over 90 % (pi's thresholds); the context in tokens
   while the window is not known yet. The model and thinking
-  level follow on the trailing side in secondary Caption 1. The token
+  level follow on the trailing side in secondary Footnote. The token
   counts and cost are left out.
 - **Transcript**: as on the Mac, with the iOS text roles and the side
   margin. Every tool block starts closed, showing only its header (an

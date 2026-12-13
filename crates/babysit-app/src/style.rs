@@ -275,14 +275,17 @@ impl Palette {
                 quaternary: rgba(0xEBEBF5, 0.16),
                 separator: rgba(0x545458, 0.65),
                 accent: rgb_hsla(0x0A84FF),
-                menu: rgb_hsla(0x252527),
+                // The elevated backgrounds (`systemBackground` as a
+                // presented page has it, then its secondary and tertiary
+                // levels): a dark gray as the Mac's content, not black.
+                menu: rgb_hsla(0x2C2C2E),
                 menu_border: gray(1., 0.08),
                 menu_separator: rgba(0x545458, 0.65),
-                window: rgb_hsla(0x000000),
-                content: rgb_hsla(0x000000),
-                sidebar: rgb_hsla(0x000000),
+                window: rgb_hsla(0x1C1C1E),
+                content: rgb_hsla(0x1C1C1E),
+                sidebar: rgb_hsla(0x1C1C1E),
                 band: rgba(0x767680, 0.24),
-                card: rgb_hsla(0x1C1C1E),
+                card: rgb_hsla(0x2C2C2E),
                 code: rgba(0x767680, 0.24),
                 hover: rgba(0x787880, 0.36),
                 control: rgba(0x767680, 0.24),
@@ -434,6 +437,9 @@ impl Palette {
             | TextStyle::Code
             | TextStyle::CodeStrong
             | TextStyle::Diff => self.label,
+            // iOS: a section header as the system's prominent ones (Files,
+            // Mail), in the label color.
+            TextStyle::Headline if cfg!(target_os = "ios") => self.label,
             TextStyle::Headline
             | TextStyle::Secondary
             | TextStyle::Caption
@@ -453,20 +459,20 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
         return match s {
             TextStyle::LargeTitle => (t.large_title, FontWeight::BOLD, false),
             TextStyle::Title => (t.headline, FontWeight::SEMIBOLD, false),
-            TextStyle::Headline => (t.footnote, FontWeight::SEMIBOLD, false),
+            TextStyle::Headline => (t.title3, FontWeight::SEMIBOLD, false),
             TextStyle::Body | TextStyle::Secondary | TextStyle::Error => {
-                (t.subheadline, FontWeight::NORMAL, false)
+                (t.body, FontWeight::NORMAL, false)
             }
             TextStyle::Caption | TextStyle::Tertiary | TextStyle::Numeric => {
-                (t.caption, FontWeight::NORMAL, false)
+                (t.footnote, FontWeight::NORMAL, false)
             }
             TextStyle::Code
             | TextStyle::CodeSecondary
             | TextStyle::CodeTertiary
             | TextStyle::CodeError
-            | TextStyle::Diff => (t.footnote, FontWeight::NORMAL, true),
+            | TextStyle::Diff => (t.subheadline, FontWeight::NORMAL, true),
             // The embedded Noto Sans Mono has Regular and Bold only.
-            TextStyle::CodeStrong => (t.footnote, FontWeight::BOLD, true),
+            TextStyle::CodeStrong => (t.subheadline, FontWeight::BOLD, true),
         };
     }
     #[allow(unreachable_code)]
@@ -497,9 +503,9 @@ pub mod dynamic_type {
     use std::cell::Cell;
 
     use objc2_ui_kit::{
-        UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleCaption1,
-        UIFontTextStyleFootnote, UIFontTextStyleHeadline, UIFontTextStyleLargeTitle,
-        UIFontTextStyleSubheadline,
+        UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
+        UIFontTextStyleHeadline, UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
+        UIFontTextStyleTitle3,
     };
 
     /// The point sizes of the text styles the app uses.
@@ -507,6 +513,8 @@ pub mod dynamic_type {
     pub struct Sizes {
         /// Large Title (34 pt at the default setting).
         pub large_title: f32,
+        /// Title 3 (20 pt).
+        pub title3: f32,
         /// Headline (17 pt, semibold).
         pub headline: f32,
         /// Body (17 pt).
@@ -515,8 +523,6 @@ pub mod dynamic_type {
         pub subheadline: f32,
         /// Footnote (13 pt).
         pub footnote: f32,
-        /// Caption 1 (12 pt).
-        pub caption: f32,
     }
 
     thread_local! {
@@ -537,11 +543,11 @@ pub mod dynamic_type {
         let s = unsafe {
             Sizes {
                 large_title: size(UIFontTextStyleLargeTitle),
+                title3: size(UIFontTextStyleTitle3),
                 headline: size(UIFontTextStyleHeadline),
                 body: size(UIFontTextStyleBody),
                 subheadline: size(UIFontTextStyleSubheadline),
                 footnote: size(UIFontTextStyleFootnote),
-                caption: size(UIFontTextStyleCaption1),
             }
         };
         SIZES.set(Some(s));
@@ -586,12 +592,12 @@ pub fn control_text_size(scale: f32) -> f32 {
 }
 
 /// The window's base text size: 13 pt scaled (⌘+ / ⌘-) on the Mac, the
-/// Subheadline size of Dynamic Type on iOS.
+/// Body size of Dynamic Type on iOS.
 pub fn base_text_size(scale: f32) -> f32 {
     #[cfg(target_os = "ios")]
     {
         let _ = scale;
-        dynamic_type::sizes().subheadline
+        dynamic_type::sizes().body
     }
     #[cfg(not(target_os = "ios"))]
     {
