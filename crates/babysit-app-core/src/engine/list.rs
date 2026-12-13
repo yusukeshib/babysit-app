@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_executor::{LocalExecutor, Task};
 use async_io::Timer;
@@ -56,6 +56,10 @@ pub(super) struct ListSeed {
     /// Ended rows of this run by host, kept until the hosts' ended rows
     /// are read again (see [`HostSessions::with_stored`]).
     pub(super) ended: BTreeMap<String, Vec<Arc<SessionInfo>>>,
+    /// When the hosts whose lists arrived in this run were last followed:
+    /// each one's first stream asks for what changed since (see
+    /// [`watch_host`]).
+    pub(super) seen: BTreeMap<String, SystemTime>,
 }
 
 /// The session list across hosts, and what is persisted with it.
@@ -228,23 +232,39 @@ impl SessionList {
         self.row(session)
     }
 
-    /// What a list watcher started again starts from: the rows of the
-    /// hosts whose list has not arrived in this run (the store's), the
-    /// ended rows of the others (a new stream reports only the sessions
-    /// that have not finished; ended ones stay ended), and the stored
-    /// `babysit hosts` answer until one arrives.
+    /// What a list watcher started again (`reconnect`: on iOS, whenever
+    /// the app comes back to the foreground) starts from, so the list
+    /// shows what it showed until each host's new stream reports, as after
+    /// a restart: every row shown (stored ones until their host's snapshot
+    /// replaces them), the ended rows of the hosts whose list arrived in
+    /// this run also kept apart (a new stream reports only the sessions
+    /// that have not finished; ended ones stay ended), when those hosts
+    /// were last followed (their streams ask for what changed since, so
+    /// sessions that ended meanwhile come as ended), and the last
+    /// `babysit hosts` answer, whose hosts are followed at once.
     fn stored_seed(&self) -> ListSeed {
         let mut rows: BTreeMap<String, Vec<Arc<SessionInfo>>> = BTreeMap::new();
         let mut ended: BTreeMap<String, Vec<Arc<SessionInfo>>> = BTreeMap::new();
         for row in &self.sessions {
-            if self.unconfirmed.contains(&row.host) {
-                rows.entry(row.host.clone()).or_default().push(row.clone());
-            } else if row.ended_status().is_some() {
+            if !self.unconfirmed.contains(&row.host) && row.ended_status().is_some() {
                 ended.entry(row.host.clone()).or_default().push(row.clone());
+            } else {
+                rows.entry(row.host.clone()).or_default().push(row.clone());
             }
         }
-        let hosts = (!self.hosts_read && !self.hosts.is_empty()).then(|| self.hosts.clone());
-        ListSeed { hosts, rows, ended }
+        let seen = self
+            .host_seen
+            .iter()
+            .filter(|(h, _)| !self.unconfirmed.contains(*h))
+            .map(|(h, at)| (h.clone(), UNIX_EPOCH + Duration::from_secs(*at)))
+            .collect();
+        let hosts = (!self.hosts.is_empty()).then(|| self.hosts.clone());
+        ListSeed {
+            hosts,
+            rows,
+            ended,
+            seen,
+        }
     }
 
     /// Whether `session`'s row is one kept from an earlier run (see
@@ -444,10 +464,8 @@ impl Engine {
             let fixed = self.list.fixed_hosts();
             let wake = self.wake.clone();
             // The first watcher starts from the store; one started again
-            // (`reconnect`) from the stored rows still shown (and the
-            // stored hosts, while `babysit hosts` has not answered), so
-            // they do not go before their hosts' lists arrive, and from
-            // the ended rows shown, until they are read again.
+            // (`reconnect`) from what the list shows (see `stored_seed`),
+            // so no row goes before its host's new stream reports.
             let seed = self
                 .list
                 .seed
@@ -869,6 +887,9 @@ struct Watch {
     watchers: HashMap<String, (Task<()>, mpsc::UnboundedSender<()>)>,
     /// Every host's ended rows are needed.
     want_all: bool,
+    /// When an earlier watcher last followed each host (see
+    /// [`ListSeed::seen`]): taken by the host's watcher when it starts.
+    resume: BTreeMap<String, SystemTime>,
     state: HostSessions,
     /// The hosts followed whatever `babysit hosts` says.
     fixed: Vec<String>,
@@ -910,7 +931,8 @@ impl Watch {
         if self.state.wanted(host) {
             let _ = want.unbounded_send(());
         }
-        let task = ex.spawn(async move { watch_host(&t, h, tx, &wake, want_rx).await });
+        let last_seen = self.resume.remove(host);
+        let task = ex.spawn(async move { watch_host(&t, h, tx, &wake, want_rx, last_seen).await });
         self.watchers.insert(host.to_owned(), (task, want));
     }
 
@@ -1077,6 +1099,7 @@ async fn watch_sessions(
         hosts: stored_hosts,
         rows: stored_rows,
         ended: seed_ended,
+        seen: resume,
     } = seed;
     let (tx, rx) = mpsc::unbounded::<(String, HostEvent)>();
     let (hosts_tx, hosts_rx) = mpsc::unbounded::<(u64, anyhow::Result<Vec<String>>)>();
@@ -1088,6 +1111,7 @@ async fn watch_sessions(
         tx,
         watchers: HashMap::new(),
         want_all: false,
+        resume,
         state: HostSessions::with_stored(stored_rows, seed_ended),
         fixed: fixed.clone(),
         reported: None,

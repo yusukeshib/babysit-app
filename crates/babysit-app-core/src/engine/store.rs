@@ -486,6 +486,9 @@ impl Engine {
             hosts: stored.hosts,
             rows,
             ended: BTreeMap::new(),
+            // An earlier run's hosts: their first streams ask for the
+            // sessions that have not finished.
+            seen: BTreeMap::new(),
         });
     }
 

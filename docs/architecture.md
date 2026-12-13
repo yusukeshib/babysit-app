@@ -252,8 +252,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   3 s for a row once its host's ended rows are in, then looks it up;
   outbox entries of a session missing from its host's list wait for
   that host's ended rows (an ended session's entries fail unsent, as
-  its row says), then go. A watcher started again (`reconnect`) starts
-  from the ended rows shown, until they are read again. Because `cmd` is
+  its row says), then go. Because `cmd` is
   cut, a `pi_rpc` session whose shell script runs pi only after its first
   512 bytes counts as a process, and `$.session.command` and the search
   see the cut text. A babysit older than 0.32.0 rejects `--cmd-max`
@@ -298,8 +297,16 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   them (its stored ended rows until its ended rows arrive, when they are
   needed then). The store keeps the rows shown: those of the streams and
   the ended rows read. Stored rows do not count as the
-  host's report (`list_loaded`) or as a followed list; a watcher started
-  again (`reconnect`) starts from the stored rows still shown. `babysit events` ends when its stdin closes,
+  host's report (`list_loaded`) or as a followed list. A watcher started
+  again (`reconnect`, which iOS sends whenever the app comes back to the
+  foreground) starts as after a restart, from what the list shows: every
+  row stays until its host's new stream reports (rows of hosts whose
+  list arrived in this run as stored rows, their ended rows apart until
+  the ended rows are read again), the hosts of the last `babysit hosts`
+  answer are followed at once, and each host whose list arrived in this
+  run asks in its first stream for what changed since its list was last
+  followed, as a stream that reconnects does, so the sessions that ended
+  meanwhile come as ended. `babysit events` ends when its stdin closes,
   so the app keeps that pipe open. Rows are shared (`Arc`) between the
   host watchers and the engine, not copied. Each row's `status` from
   babysit is shown as is (`dead` when the owner died without recording an

@@ -512,7 +512,11 @@ enum Need {
 /// Its first stream asks for the sessions that have not finished
 /// ([`RUNNING_WINDOW`]); one that reconnects for those changed since the
 /// last stream (or poll) last delivered (plus [`RECONNECT_MARGIN`]; the
-/// list's window, [`SessionScope::RECENT`], once that is as long). The
+/// list's window, [`SessionScope::RECENT`], once that is as long).
+/// `last_seen`: the host's list was followed until then by an earlier
+/// watcher of this run (the engine's list started again, see
+/// `Engine::reconnect`): its first stream is one that reconnects, so
+/// sessions that ended since come with its snapshot. The
 /// host's ended rows (`babysit list`, [`SessionScope::RECENT`], sent as
 /// [`HostEvent::Ended`]) are read after `want_ended` first says the engine
 /// needs them, unless its stream reports them itself, and again after each
@@ -523,6 +527,7 @@ pub async fn watch_host<T: Transport>(
     events: UnboundedSender<(String, HostEvent)>,
     wake: &Wake,
     want_ended: UnboundedReceiver<()>,
+    last_seen: Option<SystemTime>,
 ) {
     let send = |e: HostEvent| events.unbounded_send((host.clone(), e)).is_ok();
     let flags = HostFlags {
@@ -541,7 +546,15 @@ pub async fn watch_host<T: Transport>(
         send(e)
     };
     let (delivered, delivered_rx) = futures::channel::mpsc::unbounded();
-    let follow = follow_host(transport, &host, &follow_send, wake, &flags, &delivered);
+    let follow = follow_host(
+        transport,
+        &host,
+        &follow_send,
+        wake,
+        &flags,
+        &delivered,
+        last_seen,
+    );
     let needs = futures::stream::select(
         want_ended.map(|()| Need::Wanted),
         delivered_rx.map(Need::Delivered),
@@ -578,11 +591,12 @@ async fn follow_host<T: Transport>(
     wake: &Wake,
     flags: &HostFlags,
     delivered: &UnboundedSender<Delivered>,
+    last_seen: Option<SystemTime>,
 ) {
     let mut delay = RETRY;
     // When the last stream (or poll) that delivered its snapshot last
-    // delivered.
-    let mut last_seen: Option<SystemTime> = None;
+    // delivered (an earlier watcher's, at first).
+    let mut last_seen = last_seen;
     // Each falls back to every session once the host rejects `--recent`.
     let mut events_all = false;
     let mut list_all = false;
@@ -1376,10 +1390,22 @@ mod tests {
         host: &Host,
         wake: &Wake,
         want: UnboundedReceiver<()>,
+        done: impl FnMut(&Host) -> bool,
+    ) -> Vec<HostEvent> {
+        watch_until_from(host, wake, want, None, done)
+    }
+
+    /// [`watch_until_with`] for a host an earlier watcher followed until
+    /// `last_seen`.
+    fn watch_until_from(
+        host: &Host,
+        wake: &Wake,
+        want: UnboundedReceiver<()>,
+        last_seen: Option<SystemTime>,
         mut done: impl FnMut(&Host) -> bool,
     ) -> Vec<HostEvent> {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let watch = watch_host(host, "ts://h".into(), tx, wake, want).boxed_local();
+        let watch = watch_host(host, "ts://h".into(), tx, wake, want, last_seen).boxed_local();
         let check = async {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !done(host) {
@@ -1692,6 +1718,28 @@ mod tests {
         assert_eq!(stream_scope(Some(long_ago)), SessionScope::RECENT);
         assert!(SessionScope::RECENT.has_ended());
         assert!(!again.has_ended());
+    }
+
+    /// A watcher started again (the engine's `reconnect`) for a host an
+    /// earlier one followed: its first stream asks for what changed since
+    /// then, as a stream that reconnects does.
+    #[test]
+    fn a_watcher_started_again_asks_for_what_changed_since() {
+        let host = Host::new([Stream::Works]);
+        let (_want, want_rx) = futures::channel::mpsc::unbounded();
+        let since = SystemTime::now() - Duration::from_secs(30);
+        watch_until_from(&host, &Wake::default(), want_rx, Some(since), |h| {
+            h.events.load(Ordering::SeqCst) >= 1
+        });
+        let scopes = host.scopes();
+        let first = scopes.iter().find(|(c, _)| *c == "events").unwrap().1;
+        let within = first.recent.unwrap();
+        assert!(
+            within >= Duration::from_secs(30) + RECONNECT_MARGIN
+                && within <= Duration::from_secs(33) + RECONNECT_MARGIN,
+            "{first:?}"
+        );
+        assert!(!first.has_ended());
     }
 
     /// The ended rows are read once, when first wanted, with the list's
