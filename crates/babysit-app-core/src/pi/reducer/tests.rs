@@ -980,6 +980,9 @@ fn tool_kinds_and_edit_diffs() {
         {"oldText": "p", "newText": "q"}
     ]});
     assert_eq!(edit_diff(&args), "- x\n- y\n+ z\n\n- p\n+ q");
+    // Lines both texts have are context; only the changed ones are marked.
+    let args = serde_json::json!({"path": "a", "oldText": "a\nb\nc", "newText": "a\nB\nc\nd"});
+    assert_eq!(edit_diff(&args), "  a\n- b\n+ B\n  c\n+ d");
     assert_eq!(edit_diff(&serde_json::json!({"command": "ls"})), "");
 }
 

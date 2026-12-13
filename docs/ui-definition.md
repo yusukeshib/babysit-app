@@ -276,8 +276,11 @@ refused.
   interpolation, a file's name, e.g. `"language": "{{ item.file }}"`)
   highlights its code in Xcode's colors when syntect knows the file's
   language (from its extension, or names such as `Makefile`); a `diff`
-  text highlights the code after each line's `- ` / `+ ` marker, and its
-  changed lines get a faint band of their color. Empty or unknown: no
+  text highlights the code after each line's `- ` / `+ ` / `  ` marker.
+  A `diff` text (`- ` removed, `+ ` added, `  ` context lines) shows
+  changed lines on a faint band of their color and, between a removed
+  line and the added line paired with it, the changed words on a
+  stronger one, with or without a `language`. Empty or unknown: no
   highlighting. A tool item's `item.preview_file` is the file its
   preview is the content of (a `write`'s), empty when the preview is a
   result.

@@ -644,6 +644,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "similar",
  "syntect",
  "two-face",
 ]
@@ -664,6 +665,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "similar",
  "url",
  "zstd",
 ]

@@ -1008,21 +1008,14 @@ fn text_run(id: SharedString, text: String, env: &Env) -> AnyElement {
     }
 }
 
-/// [`text_run`] with `highlights` (byte ranges of `text`, in order and
-/// without overlap) in their colors.
+/// [`text_run`] with `styles` (byte ranges of `text`, in order and
+/// without overlap).
 fn highlighted_run(
     id: SharedString,
     text: String,
-    highlights: Vec<(Range<usize>, Hsla)>,
+    styles: Vec<(Range<usize>, HighlightStyle)>,
     env: &Env,
 ) -> AnyElement {
-    let styles = highlights.into_iter().map(|(r, color)| {
-        let style = HighlightStyle {
-            color: Some(color),
-            ..Default::default()
-        };
-        (r, style)
-    });
     if env.selectable {
         SelectableText::new(id, text)
             .highlights(styles)
@@ -1032,6 +1025,38 @@ fn highlighted_run(
             .with_highlights(styles)
             .into_any_element()
     }
+}
+
+/// Text `colors` and `backgrounds` (each by byte ranges, in order and
+/// without overlap among themselves) as one list of styles for
+/// [`highlighted_run`]: cut where either changes.
+fn merge_styles(
+    colors: &[(Range<usize>, Hsla)],
+    backgrounds: &[(Range<usize>, Hsla)],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts: Vec<usize> = colors
+        .iter()
+        .chain(backgrounds)
+        .flat_map(|(r, _)| [r.start, r.end])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let at = |v: &[(Range<usize>, Hsla)], i: usize| {
+        v.iter().find(|(r, _)| r.contains(&i)).map(|(_, c)| *c)
+    };
+    cuts.windows(2)
+        .filter_map(|w| {
+            let (color, background) = (at(colors, w[0]), at(backgrounds, w[0]));
+            (color.is_some() || background.is_some()).then(|| {
+                let style = HighlightStyle {
+                    color,
+                    background_color: background,
+                    ..Default::default()
+                };
+                (w[0]..w[1], style)
+            })
+        })
+        .collect()
 }
 
 /// The colors of `roles` (see [`crate::syntax`]).
@@ -1065,44 +1090,52 @@ fn text_with(
         .font_weight(weight)
         .text_color(env.text_color(style, tint, cx));
     if style == TextStyle::Diff {
-        // One element per line: added lines green, removed lines red.
-        // In a language syntect knows, the code takes Xcode's colors and
-        // the line its color as a band behind it, as GitHub shows a diff.
+        // One element per line, as GitHub shows a diff: a removed line on
+        // a faint red band with a red `-`, an added one on green with a
+        // green `+`, the words that changed between a removed line and
+        // the added one paired with it on a stronger band; context lines
+        // plain. The code takes Xcode's colors in a language syntect knows.
         let p = Palette::global(cx);
         let roles = language.as_deref().and_then(|l| syntax::diff(l, &text));
+        let words = syntax::word_changes(&text);
         let lines = text.lines().enumerate().map(|(i, l)| {
             let color = if l.starts_with('+') {
-                p.green
+                Some(p.green)
             } else if l.starts_with('-') {
-                p.red
+                Some(p.red)
             } else {
-                p.secondary
+                None
             };
             // An empty line still takes a line's height.
             let line = if l.is_empty() { " " } else { l };
             let line_id: SharedString = format!("{id}-{i}").into();
-            let Some(roles) = roles.as_ref().and_then(|r| r.get(i)) else {
-                return div()
-                    .text_color(color)
-                    .child(text_run(line_id, line.to_owned(), env));
-            };
-            let changed = l.starts_with(['+', '-']);
-            let mut highlights = Vec::new();
-            if changed {
-                highlights.push((0..1, color));
+            let mut colors = Vec::new();
+            if let Some(c) = color {
+                colors.push((0..1, c));
             }
-            highlights.extend(syntax_colors(roles, p));
-            let band = if changed {
-                color.opacity(0.12)
-            } else {
-                transparent_black()
+            if let Some(r) = roles.as_ref().and_then(|r| r.get(i)) {
+                colors.extend(syntax_colors(r, p));
+            }
+            let emphasis = match (color, words.get(i)) {
+                (Some(c), Some(w)) => w.iter().map(|r| (r.clone(), c.opacity(0.3))).collect(),
+                _ => Vec::new(),
             };
+            let band = color.map_or(transparent_black(), |c| c.opacity(0.12));
             div()
                 .px(px(4.))
                 .rounded(px(2.))
                 .bg(band)
-                .text_color(if changed { p.label } else { p.secondary })
-                .child(highlighted_run(line_id, line.to_owned(), highlights, env))
+                .text_color(if color.is_some() {
+                    p.label
+                } else {
+                    p.secondary
+                })
+                .child(highlighted_run(
+                    line_id,
+                    line.to_owned(),
+                    merge_styles(&colors, &emphasis),
+                    env,
+                ))
         });
         return d
             .font_family(mono_font())
@@ -1158,7 +1191,12 @@ fn text_with(
             start += line.len() + 1;
         }
         return d
-            .child(highlighted_run(id, text, highlights, env))
+            .child(highlighted_run(
+                id,
+                text,
+                merge_styles(&highlights, &[]),
+                env,
+            ))
             .into_any_element();
     }
     d.child(text_run(id, text, env)).into_any_element()

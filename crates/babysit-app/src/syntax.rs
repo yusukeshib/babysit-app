@@ -37,6 +37,9 @@ pub enum Role {
 /// The roles of one line's runs: byte ranges of the line, in order.
 pub type LineRoles = Vec<(Range<usize>, Role)>;
 
+/// Byte ranges of each line of a text.
+pub type LineRanges = Vec<Vec<Range<usize>>>;
+
 /// The syntax for the file named `path` (its extension, else its name),
 /// if syntect knows it.
 fn find(path: &str) -> Option<&'static SyntaxReference> {
@@ -157,11 +160,12 @@ pub fn code(path: &str, code: &str) -> Option<Arc<Vec<LineRoles>>> {
     })
 }
 
-/// The roles of each line of `diff` (lines `- old` / `+ new` / other, in
-/// groups of removed and added lines, see `edit_diff`), for the code after
-/// each line's two-character marker, or `None` for a language syntect does
-/// not know. The removed and the added lines of an edit are each one piece
-/// of code; a line of neither starts both again.
+/// The roles of each line of `diff` (lines `- old` / `+ new` / `  both`,
+/// edits apart by a blank line, see `edit_diff`), for the code after each
+/// line's two-character marker, or `None` for a language syntect does not
+/// know. The old text (removed and context lines) and the new one (added
+/// and context lines) of an edit are each one piece of code; a blank line
+/// starts both again.
 pub fn diff(path: &str, diff: &str) -> Option<Arc<Vec<LineRoles>>> {
     find(path)?;
     cached(key(&["diff", path, diff]), || {
@@ -173,6 +177,11 @@ pub fn diff(path: &str, diff: &str) -> Option<Arc<Vec<LineRoles>>> {
                 let (h, code) = match l.split_at_checked(2) {
                     Some(("- ", code)) => (&mut old, code),
                     Some(("+ ", code)) => (&mut new, code),
+                    // Context: a line both texts have, in both.
+                    Some(("  ", code)) => {
+                        old.line(code);
+                        (&mut new, code)
+                    }
                     _ => {
                         old = Highlighter::for_file(path).expect("found above");
                         new = Highlighter::for_file(path).expect("found above");
@@ -201,6 +210,123 @@ fn cached(key: u64, make: impl FnOnce() -> Option<Vec<LineRoles>>) -> Option<Arc
         c.insert(key, made.clone());
     }
     Some(made)
+}
+
+/// The changed words of each line of `diff` (as for [`diff`]): byte
+/// ranges of the line. In each run of removed lines followed by added
+/// ones, the n-th removed line and the n-th added line are compared word
+/// by word; what only one of them has is changed. Lines with little in
+/// common (or without a partner) have none: the whole line is the change.
+pub fn word_changes(diff: &str) -> Arc<LineRanges> {
+    static WORDS: LazyLock<Mutex<HashMap<u64, Arc<LineRanges>>>> = LazyLock::new(Mutex::default);
+    let key = key(&["words", diff]);
+    if let Some(hit) = WORDS.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return hit;
+    }
+    let lines: Vec<&str> = diff.lines().collect();
+    let mut out = vec![Vec::new(); lines.len()];
+    let marked = |i: usize, m: &str| lines.get(i).is_some_and(|l| l.starts_with(m));
+    let mut i = 0;
+    while i < lines.len() {
+        if !marked(i, "- ") {
+            i += 1;
+            continue;
+        }
+        let removed = i;
+        while marked(i, "- ") {
+            i += 1;
+        }
+        let added = i;
+        while marked(i, "+ ") {
+            i += 1;
+        }
+        for k in 0..(added - removed).min(i - added) {
+            let (o, n) = (removed + k, added + k);
+            let (old, new) = word_diff(&lines[o][2..], &lines[n][2..]);
+            out[o] = old.into_iter().map(|r| r.start + 2..r.end + 2).collect();
+            out[n] = new.into_iter().map(|r| r.start + 2..r.end + 2).collect();
+        }
+    }
+    let made = Arc::new(out);
+    if let Ok(mut c) = WORDS.lock() {
+        if c.len() >= CACHE_TEXTS {
+            c.clear();
+        }
+        c.insert(key, made.clone());
+    }
+    made
+}
+
+/// `s` as the tokens a word diff compares: runs of letters, digits and
+/// `_` (identifiers, numbers), runs of white space, and every other
+/// character on its own (punctuation), so `item.file` and
+/// `item.preview_file` differ in one token.
+fn tokens(s: &str) -> Vec<&str> {
+    #[derive(PartialEq)]
+    enum Class {
+        Word,
+        Space,
+        Other,
+    }
+    let class = |c: char| {
+        if c.is_alphanumeric() || c == '_' {
+            Class::Word
+        } else if c.is_whitespace() {
+            Class::Space
+        } else {
+            Class::Other
+        }
+    };
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut prev: Option<Class> = None;
+    for (i, c) in s.char_indices() {
+        let k = class(c);
+        let joins = prev.as_ref().is_some_and(|p| *p == k && k != Class::Other);
+        if !joins && i > start {
+            out.push(&s[start..i]);
+            start = i;
+        }
+        prev = Some(k);
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
+}
+
+/// What only `old` and only `new` have, word by word (byte ranges of
+/// each); none when they have too little in common for that to help.
+fn word_diff(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let (old_tokens, new_tokens) = (tokens(old), tokens(new));
+    let d = similar::TextDiff::from_slices(&old_tokens, &new_tokens);
+    if d.ratio() < 0.4 {
+        return (Vec::new(), Vec::new());
+    }
+    let (mut o, mut n) = (0, 0);
+    let (mut olds, mut news): (Vec<Range<usize>>, Vec<Range<usize>>) = (Vec::new(), Vec::new());
+    let push = |v: &mut Vec<Range<usize>>, r: Range<usize>| match v.last_mut() {
+        Some(last) if last.end == r.start => last.end = r.end,
+        _ => v.push(r),
+    };
+    for c in d.iter_all_changes() {
+        let len = c.value().len();
+        match c.tag() {
+            similar::ChangeTag::Equal => {
+                o += len;
+                n += len;
+            }
+            similar::ChangeTag::Delete => {
+                push(&mut olds, o..o + len);
+                o += len;
+            }
+            similar::ChangeTag::Insert => {
+                push(&mut news, n..n + len);
+                n += len;
+            }
+        }
+    }
+    (olds, news)
 }
 
 #[cfg(test)]
@@ -253,6 +379,21 @@ mod tests {
         assert!(Highlighter::for_file("notes.unknown-ext").is_none());
         assert!(Highlighter::for_file("").is_none());
         assert!(code("a.unknown-ext", "x").is_none());
+    }
+
+    #[test]
+    fn changed_words_of_paired_lines() {
+        let d = "  keep\n- \"language\": \"{{ item.file }}\",\n+ \"language\": \"{{ item.preview_file }}\",\n+ extra";
+        let w = word_changes(d);
+        let lines: Vec<&str> = d.lines().collect();
+        let words = |i: usize| -> Vec<&str> { w[i].iter().map(|r| &lines[i][r.clone()]).collect() };
+        assert!(words(0).is_empty(), "context");
+        assert_eq!(words(1), ["file"]);
+        assert_eq!(words(2), ["preview_file"]);
+        assert!(words(3).is_empty(), "no partner: the whole line");
+        // Nothing in common: no words.
+        let w = word_changes("- alpha beta\n+ gamma delta");
+        assert!(w[0].is_empty() && w[1].is_empty());
     }
 
     #[test]
