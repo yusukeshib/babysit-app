@@ -111,6 +111,9 @@ impl Engine {
     /// The data model changed: publish it soon, and write what the store
     /// keeps of it (see [`super::store`]).
     pub(super) fn mark(&mut self) {
+        // Whatever changed may need ended rows (the filter, an open, an
+        // outbox entry, a kept dialog).
+        self.want_ended_rows();
         self.store_touched();
         let p = &mut self.publishing;
         p.dirty = true;

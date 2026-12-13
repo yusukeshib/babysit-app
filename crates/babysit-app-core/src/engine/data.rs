@@ -419,8 +419,14 @@ pub struct DeckData<'a> {
     /// `local`).
     hosts_error: Option<&'a str>,
     /// Every known host (`local` and `babysit hosts`) has reported its list
-    /// or an error at least once.
+    /// or an error at least once. A host's list holds the sessions that
+    /// have not finished (and those that ended while it was followed);
+    /// the others are read when needed (see `ended_loading`).
     list_loaded: bool,
+    /// The list is loaded, the filter shows ended sessions, and some
+    /// host's are still being read (each host's are read once, when first
+    /// needed).
+    ended_loading: bool,
     /// While the list has rows but no host's list is followed (every
     /// stream failed): how old the rows are, from when a host's list was
     /// last known to be followed, e.g. `offline · list updated 3 min ago`.
@@ -855,6 +861,7 @@ impl Engine {
             list_error: self.list.list_error.as_deref(),
             hosts_error: self.list.hosts_error.as_deref(),
             list_loaded: self.list.list_loaded,
+            ended_loading: self.list.ended_loading(),
             list_stale_text: self.list_stale_text(),
             busy: self.busy.as_deref(),
             notices: self.notices.iter().rev().map(NoticeData::new).collect(),

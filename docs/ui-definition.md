@@ -541,8 +541,11 @@ refused.
   (`loading`, `more`, `kept_all`; the default log list loads it with
   `on_reach_start`), then lines keyed by where they start; `count`;
   `prepended`, as `$.current.prepended`) and
-  `$.screen` (process views), `$.filter`, `$.hosts`, `$.deck` (list errors,
-  `list_stale_text`: how old the rows are while no host's list is
+  `$.screen` (process views), `$.filter` (`total` and `hidden` count the
+  rows loaded: ended sessions not read yet are not counted), `$.hosts`, `$.deck` (list errors,
+  `list_loaded` once every host reported its running sessions,
+  `ended_loading` while the filter shows ended sessions and some host's
+  are still being read, `list_stale_text`: how old the rows are while no host's list is
   followed, e.g. `offline · list updated 3 min ago`, empty otherwise;
   a host whose list stream worked in this run and ended is not an error
   while it reconnects, only after 15 s down (`<host>: reconnecting…`);

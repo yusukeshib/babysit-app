@@ -60,7 +60,7 @@ async fn run_once(transport: &SharedTransport, spec: &RunSpec, wake: &Wake) -> R
             if repeated
                 && exists
                 && let Some(id) = &spec.id
-                && let Ok(rows) = transport.list(&spec.host, SessionScope::Recent).await
+                && let Ok(rows) = transport.list(&spec.host, SessionScope::RECENT).await
                 && rows
                     .iter()
                     .any(|r| r.id == *id && r.namespace.as_deref() == Some(&spec.namespace))

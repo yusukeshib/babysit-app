@@ -682,7 +682,11 @@ fn live_data(
                         Event::Snapshot { header, .. } | Event::Patch { header, .. } => header,
                     };
                 }
-                return Ok((data, header));
+                // The ended sessions the filter shows are read after the
+                // list (see `$.deck.ended_loading`).
+                if data["deck"]["ended_loading"] != true {
+                    return Ok((data, header));
+                }
             }
             if std::time::Instant::now() >= deadline {
                 bail!(

@@ -19,12 +19,12 @@ fn reads_hosts_list_events_status_and_log() {
         assert!(hosts.contains(&host), "{hosts:?}");
         eprintln!("hosts: {hosts:?}");
 
-        let rows = t.list(&host, SessionScope::All).await.unwrap();
+        let rows = t.list(&host, SessionScope::ALL).await.unwrap();
         eprintln!("{} sessions on {host}", rows.len());
         assert!(rows.iter().all(|r| r.host == host));
 
         // The event stream starts with `hello`.
-        let mut events = t.events(&host, SessionScope::All).unwrap();
+        let mut events = t.events(&host, SessionScope::ALL).unwrap();
         let mut first = Vec::new();
         let mut byte = [0u8; 1];
         while first.last() != Some(&b'\n') {

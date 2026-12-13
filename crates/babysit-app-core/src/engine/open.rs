@@ -40,6 +40,17 @@ use crate::tail::{
 };
 use crate::transport::{SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _};
 
+/// Who waits for a session's row from its host's full list (see
+/// [`Engine::look_up_session`]).
+#[derive(Debug, Clone, Copy)]
+enum LookUp {
+    /// The pending open numbered `seq` (a link's or not).
+    Open { seq: u64, link: bool },
+    /// The open session, opened from a stored row its host's list (with
+    /// its ended rows) does not have.
+    OpenSession,
+}
+
 /// Now, in milliseconds since the epoch (the clock of dialog timeouts:
 /// the app's own, never compared with pi's timestamps).
 fn now_ms() -> u64 {
@@ -460,9 +471,23 @@ impl Engine {
         let Some(open) = &self.open else { return };
         let Some(row) = self.list.row(&open.session) else {
             // Opened from a stored row, and this run's list of its host
-            // does not have it: opened again read-only (see `open_as`).
+            // does not have it: it ended before the host's stream started,
+            // or went. It is found as any session the rows do not have:
+            // its host's ended rows, then its host's full list (see
+            // `look_up_session`). Until then, it stays as it opened
+            // (opened again without its row, it would lose its start, and
+            // its mirror with it); not found, it is opened again read-only
+            // (see `open_as`).
             if open.unconfirmed && !self.list.unconfirmed.contains(&open.session.host) {
                 let (session, kind) = (open.session.clone(), open.conn.kind);
+                if self.ended_rows_pending(&session.host) {
+                    return self.want_ended_of(&session.host);
+                }
+                // Not among them either: an older one is looked up in its
+                // host's full list, as an open does.
+                if self.list.healthy_hosts.contains(&session.host) {
+                    return self.look_up_session(session, LookUp::OpenSession);
+                }
                 self.open_as(session, kind, true);
             }
             return;
@@ -495,6 +520,15 @@ impl Engine {
         }
     }
 
+    /// Whether `session` is the open session, opened without a stored row
+    /// (one just started, say): nothing of it waits for its host's ended
+    /// rows (its row comes with the stream).
+    pub(super) fn opened_live(&self, session: &SessionRef) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.session == *session && !o.unconfirmed)
+    }
+
     /// Reopens the session opened last once the list shows it. Hosts
     /// report separately, so it waits up to [`PENDING_OPEN_TIMEOUT`] for its
     /// row; a session no longer listed is not opened.
@@ -509,6 +543,8 @@ impl Engine {
             return self.open_session(session);
         }
         self.pending_restore = Some(session.clone());
+        // It may have ended before its host's stream started.
+        self.want_ended_rows();
         self.spawn_task(|weak| async move {
             Timer::after(PENDING_OPEN_TIMEOUT).await;
             let Some(e) = weak.upgrade() else { return };
@@ -558,16 +594,19 @@ impl Engine {
     }
 
     /// See [`Self::open_session`] and [`Self::open_link`] (`link`).
-    fn open_listed(&mut self, session: SessionRef, link: bool) {
+    pub(super) fn open_listed(&mut self, session: SessionRef, link: bool) {
         // Any open replaces a pending restore.
         self.pending_restore = None;
         // Its kind comes from its list row. Each host's list arrives on its
         // own, so a session not listed yet waits for its row, up to
         // PENDING_OPEN_TIMEOUT (then it opens as what the list says now).
-        // A link waits only LINK_ROW_GRACE when its host has reported.
-        // A session its host still does not list then is looked up in the
-        // host's full list (see `look_up_session`). One timer (or lookup)
-        // per open: asking again while it waits starts no other.
+        // A session that ended before its host's stream started is not in
+        // it: the host's ended rows are read. A link waits only
+        // LINK_ROW_GRACE when its host has reported with its ended rows
+        // (or once they arrive, see `ended_rows_arrived`). A session its
+        // host still does not list then is looked up in the host's full
+        // list (see `look_up_session`). One timer (or lookup) per open:
+        // asking again while it waits starts no other.
         // When the row arrives later with another kind, the session reopens
         // as that (see `follow_open_row`).
         if self.transport.is_some() && !self.list.is_listed(&session) {
@@ -585,11 +624,12 @@ impl Engine {
                 seq,
                 link,
             });
-            let wait = if link && self.list.healthy_hosts.contains(&session.host) {
+            let wait = if link && self.host_lists_all(&session.host) {
                 LINK_ROW_GRACE
             } else {
                 PENDING_OPEN_TIMEOUT
             };
+            self.want_ended_rows();
             self.spawn_task(|weak| async move {
                 Timer::after(wait).await;
                 let Some(e) = weak.upgrade() else { return };
@@ -608,6 +648,12 @@ impl Engine {
         self.open_session_as(session, kind);
     }
 
+    /// Whether `host`'s list says which sessions it has: it is read
+    /// without an error, with its ended rows.
+    fn host_lists_all(&self, host: &str) -> bool {
+        self.list.healthy_hosts.contains(host) && self.list.ended_hosts.contains(host)
+    }
+
     /// The wait for `session`'s row is over and the row is not there. A
     /// session its host lists fine without it is looked up in the host's
     /// full list ([`Self::look_up_session`]); anything else opens as what
@@ -621,52 +667,81 @@ impl Engine {
             return self.unknown_link_host(&session);
         }
         if self.list.healthy_hosts.contains(&session.host) {
-            return self.look_up_session(session, link, seq);
+            return self.look_up_session(session, LookUp::Open { seq, link });
         }
         let kind = self.kind_of(&session);
         self.open_session_as(session, kind);
     }
 
-    /// `session`'s host lists fine without it. Its list leaves out the
-    /// sessions that ended before its `--recent` window (see
-    /// [`SessionScope::Recent`]), so its full list is read for the row:
-    /// found, it is kept ([`super::list::SessionList::looked_up`]) and the
-    /// session opens as it says (an ended deck session read-only, as from
-    /// its list row). Not found there (or the full list cannot be read), a
-    /// link's session is not opened (a notice says why), and anything else
-    /// opens as what the list says now. It goes on with the wait for the
-    /// row (the [`PendingOpen`] numbered `seq`): asking again meanwhile
-    /// starts no other lookup, a row that arrives opens the session at
-    /// once, and any other open drops its answer.
-    fn look_up_session(&mut self, session: SessionRef, link: bool, seq: u64) {
+    /// The last step of finding a session the rows do not have (one way
+    /// for every open, link and restore, and for the open session): its
+    /// host's ended rows were wanted first (see
+    /// [`Engine::want_ended_rows`]), and `session`'s host lists fine
+    /// without it, ended rows and all. Its list leaves out the sessions
+    /// that ended before the `--recent` window (see
+    /// [`SessionScope::RECENT`]), so its full list is read for the row:
+    /// found, it is kept ([`super::list::SessionList::looked_up`]) and
+    /// serves as the session's list row. Then `waiter` goes on:
+    ///
+    /// - [`LookUp::Open`]: the session opens as the row says (an ended
+    ///   deck session read-only, as from its list row). Not found there
+    ///   (or the full list cannot be read), a link's session is not opened
+    ///   (a notice says why), and anything else opens as what the list says
+    ///   now. It goes on with the wait for the row (the [`PendingOpen`]
+    ///   numbered `seq`): asking again meanwhile starts no other lookup, a
+    ///   row that arrives opens the session at once, and any other open
+    ///   drops its answer.
+    /// - [`LookUp::OpenSession`]: the open session, opened from a stored
+    ///   row, keeps going as the row says (see [`Self::follow_open_row`]);
+    ///   without one, it opens again read-only. One lookup at a time;
+    ///   opening another session drops its answer.
+    fn look_up_session(&mut self, session: SessionRef, waiter: LookUp) {
         let Some(transport) = self.transport.clone() else {
-            return self.open_unlisted(session, link);
+            if let LookUp::Open { link, .. } = waiter {
+                self.open_unlisted(session, link);
+            }
+            return;
         };
-        self.pending_open = Some(PendingOpen {
-            session: session.clone(),
-            seq,
-            link,
-        });
+        match waiter {
+            LookUp::Open { seq, link } => {
+                self.pending_open = Some(PendingOpen {
+                    session: session.clone(),
+                    seq,
+                    link,
+                });
+            }
+            LookUp::OpenSession => {
+                if self.list.looking_up.as_ref() == Some(&session) {
+                    return;
+                }
+                self.list.looking_up = Some(session.clone());
+            }
+        }
         self.spawn_task(|weak| async move {
-            let rows = transport.list(&session.host, SessionScope::All).await;
+            let rows = transport.list(&session.host, SessionScope::ALL).await;
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
-            if e.pending_open.as_ref().map(|p| p.seq) != Some(seq) {
+            let waits = match waiter {
+                LookUp::Open { seq, .. } => e.pending_open.as_ref().map(|p| p.seq) == Some(seq),
+                LookUp::OpenSession => e.list.looking_up.as_ref() == Some(&session),
+            };
+            if !waits {
                 return;
             }
-            e.pending_open = None;
-            match rows {
-                Ok(rows) => match rows
-                    .into_iter()
+            match waiter {
+                LookUp::Open { .. } => e.pending_open = None,
+                LookUp::OpenSession => e.list.looking_up = None,
+            }
+            let found = rows.map(|rows| {
+                rows.into_iter()
                     .find(|r| r.host == session.host && r.id == session.id)
-                {
-                    Some(row) => {
-                        e.list.looked_up = Some(Arc::new(row));
-                        e.open_listed(session, link);
-                    }
-                    None => e.open_unlisted(session, link),
-                },
-                Err(err) if link => {
+            });
+            if let Ok(Some(row)) = &found {
+                e.list.looked_up = Some(Arc::new(row.clone()));
+            }
+            match (waiter, found) {
+                (LookUp::Open { link, .. }, Ok(Some(_))) => e.open_listed(session, link),
+                (LookUp::Open { link: true, .. }, Err(err)) => {
                     let text = format!(
                         "cannot look up session {} on {}: {err:#}",
                         session.id,
@@ -675,7 +750,18 @@ impl Engine {
                     // An error, as an action that failed: the open did.
                     e.notify(NoticeLevel::Error, text);
                 }
-                Err(_) => e.open_unlisted(session, link),
+                (LookUp::Open { link, .. }, _) => e.open_unlisted(session, link),
+                (LookUp::OpenSession, Ok(Some(_))) => e.follow_open_row(),
+                (LookUp::OpenSession, _) => {
+                    // Nothing says it runs: it is only read.
+                    if let Some(open) = &e.open
+                        && open.session == session
+                        && open.unconfirmed
+                    {
+                        let kind = open.conn.kind;
+                        e.open_as(session, kind, true);
+                    }
+                }
             }
             e.mark();
         })
@@ -771,6 +857,9 @@ impl Engine {
             .is_some_and(|r| r.host != session.host || r.id != session.id)
         {
             self.list.looked_up = None;
+        }
+        if self.list.looking_up.as_ref() != Some(&session) {
+            self.list.looking_up = None;
         }
         self.pending_restore = None;
         if self.list.last_session.as_ref() != Some(&session) {

@@ -485,6 +485,7 @@ impl Engine {
         list.seed = Some(ListSeed {
             hosts: stored.hosts,
             rows,
+            ended: BTreeMap::new(),
         });
     }
 

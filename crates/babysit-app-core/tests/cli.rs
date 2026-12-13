@@ -188,7 +188,7 @@ fn a_failed_stream_process_is_reported() {
 
     // clap's usage error: babysit lacks the subcommand.
     let path = script("usage.sh");
-    let mut events = cli(&path).events("local", SessionScope::Recent).unwrap();
+    let mut events = cli(&path).events("local", SessionScope::RECENT).unwrap();
     within(10, events.reader.read_to_end(&mut Vec::new())).unwrap();
     let e = within(10, events.guard.finish()).unwrap_err();
     assert!(e.downcast_ref::<ProcessFailed>().unwrap().is_usage_error());
@@ -209,22 +209,29 @@ fn list_asks_for_its_scope_and_reports_a_rejected_command_line() {
         rows[0].id.clone()
     };
     assert!(
-        args(SessionScope::Recent).ends_with("list --json --recent 6h"),
+        args(SessionScope::RECENT).ends_with("list --json --recent 6h"),
         "{}",
-        args(SessionScope::Recent)
+        args(SessionScope::RECENT)
     );
     assert!(
-        args(SessionScope::All).ends_with("list --json"),
+        args(SessionScope::ALL).ends_with("list --json"),
         "{}",
-        args(SessionScope::All)
+        args(SessionScope::ALL)
+    );
+    // A short window in seconds, and cut command lines (babysit 0.32.0).
+    let running = SessionScope::within(std::time::Duration::from_millis(1500)).cmd_max(Some(512));
+    assert!(
+        args(running).ends_with("list --json --recent 2s --cmd-max 512"),
+        "{}",
+        args(running)
     );
 
     let path = script("old-list.sh");
-    let e = within(10, cli(&path).list("local", SessionScope::Recent)).unwrap_err();
+    let e = within(10, cli(&path).list("local", SessionScope::RECENT)).unwrap_err();
     let failed = e.downcast_ref::<ProcessFailed>().expect("a ProcessFailed");
     assert!(failed.is_usage_error(), "{failed}");
     assert!(
-        within(10, cli(&path).list("local", SessionScope::All))
+        within(10, cli(&path).list("local", SessionScope::ALL))
             .unwrap()
             .is_empty()
     );
@@ -360,7 +367,7 @@ fn events_stay_open_and_log_ends_at_the_end() {
     .expect("start a session");
     let result = std::panic::catch_unwind(|| {
         // Every session: CI's babysit may predate `--recent`.
-        let mut events = cli.events("local", SessionScope::All).unwrap();
+        let mut events = cli.events("local", SessionScope::ALL).unwrap();
         let pid = cli.stream_pids()[0] as i32;
         let mut seen = String::new();
         within(20, async {

@@ -325,7 +325,9 @@ pub struct FilterData<'a> {
     host_choices: Vec<String>,
     /// The filter equals the default (deck + pi_rpc, running only).
     is_default: bool,
-    /// Rows shown, rows listed, rows hidden by the filter.
+    /// Rows shown, rows listed, rows hidden by the filter. Rows loaded
+    /// only: the ended sessions not read yet (with Running Only on, only
+    /// those that are needed are) are not counted.
     shown: usize,
     total: usize,
     hidden: usize,

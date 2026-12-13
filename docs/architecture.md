@@ -202,13 +202,67 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
     anything the app wrote would be read by pi as if its owner sent it.
     To instruct it, ask its owner.
   - `process`: anything else. Read-only Log and Screen views.
-- **The list** follows one `babysit events --recent 6h` stream per host
-  (`hello`, a snapshot, then changes), so only sessions that have not
-  finished or changed within six hours cross the network, not a host's whole
-  history. A babysit older than 0.28.0 rejects `--recent` (clap's usage
-  error) and is asked for every session instead; a stream that ends after
-  `hello` (babysit ends its streams when it is upgraded) asks for recent
-  sessions again. The list watcher is the one owner of the host
+- **The list** follows one `babysit events --recent 1s --cmd-max 512`
+  stream per host (`hello`, a snapshot, then changes): its snapshot holds
+  only the sessions that have not finished (dead ones too), and every
+  `cmd` element is cut to 512 bytes (with `…`; rows otherwise carry whole
+  scripts, up to 22 KB). Measured on six hosts, the six-hour list this
+  replaced was 5,067 rows (4.4 MB) on every start and reconnect, of
+  which 23 rows (19 KB) ran. Sessions the stream reported stay reported
+  as they end. A stream that reconnects asks for the sessions changed
+  since the last one (or poll) last delivered (wall-clock time, plus
+  60 s for connecting and babysit's scan; `6h` once that is as long), so
+  the sessions that ended meanwhile come with its snapshot; a later
+  snapshot that leaves out a session the stream reported ended keeps it
+  as an ended row, one it reported running was removed. The ended
+  sessions of the last six hours are read per host, with `babysit list
+  --json --recent 6h --cmd-max 512`, only when needed: every host's once
+  the filter shows ended sessions (searching them too; wanted before any
+  stream starts when the filter already shows them), and a host's when
+  a session the engine has to know about has no row, or only a stored
+  one that says it ended (one being opened, by a link or restored, one
+  with outbox entries or kept dialogs, or the open session opened from a
+  stored row; it may have ended before the stream started; not a session
+  just started, whose row comes with the stream). They are read again
+  after a stream that reconnects while they are wanted (sessions removed
+  meanwhile go, and those that left the window), and after one whose
+  snapshot took longer than that margin (less a second) to arrive; a
+  failed read is tried again after a pause up to 60 s (the wake cuts it
+  short), told once on stderr. They hold only sessions that ended (a
+  running one is the stream's to report), and leave out the sessions the
+  stream removes while they are read. They merge with the stream's
+  rows, which win (newer); a session the stream reports again is the
+  stream's. The list counts as loaded without them;
+  `$.deck.ended_loading` says the filter shows ended sessions and some
+  followed host's are still being read (the default definition shows
+  `Loading ended sessions…` under `Loading sessions…`, a loading state of
+  the list, not a toast). `$.filter.total` and `$.filter.hidden` count
+  the rows loaded: with Running Only on, the ended sessions not read are
+  not counted.
+
+  A session the rows do not have is found one way, whatever needs it (an
+  open, a link, a restore, or the open session whose stored row this
+  run's list does not have): first its host's ended rows are wanted (as
+  above); once they are in and it is still missing from a host that
+  lists fine, its host's full list is read for its row (`babysit list
+  --json`, 2-5 MB; see Links below), kept as the session's row without a
+  sidebar row. Until then the open session stays as it opened from its
+  stored row (opened again without its row, it would lose its start and
+  its mirror); not found, it opens again read-only. A link waits up to
+  3 s for a row once its host's ended rows are in, then looks it up;
+  outbox entries of a session missing from its host's list wait for
+  that host's ended rows (an ended session's entries fail unsent, as
+  its row says), then go. A watcher started again (`reconnect`) starts
+  from the ended rows shown, until they are read again. Because `cmd` is
+  cut, a `pi_rpc` session whose shell script runs pi only after its first
+  512 bytes counts as a process, and `$.session.command` and the search
+  see the cut text. A babysit older than 0.32.0 rejects `--cmd-max`
+  (clap's usage error) and is asked without it; one older than 0.28.0
+  rejects `--recent` too and is asked for every session instead (its
+  stream then holds the ended rows: no `list` for them); a stream that
+  ends after `hello` (babysit ends its streams when it is upgraded) asks
+  with both again. What a host takes is remembered by its watcher, for
+  its stream and its ended rows' `list`. The list watcher is the one owner of the host
   set. The fixed hosts start at once: the transport's own
   (`Transport::base_hosts`: `local` for the CLI, none for the tailnet
   transport), then the hosts the user added (`add_host`,
@@ -222,8 +276,14 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (`$.deck.list_loaded`) once every known host has reported its snapshot
   or an error. A host whose babysit rejects the `events` command line
   even without `--recent` (an older babysit) has its list polled every 5 s
-  instead (`list --json --recent 6h`, or every session once that is
-  rejected), and `events` tried again every 60 s; any other end of a stream
+  instead (`list --json --recent 6h`, with `--cmd-max 512` until that is
+  rejected, or every session once `--recent` is; a poll holds the ended
+  rows), and `events` tried again every 60 s, with both flags again (a
+  transport whose stream cannot start at all is asked for every session,
+  then polled, keeping `--cmd-max`: only a usage error says a host does
+  not take it). An older babysit's ended rows are not listed for every
+  session before its stream (asked for every session too) has
+  delivered its snapshot, which holds them; any other end of a stream
   is a disconnect, tried again after 3 s (a stream that ends before `hello`,
   or a failed poll, doubles the pause up to 10 s; see Flaky networks
   below). Such an end is routine for a host whose stream worked in this
@@ -233,8 +293,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   15 s. A host that never connected in this run shows its error at once.
   At start, the rows and the `babysit hosts` answer the store kept
   show at once: the stored hosts are followed at once (until `babysit
-  hosts` answers), and each host's stored rows show until its first
-  snapshot of this run replaces them. Stored rows do not count as the
+  hosts` answers, so on iOS no host waits for that call), and each
+  host's stored rows show until its first snapshot of this run replaces
+  them (its stored ended rows until its ended rows arrive, when they are
+  needed then). The store keeps the rows shown: those of the streams and
+  the ended rows read. Stored rows do not count as the
   host's report (`list_loaded`) or as a followed list; a watcher started
   again (`reconnect`) starts from the stored rows still shown. `babysit events` ends when its stdin closes,
   so the app keeps that pipe open. Rows are shared (`Arc`) between the
@@ -837,7 +900,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   in-memory cache of transcripts, which an iPhone has little memory for.
 - `babysit events` instead of polling: polling all hosts moved about 5 MB
   every 5 s. `--recent` (babysit 0.28.0) keeps the snapshot to recent
-  sessions; every session of a host is 2-5 MB.
+  sessions; every session of a host is 2-5 MB. Running sessions first
+  (`--recent 1s`, `--cmd-max`, babysit 0.32.0): the default filter shows
+  running pi sessions, and the six hours of ended ones were 99.5% of what
+  every start and reconnect moved; they are read when something needs
+  them.
 
 ## babysit:// links
 
@@ -858,9 +925,11 @@ from outside the app keeps `local` as this Mac. A link naming this Mac's own
 tailnet host (`ts://<name>`, as `babysit tailnet status --json` reports its
 node `babysit-<name>`) opens the local session. A link opens its session
 whether or not the filter or a closed host section hides its row. The list
-holds only sessions that run or changed in the last 6 hours (`--recent`),
-so a session its host lists fine without is looked up in the host's full
-list (`babysit list --json`, once, 2-5 MB) and opens as that row says: a
+holds only running sessions and, when needed, those that ended in the last
+6 hours (`--recent`), so a session not in the rows is found as any is (see
+The list above): its host's ended rows first, then, when its host lists
+fine without it, the host's full list (`babysit list --json`, once, 2-5 MB),
+and it opens as that row says: a
 pi session that ended long ago opens read-only, without a row in the
 sidebar. When the full list has no such session either, a notice says it
 was not found (or that the full list could not be read). Any other open of

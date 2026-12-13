@@ -65,9 +65,13 @@
 //!   view, and a Screen view refreshed from `babysit screenshot` while shown
 //!   (once the process ended, taken once) ([`open::Body::Process`]).
 //!
-//! A host lists only its sessions that run or changed lately (`list
-//! --recent`): one opened (by a link, say) that its host lists fine without
-//! is looked up in the host's full list, and opens as that row says.
+//! A host's list holds its sessions that run and, when needed, those that
+//! ended lately (`--recent`). A session the rows do not have (one opened,
+//! by a link, say, or the open session whose stored row this run's list
+//! does not have) is found one way: its host's ended rows first
+//! ([`Engine::want_ended_rows`]), then, when its host lists fine without
+//! it, the host's full list (`Engine::look_up_session`); it goes on as
+//! that row says.
 //!
 //! A session whose row says it no longer runs is never followed: its driver
 //! is told ([`crate::pi::sync::EndSignal`]) and reads only what is there. A
