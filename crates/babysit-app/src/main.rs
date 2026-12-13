@@ -23,6 +23,7 @@ mod ios_pinch;
 mod menu;
 mod sigterm;
 mod style;
+mod syntax;
 mod update;
 mod window;
 mod window_state;

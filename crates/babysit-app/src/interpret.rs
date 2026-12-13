@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -29,6 +30,7 @@ use crate::style::{
     Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, UI_FONT, control_text_size, mono_font,
     text_metrics, touch,
 };
+use crate::syntax;
 use crate::window::{Download, OptionSelect, WindowView};
 
 /// A list state and the items it was last synced to.
@@ -956,6 +958,7 @@ fn untemplated(item: &Value, env: &Env, cx: &App) -> AnyElement {
         false,
         None,
         None,
+        None,
         env,
         cx,
     );
@@ -1002,6 +1005,40 @@ fn text_run(id: SharedString, text: String, env: &Env) -> AnyElement {
     }
 }
 
+/// [`text_run`] with `highlights` (byte ranges of `text`, in order and
+/// without overlap) in their colors.
+fn highlighted_run(
+    id: SharedString,
+    text: String,
+    highlights: Vec<(Range<usize>, Hsla)>,
+    env: &Env,
+) -> AnyElement {
+    let styles = highlights.into_iter().map(|(r, color)| {
+        let style = HighlightStyle {
+            color: Some(color),
+            ..Default::default()
+        };
+        (r, style)
+    });
+    if env.selectable {
+        SelectableText::new(id, text)
+            .highlights(styles)
+            .into_any_element()
+    } else {
+        StyledText::new(text)
+            .with_highlights(styles)
+            .into_any_element()
+    }
+}
+
+/// The colors of `roles` (see [`crate::syntax`]).
+fn syntax_colors(roles: &[(Range<usize>, syntax::Role)], p: &Palette) -> Vec<(Range<usize>, Hsla)> {
+    roles
+        .iter()
+        .map(|(r, role)| (r.clone(), p.syntax(*role)))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn text_with(
     id: SharedString,
@@ -1013,6 +1050,7 @@ fn text_with(
     grow: bool,
     url: Option<String>,
     file: Option<String>,
+    language: Option<String>,
     env: &Env,
     cx: &App,
 ) -> AnyElement {
@@ -1025,7 +1063,10 @@ fn text_with(
         .text_color(env.text_color(style, tint, cx));
     if style == TextStyle::Diff {
         // One element per line: added lines green, removed lines red.
+        // In a language syntect knows, the code takes Xcode's colors and
+        // the line its color as a band behind it, as GitHub shows a diff.
         let p = Palette::global(cx);
+        let roles = language.as_deref().and_then(|l| syntax::diff(l, &text));
         let lines = text.lines().enumerate().map(|(i, l)| {
             let color = if l.starts_with('+') {
                 p.green
@@ -1036,11 +1077,29 @@ fn text_with(
             };
             // An empty line still takes a line's height.
             let line = if l.is_empty() { " " } else { l };
-            div().text_color(color).child(text_run(
-                format!("{id}-{i}").into(),
-                line.to_owned(),
-                env,
-            ))
+            let line_id: SharedString = format!("{id}-{i}").into();
+            let Some(roles) = roles.as_ref().and_then(|r| r.get(i)) else {
+                return div()
+                    .text_color(color)
+                    .child(text_run(line_id, line.to_owned(), env));
+            };
+            let changed = l.starts_with(['+', '-']);
+            let mut highlights = Vec::new();
+            if changed {
+                highlights.push((0..1, color));
+            }
+            highlights.extend(syntax_colors(roles, p));
+            let band = if changed {
+                color.opacity(0.12)
+            } else {
+                transparent_black()
+            };
+            div()
+                .px(px(4.))
+                .rounded(px(2.))
+                .bg(band)
+                .text_color(if changed { p.label } else { p.secondary })
+                .child(highlighted_run(line_id, line.to_owned(), highlights, env))
         });
         return d
             .font_family(mono_font())
@@ -1077,6 +1136,27 @@ fn text_with(
     }
     if grow {
         d = d.flex_1().min_w_0();
+    }
+    // Code of a file: in Xcode's colors when syntect knows its language.
+    let roles = language
+        .as_deref()
+        .filter(|_| mono)
+        .and_then(|l| syntax::code(l, &text));
+    if let Some(roles) = roles {
+        let p = Palette::global(cx);
+        let mut highlights = Vec::new();
+        let mut start = 0;
+        for (line, line_roles) in text.split('\n').zip(roles.iter()) {
+            highlights.extend(
+                syntax_colors(line_roles, p)
+                    .into_iter()
+                    .map(|(r, c)| (r.start + start..r.end + start, c)),
+            );
+            start += line.len() + 1;
+        }
+        return d
+            .child(highlighted_run(id, text, highlights, env))
+            .into_any_element();
     }
     d.child(text_run(id, text, env)).into_any_element()
 }
@@ -2079,6 +2159,10 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .as_deref()
                 .map(|f| env.text(f))
                 .filter(|f| !f.trim().is_empty()),
+            p.language
+                .as_deref()
+                .map(|l| env.text(l))
+                .filter(|l| !l.trim().is_empty()),
             env,
             cx,
         ),

@@ -428,6 +428,14 @@ pub struct TextProps {
     /// Empty: plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// The name of the file the text is code of, with `{{ path }}`
+    /// interpolation (e.g. `{{ item.file }}`): its language (from the
+    /// extension, or names such as `Makefile`) highlights the code in
+    /// Xcode's colors. For a `diff` text, the code after each line's
+    /// two-character marker (`- ` / `+ `). Empty, or a language not known:
+    /// no highlighting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

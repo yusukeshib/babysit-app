@@ -965,7 +965,7 @@
                     "visible": "!$.view.touch",
                     "children": [
                       { "id": "tool-preview-hint-above", "type": "text", "text": "{{ item.preview_hint_above }}", "style": "code_tertiary", "visible": "item.preview_hint_above" },
-                      { "id": "tool-preview-text", "type": "text", "text": "{{ item.preview_text }}", "style": "code", "visible": "!item.is_error" },
+                      { "id": "tool-preview-text", "type": "text", "text": "{{ item.preview_text }}", "style": "code", "language": "{{ item.preview_file }}", "visible": "!item.is_error" },
                       { "id": "tool-preview-error", "type": "text", "text": "{{ item.preview_text }}", "style": "code_error", "visible": "item.is_error" },
                       { "id": "tool-preview-hint", "type": "text", "text": "{{ item.preview_hint_below }}", "style": "code_tertiary", "visible": "item.preview_hint_below" }
                     ]
@@ -980,7 +980,7 @@
                 "padding_y": 8,
                 "visible": "item.has_diff",
                 "children": [
-                  { "id": "tool-diff-text", "type": "text", "text": "{{ item.diff_text }}", "style": "diff" }
+                  { "id": "tool-diff-text", "type": "text", "text": "{{ item.diff_text }}", "style": "diff", "language": "{{ item.file }}" }
                 ]
               },
               {

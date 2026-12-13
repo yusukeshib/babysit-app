@@ -1107,6 +1107,9 @@ impl Checker {
                 if let Some(f) = &t.file {
                     self.template_string(&format!("{p}/file"), f, ctx);
                 }
+                if let Some(l) = &t.language {
+                    self.template_string(&format!("{p}/language"), l, ctx);
+                }
                 NodeKind::Text(t)
             }
             "icon" => NodeKind::Icon(self.props(p, &ty, &props)?),

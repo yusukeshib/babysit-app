@@ -350,7 +350,8 @@ skipped.
 | Error, failed tool, session that ended with an error, context over 90 % | Red |
 | Needs attention (pending dialog), warning, interrupted, context over 70 % | Orange |
 | A session's color tag (the user's choice) | That system color (red, orange, yellow, green, blue, purple, gray) |
-| Edit diff | Removed lines red, added lines green |
+| Edit diff | Removed lines red, added lines green; in a language syntect knows (from the file's name), the line's color is a faint band behind it and its marker, as GitHub shows a diff |
+| Code of a file (an edit's diff, a write's content) | Xcode's default theme for the appearance: keywords, strings, comments, numbers, types and functions |
 | Everything else | Label colors (primary, secondary, tertiary) |
 
 ## iOS (iPhone and iPad)

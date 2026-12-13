@@ -46,6 +46,9 @@ pub struct Preview {
     pub hint: String,
     /// The lines are the end of the text: the hint goes above them.
     pub tail: bool,
+    /// The lines are the content of the file the call names (`write`'s),
+    /// not a result: they are code of that file's language.
+    pub of_file: bool,
 }
 
 /// Which lines a tool shows collapsed.
@@ -94,7 +97,13 @@ pub fn tool_preview(name: &str, args: &Value, result: &str, is_error: bool) -> P
     if text.trim().is_empty() && hint.is_empty() {
         return Preview::default();
     }
-    Preview { text, hint, tail }
+    let of_file = name == "write" && !is_error;
+    Preview {
+        text,
+        hint,
+        tail,
+        of_file,
+    }
 }
 
 fn cut(line: &str) -> String {

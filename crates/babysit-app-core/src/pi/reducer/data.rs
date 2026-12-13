@@ -212,6 +212,10 @@ pub struct ToolItemData<'a> {
     preview_hint: String,
     /// `preview_text` is the end of the output: the hint goes above it.
     preview_tail: bool,
+    /// The file `preview_text` is the content of (a `write`'s), whose
+    /// language highlights it (a `text` node's `language`); empty when the
+    /// preview is a result.
+    preview_file: &'a str,
     /// `preview_hint` when it goes above / below the lines, else empty.
     preview_hint_above: String,
     preview_hint_below: String,
@@ -853,6 +857,7 @@ impl ToolItem {
             },
             preview_hint: preview.hint,
             preview_tail: preview.tail,
+            preview_file: if preview.of_file { file } else { "" },
             has_images,
         }
     }

@@ -272,6 +272,15 @@ refused.
   remaining room, but only the text is the link, so a click beside it
   reaches what is under it (a toggle target toggles). An empty `url`
   leaves it plain text.
+- **Code text**: a `text` node with a `language` (`{{ path }}`
+  interpolation, a file's name, e.g. `"language": "{{ item.file }}"`)
+  highlights its code in Xcode's colors when syntect knows the file's
+  language (from its extension, or names such as `Makefile`); a `diff`
+  text highlights the code after each line's `- ` / `+ ` marker, and its
+  changed lines get a faint band of their color. Empty or unknown: no
+  highlighting. A tool item's `item.preview_file` is the file its
+  preview is the content of (a `write`'s), empty when the preview is a
+  result.
 - **File text** (Mac): a `text` node with a `file` (`{{ path }}`
   interpolation, e.g. `"file": "{{ item.file }}"`) names a file on the
   open session's host while the path is not empty. Its context menu has
