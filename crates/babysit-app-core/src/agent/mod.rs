@@ -492,7 +492,7 @@ pub struct AgentSections<'a> {
 }
 
 /// A controlled session's attached driver state ([`ControlPath::Attached`]):
-/// pi's command ids and what decides the dialogs ([`SyncState`]). Shared
+/// pi's command ids and what decides the dialogs (`pi::sync::SyncState`). Shared
 /// with the driver; kept with the transcript when the session is switched
 /// away from ([`Kept`]).
 #[derive(Debug, Clone)]

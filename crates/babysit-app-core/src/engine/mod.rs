@@ -42,8 +42,8 @@
 //! are runtime-agnostic futures (async-process / async-io), no tokio.
 //!
 //! One session driver at a time: opening a session drops the previous
-//! driver (its command channel and task), which ends `run_session` (or
-//! `run_tail`) and kills its attach (or log) process. The session itself
+//! driver (its command channel and task), which ends the attached driver
+//! ([`crate::agent::run_attached`]) or `run_tail` and kills its attach (or log) process. The session itself
 //! keeps running. A deck transcript switched away from once its
 //! dialogs were reported is kept ([`cache`]), and resumes from its offset
 //! when the session is reopened. With a store, the transcripts' sources

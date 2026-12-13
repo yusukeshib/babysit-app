@@ -4,7 +4,8 @@
 //! `babysit-app schema`) and for the checker: [`shape`] turns its schema into
 //! a [`Shape`], which [`super::check()`] resolves every `$.` and `item.`
 //! path against. It is made of the types the engine builds `$` from
-//! (`engine::data`, the reducer's `reducer::data`, the session list's
+//! (`engine::data`, the transcript's `transcript::data` and the agent's
+//! sections (`agent::AgentSections`), the session list's
 //! rows, the filter's and the log's data), so the schema is what the
 //! engine serializes. `view`, which the window adds (the engine never
 //! builds or sees it), is [`ViewData`], which the window serializes; only

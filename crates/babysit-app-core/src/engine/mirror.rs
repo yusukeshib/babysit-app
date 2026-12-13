@@ -14,13 +14,13 @@
 //!   the dialogs added apart from the output (those found before its
 //!   window, those kept from an earlier visit), each where it was added,
 //!   and the offset the transcript covers after them: the driver resumes
-//!   there ([`crate::pi::sync::Start::resume`]), so nothing is skipped or
+//!   there ([`crate::agent::run_attached`] with its offset), so nothing is skipped or
 //!   applied twice. The output is the only source: nothing comes from pi
 //!   but what it printed. Written once the dialogs found before the window
 //!   were added (as [`super::cache`] keeps a transcript only then: a
 //!   resumed transcript never reads the output before its offset). A new
 //!   window (the session restarted, or the output ran more than
-//!   [`crate::pi::sync::MAX_CATCH_UP`] past the offset) starts the mirror
+//!   `MAX_CATCH_UP` of pi's driver past the offset) starts the mirror
 //!   anew. A session that ended drops it (it opens as a replay).
 //! - **A read-only transcript** (`pi_rpc`, a deck session that ended):
 //!   where its output starts and every line read from there that its

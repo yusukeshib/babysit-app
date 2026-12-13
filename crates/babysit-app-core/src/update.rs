@@ -8,9 +8,9 @@
 //! [`Update::apply_to`] applies one to a transcript; a line is parsed in
 //! the transcript's agent's format (see [`crate::transcript`]).
 
+use crate::agent::DialogScan;
 use crate::driver::{ConnState, Event as DriverEvent, NoticeLevel, exit_text};
 use crate::framing::Frame;
-use crate::pi::reducer::DialogScan;
 use crate::transcript::Transcript;
 
 impl From<DriverEvent> for Update {
@@ -88,7 +88,7 @@ pub enum Update {
         start: u64,
     },
     /// Attached again to resume a transcript kept before (see
-    /// [`Start::resume`]), and the attachment works: it continues with the
+    /// [`crate::pi::sync::Start::resume`]), and the attachment works: it continues with the
     /// lines from its offset. The connection is live from here on.
     Resumed,
 }

@@ -23,7 +23,7 @@
 //! a window at the end of its output, which may start after the
 //! response). Responses come through
 //! the open session's driver, which takes them as its own
-//! ([`SyncState::expect_response`](crate::pi::sync::SyncState::expect_response)).
+//! ([`Controller::expect_response`](crate::agent::Controller::expect_response)).
 //!
 //! Every prompt says `streamingBehavior: "steer"`: pi 1.9.0 uses it only
 //! while a run streams (its `AgentSession.prompt` queues a steer then, and

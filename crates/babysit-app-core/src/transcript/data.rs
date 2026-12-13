@@ -206,7 +206,7 @@ pub struct ToolItemData<'a> {
     /// terminal interface does (bash: the last 5 output lines, write: the
     /// first 10 content lines, find / ls: the first 20 result lines, read,
     /// edit and grep: none, others: the first 10; a call with a
-    /// `description`: none; see `reducer::preview`). Empty: none.
+    /// `description`: none; see [`super::preview`]). Empty: none.
     preview_text: String,
     /// `... (N more lines)`, or `... (N earlier lines)` when
     /// `preview_tail`; empty when nothing was left out.
