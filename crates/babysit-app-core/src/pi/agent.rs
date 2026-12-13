@@ -1,0 +1,290 @@
+//! pi as an agent backend ([`crate::agent`]): its capabilities, how the
+//! engine's commands are encoded as pi RPC commands, and what the engine
+//! needs to know about a pi line.
+
+use serde_json::{Value, json};
+
+use crate::agent::{
+    AgentCommand, Capabilities, CommandResponse, Encoded, Keep, LineFacts, RawKind,
+};
+use crate::pi::rpc::{Kind, Line, Response, StreamingBehavior, command};
+
+/// `$.session.kind_label` of pi sessions (controlled or not: the header
+/// looks the same whether the app controls the session or only reads it).
+pub const LABEL: &str = "pi";
+
+/// Everything: pi steers a prompt sent while it streams, answers every
+/// command but a dialog answer by its id, and reports its status line.
+pub const CAPABILITIES: Capabilities = Capabilities {
+    prompt: true,
+    steer: true,
+    abort: true,
+    dequeue: true,
+    dialogs: true,
+    raw_commands: true,
+    acks_by_id: true,
+    status_line: true,
+};
+
+/// `cmd` as a pi RPC command, with id `id` when given. A prompt that may
+/// steer says `streamingBehavior: "steer"`, which pi reads only while a
+/// run streams. A dialog answer (`extension_ui_response`) has the
+/// request's id, and pi does not answer it.
+pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Encoded {
+    let mut value = match cmd {
+        AgentCommand::Prompt { text, steer } => {
+            command::prompt(text, steer.then_some(StreamingBehavior::Steer))
+        }
+        AgentCommand::Abort => command::abort(),
+        AgentCommand::ClearQueue => command::clear_queue(),
+        AgentCommand::DialogAnswer { request_id, answer } => {
+            return Encoded {
+                value: command::extension_ui_response(request_id, answer),
+                expects_response: false,
+            };
+        }
+        AgentCommand::Raw(v) => v.clone(),
+    };
+    if let Some(id) = id {
+        value["id"] = json!(id);
+    }
+    let expects_response = !matches!(describe(&value), RawKind::DialogAnswer { .. });
+    Encoded {
+        value,
+        expects_response,
+    }
+}
+
+/// What pi command `raw` is, by its `type`: `prompt`, `steer` and
+/// `follow_up` are messages for pi (a `prompt`'s may name the session),
+/// `extension_ui_response` a dialog answer.
+pub fn describe(raw: &Value) -> RawKind {
+    let text = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_owned);
+    match raw.get("type").and_then(Value::as_str) {
+        Some("prompt") => RawKind::Prompt {
+            title: text("message"),
+        },
+        Some("steer" | "follow_up") => RawKind::Prompt { title: None },
+        Some("extension_ui_response") => RawKind::DialogAnswer {
+            request_id: text("id"),
+        },
+        _ => RawKind::Other,
+    }
+}
+
+/// A command's `type` (`command` without one).
+pub fn command_name(cmd: &Value) -> String {
+    cmd.get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("command")
+        .to_owned()
+}
+
+/// What the engine needs to know about `line`: what a rebuild needs of it
+/// (the reducer ignores `agent_end`, `turn_start` and `turn_end`; a
+/// controlled transcript's history leaves out the `toolResult` messages,
+/// see [`crate::pi::deck_history_skips`]; a message's `message_update`s go
+/// at its `message_end` unless it calls tools), its command response on a
+/// controlled session, and whether a run settled.
+pub fn facts(line: &Line, controlled: bool) -> LineFacts {
+    let Line::Json(r) = line else {
+        return LineFacts {
+            keep: Keep::Line,
+            response: None,
+            run_settled: false,
+        };
+    };
+    let keep = match &r.kind {
+        _ if controlled && crate::pi::deck_history_skips(line) => Keep::Skip,
+        Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd => Keep::Skip,
+        Kind::MessageStart(_) => Keep::MessageStart,
+        Kind::MessageUpdate(ev) => Keep::MessageUpdate {
+            needed: ev.kind.starts_with("toolcall"),
+        },
+        Kind::MessageEnd(_) => Keep::MessageEnd,
+        _ => Keep::Line,
+    };
+    let response = match &r.kind {
+        Kind::Response(resp) if controlled => Some(response(resp)),
+        _ => None,
+    };
+    LineFacts {
+        keep,
+        response,
+        run_settled: matches!(r.kind, Kind::AgentSettled { .. }),
+    }
+}
+
+/// A pi command response as the engine reads it.
+fn response(r: &Response) -> CommandResponse {
+    CommandResponse {
+        id: r.id.clone(),
+        success: r.success,
+        error: r.error.clone(),
+        data: r.data.clone(),
+    }
+}
+
+/// Whether `line` is a pi command response that failed.
+pub fn is_failed_response(line: &[u8]) -> bool {
+    const RESPONSE: &[u8] = b"\"response\"";
+    line.windows(RESPONSE.len()).any(|w| w == RESPONSE)
+        && matches!(Line::parse(line), Line::Json(r) if matches!(&r.kind, Kind::Response(resp) if !resp.success))
+}
+
+/// The steering and follow-up texts a `clear_queue` took, from its
+/// response's `data`.
+pub fn queue_taken(resp: &CommandResponse) -> (Vec<String>, Vec<String>) {
+    let texts = |key: &str| -> Vec<String> {
+        resp.data
+            .as_ref()
+            .and_then(|d| d.get(key))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    (texts("steering"), texts("followUp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{AgentId, DialogAnswer};
+
+    fn encoded(cmd: AgentCommand<'_>, id: Option<&str>) -> Encoded {
+        AgentId::Pi
+            .encode(cmd, id)
+            .expect("pi encodes every command")
+    }
+
+    /// Every command encodes as the pi RPC command the engine built before
+    /// the backend seam.
+    #[test]
+    fn commands_encode_as_pi_rpc_commands() {
+        let steer = encoded(
+            AgentCommand::Prompt {
+                text: "hi",
+                steer: true,
+            },
+            Some("k-1"),
+        );
+        assert_eq!(
+            steer.value,
+            json!({"type": "prompt", "message": "hi", "streamingBehavior": "steer", "id": "k-1"})
+        );
+        assert!(steer.expects_response);
+        let mut built = command::prompt("hi", Some(StreamingBehavior::Steer));
+        built["id"] = json!("k-1");
+        assert_eq!(steer.value, built);
+        assert_eq!(
+            encoded(
+                AgentCommand::Prompt {
+                    text: "hi",
+                    steer: false
+                },
+                None
+            )
+            .value,
+            command::prompt("hi", None)
+        );
+        assert_eq!(
+            encoded(AgentCommand::Abort, None).value,
+            json!({"type": "abort"})
+        );
+        assert_eq!(
+            encoded(AgentCommand::ClearQueue, Some("c-1")).value,
+            json!({"type": "clear_queue", "id": "c-1"})
+        );
+        for answer in [
+            DialogAnswer::Value("x".into()),
+            DialogAnswer::Confirmed(false),
+            DialogAnswer::Cancelled,
+        ] {
+            let e = encoded(
+                AgentCommand::DialogAnswer {
+                    request_id: "q1",
+                    answer: &answer,
+                },
+                Some("ignored"),
+            );
+            assert_eq!(e.value, command::extension_ui_response("q1", &answer));
+            assert!(!e.expects_response, "pi answers no dialog answer");
+        }
+        let raw = json!({"type": "get_state"});
+        assert_eq!(encoded(AgentCommand::Raw(&raw), None).value, raw);
+    }
+
+    /// A raw command is described by its `type`.
+    #[test]
+    fn raw_commands_are_described_by_their_type() {
+        assert_eq!(
+            describe(&json!({"type": "prompt", "message": "m"})),
+            RawKind::Prompt {
+                title: Some("m".into())
+            }
+        );
+        assert_eq!(
+            describe(&json!({"type": "follow_up", "message": "m"})),
+            RawKind::Prompt { title: None }
+        );
+        assert_eq!(
+            describe(&json!({"type": "extension_ui_response", "id": "q", "cancelled": true})),
+            RawKind::DialogAnswer {
+                request_id: Some("q".into())
+            }
+        );
+        assert_eq!(describe(&json!({"type": "abort"})), RawKind::Other);
+        assert_eq!(command_name(&json!({"type": "abort"})), "abort");
+        assert_eq!(command_name(&json!({})), "command");
+    }
+
+    /// The facts of a line: history keep rules, responses only on a
+    /// controlled session, run settling.
+    #[test]
+    fn line_facts() {
+        let facts = |v: Value, controlled| {
+            AgentId::Pi
+                .parse(v.to_string().as_bytes())
+                .facts(controlled)
+        };
+        let resp = json!({"type": "response", "id": "a", "command": "clear_queue",
+            "success": true, "data": {"steering": ["s"], "followUp": ["f"]}});
+        let f = facts(resp.clone(), true);
+        let r = f.response.expect("a response");
+        assert_eq!(r.id.as_deref(), Some("a"));
+        assert_eq!(
+            AgentId::Pi.queue_taken(&r),
+            (vec!["s".to_owned()], vec!["f".to_owned()])
+        );
+        assert_eq!(facts(resp, false).response, None);
+        assert!(facts(json!({"type": "agent_settled"}), false).run_settled);
+        assert_eq!(facts(json!({"type": "turn_end"}), false).keep, Keep::Skip);
+        let tool_result = json!({"type": "message_end",
+            "message": {"role": "toolResult", "content": []}});
+        assert_eq!(facts(tool_result.clone(), true).keep, Keep::Skip);
+        assert_eq!(facts(tool_result, false).keep, Keep::MessageEnd);
+        let update = |kind: &str| {
+            json!({"type": "message_update",
+            "assistantMessageEvent": {"type": kind, "contentIndex": 0}})
+        };
+        assert_eq!(
+            facts(update("toolcall_delta"), false).keep,
+            Keep::MessageUpdate { needed: true }
+        );
+        assert_eq!(
+            facts(update("text_delta"), false).keep,
+            Keep::MessageUpdate { needed: false }
+        );
+        assert!(
+            AgentId::Pi
+                .is_failed_response(br#"{"type":"response","command":"prompt","success":false}"#)
+        );
+        assert!(
+            !AgentId::Pi
+                .is_failed_response(br#"{"type":"response","command":"prompt","success":true}"#)
+        );
+    }
+}

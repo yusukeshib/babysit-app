@@ -12,6 +12,8 @@
 //!   model.
 //! - [`stats`]: pi's footer status line (tokens, cost, context, model).
 
+pub mod agent;
+pub mod detect;
 pub mod reducer;
 pub mod rpc;
 pub mod stats;

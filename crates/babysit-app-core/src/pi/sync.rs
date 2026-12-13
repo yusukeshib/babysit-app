@@ -90,7 +90,6 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::future::Future;
-use std::hash::{BuildHasher as _, Hasher as _};
 use std::rc::Rc;
 use std::task::Poll;
 
@@ -101,6 +100,7 @@ use futures::future::{FutureExt as _, LocalBoxFuture};
 use futures::{AsyncWriteExt, StreamExt, pin_mut};
 use serde_json::Value;
 
+use crate::agent::client_prefix;
 use crate::driver::NoticeLevel;
 #[cfg(test)]
 use crate::driver::RETRY_MAX;
@@ -143,14 +143,6 @@ impl Command {
             let _ = tx.send(result);
         }
     }
-}
-
-/// A prefix for command ids that no other client uses: responses are
-/// matched by id, and every client of a session sees every response.
-pub(crate) fn client_prefix() -> String {
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u32(std::process::id());
-    format!("babysit-app-{:08x}", h.finish() as u32)
 }
 
 /// Command ids, whether the transcript holds its window, and what decides

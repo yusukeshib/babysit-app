@@ -78,9 +78,10 @@ use serde_json::{Value, json};
 
 use super::open::Body;
 use super::{Engine, Reply};
+use crate::agent::client_prefix;
 use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::pi::rpc::{DialogAnswer, Response, StreamingBehavior, command};
-use crate::pi::sync::{Command, client_prefix};
+use crate::pi::sync::Command;
 use crate::transport::{KeyedSend, SessionInfo, SessionRef, Transport as _, is_usage_error};
 
 /// The longest command (its JSON line) the outbox sends: `babysit send`

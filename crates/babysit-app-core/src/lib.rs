@@ -26,6 +26,7 @@
 //! - [`ui`]: UI definition model, validation, bindings, templates, schema.
 //! - [`diag`]: diagnostic lines about how connections do.
 
+pub mod agent;
 pub mod ansi;
 pub mod diag;
 pub mod download;
