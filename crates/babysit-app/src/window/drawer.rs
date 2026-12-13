@@ -1,8 +1,8 @@
 //! The session list as a drawer in a compact window (an iPhone): the
-//! session fills the window; `show_list` slides the definition's
-//! `sidebar` in from the left over the whole window. Opening a session, a
-//! swipe to the left on it or the back gesture closes it. While no session
-//! is shown it stays open.
+//! session fills the window; `show_list` (the button at the right of the
+//! navigation bar) slides the definition's `sidebar` in from the right
+//! over the whole window. Opening a session, a swipe to the right on it or
+//! the back gesture closes it. While no session is shown it stays open.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,7 +17,7 @@ use crate::style::Palette;
 
 /// How long the drawer takes to slide in or out.
 const SLIDE: Duration = Duration::from_millis(280);
-/// How far a swipe to the left on the drawer goes before it closes it.
+/// How far a swipe to the right on the drawer goes before it closes it.
 const SWIPE: f32 = 60.;
 /// The id of the definition's node shown in the drawer.
 const SIDEBAR: &str = "sidebar";
@@ -118,9 +118,10 @@ impl WindowView {
             .shadow_lg()
             .pt(insets.safe_area.top)
             .pl(insets.safe_area.left)
+            .pr(insets.safe_area.right)
             .pb(bottom)
             .child(render_node(sidebar, &env, cx))
-            // A swipe to the left closes it (the list still scrolls).
+            // A swipe to the right closes it (the list still scrolls).
             .on_mouse_down(MouseButton::Left, move |e, _, _| {
                 down.set(Some(e.position.x))
             })
@@ -128,7 +129,7 @@ impl WindowView {
                 MouseButton::Left,
                 cx.listener(move |v, e: &MouseUpEvent, _, cx| {
                     if let Some(x) = up.take()
-                        && x - e.position.x > px(SWIPE)
+                        && e.position.x - x > px(SWIPE)
                     {
                         v.close_drawer(cx);
                     }
@@ -151,7 +152,7 @@ impl WindowView {
             deferred(layer.child(panel.with_animation(
                 SharedString::from(format!("drawer-slide-{key}")),
                 slide(),
-                move |d, t| d.left(-width * (1. - shown(t))),
+                move |d, t| d.left(width * (1. - shown(t))),
             )))
             .into_any_element(),
         )

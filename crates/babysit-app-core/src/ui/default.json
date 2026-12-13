@@ -38,9 +38,9 @@
                 "height": 44,
                 "align": "center",
                 "children": [
-                  { "id": "sidebar-close-slot", "type": "row", "visible": "$.view.compact", "children": [{ "id": "sidebar-close", "type": "button", "icon": "sidebar", "variant": "tinted", "action": "hide_list", "visible": "$.session.open" }] },
                   { "id": "sidebar-touch-spacer", "type": "row", "grow": true },
-                  { "id": "sidebar-add", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "New Session", "action": "begin_new_session" }
+                  { "id": "sidebar-add", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "New Session", "action": "begin_new_session" },
+                  { "id": "sidebar-close-slot", "type": "row", "visible": "$.view.compact", "children": [{ "id": "sidebar-close", "type": "button", "icon": "sidebar", "variant": "tinted", "action": "hide_list", "visible": "$.session.open" }] }
                 ]
               },
               {
@@ -186,12 +186,11 @@
                 "id": "nav-leading",
                 "type": "row",
                 "grow": true,
-                "min_width": 136,
+                "min_width": 48,
                 "align": "center",
                 "children": [
-                  { "id": "nav-list", "type": "button", "icon": "sidebar", "variant": "tinted", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" },
                   { "id": "nav-go-back", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "disabled": "!$.view.history.can_go_back" },
-                  { "id": "nav-go-forward", "type": "button", "icon": "chevron_right", "variant": "tinted", "tooltip": "Forward", "action": "go_forward", "disabled": "!$.view.history.can_go_forward" }
+                  { "id": "nav-go-forward", "type": "button", "icon": "chevron_right", "variant": "tinted", "tooltip": "Forward", "action": "go_forward", "disabled": "!$.view.history.can_go_forward", "visible": "!$.view.compact" }
                 ]
               },
               {
@@ -227,9 +226,12 @@
                 "id": "nav-trailing",
                 "type": "row",
                 "grow": true,
+                "min_width": 48,
                 "align": "center",
                 "justify": "end",
-                "children": []
+                "children": [
+                  { "id": "nav-list", "type": "button", "icon": "sidebar", "variant": "tinted", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" }
+                ]
               }
             ]
           },

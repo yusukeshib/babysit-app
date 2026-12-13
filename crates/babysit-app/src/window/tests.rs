@@ -4101,9 +4101,9 @@ fn a_long_toast_wraps_inside_a_narrow_window(cx: &mut TestAppContext) {
     assert!(bounds.size.height > px(40.), "wrapped: {bounds:?}");
 }
 
-/// The iOS navigation bar: a short title is centered on the bar; a long
-/// one also takes the room the (empty) trailing side leaves, instead of
-/// being cut to the width between two fixed sides.
+/// The iPhone navigation bar: Back on the leading side, the session list
+/// on the trailing side (no Forward), and the titles centered between
+/// them, a long one cut there.
 #[gpui_kit::test]
 fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
@@ -4142,10 +4142,46 @@ fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext
     });
     redraw(cx, &view);
     let b = titles(cx);
-    assert!(f32::from(b.size.width) > 200., "wide: {b:?}");
-    assert!(f32::from(b.origin.x) >= 136., "after the buttons: {b:?}");
+    let center = f32::from(b.origin.x) + f32::from(b.size.width) / 2.;
+    assert!((center - 195.).abs() < 1., "still centered: {b:?}");
+    assert!(f32::from(b.size.width) > 280., "wide: {b:?}");
+    let drawn = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, _| find(window, &[], &id.into()).map(|e| e.bounds()))
+    };
     assert!(
-        f32::from(b.origin.x + b.size.width) <= 390.,
-        "inside: {b:?}"
+        drawn(cx, "nav-go-forward").is_none(),
+        "no Forward on an iPhone"
     );
+    let back = drawn(cx, "nav-go-back").expect("Back");
+    let list = drawn(cx, "nav-list").expect("the list button");
+    assert!(back.origin.x < b.origin.x, "Back on the leading side");
+    assert!(
+        list.origin.x > b.origin.x + b.size.width,
+        "the list on the trailing side"
+    );
+}
+
+/// A swipe from the trailing edge (iOS) goes forward in the history, as
+/// the leading edge's goes back; not while the drawer is over the session.
+#[gpui_kit::test]
+fn a_trailing_edge_swipe_goes_forward(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let open = |cx: &mut VisualTestContext, id: &str| {
+        action(
+            cx,
+            &view,
+            json!({"name": "open_session", "host": "local", "session": id}),
+            None,
+        );
+    };
+    let shown =
+        |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.current_session().map(|s| s.id));
+    open(cx, "s1");
+    open(cx, "s2");
+    action(cx, &view, json!({"name": "go_back"}), None);
+    assert_eq!(shown(cx).as_deref(), Some("s1"));
+    view.update(cx, |v, cx| v.swipe_forward(cx));
+    redraw(cx, &view);
+    assert_eq!(shown(cx).as_deref(), Some("s2"));
 }
