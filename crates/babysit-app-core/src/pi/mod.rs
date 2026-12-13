@@ -60,6 +60,19 @@ pub const DECK_SKIP: &[&str] = &[
     "type=message_end,message.role=toolResult",
 ];
 
+/// Whether a deck transcript's history (what a rebuild and the session's
+/// mirror replay, see `engine::open::History`) leaves out `line`, a live
+/// line read on its attachment: the `toolResult` messages of
+/// [`DECK_SKIP`] (`message_start` and `message_end` whose message's role
+/// is `toolResult`). The live transcript applies them; a rebuild without
+/// them gives the same items, as the window and earlier output read
+/// without them do (see [`TRANSCRIPT_SKIP`]).
+pub fn deck_history_skips(line: &rpc::Line) -> bool {
+    use rpc::Kind::{MessageEnd, MessageStart};
+    matches!(line, rpc::Line::Json(r)
+        if matches!(&r.kind, MessageStart(m) | MessageEnd(m) if m.role == "toolResult"))
+}
+
 /// The lines the dialog scan leaves out ([`crate::transport::LogFilter::skip`]):
 /// every kind pi writes but the four that decide dialogs
 /// ([`reducer::dialog_mark`]: `extension_ui_request`, `agent_start`,

@@ -700,7 +700,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   mirrors. Like the transcript, it holds only what came from the
   session's output. A deck session's mirror holds what its transcript
   was built from: where its output starts, its window's lines and every
-  line read after it, each as read with its offsets, the dialogs added
+  line read after it that its history keeps, each as read with its
+  offsets, the dialogs added
   apart from the output (found before the window, kept from an earlier
   visit), each where it was added, and the offset the transcript covers
   after them; it is written once those dialogs were added (as a
@@ -708,11 +709,21 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   restarted, or the transcript was too far behind) starts it anew, and a
   session that ends drops it (it opens as a replay). A read-only
   transcript's mirror holds where its output starts and every line read
-  with its offsets. Both are rebuilt as the transcript was built, into
-  its history too, so a transcript opened from its mirror loads earlier
-  output as before; loading earlier output, and dropping the first lines
-  for the history's bound (4 MiB of lines), write the mirror anew from
-  what the history holds, so a mirror is bounded as the history is. A
+  that its history keeps, with its offsets. Both are rebuilt as the
+  transcript was built, into its history too, so a transcript opened
+  from its mirror loads earlier output as before. A mirror is bounded as
+  the history is: a line the history does not keep (`agent_end`,
+  `turn_start`, `turn_end`; in a deck transcript also pi's `toolResult`
+  messages, which give the same items) is not recorded; dropping the
+  first lines for the history's bound (4 MiB of lines), or holding more
+  than twice the history's bytes of lines (the `message_update` lines of
+  messages that ended, which the history drops at their `message_end`),
+  writes the mirror anew from what the history holds. Loading earlier
+  output writes it anew only when it lacks some of the history's newest
+  3 MiB of lines, and then with those only (from the first of them):
+  scrolling up does not rewrite the whole mirror at each step, a
+  transcript opened from it after a restart is not cut at its next line,
+  and earlier output loaded past those is read again when needed. A
   mirror of an earlier version of the app (which held pi's
   `get_messages` snapshot) is not read, and dropped. Both keep when
   the app first saw each pending dialog (its expiry by the app's clock,

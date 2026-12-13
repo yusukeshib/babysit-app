@@ -6452,6 +6452,64 @@ fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset(
     clean(&dir);
 }
 
+/// A deck transcript's mirror records only the lines its history keeps:
+/// not those the reducer ignores (`turn_start`, `turn_end`, `agent_end`)
+/// nor the `toolResult` messages (they give the same items). After a
+/// restart it shows the same transcript.
+#[test]
+fn a_deck_mirror_records_only_what_its_history_keeps() {
+    let dir = scratch_store("mirror-kept");
+    let fake = Fake::new();
+    let s1 = SessionRef::new("local", "s1");
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    let mut sources = deck_sources();
+    let offset = sources.pop().unwrap();
+    let tool_result = json!({"role": "toolResult", "toolCallId": "c1", "toolName": "job",
+        "content": [{"type": "text", "text": "tool output"}], "isError": false,
+        "timestamp": 3});
+    sources.extend([
+        line(json!({"type": "turn_start"})),
+        message(json!({"role": "assistant", "timestamp": 2,
+            "content": [{"type": "toolCall", "id": "c1", "name": "job",
+                "arguments": {"command": "a"}}]})),
+        line(
+            json!({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "job",
+            "args": {"command": "a"}}),
+        ),
+        line(
+            json!({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "job",
+            "result": {"content": [{"type": "text", "text": "tool output"}]},
+            "isError": false}),
+        ),
+        line(json!({"type": "message_start", "message": tool_result})),
+        line(json!({"type": "message_end", "message": tool_result})),
+        line(json!({"type": "turn_end"})),
+        line(json!({"type": "agent_end"})),
+        offset,
+    ]);
+    deck.inject(sources);
+    let live = deck.data();
+    assert_eq!(items_with(&live, "tool output"), 1);
+    stop(deck, &dir);
+    let file = std::fs::read(mirror_file(&dir, "local", "s1")).unwrap();
+    let has = |s: &str| file.windows(s.len()).any(|w| w == s.as_bytes());
+    assert!(has("first answer") && has("tool_execution_end"));
+    for s in ["turn_start", "turn_end", "agent_end", "toolResult"] {
+        assert!(!has(s), "{s} recorded");
+    }
+
+    fake.set_output(&s1, filler(500));
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    assert_eq!(deck.data()["current"], live["current"]);
+    drop(deck);
+    clean(&dir);
+}
+
 /// A read-only transcript's mirror shows it after a restart as it was,
 /// and its replay reads on from the end of its last line: the lines after
 /// it show once.

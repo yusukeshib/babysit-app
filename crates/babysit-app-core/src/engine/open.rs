@@ -776,8 +776,10 @@ impl Engine {
             _ => None,
         };
         let from_cache = cached.is_some();
-        // How long the mirror file is that the recorder appends to.
+        // How long the mirror file is that the recorder appends to, and
+        // where its output starts (when known).
         let mut mirror_len = None;
+        let mut mirror_from = None;
         // The transcript, how its driver starts, what it was built from (to
         // load earlier output) and how old it is.
         let (transcript, start, replay, seen) = match (cached, mirrored) {
@@ -801,6 +803,9 @@ impl Engine {
             }
             (None, Some((m, seen))) => {
                 mirror_len = Some(m.len);
+                mirror_from = Some(match &m.source {
+                    Source::Deck { from, .. } | Source::Replay { from, .. } => *from,
+                });
                 match m.source {
                     // As a kept transcript resumes, with new command ids.
                     Source::Deck {
@@ -853,7 +858,7 @@ impl Engine {
             (mirror::Kind::Deck, None) if from_cache => {
                 Recorder::off(session.clone(), started_at.clone())
             }
-            (k, len) => Recorder::new(session.clone(), started_at.clone(), k, len),
+            (k, len) => Recorder::new(session.clone(), started_at.clone(), k, len, mirror_from),
         });
         self.mirror_opened(&session, rec);
         let resume_tail = replay.resume;
@@ -1043,6 +1048,7 @@ impl Engine {
                 Update::Frame { bytes, .. } => Some(Line::parse(bytes)),
                 _ => None,
             };
+            let deck = matches!(body, Body::Deck { .. });
             match (u, &mut *body) {
                 (
                     Update::Tail {
@@ -1089,13 +1095,23 @@ impl Engine {
                     Update::Frame { bytes, start, end },
                     Body::Replay(r) | Body::Deck { replay: r, .. },
                 ) => {
-                    if let Some(rec) = self.mirrors.rec.as_mut() {
-                        rec.frame(bytes, *start, *end);
-                    }
                     let had_row = r.from.is_some();
                     let line = line.as_ref().expect("parsed above");
-                    if r.push_line(bytes, *start, *end, line) {
+                    let pushed = r.push_line(bytes, *start, *end, line, deck);
+                    if pushed.trimmed {
                         trimmed = Some(had_row);
+                    }
+                    // The mirror holds what the history holds: a line a
+                    // rebuild does not need is not recorded. Written anew
+                    // when it holds much more (the `message_update` lines
+                    // of messages that ended).
+                    if pushed.kept
+                        && let Some(rec) = self.mirrors.rec.as_mut()
+                    {
+                        rec.frame(bytes, *start, *end);
+                        if !pushed.trimmed && rec.outgrew(&r.history) {
+                            rec.rebase(&r.history, r.from.unwrap_or(0));
+                        }
                     }
                 }
                 (
@@ -1172,9 +1188,10 @@ impl Engine {
                     }
                     unanswered.extend(replay.start_window(frames, *from));
                     *transcript = rebuilt(replay, transcript, &self.answered);
-                    // A new mirror starts with it.
+                    // A new mirror starts with it (the lines its history
+                    // kept).
                     if let Some(rec) = self.mirrors.rec.as_mut() {
-                        rec.window(frames, *from);
+                        rec.window(&replay.history, *from);
                     }
                 }
                 Update::Resumed if conn.control => {
@@ -1547,9 +1564,10 @@ impl Engine {
         // Before `track_dialogs` stamps the dialogs it does not know.
         // `$.current.items` had the `earlier` row first.
         rebuild_shown(replay, transcript, &self.answered, true, false);
-        // Its mirror is written anew, of all it holds now.
+        // Its mirror gets the newest lines it lacks (see
+        // `Recorder::prepended`).
         if let Some(rec) = self.mirrors.rec.as_mut() {
-            rec.rebase(&replay.history, from);
+            rec.prepended(&replay.history, from);
         }
         self.track_dialogs();
         if self.mirror_has_news() {
@@ -1991,6 +2009,22 @@ impl Engine {
 /// it when kept (`Engine::keep_open_transcript`).
 pub(super) const HISTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 
+/// What a history past [`HISTORY_MAX_BYTES`] is cut back to (three
+/// quarters of it: the oldest lines go in batches), and the most bytes of
+/// lines a mirror written after loading earlier output keeps
+/// ([`super::mirror::Recorder::prepended`]).
+pub(super) const HISTORY_CUT_BYTES: usize = HISTORY_MAX_BYTES * 3 / 4;
+
+/// What [`Replay::push_line`] did with a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub(super) struct Pushed {
+    /// The history kept it (see [`History::push_line`]).
+    pub(super) kept: bool,
+    /// The oldest lines went for the bound.
+    pub(super) trimmed: bool,
+}
+
 /// The most bytes of failed command responses a [`History`] keeps from
 /// the lines that went for its bound ([`History::responses`]).
 const KEPT_RESPONSES_MAX_BYTES: usize = 64 * 1024;
@@ -2000,11 +2034,14 @@ const KEPT_RESPONSES_MAX_BYTES: usize = 64 * 1024;
 /// front.
 ///
 /// Only what a rebuild needs is kept: lines the reducer ignores
-/// (`agent_end`, `turn_start`, `turn_end`) are not, and the
-/// `message_update` lines of a message go once its `message_end` is kept
-/// (that replaces the item its `message_start` made with the whole
-/// message, so the rebuilt transcript is the same) unless it calls tools:
-/// its tool items are made from those lines. At most
+/// (`agent_end`, `turn_start`, `turn_end`) are not, nor, in a deck
+/// transcript, the live lines pi's [`crate::pi::deck_history_skips`]
+/// names (they give the same items; its window and earlier output are
+/// read without them), and the `message_update` lines of a message go
+/// once its `message_end` is kept (that replaces the item its
+/// `message_start` made with the whole message, so the rebuilt transcript
+/// is the same) unless it calls tools: its tool items are made from those
+/// lines. At most
 /// [`HISTORY_MAX_BYTES`] of lines are kept (more for a while after earlier
 /// output was loaded).
 ///
@@ -2071,16 +2108,39 @@ struct HistoryOther {
 }
 
 impl History {
-    /// Keeps a line read (`line` parsed), unless a rebuild does not need
-    /// it (see [`History`]).
-    pub(super) fn push_line(&mut self, bytes: &[u8], start: u64, end: u64, line: &Line) {
+    /// An empty history of a transcript whose output starts at byte
+    /// `from`: the updates kept before its first line are placed there.
+    pub(super) fn starting_at(from: u64) -> Self {
+        Self {
+            next: from,
+            ..Self::default()
+        }
+    }
+
+    /// Keeps a line read (`line` parsed) of a deck transcript (`deck`) or
+    /// a read-only one, unless a rebuild does not need it (see
+    /// [`History`]). True when it was kept (for now: the `message_update`
+    /// lines of a message may go at its `message_end`): what is not kept
+    /// is not recorded in the transcript's mirror either, which holds what
+    /// the history holds ([`super::mirror`]).
+    pub(super) fn push_line(
+        &mut self,
+        bytes: &[u8],
+        start: u64,
+        end: u64,
+        line: &Line,
+        deck: bool,
+    ) -> bool {
         self.next = self.next.max(start.saturating_add(1));
+        if deck && crate::pi::deck_history_skips(line) {
+            return false;
+        }
         let kind = match line {
             Line::Json(r) => Some(&r.kind),
             _ => None,
         };
         match kind {
-            Some(Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd) => return,
+            Some(Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd) => return false,
             Some(Kind::MessageStart(_)) => self.streaming = Some(Vec::new()),
             Some(Kind::MessageUpdate(ev)) => {
                 if let Some(updates) = &mut self.streaming {
@@ -2101,6 +2161,27 @@ impl History {
         {
             self.remove(&updates);
         }
+        true
+    }
+
+    /// Where the newest lines of at most `max` bytes start (one line at
+    /// least), when older lines are kept too: what a mirror written of
+    /// this history after earlier output was loaded starts with
+    /// ([`super::mirror::Recorder::prepended`]).
+    pub(super) fn newest_start(&self, max: usize) -> Option<u64> {
+        let k = self.first_within(max);
+        (k > 0).then(|| self.starts[k])
+    }
+
+    /// The first of the newest lines of at most `max` bytes (the last line
+    /// when it alone is more; 0 without lines).
+    fn first_within(&self, max: usize) -> usize {
+        let len = self.bytes.len();
+        self.pos
+            .iter()
+            .position(|&p| len - p <= max)
+            .unwrap_or(self.pos.len())
+            .min(self.pos.len().saturating_sub(1))
     }
 
     fn add(&mut self, bytes: &[u8], start: u64, end: u64) {
@@ -2173,13 +2254,7 @@ impl History {
     /// the lines that went come first. The failed command responses among
     /// the lines that went are kept apart ([`Self::responses`]).
     fn drop_front(&mut self, max: usize) -> Option<u64> {
-        let len = self.bytes.len();
-        let k = self
-            .pos
-            .iter()
-            .position(|&p| len - p <= max)
-            .unwrap_or(self.pos.len())
-            .clamp(0, self.pos.len().saturating_sub(1));
+        let k = self.first_within(max);
         if k == 0 {
             return None;
         }
@@ -2294,38 +2369,41 @@ fn is_failed_response(line: &[u8]) -> bool {
 }
 
 impl Replay {
-    /// Keeps a line read (`line` parsed) for a rebuild, within
-    /// [`HISTORY_MAX_BYTES`] (see [`Self::push_line_within`]).
-    #[must_use]
-    fn push_line(&mut self, bytes: &[u8], start: u64, end: u64, line: &Line) -> bool {
-        self.push_line_within(bytes, start, end, line, HISTORY_MAX_BYTES)
+    /// Keeps a line read (`line` parsed) of a deck transcript (`deck`) or
+    /// a read-only one for a rebuild, within [`HISTORY_MAX_BYTES`] (see
+    /// [`Self::push_line_within`]).
+    fn push_line(&mut self, bytes: &[u8], start: u64, end: u64, line: &Line, deck: bool) -> Pushed {
+        self.push_line_within(bytes, start, end, line, deck, HISTORY_MAX_BYTES)
     }
 
     /// [`Self::push_line`] keeping at most `max` bytes of lines more than
     /// the history held after earlier output was last loaded
     /// ([`Self::loaded`]); beyond, it is cut back to three quarters of
-    /// `max` (the oldest lines go in batches). True when lines went: the
-    /// caller rebuilds the transcript shown (see [`Self::trim`]).
+    /// `max` (the oldest lines go in batches; [`HISTORY_CUT_BYTES`] for
+    /// [`HISTORY_MAX_BYTES`]). Says whether the line was kept (see
+    /// [`History::push_line`]) and whether lines went: then the caller
+    /// rebuilds the transcript shown (see [`Self::trim`]).
     ///
     /// The allowance keeps what the user just loaded by scrolling up: cut
     /// at the next line, it would vanish under the view (which would load
     /// it again, and so on) while the session prints.
-    #[must_use]
     pub(super) fn push_line_within(
         &mut self,
         bytes: &[u8],
         start: u64,
         end: u64,
         line: &Line,
+        deck: bool,
         max: usize,
-    ) -> bool {
-        self.history.push_line(bytes, start, end, line);
-        self.history.bytes.len() > max.saturating_add(self.loaded)
+    ) -> Pushed {
+        let kept = self.history.push_line(bytes, start, end, line, deck);
+        let trimmed = self.history.bytes.len() > max.saturating_add(self.loaded)
             && self.history.drop_front(max * 3 / 4).is_some_and(|first| {
                 self.from = Some(first);
                 self.loaded = 0;
                 true
-            })
+            });
+        Pushed { kept, trimmed }
     }
 
     /// Cuts the history back to at most `max` bytes of lines; when lines
@@ -2368,13 +2446,12 @@ impl Replay {
                 update: o.update,
             })
             .collect();
-        self.history = History {
-            next: from,
-            ..History::default()
-        };
+        self.history = History::starting_at(from);
         for f in frames {
-            self.history
-                .push_line(&f.bytes, f.start, f.end, &Line::parse(&f.bytes));
+            let line = Line::parse(&f.bytes);
+            let _ = self
+                .history
+                .push_line(&f.bytes, f.start, f.end, &line, true);
         }
         self.history.others = others;
         self.from = (from > 0).then_some(from);
@@ -2650,18 +2727,106 @@ mod tests {
         let mut replay = Replay::default();
         let mut plain = replay_from(0);
         let mut start = 0u64;
+        let mut kept = Vec::new();
         for r in &records {
             let bytes = rec(r.clone());
             let line = Line::parse(&bytes);
             let end = start + bytes.len() as u64 + 1;
-            assert!(!replay.push_line(&bytes, start, end, &line));
+            let pushed = replay.push_line(&bytes, start, end, &line, false);
+            assert!(!pushed.trimmed);
+            kept.push(pushed.kept);
             plain.set_source(line_source(start));
             apply(&mut plain, &line);
             start += bytes.len() as u64 + 1;
         }
-        // agent_start, message_start, message_end, agent_settled.
+        // agent_start, message_start, message_end, agent_settled; the
+        // `message_update` lines were kept until the `message_end`.
         assert_eq!(replay.history.starts.len(), 4);
+        assert_eq!(
+            kept,
+            [
+                true, false, true, true, true, true, true, false, false, true
+            ]
+        );
         assert_eq!(rebuild(&replay).to_value(), plain.to_value());
+    }
+
+    /// A deck transcript's history leaves out the `toolResult` messages
+    /// (pi's [`crate::pi::deck_history_skips`]), and its rebuild shows the
+    /// same; a read-only one keeps them.
+    #[test]
+    fn a_deck_history_leaves_out_tool_result_messages() {
+        let result = json!({"content": [{"type": "text", "text": "ok"}], "details": {}});
+        let tool_result = json!({"role": "toolResult", "toolCallId": "c1", "toolName": "job",
+            "content": [{"type": "text", "text": "ok"}], "isError": false, "timestamp": 3});
+        let records = [
+            json!({"type": "agent_start"}),
+            json!({"type": "message_end", "message": {"role": "assistant", "timestamp": 2,
+                "content": [{"type": "toolCall", "id": "c1", "name": "job",
+                    "arguments": {"command": "a"}}]}}),
+            json!({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "job",
+                "args": {"command": "a"}}),
+            json!({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "job",
+                "result": result, "isError": false}),
+            json!({"type": "message_start", "message": tool_result}),
+            json!({"type": "message_end", "message": tool_result}),
+            json!({"type": "agent_settled", "aborted": false}),
+        ];
+        for deck in [true, false] {
+            let mut replay = Replay::default();
+            let mut plain = replay_from(0);
+            let mut start = 0u64;
+            let mut kept = Vec::new();
+            for r in &records {
+                let bytes = rec(r.clone());
+                let line = Line::parse(&bytes);
+                let end = start + bytes.len() as u64 + 1;
+                kept.push(replay.push_line(&bytes, start, end, &line, deck).kept);
+                plain.set_source(line_source(start));
+                apply(&mut plain, &line);
+                start = end;
+            }
+            assert_eq!(kept, [true, true, true, true, !deck, !deck, true]);
+            assert_eq!(
+                rebuild(&replay).to_value(),
+                plain.to_value(),
+                "deck: {deck}"
+            );
+        }
+    }
+
+    /// An empty history of output that starts later places the updates
+    /// kept before its first line there: earlier output put in front comes
+    /// before them.
+    #[test]
+    fn a_history_starting_later_places_its_first_updates_there() {
+        let early = rec(user("early"));
+        let late = rec(user("late"));
+        let from = early.len() as u64 + 1;
+        let mut h = History::starting_at(from);
+        h.push_other(
+            gap_source(from),
+            Update::Notice {
+                level: NoticeLevel::Info,
+                text: "before late".into(),
+            },
+        );
+        let end = from + late.len() as u64 + 1;
+        assert!(h.push_line(&late, from, end, &Line::parse(&late), false));
+        let frame = Frame {
+            bytes: early,
+            start: 0,
+            end: from,
+            marker: false,
+        };
+        h.prepend(&[frame], 0);
+        let mut t = replay_from(0);
+        h.replay(&mut t);
+        let texts: Vec<String> = t.items.iter().map(|i| i.to_value().to_string()).collect();
+        assert_eq!(texts.len(), 3, "{texts:#?}");
+        assert!(texts[0].contains("early"), "{texts:#?}");
+        assert!(texts[1].contains("before late"), "{texts:#?}");
+        assert!(texts[2].contains("late"), "{texts:#?}");
     }
 
     /// Beyond its bound the oldest lines go: the transcript then starts at
@@ -2676,7 +2841,7 @@ mod tests {
                 "message": {"role": "user", "content": format!("{i} {}", "x".repeat(100))}}));
             starts.push(start);
             let end = start + bytes.len() as u64 + 1;
-            let _ = replay.push_line_within(&bytes, start, end, &Line::parse(&bytes), 2000);
+            let _ = replay.push_line_within(&bytes, start, end, &Line::parse(&bytes), false, 2000);
             start += bytes.len() as u64 + 1;
         }
         assert!(replay.history.bytes.len() <= 2000);
@@ -2726,7 +2891,8 @@ mod tests {
             let end = start + bytes.len() as u64 + 1;
             let trimmed = self
                 .replay
-                .push_line_within(&bytes, start, end, &line, self.max);
+                .push_line_within(&bytes, start, end, &line, false, self.max)
+                .trimmed;
             for t in [&mut self.t, &mut self.plain] {
                 t.set_source(line_source(start));
                 apply(t, &line);
