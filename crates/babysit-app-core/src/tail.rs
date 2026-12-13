@@ -169,6 +169,17 @@ impl TailReader {
         self.skip
     }
 
+    /// The bytes read of the line being read (no LF yet): 0 while the
+    /// partial first line is dropped, or when it may be a skip marker
+    /// (see [`Self::offset`]).
+    pub fn unfinished(&self) -> u64 {
+        if self.skip {
+            0
+        } else {
+            self.offset() - self.committed()
+        }
+    }
+
     /// Nothing was read yet of the partial first line it drops: a stream
     /// opened at [`Self::offset`] may send it as one skip marker
     /// (`babysit log --skip-partial`, [`LogFilter::skip_partial`]).
@@ -617,6 +628,9 @@ pub(crate) struct Earlier {
     /// the partial first line it drops): with `--last-kept`, where the
     /// lines babysit sends start when it read from the output's start.
     head_marker_end: Option<u64>,
+    /// The bytes of the unfinished last line it read (no LF yet, so not a
+    /// frame): babysit's `--last-kept` counts them among the lines kept.
+    unfinished: u64,
 }
 
 impl Earlier {
@@ -633,8 +647,14 @@ impl Earlier {
     /// reader drops (`S` is the first line after it), or, read from the
     /// output's start, the first line read. With fewer lines, `S` is where
     /// reading started.
+    ///
+    /// The lines are counted as babysit counts them, the unfinished last
+    /// line included (babysit sends it without its LF while the session
+    /// writes it): counted short, a window read from the output's start
+    /// would start at 0 although its marker stands for the output before
+    /// `S`, and earlier output could never be loaded.
     fn started_at_last_kept(mut self, step: u64) -> Earlier {
-        if self.kept() < step {
+        if self.kept() + self.unfinished < step {
             return self;
         }
         let start = if self.from > 0 {
@@ -658,6 +678,7 @@ impl Earlier {
             read: self.read + later.read,
             first_line: self.first_line.or(later.first_line),
             end: later.end,
+            unfinished: later.unfinished,
             ..self
         }
     }
@@ -859,6 +880,7 @@ async fn read_earlier_with<T: Transport>(
         out.filtered = !log.filter.skip.is_empty();
         out.read = reader.offset() - start.since;
         out.first_line = reader.first_line().filter(|&s| s < until);
+        out.unfinished = reader.unfinished();
         out
     };
     loop {
@@ -1235,7 +1257,9 @@ pub(crate) mod testing {
     /// stops after the line that holds byte `until - 1`; `--last-kept`
     /// (babysit 0.34.0) sends only the end of the range from the latest
     /// line start from which the lines kept hold its bytes, the bytes
-    /// before it as one marker.
+    /// before it as one marker. An unfinished last line counts among the
+    /// lines kept when its head says no rule can match it (see
+    /// [`unfinished_kept`]), as babysit's does.
     pub(crate) fn filtered_log(output: &[u8], since: usize, filter: &LogFilter) -> Vec<u8> {
         if let (Some(bytes), Some(until)) = (filter.last_kept, filter.until) {
             let rest = LogFilter {
@@ -1254,7 +1278,11 @@ pub(crate) mod testing {
                 let lf = output[start..].iter().position(|&b| b == b'\n');
                 let end = lf.map_or(output.len(), |i| start + i + 1);
                 let line = &output[start..end];
-                if lf.is_some() && !skipped(&line[..line.len() - 1], filter.skip) {
+                let counts = match lf {
+                    Some(_) => !skipped(&line[..line.len() - 1], filter.skip),
+                    None => unfinished_kept(line, filter.skip),
+                };
+                if counts {
                     kept += line.len() as u64;
                 }
                 if kept >= bytes {
@@ -1296,6 +1324,24 @@ pub(crate) mod testing {
             known = true;
         }
         out
+    }
+
+    /// Whether babysit 0.34.0's `--last-kept` counts `line`, an unfinished
+    /// last line, among the lines kept: when its head decides that no rule
+    /// matches it. Emulated for the lines of these tests: a line that
+    /// starts `{"type":"T"` counts when no rule names `type=T`.
+    pub(crate) fn unfinished_kept(line: &[u8], rules: &[&str]) -> bool {
+        let Some(rest) = line.strip_prefix(b"{\"type\":\"") else {
+            return false;
+        };
+        let Some(end) = rest.iter().position(|&b| b == b'"') else {
+            return false;
+        };
+        let ty = String::from_utf8_lossy(&rest[..end]);
+        !rules.iter().any(|rule| {
+            rule.split(',')
+                .any(|kv| kv.split_once('=') == Some(("type", ty.as_ref())))
+        })
     }
 
     /// Whether a skip rule (`K=V[,K=V...]`) matches `line`'s string
@@ -2563,6 +2609,39 @@ mod tests {
             .unwrap();
         assert_eq!(w.from, 0);
         assert_eq!(w.frames.len(), 40);
+    }
+
+    /// A session writing its last line: babysit 0.34.0 counts the bytes
+    /// of that unfinished line among the lines kept (and sends them
+    /// without an LF). The window read from the output's start still
+    /// starts where babysit's marker ends, so earlier output loads: counted
+    /// without them, it started at 0 although its lines start much later.
+    #[test]
+    fn a_window_counts_the_unfinished_last_line_as_babysit_does() {
+        let step = 4096;
+        let mut output = Vec::new();
+        for i in 0..40 {
+            output.extend(
+                format!(
+                    "{{\"type\":\"message_end\",\"i\":{i},\"p\":\"{}\"}}\n",
+                    "x".repeat(400)
+                )
+                .bytes(),
+            );
+        }
+        // Unfinished: no LF yet.
+        output.extend(format!("{{\"type\":\"message_update\",\"p\":\"{}", "y".repeat(300)).bytes());
+        let o = output.len() as u64;
+        let s = SessionRef::new("local", "s");
+        let logs = Logs::default();
+        *logs.output.lock().unwrap() = output.clone();
+        let w =
+            futures::executor::block_on(read_window(&logs, &s, o, step, TRANSCRIPT_SKIP)).unwrap();
+        assert!(w.kept() < step, "the complete lines alone hold less");
+        assert!(w.kept() + w.unfinished >= step);
+        assert!(w.from > 0, "the lines before it are earlier output");
+        assert_eq!(w.frames[0].start, w.from);
+        assert_eq!(w.first_line, Some(w.from));
     }
 
     /// A followed transcript starts with its window (about a step of lines

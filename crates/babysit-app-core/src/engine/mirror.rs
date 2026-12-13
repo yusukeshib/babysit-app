@@ -125,8 +125,8 @@ impl Kind {
 /// dropped.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tag {
-    /// JSON: `host`, `id`, `started_at`, `kind`, `from` (where the
-    /// transcript's output starts).
+    /// JSON: `format` ([`FORMAT`]), `host`, `id`, `started_at`, `kind`,
+    /// `from` (where the transcript's output starts).
     Header = 1,
     /// JSON: dialogs added apart from the output.
     Dialogs = 5,
@@ -151,6 +151,13 @@ impl Tag {
         })
     }
 }
+
+/// The header's `format`: a mirror of another one (or without one) is not
+/// read, and dropped. 2: the windows of app versions before it could say
+/// that the output started at 0 when it started later (babysit's
+/// `--last-kept` counted the unfinished last line, the app did not), and
+/// such a mirror kept saying so: earlier output never loaded.
+const FORMAT: u64 = 2;
 
 /// Bytes around a record's payload: its tag, length (8) and checksum (4).
 const RECORD_OVERHEAD: usize = 1 + 8 + 4;
@@ -237,8 +244,8 @@ fn header(session: &SessionRef, started_at: Option<&str>, kind: Kind, from: u64)
     put_json(
         &mut out,
         Tag::Header,
-        &json!({"host": session.host, "id": session.id, "started_at": started_at,
-            "kind": kind.as_str(), "from": from}),
+        &json!({"format": FORMAT, "host": session.host, "id": session.id,
+            "started_at": started_at, "kind": kind.as_str(), "from": from}),
     );
     out
 }
@@ -291,9 +298,9 @@ pub(super) enum Source {
 }
 
 /// Reads the mirror of `session` of `kind` from `bytes` (a file's), and
-/// rebuilds its transcript. `None` when it is not one: not this session's,
-/// another kind, or without what it needs (a deck mirror's offset, a
-/// replay's lines).
+/// rebuilds its transcript. `None` when it is not one: of another
+/// [`FORMAT`], not this session's, another kind, or without what it needs
+/// (a deck mirror's offset, a replay's lines).
 pub(super) fn read(bytes: &[u8], session: &SessionRef, kind: Kind) -> Option<Mirrored> {
     let recs = records(bytes);
     let (first, rest) = recs.split_first()?;
@@ -301,7 +308,8 @@ pub(super) fn read(bytes: &[u8], session: &SessionRef, kind: Kind) -> Option<Mir
         return None;
     }
     let h: Value = serde_json::from_slice(first.payload).ok()?;
-    if h.get("host")?.as_str()? != session.host
+    if h.get("format")?.as_u64()? != FORMAT
+        || h.get("host")?.as_str()? != session.host
         || h.get("id")?.as_str()? != session.id
         || h.get("kind")?.as_str()? != kind.as_str()
     {
@@ -1357,6 +1365,17 @@ mod tests {
         put_u64(&mut old, Tag::Offset, 3);
         assert_eq!(records(&old).last().unwrap().end, at);
         assert!(read(&old, &session, Kind::Deck).is_none());
+
+        // Nor one of an earlier format (whose `from` may be wrong).
+        let mut unversioned = Vec::new();
+        put_json(
+            &mut unversioned,
+            Tag::Header,
+            &json!({"host": session.host, "id": session.id, "started_at": "t0",
+                "kind": "deck", "from": 1000}),
+        );
+        unversioned.extend(&file[records(&file)[0].end..]);
+        assert!(read(&unversioned, &session, Kind::Deck).is_none());
     }
 
     /// A replay's mirror rebuilds its transcript and history, and ends
