@@ -183,11 +183,21 @@ pub fn set_text_size(size: TextSize, cx: &mut App) {
     apply_theme_text_size(size, cx);
 }
 
+/// GPUI Kit's controls (selects, their lists, fields) take the theme's
+/// sizes: the window's text size on the Mac, Body (and Subheadline for
+/// monospaced text) of Dynamic Type on iOS.
 fn apply_theme_text_size(size: TextSize, cx: &mut App) {
-    let scale = size.scale();
+    #[cfg(target_os = "ios")]
+    let (text, mono) = {
+        let _ = size;
+        let t = dynamic_type::sizes();
+        (t.body, t.subheadline)
+    };
+    #[cfg(not(target_os = "ios"))]
+    let (text, mono) = (13. * size.scale(), 12. * size.scale());
     Theme::update(cx, |t| {
-        t.font_size = px(13. * scale);
-        t.mono_font_size = px(12. * scale);
+        t.font_size = px(text);
+        t.mono_font_size = px(mono);
     });
 }
 /// Height of the title bar area (traffic lights, pane titles).

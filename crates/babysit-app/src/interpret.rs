@@ -1860,6 +1860,10 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
         NodeKind::Select(p) => match (env.item.is_none(), env.selects.get(&node.id)) {
             (true, Some(state)) => {
                 let mut s = Select::new(state).id(env.element_id(&node.id));
+                // A touch screen: a 44 pt control, as the system's.
+                if env.touch {
+                    s = s.large();
+                }
                 if let Some(ph) = &p.placeholder {
                     s = s.placeholder(ph.clone());
                 }
