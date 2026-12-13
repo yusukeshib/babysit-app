@@ -333,7 +333,7 @@ pub fn render(
                 .px(px(m.item_inset))
                 .flex()
                 .items_center()
-                .text_size(px(m.header_text))
+                .text_size(px(header_text(m)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.secondary)
                 .child(text)
@@ -480,6 +480,20 @@ pub fn step(rows: &[Row], from: Option<usize>, down: bool) -> Option<usize> {
 
 /// The items' text size: Body of Dynamic Type on iOS (17 pt at the
 /// default setting), 13 pt on the Mac.
+/// A section title's size: Footnote of Dynamic Type on iOS (13 pt at the
+/// default setting), 11 pt on the Mac.
+fn header_text(m: &Metrics) -> f32 {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = m;
+        crate::style::dynamic_type::sizes().footnote
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        m.header_text
+    }
+}
+
 fn menu_text(m: &Metrics) -> f32 {
     if cfg!(target_os = "ios") {
         crate::style::control_text_size(1.)

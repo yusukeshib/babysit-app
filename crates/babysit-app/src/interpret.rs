@@ -548,11 +548,14 @@ fn raw_json(
     cx: &App,
 ) -> AnyElement {
     let p = Palette::global(cx);
+    // The Mac sets the raw record a point under code; iOS's code is
+    // already Footnote, its smallest text size.
     let (size, _, _) = text_metrics(TextStyle::CodeSecondary);
+    let size = if env.touch { size } else { size - 1. };
     let text = pretty_json(v, max_lines);
     let d = div()
         .font_family(mono_font())
-        .text_size(env.size(size - 1.))
+        .text_size(env.size(size))
         .text_color(p.secondary)
         .bg(p.code)
         .rounded(px(RADIUS))
