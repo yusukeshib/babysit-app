@@ -30,12 +30,12 @@ use serde_json::{Value, json};
 /// here has.
 const CLIENT_KEYS: [&str; 1] = ["$.input"];
 
-/// `$.view` in the window's states: nothing open; the sheets, a notice and
+/// `$.view` in the window's states: nothing open; the sheets, toasts and
 /// a failed load; an update ready, installing or failed; and Check for
 /// Updates… checking, up to date or failed.
 fn view_states() -> Vec<ViewData> {
     let none = ViewData {
-        notice: None,
+        toasts: Vec::new(),
         new_session: None,
         rename: None,
         update: None,
@@ -59,7 +59,15 @@ fn view_states() -> Vec<ViewData> {
     let mut views = vec![
         none.clone(),
         ViewData {
-            notice: Some(ViewNotice::error("no session is open")),
+            toasts: vec![
+                ViewNotice::error_with("Couldn't upload a.png", "no space").toast("window-1"),
+                UpdateCheckData::new(UpdateCheckStage::Downloading {
+                    version: "0.1.99".into(),
+                    received: 5,
+                    total: 10,
+                })
+                .toast(),
+            ],
             new_session: Some(NewSessionData::new(Some("ts://h"), &["ts://h".to_owned()])),
             rename: Some(RenameData::new(&session, Some("Title".into()))),
             ui: UiData::new(vec![issue]),
@@ -82,6 +90,12 @@ fn view_states() -> Vec<ViewData> {
     }
     for stage in [
         UpdateCheckStage::Checking,
+        UpdateCheckStage::Downloading {
+            version: "0.1.99".into(),
+            received: 1,
+            total: 4,
+        },
+        UpdateCheckStage::Verifying("0.1.99".into()),
         UpdateCheckStage::UpToDate("0.1.55".into()),
         UpdateCheckStage::Failed("offline".into()),
     ] {

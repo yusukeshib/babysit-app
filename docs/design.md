@@ -119,12 +119,29 @@ skipped.
   Update (0.1.N)… (Installing Update…, disabled, while it installs), which
   also retries a failed install. babysit > Check for Updates… (disabled
   while a check runs, and in builds that do not update themselves) checks
-  at once; "babysit 0.1.N is up to date" or the error shows in the same
-  kind of toast. At the bottom, a Filter
+  at once: "Checking for Updates…" with a spinner shows at once, then
+  "Downloading babysit 0.1.N…" with a progress bar and its percentage,
+  "Verifying babysit 0.1.N…", and the result ("babysit 0.1.N is ready",
+  "babysit 0.1.N is up to date", or "Could not check for updates" with
+  the error in red under it) in the same toast; checks the app runs on
+  its own stay silent until an update is ready. Every one-shot result of
+  something the user did is such a toast too: Stop, Rename, New Session,
+  Add Host, a link not found, an upload or download, a command the app
+  could not send, an action refused. Toasts stack under each other,
+  newest on top, three at most (an older one goes); one has an icon by
+  level (an `i` for info, a check for success, the orange warning sign
+  for warnings and errors, a spinner for progress), its text, the error
+  in red on a second line, its buttons and ✕. Info and success toasts go
+  after about 4 s (not while the pointer is on one); errors and warnings
+  stay until closed. They show the same in a compact window and on iOS.
+  At the bottom, a Filter
   field and a menu that opens upward (kinds, Running Only, hosts, Reset).
 - **Header**: the session title with its color dot and one line of
   secondary text (host · kind · status; the id first when the session has
-  a title). Renaming is in the session row's context menu.
+  a title). The status says how the connection is (reconnecting, an
+  error, the session ended), then how old the transcript is and what a
+  reconnect is doing; none of that goes in the transcript, except the
+  session's exit, its last line. Renaming is in the session row's context menu.
 - **Transcript**: the fonts above. The user's messages are on an accent-tinted band.
   Thinking is dim italic. A tool call is a one-line header (tool name,
   summary, links, status) that expands to its arguments and result on a
@@ -282,14 +299,14 @@ skipped.
   put`, babysit 0.27.0 or later, into
   `~/.babysit/uploads/<session id>/`, numbered `name 2.ext` when the name
   is taken), one after the other in the background, with "Uploading
-  NAME…" as the window's notice; then their paths on that host are
+  NAME…" in a progress toast; then their paths on that host are
   inserted the same way, where they were dropped (at the cursor if the
-  text changed meanwhile), and the notice says "Uploaded NAME to HOST".
+  text changed meanwhile), and a toast says "Uploaded NAME to HOST".
   A folder is not uploaded, and a failed upload is not inserted: each
-  is an error notice ("Couldn't upload NAME: …"; an older babysit:
+  is an error toast ("Couldn't upload NAME: …"; an older babysit:
   "the babysit on HOST cannot receive files: it needs babysit 0.27.0 or
   later"), and the other files are still inserted. Nothing is inserted
-  once that session is no longer open (the notice lists the paths).
+  once that session is no longer open (the toast lists the paths).
 
 ## Color
 

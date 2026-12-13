@@ -17,7 +17,7 @@ use super::open::{Body, OpenSession, ProcessView};
 /// What `$.log` changes with: its lines' revision, where they start and
 /// whether earlier output is loading.
 pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
-use super::protocol::Status;
+use super::protocol::{EngineNotice, Status};
 use super::{Connection, Engine, Options, SessionHeader, View};
 use crate::pi::reducer::data::{ExtensionData, FooterData, ItemData, QueueData};
 use crate::pi::reducer::{NoticeLevel, Transcript};
@@ -146,6 +146,12 @@ pub struct SessionData {
     /// was switched away from, when that was). Empty while it works, before
     /// it ever worked and once the session exited.
     stale_text: String,
+    /// How the connection is doing while it does not work yet, e.g.
+    /// `status failed, retrying: …` or `commands unanswered after 5.0 s;
+    /// sending them again`; empty once it is live (and otherwise). The
+    /// connection's state is `status_text`; neither goes in the
+    /// transcript.
+    connection_note: String,
     /// The prompts and dialog answers on their way to this session (the
     /// outbox), in order: queued, being sent, written to pi and not yet
     /// accepted by it, or failed. One leaves when pi accepts it (pi's own
@@ -213,6 +219,7 @@ impl SessionData {
             status: Status::None,
             status_text: String::new(),
             stale_text: String::new(),
+            connection_note: String::new(),
             outbox: Vec::new(),
             offset: 0,
             reconnect_offset: None,
@@ -302,6 +309,7 @@ impl Connection {
             status,
             status_text,
             stale_text: String::new(),
+            connection_note: self.note.clone().unwrap_or_default(),
             outbox: Vec::new(),
             offset: self.offset,
             reconnect_offset: match &self.state {
@@ -420,20 +428,40 @@ pub struct DeckData<'a> {
     list_stale_text: String,
     /// A started action is in progress (e.g. starting a session).
     busy: Option<&'a str>,
-    /// Result of the last session action.
-    notice: Option<NoticeData<'a>>,
+    /// The outcomes of the user's actions (started, stopped, a failure),
+    /// newest first, at most 3, until dismissed (`dismiss_toast`); the
+    /// window shows them as toasts in `$.view.toasts`.
+    notices: Vec<NoticeData<'a>>,
     /// A Stop waiting for its confirming click.
     confirm_stop: Option<ConfirmStopData<'a>>,
 }
 
-/// `$.deck.notice`.
+/// An entry of `$.deck.notices`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NoticeData<'a> {
-    /// info or error.
+    /// `notice-<id>`: its toast's key in `$.view.toasts`.
+    key: String,
+    id: u64,
+    /// info, warning or error.
     level: NoticeLevel,
     /// `level` is error.
     error: bool,
+    /// `level` is warning.
+    warning: bool,
     text: &'a str,
+}
+
+impl<'a> NoticeData<'a> {
+    fn new(n: &'a super::actions::Notice) -> Self {
+        NoticeData {
+            key: format!("notice-{}", n.id),
+            id: n.id,
+            level: n.level,
+            error: n.level == NoticeLevel::Error,
+            warning: n.level == NoticeLevel::Warning,
+            text: &n.text,
+        }
+    }
 }
 
 /// `$.deck.confirm_stop`.
@@ -513,12 +541,21 @@ impl Engine {
 
     /// The [`SessionHeader`] of the state now: what `$` shows of it.
     pub(super) fn header(&self) -> SessionHeader {
-        let notice = self.notice.as_ref().map(|n| (n.level, n.text.clone()));
+        let notices: Vec<EngineNotice> = self
+            .notices
+            .iter()
+            .rev()
+            .map(|n| EngineNotice {
+                id: n.id,
+                level: n.level,
+                text: n.text.clone(),
+            })
+            .collect();
         let listed = self.list.listed.clone();
         let list_loaded = self.list.list_loaded;
         let Some(open) = &self.open else {
             return SessionHeader {
-                notice,
+                notices,
                 listed,
                 list_loaded,
                 ..SessionHeader::default()
@@ -550,7 +587,7 @@ impl Engine {
             log_view: log.is_some(),
             prepended,
             can_load_earlier: !self.replaying() && can_load_earlier,
-            notice,
+            notices,
             listed,
         }
     }
@@ -820,11 +857,7 @@ impl Engine {
             list_loaded: self.list.list_loaded,
             list_stale_text: self.list_stale_text(),
             busy: self.busy.as_deref(),
-            notice: self.notice.as_ref().map(|n| NoticeData {
-                level: n.level,
-                error: n.level == NoticeLevel::Error,
-                text: &n.text,
-            }),
+            notices: self.notices.iter().rev().map(NoticeData::new).collect(),
             confirm_stop: self.pending_stop.as_ref().map(|p| ConfirmStopData {
                 host: &p.session.host,
                 host_label: sessions::host_label(&p.session.host),

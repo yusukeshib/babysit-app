@@ -12,7 +12,7 @@ use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, ContainerProps, Direction, Edge, Justify, MenuButtonProps,
     MenuEntry, Node, NodeKind, PressStyle, Resizable, SheetProps, Surface, Symbol, Template,
-    TextStyle, TextareaVariant, Tint, ToastProps, markdown, select_template,
+    TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps, markdown, select_template,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -84,6 +84,8 @@ pub struct Env {
     /// text fields and selects are stand-ins, as their live states belong
     /// to the page shown.
     pub inert: bool,
+    /// Inside a `toast_stack`: toasts are placed by the stack.
+    pub in_toast_stack: bool,
 }
 
 impl Env {
@@ -177,6 +179,10 @@ const SUBAGENT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 const CHECK_CIRCLE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><mask id="m"><rect width="24" height="24" fill="white"/><path d="m7.5 12.3 3 3 6-6.3" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></mask></defs><circle cx="12" cy="12" r="11" fill="white" mask="url(#m)"/></svg>"#;
 /// A filled circle with a downward arrow cut out of it.
 const DOWNLOAD_CIRCLE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><mask id="m"><rect width="24" height="24" fill="white"/><path d="M12 6.5v10M7.5 12.5l4.5 4.5 4.5-4.5" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></mask></defs><circle cx="12" cy="12" r="11" fill="white" mask="url(#m)"/></svg>"#;
+/// A filled circle with an `i` cut out of it.
+const INFO_CIRCLE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><mask id="m"><rect width="24" height="24" fill="white"/><path d="M12 11v6" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="7.5" r="1.5" fill="black"/></mask></defs><circle cx="12" cy="12" r="11" fill="white" mask="url(#m)"/></svg>"#;
+/// Lucide `loader-circle`: an open arc (the spinner, still).
+const LOADER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>"#;
 /// Lucide `x`: the close mark of a toast.
 const CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
 const STOP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>"#;
@@ -203,6 +209,8 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::DownloadCircle => Icon::default().data(DOWNLOAD_CIRCLE_SVG),
         Symbol::ArrowUp => Icon::new(IconName::ArrowUp),
         Symbol::Sidebar => Icon::new(IconName::PanelLeft),
+        Symbol::Info => Icon::default().data(INFO_CIRCLE_SVG),
+        Symbol::Spinner => Icon::default().data(LOADER_SVG),
     }
 }
 
@@ -1523,9 +1531,30 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
 /// bar, over the content.
 const TOAST_TOP: f32 = TITLEBAR_HEIGHT + 10.;
 
+/// A `toast_stack`: its toasts one under the other, floating at the top
+/// center of its parent (absolutely placed, so it takes no room).
+fn toast_stack(node: &Node, p: &ToastStackProps, env: &Env, cx: &App) -> AnyElement {
+    let mut inner = env.clone();
+    inner.in_toast_stack = true;
+    div()
+        .absolute()
+        .top(px(TOAST_TOP))
+        .left_0()
+        .right_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(p.gap.unwrap_or(8.)))
+        .px(px(16.))
+        .children(children(node, &inner, cx))
+        .into_any_element()
+}
+
 /// A `toast`: a pill on the toast material floating at the top center of
 /// its parent (absolutely placed, so it takes no room), its children in a
-/// row, then a round close button running `dismiss`.
+/// row, then a round close button running `dismiss`. In a `toast_stack` it
+/// is placed by the stack instead, and tells the window while the pointer
+/// is on it (an info toast's time does not run meanwhile).
 fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
     let pal = *Palette::global(cx);
     let mut pill = div()
@@ -1572,6 +1601,22 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
         // Observed, so in-process drivers and tests can find it by id.
         pill = pill.child(close.test_support());
     }
+    if env.in_toast_stack {
+        // Its timer pauses while the pointer is on it (by the element's
+        // `key`, the toast's in `$.view.toasts`).
+        let key = env
+            .item
+            .as_ref()
+            .and_then(|i| i.get("key"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let (Some(key), Some(view)) = (key, env.view.clone()) {
+            pill = pill.on_hover(move |hovered: &bool, _window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |v, cx| v.set_toast_hovered(&key, *hovered, cx));
+            });
+        }
+        return keep_mouse_down(pill).test_support().into_any_element();
+    }
     // A full-width strip that centers the pill; only the pill takes clicks.
     div()
         .absolute()
@@ -1606,6 +1651,7 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .into_any_element(),
         NodeKind::Sheet(p) => sheet(node, p, env, cx),
         NodeKind::Toast(p) => toast(node, p, env, cx),
+        NodeKind::ToastStack(p) => toast_stack(node, p, env, cx),
         NodeKind::Pressable(p) => {
             let style = p.style.unwrap_or(PressStyle::Row);
             let selected = env.condition(&p.selected);
@@ -1720,16 +1766,35 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
         NodeKind::Icon(p) => {
             let style = p.style.unwrap_or(TextStyle::Secondary);
             let (size, _, _) = text_metrics(style);
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .child(icon_el(
-                    p.symbol,
-                    env.text_color(style, p.tint, cx),
-                    (size + 2.) * env.scale,
-                ))
+            let color = env.text_color(style, p.tint, cx);
+            let size = (size + 2.) * env.scale;
+            let d = div().flex_none().flex().items_center();
+            if p.symbol == Symbol::Spinner {
+                // Turning, as an activity indicator does.
+                d.child(
+                    gpui_kit::component::spinner::Spinner::new()
+                        .icon(symbol_icon(Symbol::Spinner))
+                        .color(color)
+                        .with_size(px(size)),
+                )
                 .into_any_element()
+            } else {
+                d.child(icon_el(p.symbol, color, size)).into_any_element()
+            }
+        }
+        NodeKind::Progress(p) => {
+            let value = path::eval(&p.value, env.scope()).as_f64();
+            let bar = gpui_kit::component::progress::Progress::new(env.element_id(&node.id))
+                .color(pal.accent)
+                .loading(value.is_none())
+                .value(value.unwrap_or(0.).clamp(0., 1.) as f32 * 100.);
+            let d = div().flex().items_center().min_w_0();
+            match p.width {
+                Some(w) => d.flex_none().w(px(w)),
+                None => d.flex_1(),
+            }
+            .child(bar)
+            .into_any_element()
         }
         NodeKind::Markdown(p) => {
             let text = env.text(&p.text);

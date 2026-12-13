@@ -112,35 +112,6 @@
             "padding": 10
           },
           {
-            "id": "sidebar-view-status",
-            "type": "column",
-            "padding_x": 18,
-            "padding_y": 4,
-            "visible": "$.view.notice",
-            "children": [
-              { "id": "sidebar-view-status-info", "type": "text", "text": "{{ $.view.notice.text }}", "style": "tertiary", "truncate": true, "visible": "!$.view.notice.error" },
-              { "id": "sidebar-view-status-error", "type": "text", "text": "{{ $.view.notice.text }}", "style": "tertiary", "tint": "red", "truncate": true, "visible": "$.view.notice.error" }
-            ]
-          },
-          {
-            "id": "sidebar-engine-status",
-            "type": "column",
-            "visible": "!$.view.notice",
-            "children": [
-              {
-                "id": "sidebar-status",
-                "type": "column",
-                "padding_x": 18,
-                "padding_y": 4,
-                "visible": "$.deck.notice",
-                "children": [
-                  { "id": "sidebar-status-info", "type": "text", "text": "{{ $.deck.notice.text }}", "style": "tertiary", "truncate": true, "visible": "!$.deck.notice.error" },
-                  { "id": "sidebar-status-error", "type": "text", "text": "{{ $.deck.notice.text }}", "style": "tertiary", "tint": "red", "truncate": true, "visible": "$.deck.notice.error" }
-                ]
-              }
-            ]
-          },
-          {
             "id": "sidebar-busy",
             "type": "row",
             "padding_x": 18,
@@ -245,7 +216,8 @@
                     "justify": "center",
                     "children": [
                       { "id": "nav-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true },
-                      { "id": "nav-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "visible": "$.session.stale_text" }
+                      { "id": "nav-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "visible": "$.session.stale_text" },
+                      { "id": "nav-connection", "type": "text", "text": "· {{ $.session.connection_note }}", "style": "caption", "truncate": true, "visible": "$.session.connection_note" }
                     ]
                   }
                 ]
@@ -329,7 +301,8 @@
                     "children": [
                       { "id": "header-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.kind_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true, "visible": "!$.session.title" },
                       { "id": "header-subtitle-id", "type": "text", "text": "{{ $.session.id }} · {{ $.session.host_label }} · {{ $.session.kind_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true, "visible": "$.session.title" },
-                      { "id": "header-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "visible": "$.session.stale_text" }
+                      { "id": "header-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "visible": "$.session.stale_text" },
+                      { "id": "header-connection", "type": "text", "text": "· {{ $.session.connection_note }}", "style": "caption", "truncate": true, "visible": "$.session.connection_note" }
                     ]
                   }
                 ]
@@ -659,46 +632,49 @@
         ]
       },
       {
-        "id": "update-toast",
-        "type": "toast",
-        "visible": "$.view.update.toast",
-        "dismiss": "dismiss_update",
+        "id": "toasts",
+        "type": "toast_stack",
         "children": [
-          { "id": "update-toast-ready-icon", "type": "icon", "symbol": "check_circle", "style": "title", "visible": "$.view.update.ready" },
-          { "id": "update-toast-installing-icon", "type": "icon", "symbol": "download_circle", "style": "title", "tint": "accent", "visible": "$.view.update.installing" },
-          { "id": "update-toast-failed-icon", "type": "icon", "symbol": "warning", "style": "title", "tint": "orange", "visible": "$.view.update.failed" },
-          { "id": "update-toast-ready-text", "type": "text", "text": "babysit {{ $.view.update.version }} is ready", "style": "title", "truncate": true, "visible": "$.view.update.ready" },
-          { "id": "update-toast-installing-text", "type": "text", "text": "Installing babysit {{ $.view.update.version }}…", "style": "title", "truncate": true, "visible": "$.view.update.installing" },
           {
-            "id": "update-toast-failed",
-            "type": "column",
-            "grow": true,
-            "visible": "$.view.update.failed",
+            "id": "toast-each",
+            "type": "for_each",
+            "items": "$.view.toasts",
             "children": [
-              { "id": "update-toast-failed-text", "type": "text", "text": "babysit {{ $.view.update.version }} could not be installed", "style": "title", "truncate": true },
-              { "id": "update-toast-error", "type": "text", "text": "{{ $.view.update.error }}", "style": "caption", "tint": "red", "truncate": true }
-            ]
-          },
-          { "id": "update-toast-restart", "type": "button", "label": "Restart to Update", "variant": "default", "action": "apply_update", "visible": "!$.view.update.installing" }
-        ]
-      },
-      {
-        "id": "update-check-toast",
-        "type": "toast",
-        "visible": "$.view.update_check.toast",
-        "dismiss": "dismiss_update",
-        "children": [
-          { "id": "update-check-toast-current-icon", "type": "icon", "symbol": "check_circle", "style": "title", "visible": "$.view.update_check.up_to_date" },
-          { "id": "update-check-toast-failed-icon", "type": "icon", "symbol": "warning", "style": "title", "tint": "orange", "visible": "$.view.update_check.failed" },
-          { "id": "update-check-toast-current-text", "type": "text", "text": "babysit {{ $.view.update_check.version }} is up to date", "style": "title", "truncate": true, "visible": "$.view.update_check.up_to_date" },
-          {
-            "id": "update-check-toast-failed",
-            "type": "column",
-            "grow": true,
-            "visible": "$.view.update_check.failed",
-            "children": [
-              { "id": "update-check-toast-failed-text", "type": "text", "text": "Could not check for updates", "style": "title", "truncate": true },
-              { "id": "update-check-toast-error", "type": "text", "text": "{{ $.view.update_check.error }}", "style": "caption", "tint": "red", "truncate": true }
+              {
+                "id": "toast",
+                "type": "toast",
+                "dismiss": "dismiss_toast",
+                "children": [
+                  { "id": "toast-info-icon", "type": "icon", "symbol": "info", "style": "title", "visible": "item.info" },
+                  { "id": "toast-success-icon", "type": "icon", "symbol": "check_circle", "style": "title", "visible": "item.success" },
+                  { "id": "toast-warning-icon", "type": "icon", "symbol": "warning", "style": "title", "tint": "orange", "visible": "item.warning" },
+                  { "id": "toast-error-icon", "type": "icon", "symbol": "warning", "style": "title", "tint": "orange", "visible": "item.error" },
+                  { "id": "toast-progress-icon", "type": "icon", "symbol": "spinner", "style": "title", "visible": "item.progress" },
+                  {
+                    "id": "toast-text",
+                    "type": "column",
+                    "grow": true,
+                    "children": [
+                      { "id": "toast-title", "type": "text", "text": "{{ item.title }}", "style": "title" },
+                      { "id": "toast-error", "type": "text", "text": "{{ item.error_detail }}", "style": "caption", "tint": "red", "visible": "item.error_detail" },
+                      { "id": "toast-detail", "type": "text", "text": "{{ item.secondary_detail }}", "style": "caption", "visible": "item.secondary_detail" },
+                      {
+                        "id": "toast-bar-row",
+                        "type": "row",
+                        "gap": 8,
+                        "align": "center",
+                        "padding_y": 4,
+                        "visible": "item.has_bar",
+                        "children": [
+                          { "id": "toast-bar", "type": "progress", "value": "item.fraction", "width": 220 },
+                          { "id": "toast-percent", "type": "text", "text": "{{ item.percent_text }}", "style": "numeric", "visible": "item.percent_text" }
+                        ]
+                      }
+                    ]
+                  },
+                  { "id": "toast-restart", "type": "button", "label": "Restart to Update", "variant": "default", "action": "apply_update", "visible": "item.restart" }
+                ]
+              }
             ]
           }
         ]

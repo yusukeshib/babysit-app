@@ -29,6 +29,7 @@ pub(super) const CONTAINERS: &[&str] = &[
     "scroll",
     "sheet",
     "toast",
+    "toast_stack",
     "pressable",
     "collapsible",
     "for_each",
@@ -97,6 +98,9 @@ struct Checker {
     /// Every action prop passes through [`Checker::action`], so none is
     /// missed, wherever it sits (a menu entry, a shortcut, a node).
     actions: Vec<(String, ActionSpec)>,
+    /// Checking the children of a `toast_stack`: a toast in its
+    /// `for_each` is one per element, not one inside a template.
+    in_toast_stack: bool,
 }
 
 /// What runs an action, which decides the defaults it can rely on.
@@ -577,6 +581,7 @@ impl Checker {
                 request_id: None, ..
             } => ("request_id", "request_id"),
             ActionSpec::ToggleHost { value: None } => ("value", "host"),
+            ActionSpec::DismissToast { key: None } => ("key", "key"),
             _ => return,
         };
         let name = spec.name();
@@ -958,12 +963,15 @@ impl Checker {
                     Some(format!("children only on {}", CONTAINERS.join(", "))),
                 );
             } else if let Some(arr) = c.as_array() {
+                let outer = self.in_toast_stack;
+                self.in_toast_stack |= ty == "toast_stack";
                 for (i, child) in arr.iter().enumerate() {
                     let at = format!("{ptr}/children/{i}");
                     if let Some(n) = self.node(&at, child, child_ctx, ids) {
                         children.push(n);
                     }
                 }
+                self.in_toast_stack = outer;
             } else {
                 self.error(
                     &format!("{ptr}/children"),
@@ -1042,13 +1050,33 @@ impl Checker {
                     _ => NodeKind::Sheet(t),
                 }
             }
+            "toast_stack" => {
+                let t: ToastStackProps = self.props(p, &ty, &props)?;
+                if ctx.in_template() || self.in_toast_stack {
+                    self.error(
+                        p,
+                        "toast_stack cannot be used inside a template or another toast_stack",
+                        Some("a toast_stack in `layout` (e.g. a child of the root)".into()),
+                    );
+                }
+                NodeKind::ToastStack(t)
+            }
+            "progress" => {
+                let t: ProgressProps = self.props(p, &ty, &props)?;
+                self.path(&format!("{p}/value"), &t.value, ctx, false);
+                NodeKind::Progress(t)
+            }
             "toast" => {
                 let t: ToastProps = self.props(p, &ty, &props)?;
-                if ctx.in_template() {
+                // In a stack's `for_each`: one toast per element.
+                if ctx.in_template() && !(self.in_toast_stack && ctx.in_each()) {
                     self.error(
                         p,
                         "toast cannot be used inside a template",
-                        Some("a toast in `layout` (e.g. a child of the root)".into()),
+                        Some(
+                            "a toast in `layout` (e.g. a child of the root), or in a `for_each` of a toast_stack"
+                                .into(),
+                        ),
                     );
                 }
                 if let Some(w) = t.max_width
@@ -1394,6 +1422,7 @@ pub fn check(text: &str) -> Checked {
         uses: DataUses::NONE,
         shortcuts: Vec::new(),
         actions: Vec::new(),
+        in_toast_stack: false,
     };
     let root: Value = match serde_json::from_str(text) {
         Ok(v) => v,
@@ -2911,7 +2940,7 @@ mod tests {
     fn unknown_paths_are_warnings_with_the_nearest_key() {
         let text = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
             {"id": "a", "type": "button", "label": "Stop", "disabled": "!$.session.can_stopp", "action": "stop_session"},
-            {"id": "b", "type": "text", "text": "{{ $.current.items[0].tool_name }} {{ $.deck.notice.txt }}"},
+            {"id": "b", "type": "text", "text": "{{ $.current.items[0].tool_name }} {{ $.deck.notices[0].txt }}"},
             {"id": "c", "type": "menu_button", "icon": "filter", "tooltip": "{{ $.filter.host_choise }}", "items": [
                 {"label": "{{ item.lable }}", "for_each": "$.filter.host_items", "checked": "item.checked",
                  "action": {"name": "toggle_filter", "field": "hosts", "value": "{{ item.host }}"}}
@@ -3232,7 +3261,7 @@ mod tests {
     #[test]
     fn window_keys_are_under_view() {
         let def = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
-            {"id": "a", "type": "text", "text": "{{ $.view.new_session.label }} {{ $.view.rename.label }} {{ $.view.update.version }} {{ $.view.notice.text }} {{ $.view.ui.status }}"},
+            {"id": "a", "type": "text", "text": "{{ $.view.new_session.label }} {{ $.view.rename.label }} {{ $.view.update.version }} {{ $.view.toasts[0].title }} {{ $.view.ui.status }}"},
             {"id": "b", "type": "text", "text": "{{ $.deck.new_session.label }}"},
             {"id": "c", "type": "text", "text": "{{ $.ui.status }}"}
         ]}}"#;

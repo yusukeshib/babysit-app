@@ -66,7 +66,8 @@ enum NodeSchema {
         children: Vec<NodeSchema>,
     },
     /// A pill-shaped notice floating at the top center of its parent over
-    /// the content, with a close button for `dismiss` (only in `layout`).
+    /// the content, with a close button for `dismiss` (only in `layout`,
+    /// or in a `for_each` of a `toast_stack`).
     Toast {
         #[serde(flatten)]
         common: Common,
@@ -74,6 +75,23 @@ enum NodeSchema {
         props: ToastProps,
         #[serde(default)]
         children: Vec<NodeSchema>,
+    },
+    /// Toasts stacked at the top center of its parent over the content
+    /// (only in `layout`).
+    ToastStack {
+        #[serde(flatten)]
+        common: Common,
+        #[serde(flatten)]
+        props: ToastStackProps,
+        #[serde(default)]
+        children: Vec<NodeSchema>,
+    },
+    /// A progress bar (determinate, or indeterminate without a number).
+    Progress {
+        #[serde(flatten)]
+        common: Common,
+        #[serde(flatten)]
+        props: ProgressProps,
     },
     /// Text in a design-system role.
     Text {

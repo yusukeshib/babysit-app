@@ -235,6 +235,12 @@ pub enum Action {
     /// reply comes once it is written (an error when writing failed).
     /// Sent by the window's platform code, not a definition action.
     Flush,
+    /// Remove notice `id` from `$.deck.notices` (its toast was closed, or
+    /// its time to show ran out). One that is gone already is no error.
+    /// Sent by the window (`dismiss_toast`, its timer).
+    DismissNotice {
+        id: u64,
+    },
     /// Set a session's color tag to `color` (red, orange, yellow, green,
     /// blue, purple, gray), replacing another; its current color clears it.
     /// Persisted by the app.
@@ -289,6 +295,7 @@ impl Action {
             | Action::NetworkChanged
             // The app's own store, not a session.
             | Action::Flush
+            | Action::DismissNotice { .. }
             | Action::SetTag { .. }
             | Action::SetView { .. }
             | Action::LoadEarlier { .. } => false,
@@ -367,12 +374,22 @@ pub struct SessionHeader {
     /// list of [`Self::items`] starts with its earlier row, which is not
     /// loading (and, in a Log view, the log can keep more).
     pub can_load_earlier: bool,
-    /// The engine's notice (`$.deck.notice`).
-    pub notice: Option<(NoticeLevel, String)>,
+    /// The engine's notices, newest first (`$.deck.notices`).
+    #[serde(default)]
+    pub notices: Vec<EngineNotice>,
     /// Every session the hosts list, whether the filter shows it or not
     /// (`$.sessions` has only those it shows): a client drops sessions
     /// that no longer exist, e.g. from its history of sessions shown.
     pub listed: Arc<BTreeSet<SessionRef>>,
+}
+
+/// A notice of the engine: the outcome of a user's action
+/// (`$.deck.notices`), until [`Action::DismissNotice`] removes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineNotice {
+    pub id: u64,
+    pub level: NoticeLevel,
+    pub text: String,
 }
 
 impl SessionHeader {
@@ -587,6 +604,10 @@ mod tests {
             (json!({"name": "reset_filter"}), Action::ResetFilter),
             (json!({"name": "cancel_stop"}), Action::CancelStop),
             (
+                json!({"name": "dismiss_notice", "id": 4}),
+                Action::DismissNotice { id: 4 },
+            ),
+            (
                 json!({"name": "toggle_host", "host": "ts://h"}),
                 Action::ToggleHost {
                     host: "ts://h".into(),
@@ -665,6 +686,7 @@ mod tests {
             action(json!({"name": "new_session", "host": "local"})),
             with("stop_session", json!({})),
             action(json!({"name": "cancel_stop"})),
+            action(json!({"name": "dismiss_notice", "id": 1})),
             with("send_prompt", json!({"text": "hi"})),
             with("abort", json!({})),
             with("dequeue", json!({})),
@@ -712,7 +734,11 @@ mod tests {
                 log_view: false,
                 prepended: 3,
                 can_load_earlier: true,
-                notice: Some((NoticeLevel::Error, "failed".into())),
+                notices: vec![EngineNotice {
+                    id: 7,
+                    level: NoticeLevel::Error,
+                    text: "failed".into(),
+                }],
                 listed: Arc::new(
                     [
                         SessionRef::new("local", "s1"),
@@ -730,7 +756,8 @@ mod tests {
                 {"op": "splice", "path": "/sessions", "start": 1, "delete": 0, "insert": [{"key": "a"}]},
             ], "header": {"session": {"host": "local", "id": "s1"}, "status": "live",
                 "list_loaded": true, "title": "Fix", "log_view": false,
-                "prepended": 3, "can_load_earlier": true, "notice": ["error", "failed"],
+                "prepended": 3, "can_load_earlier": true,
+                "notices": [{"id": 7, "level": "error", "text": "failed"}],
                 "listed": [{"host": "local", "id": "s1"}, {"host": "ts://a", "id": "s2"}]}})
         );
         assert_eq!(serde_json::from_value::<Event>(json).unwrap(), patch);
@@ -743,7 +770,7 @@ mod tests {
             serde_json::to_value(&snap).unwrap(),
             json!({"event": "snapshot", "rev": 0, "data": {}, "header": {"session": null,
                 "status": "none", "list_loaded": false,
-                "title": null, "log_view": false, "prepended": 0, "can_load_earlier": false, "notice": null,
+                "title": null, "log_view": false, "prepended": 0, "can_load_earlier": false, "notices": [],
                 "listed": []}})
         );
     }

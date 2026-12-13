@@ -1910,7 +1910,7 @@ mod tests {
         assert_eq!(t.count(reconnecting), 1);
         assert_eq!(t.count(live), 0);
         assert_eq!(
-            t.count(|u| matches!(u, Update::Notice { .. })),
+            t.count(|u| matches!(u, Update::Status(_))),
             1,
             "{:?}",
             t.seen
@@ -1950,7 +1950,7 @@ mod tests {
         }
         assert_eq!(t.opened(), 0);
         assert!(t.result.borrow().is_none(), "the driver runs");
-        let notices = |t: &Tail| t.count(|u| matches!(u, Update::Notice { .. }));
+        let notices = |t: &Tail| t.count(|u| matches!(u, Update::Status(_)));
         assert_eq!(notices(&t), 1, "{:?}", t.seen);
         // Back: the wake ends the pause at once, without the clock.
         t.logs.status_fails.store(false, Ordering::SeqCst);

@@ -139,11 +139,11 @@ impl WindowView {
     }
 
     /// Uploads dropped `paths` to `session`'s host, one after the other in
-    /// the background ("Uploading NAME…" in `$.view.notice`), then inserts
+    /// the background ("Uploading NAME…" in a progress toast), then inserts
     /// the paths they got there into the textarea `input` as
     /// [`Self::drop_paths`] inserts local ones: where they were dropped
     /// while its text is unchanged, else at its cursor. Folders are not
-    /// uploaded. Failures go to `$.view.notice` (the others are still
+    /// uploaded. Failures go to an error toast (the others are still
     /// inserted); nothing is inserted once the session is no longer open
     /// or the textarea no longer takes drops.
     fn upload_dropped(
@@ -182,10 +182,16 @@ impl WindowView {
         let input = input.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let mut uploaded = Vec::new();
+            // The progress toast, replaced for each file.
+            let mut progress: Option<u64> = None;
             for path in files {
                 let name = display_name(&path);
                 let _ = this.update(cx, |v, cx| {
-                    v.show_local_notice(ViewNotice::info(format!("Uploading {name}…")), cx)
+                    let notice = ViewNotice::progress(format!("Uploading {name}…"));
+                    progress = Some(match progress {
+                        Some(id) => v.replace_local_notice(id, notice, cx),
+                        None => v.show_local_notice(notice, cx),
+                    });
                 });
                 let result = cx
                     .background_spawn({
@@ -205,6 +211,9 @@ impl WindowView {
                     text: text_at_drop,
                     range: drop_range,
                 };
+                if let Some(id) = progress {
+                    v.toasts.remove_local(id);
+                }
                 v.finish_upload(dropped, uploaded, &errors, window, cx)
             });
         })
@@ -238,10 +247,11 @@ impl WindowView {
             if !errors.is_empty() {
                 return self.show_upload_errors(errors, cx);
             }
-            return self.show_local_notice(
-                ViewNotice::info(format!("Uploaded to {host} (not inserted): {words}")),
+            self.show_local_notice(
+                ViewNotice::success(format!("Uploaded to {host} (not inserted): {words}")),
                 cx,
             );
+            return;
         };
         let unchanged = state.read(cx).value().as_ref() == dropped.text.as_str();
         let range = if unchanged {
@@ -258,7 +268,10 @@ impl WindowView {
             [(name, _)] => name.clone(),
             more => format!("{} files", more.len()),
         };
-        self.show_local_notice(ViewNotice::info(format!("Uploaded {what} to {host}")), cx);
+        self.show_local_notice(
+            ViewNotice::success(format!("Uploaded {what} to {host}")),
+            cx,
+        );
     }
 
     /// Shows the first of `errors` (with how many more there are) as an
@@ -271,7 +284,7 @@ impl WindowView {
             1 => first.clone(),
             n => format!("{first} (and {} more)", n - 1),
         };
-        self.set_local_notice(text, cx);
+        self.show_local_notice(ViewNotice::error(text), cx);
     }
 }
 

@@ -846,3 +846,76 @@ fn relaunch_keeps_only_the_ui_definition_made_absolute() {
     assert!(relaunch_args(args(&["--session", "abc"]), cwd).is_empty());
     assert!(relaunch_args(args(&[]), cwd).is_empty());
 }
+
+/// A download's progress is the size of its partial file, read while curl
+/// runs: every new size once, growing, the last one the whole file.
+#[test]
+fn download_progress_comes_from_the_part_file_size() {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = std::env::temp_dir().join(format!("babysit-app-part-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join(part_name("babysit-app-0.1.9-arm64.dmg", 1));
+    let _ = std::fs::remove_file(&part);
+    let done = AtomicBool::new(false);
+    let sizes = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(30));
+            let mut f = std::fs::File::create(&part).unwrap();
+            for _ in 0..4 {
+                f.write_all(&[0u8; 1000]).unwrap();
+                f.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        watch_part(
+            &part,
+            &|| done.load(Ordering::SeqCst),
+            &|n| sizes.lock().unwrap().push(n),
+            Duration::from_millis(5),
+        );
+    });
+    let sizes = sizes.into_inner().unwrap();
+    assert_eq!(sizes.first(), Some(&0), "no file yet: {sizes:?}");
+    assert_eq!(sizes.last(), Some(&4000), "{sizes:?}");
+    assert!(sizes.windows(2).all(|w| w[0] < w[1]), "{sizes:?}");
+    assert!(sizes.len() >= 3, "seen growing: {sizes:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A check the user asked for reports the download (against the
+/// release's size) and the verification; lines to tell are not reported.
+#[test]
+fn progress_of_a_check_names_the_version() {
+    let release = Release {
+        build: 9,
+        version: "0.1.9".into(),
+        asset: "babysit-app-0.1.9-arm64.dmg".into(),
+        url: "https://example.invalid/dmg".into(),
+        size: 4000,
+        sha256: None,
+    };
+    assert_eq!(progress_of(&release, Step::Say("Downloading")), None);
+    assert_eq!(
+        progress_of(
+            &release,
+            Step::Downloaded {
+                received: 1000,
+                total: 4000
+            }
+        ),
+        Some(Progress::Downloading {
+            version: "0.1.9".into(),
+            received: 1000,
+            total: 4000
+        })
+    );
+    assert_eq!(
+        progress_of(&release, Step::Verifying),
+        Some(Progress::Verifying {
+            version: "0.1.9".into()
+        })
+    );
+}

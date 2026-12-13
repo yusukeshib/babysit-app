@@ -30,6 +30,8 @@
 //! - [`focus`]: keeping keyboard focus on the composer;
 //! - [`editing`]: readline keys and dropped files in text fields;
 //! - [`update_offer`]: the app update offered in `$.view.update`;
+//! - [`toasts`]: the toast stack (`$.view.toasts`): the engine's notices,
+//!   the window's own, the update's, their order and timers;
 //! - [`history`]: the sessions shown, for Back and Forward
 //!   (`$.view.history`);
 //! - [`stack`]: a compact window's stack navigation (a session opened
@@ -49,6 +51,7 @@ mod lists;
 mod overlays;
 mod preview;
 mod stack;
+mod toasts;
 mod update_offer;
 mod widgets;
 
@@ -67,6 +70,7 @@ use futures::StreamExt as _;
 use gpui_kit::component::input::{Enter, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
+use std::time::Instant;
 
 use crate::interpret::{Env, render_node};
 use crate::menu::{self, ContextMenuState};
@@ -80,6 +84,7 @@ use keys::{MenuConfirm, MenuDown, MenuUp, NewSessionSheet, RestartToUpdate, bind
 use lists::ListEntry;
 use preview::Preview;
 use stack::{Move, Page, Stack};
+use toasts::{Source, Toasts};
 use update_offer::{UpdateCheck, UpdateOffer, UpdateState};
 
 pub use downloads::Download;
@@ -103,11 +108,17 @@ pub struct WindowView {
     rev: u64,
     /// Reapply widget values once this revision is shown.
     reapply_at: Option<u64>,
-    /// An action the view could not resolve, or how a download went: shown
-    /// as `$.view.notice` until the next action or engine notice (a
-    /// download's info for a few seconds).
-    local_notice: Option<ViewNotice>,
-    /// The engine's event stream ended: shown as the notice from then on.
+    /// The toasts (`$.view.toasts`): the window's own notices (an action
+    /// it could not resolve, an upload or download, the engine stopped),
+    /// their order and timers.
+    toasts: Toasts,
+    /// Engine notices pushed out of the stack, to dismiss in the engine.
+    dropped_notices: Vec<u64>,
+    /// The timer that hides the next info toast, and when it fires.
+    toast_timer: Option<(Instant, Task<()>)>,
+    /// The clock toasts are timed by (the executor's: simulated in tests).
+    clock: BackgroundExecutor,
+    /// The engine's event stream ended (said in a toast).
     engine_stopped: bool,
     /// Counts subscriptions to the engine's events (see `follow_events`).
     events_generation: u64,
@@ -249,7 +260,10 @@ impl WindowView {
             header: SessionHeader::default(),
             rev: 0,
             reapply_at: None,
-            local_notice: None,
+            toasts: Toasts::default(),
+            dropped_notices: Vec::new(),
+            toast_timer: None,
+            clock: cx.background_executor().clone(),
             engine_stopped: false,
             events_generation: 0,
             inputs: Rc::new(HashMap::new()),
@@ -336,6 +350,12 @@ impl WindowView {
         &self.data
     }
 
+    /// The newest of the window's own notices.
+    #[cfg(test)]
+    pub fn newest_local_notice(&self) -> Option<&ViewNotice> {
+        self.toasts.newest_local()
+    }
+
     #[cfg(test)]
     pub fn list_item_count(&self, id: &str) -> usize {
         self.lists[id].state.item_count()
@@ -390,14 +410,26 @@ impl WindowView {
     }
 
     fn set_engine_stopped(&mut self, cx: &mut Context<Self>) {
-        self.engine_stopped = true;
+        if !std::mem::replace(&mut self.engine_stopped, true) {
+            self.toasts.push(ViewNotice::error_with(
+                "The engine stopped",
+                "Nothing here updates any more. Restart babysit.",
+            ));
+        }
         self.compose();
         cx.notify();
     }
 
-    /// Shows a data model without an engine (`ui render`).
-    pub fn show_data(&mut self, data: Value, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_engine_data(0, data, SessionHeader::default());
+    /// Shows a data model without an engine (`ui render`), with the
+    /// engine's `header` of it (its notices show as toasts).
+    pub fn show_data(
+        &mut self,
+        data: Value,
+        header: SessionHeader,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_engine_data(0, data, header);
         self.compose();
         self.sync_all_lists();
         self.sync_item_inputs(window, cx);
@@ -449,7 +481,6 @@ impl WindowView {
     fn apply_events(&mut self, events: Vec<Event>, window: &mut Window, cx: &mut Context<Self>) {
         let session_before = self.current_session();
         let (prepended_before, log_view_before) = (self.header.prepended, self.header.log_view);
-        let notice_before = self.header.notice.clone();
         // A push or pop to the session these events show slides from the
         // page shown now: keep what it shows.
         let coming = events.last().and_then(|e| {
@@ -485,10 +516,6 @@ impl WindowView {
                     ops.extend(patch_ops);
                 }
             }
-        }
-        // A new engine notice replaces the window's.
-        if self.header.notice != notice_before {
-            self.local_notice = None;
         }
         // Another session: its own collapsibles and focus, and a visit.
         let session = self.current_session();
@@ -529,37 +556,43 @@ impl WindowView {
         cx.notify();
     }
 
-    /// Puts the window's keys into the data: `$.view` (its sheets, notice,
+    /// Puts the window's keys into the data: `$.view` (its sheets, toasts,
     /// update, definition status and history). Nothing else of `$` is
-    /// written.
+    /// written. Toasts pushed out of the stack are closed here (an engine
+    /// notice is dismissed at the next render, see [`Self::settle_toasts`]).
     fn compose(&mut self) {
-        let notice = if self.engine_stopped {
-            Some(ViewNotice::error(
-                "The engine stopped: nothing here updates any more. Restart babysit.",
-            ))
-        } else {
-            self.local_notice.clone()
-        };
-        let update = self.update.as_ref().map(|u| {
-            let stage = match &u.state {
-                UpdateState::Ready => UpdateStage::Ready,
-                UpdateState::Installing => UpdateStage::Installing,
-                UpdateState::Failed(e) => UpdateStage::Failed(e.clone()),
-            };
-            // The check's toast shows instead while it has a result.
-            let toast = !u.dismissed && self.update_check.is_none();
-            UpdateData::new(u.staged.version.clone(), stage, toast)
-        });
-        let update_check = self.update_check.as_ref().map(|c| {
-            UpdateCheckData::new(match c {
-                UpdateCheck::Checking => UpdateCheckStage::Checking,
-                UpdateCheck::UpToDate(v) => UpdateCheckStage::UpToDate(v.clone()),
-                UpdateCheck::Failed(e) => UpdateCheckStage::Failed(e.clone()),
-            })
-        });
+        let (mut update, mut update_check) = self.update_data();
+        let extra: Vec<_> = update
+            .iter()
+            .filter(|u| u.shows_toast())
+            .map(|u| u.toast_data())
+            .chain(update_check.iter().map(|c| c.toast()))
+            .collect();
+        let arranged = self
+            .toasts
+            .arrange(&self.header.notices, extra, self.clock.now());
+        let dropped_update = arranged
+            .dropped
+            .iter()
+            .any(|s| matches!(s, Source::Update | Source::UpdateCheck));
+        for source in arranged.dropped {
+            match source {
+                Source::Engine(id) => self.dropped_notices.push(id),
+                Source::Update => {
+                    if let Some(u) = &mut self.update {
+                        u.dismissed = true;
+                    }
+                }
+                Source::UpdateCheck => self.update_check = None,
+                Source::Local(_) => {}
+            }
+        }
+        if dropped_update {
+            (update, update_check) = self.update_data();
+        }
         let listed = |s: &SessionRef| self.header.listed.contains(s);
         let view = ViewData {
-            notice,
+            toasts: arranged.shown,
             new_session: self.new_session.as_ref().map(|host| {
                 let hosts: Vec<String> =
                     serde_json::from_value(self.data["hosts"].clone()).unwrap_or_default();
@@ -583,6 +616,109 @@ impl WindowView {
         };
         Rc::make_mut(&mut self.data)["view"] =
             serde_json::to_value(view).expect("`$.view` serializes");
+    }
+
+    /// `$.view.update` and `$.view.update_check` now.
+    fn update_data(&self) -> (Option<UpdateData>, Option<UpdateCheckData>) {
+        let update = self.update.as_ref().map(|u| {
+            let stage = match &u.state {
+                UpdateState::Ready => UpdateStage::Ready,
+                UpdateState::Installing => UpdateStage::Installing,
+                UpdateState::Failed(e) => UpdateStage::Failed(e.clone()),
+            };
+            // The check's toast shows instead while it has a result.
+            let toast = !u.dismissed && self.update_check.is_none();
+            UpdateData::new(u.staged.version.clone(), stage, toast)
+        });
+        let update_check = self.update_check.as_ref().map(|c| {
+            UpdateCheckData::new(match c {
+                UpdateCheck::Checking => UpdateCheckStage::Checking,
+                UpdateCheck::Downloading {
+                    version,
+                    received,
+                    total,
+                } => UpdateCheckStage::Downloading {
+                    version: version.clone(),
+                    received: *received,
+                    total: *total,
+                },
+                UpdateCheck::Verifying(v) => UpdateCheckStage::Verifying(v.clone()),
+                UpdateCheck::UpToDate(v) => UpdateCheckStage::UpToDate(v.clone()),
+                UpdateCheck::Failed(e) => UpdateCheckStage::Failed(e.clone()),
+            })
+        });
+        (update, update_check)
+    }
+
+    /// After a change of the toasts: dismisses the engine notices pushed
+    /// out of the stack, and sets the timer for the next info toast to go.
+    fn settle_toasts(&mut self, cx: &mut Context<Self>) {
+        for id in std::mem::take(&mut self.dropped_notices) {
+            if let Some(engine) = &self.engine {
+                drop(engine.action(babysit_app_core::engine::Action::DismissNotice { id }));
+            }
+        }
+        let now = self.clock.now();
+        let next = self.toasts.next_expiry(now);
+        if self.toast_timer.as_ref().map(|(at, _)| *at) == next {
+            return;
+        }
+        self.toast_timer = next.map(|at| {
+            let task = cx.spawn(async move |this, cx| {
+                let clock = cx.background_executor().clone();
+                clock.timer(at.saturating_duration_since(clock.now())).await;
+                let _ = this.update(cx, |v, cx| {
+                    v.toast_timer = None;
+                    v.toasts_expired(cx);
+                });
+            });
+            (at, task)
+        });
+    }
+
+    /// Closes the info toasts whose time ran out.
+    fn toasts_expired(&mut self, cx: &mut Context<Self>) {
+        for key in self.toasts.expired(self.clock.now()) {
+            self.close_toast(&key, cx);
+        }
+        self.compose();
+        cx.notify();
+    }
+
+    /// The pointer entered or left the toast `key` (its timer pauses).
+    pub fn set_toast_hovered(&mut self, key: &str, hovered: bool, cx: &mut Context<Self>) {
+        self.toasts.hover(key, hovered, self.clock.now());
+        self.toast_timer = None;
+        cx.notify();
+    }
+
+    /// Closes the toast `key` (`dismiss_toast`, or its time ran out): an
+    /// engine notice is dismissed in the engine, a window notice goes, the
+    /// update toasts close as `dismiss_update` closes them.
+    pub(super) fn close_toast(&mut self, key: &str, cx: &mut Context<Self>) {
+        match Source::of(key) {
+            Some(Source::Engine(id)) => {
+                if let Some(engine) = &self.engine {
+                    drop(engine.action(babysit_app_core::engine::Action::DismissNotice { id }));
+                }
+            }
+            Some(Source::Local(id)) => {
+                self.toasts.remove_local(id);
+            }
+            Some(Source::Update) => {
+                if let Some(u) = &mut self.update {
+                    u.dismissed = true;
+                }
+                self.update_changed(cx);
+            }
+            Some(Source::UpdateCheck) => {
+                self.update_check = None;
+                self.update_changed(cx);
+            }
+            None => {}
+        }
+        self.compose();
+        cx.notify();
     }
 
     /// Shows the session one step back or forward in the history, past
@@ -775,12 +911,14 @@ impl WindowView {
             touch: self.touch,
             selectable: true,
             inert: false,
+            in_toast_stack: false,
         }
     }
 }
 
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_toasts(cx);
         self.sync_selects(window, cx);
         self.focus_shown_sheets(window, cx);
         self.keep_composer_focus(window, cx);

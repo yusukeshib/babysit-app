@@ -61,6 +61,10 @@ pub enum Event {
         level: NoticeLevel,
         text: String,
     },
+    /// How the connection is doing while it does not work yet (a retry,
+    /// a step of a reconnect): shown in the session's header, not its
+    /// transcript, until it is live again.
+    Status(String),
     /// A read-only view started reading at byte `start` of `output_bytes`.
     /// The connection is live from here on.
     Tail {
@@ -200,10 +204,7 @@ pub(crate) async fn status_with_retries<T: Transport>(
             Ok(s) => return s,
             Err(e) => {
                 if !std::mem::replace(&mut told, true) {
-                    send(Event::Notice {
-                        level: NoticeLevel::Warning,
-                        text: format!("status failed, retrying: {e:#}"),
-                    });
+                    send(Event::Status(format!("status failed, retrying: {e:#}")));
                 }
                 timing.retry(delay).await;
                 delay = (delay * 2).min(RETRY_MAX);
@@ -283,10 +284,7 @@ impl Link {
         };
         if !self.status_failed {
             self.status_failed = true;
-            send(Event::Notice {
-                level: NoticeLevel::Warning,
-                text: format!("status failed, retrying: {e:#}"),
-            });
+            send(Event::Status(format!("status failed, retrying: {e:#}")));
         }
         self.delay.max(Duration::from_secs(2))
     }

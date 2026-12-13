@@ -162,6 +162,10 @@ pub enum Symbol {
     ArrowUp,
     /// A window with a sidebar (show the session list).
     Sidebar,
+    /// A filled circle with an `i` (information).
+    Info,
+    /// A spinning activity indicator (something is in progress).
+    Spinner,
 }
 
 /// Layout props shared by `row`, `column`, `scroll` and `sheet`.
@@ -707,7 +711,8 @@ pub struct SheetProps {
 /// pill-shaped bar on the toast material (translucent, light or dark with
 /// the appearance) with its children in a row, then a small round close
 /// button when it has a `dismiss` action. Put it in the root to center it
-/// in the window; toasts shown at once overlap, so show one at a time.
+/// in the window. Toasts on their own overlap; inside a `toast_stack`
+/// (also in its `for_each`) they stack instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToastProps {
@@ -721,6 +726,30 @@ pub struct ToastProps {
     /// `truncate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_width: Option<Px>,
+}
+
+/// Toasts stacked at the top center of its parent, over the content (it
+/// takes no room in the layout): its children (`toast` nodes, or a
+/// `for_each` of one, e.g. over `$.view.toasts`) one under the other, in
+/// order. Only in `layout`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToastStackProps {
+    /// Space between the toasts (default 8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<Px>,
+}
+
+/// A progress bar: `value` is the fraction done (0 to 1); a value that is
+/// not a number (null) draws an indeterminate bar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressProps {
+    /// Path to the fraction done, e.g. `item.fraction`.
+    pub value: String,
+    /// Its width in logical pixels (default: it grows to fill the row).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Px>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
