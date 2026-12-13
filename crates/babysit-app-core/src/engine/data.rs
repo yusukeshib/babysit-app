@@ -529,7 +529,8 @@ impl Engine {
             prepended: replay.map_or(0, |r| r.prepended),
             // The `earlier` row (see `row_ids`), not loading.
             can_load_earlier: !self.replaying()
-                && replay.is_some_and(|r| r.from.is_some() && r.loading.is_none()),
+                && replay
+                    .is_some_and(|r| r.from.is_some() && r.loading.is_none() && r.stored.is_none()),
             notice,
             listed,
         }
@@ -538,11 +539,12 @@ impl Engine {
     /// While a read-only backlog is replayed, the transcript and log lists
     /// stay empty: filling them at every progress update showed the history
     /// scrolling by from the start. They are filled once the replay reaches
-    /// the end.
+    /// the end. (A transcript rebuilt from its mirror shows meanwhile, see
+    /// [`super::open::Replay::stored`].)
     pub(super) fn replaying(&self) -> bool {
         self.open
             .as_ref()
-            .is_some_and(|o| o.conn.catch_up.is_some())
+            .is_some_and(|o| o.conn.catch_up.is_some() && !o.shows_stored())
     }
 
     /// `$.session`.
@@ -577,6 +579,12 @@ impl Engine {
             session.command = crate::sessions::command_text(&row.cmd);
             session.cwd = row.cwd.clone();
         }
+        // A replay catching up without its mirror shows the mirror's
+        // transcript meanwhile, not the progress.
+        if open.shows_stored() {
+            session.loading = false;
+            session.show_transcript = session.view_transcript;
+        }
         session.needs_attention = self.attention().is_some();
         session.stale_text = self.session_stale_text();
         session.outbox = self.outbox_data();
@@ -588,7 +596,8 @@ impl Engine {
         let Some(open) = &self.open else {
             return String::new();
         };
-        if open.conn.is_live() || matches!(open.conn.state, ConnState::Exited(_)) {
+        let current = open.conn.is_live() && !open.shows_stored();
+        if current || matches!(open.conn.state, ConnState::Exited(_)) {
             return String::new();
         }
         open.seen.updated_text(self.clock)
@@ -634,6 +643,9 @@ impl Engine {
     pub(super) fn current_meta(&self) -> Value {
         static EMPTY: std::sync::LazyLock<Transcript> = std::sync::LazyLock::new(Transcript::new);
         let (t, prepended) = match &self.open {
+            // The mirror's transcript while a replay catches up without it
+            // (a deck session's preview has the transcript's state).
+            Some(o) if o.shows_stored() => (o.shown_transcript(), 0),
             Some(o) => (&o.transcript, o.replay().map_or(0, |r| r.prepended)),
             None => (&*EMPTY, 0),
         };
@@ -660,7 +672,7 @@ impl Engine {
         };
         let earlier = open
             .replay()
-            .filter(|r| r.from.is_some())
+            .filter(|r| r.from.is_some() && r.stored.is_none())
             .map(|r| RowId::Earlier {
                 loading: r.loading.is_some(),
             });
@@ -683,7 +695,10 @@ impl Engine {
             }),
             RowId::Item { .. } => {
                 let open = self.open.as_ref().expect("items of the open session");
-                let offset = usize::from(open.replay().is_some_and(|r| r.from.is_some()));
+                let offset = usize::from(
+                    open.replay()
+                        .is_some_and(|r| r.from.is_some() && r.stored.is_none()),
+                );
                 Row::Item(open.shown_transcript().items[index - offset].data(self.uses))
             }
         };

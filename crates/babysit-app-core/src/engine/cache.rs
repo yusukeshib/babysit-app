@@ -4,17 +4,26 @@
 //!
 //! Only synced transcripts of deck sessions that run, whose dialogs were
 //! reported (a resumed transcript never reads the output before its
-//! offset), are kept, the last
-//! [`CAPACITY`] switched away from. An entry is taken out when its session
-//! opens again: the open session is never in the cache.
+//! offset), are kept, the last [`CAPACITY`] switched away from, or only
+//! the last [`CAPACITY_OVER_MIRRORS`] when the engine keeps a store: its
+//! mirrors ([`super::mirror`]) keep the sources of the last 20 sessions on
+//! disk, from which a transcript is rebuilt at once, so this is only a
+//! small layer in memory over them (switching back and forth between two
+//! sessions rebuilds nothing). A transcript holds every message parsed
+//! (images too) and an iPhone has little memory to spare; without a store
+//! (`ui render --live`, a second app process) it is the only copy. An
+//! entry is taken out when its session opens again: the open session is
+//! never in the cache.
 
 use super::stale::Seen;
 use crate::pi::reducer::Transcript;
 use crate::pi::sync::SyncState;
 use crate::transport::SessionRef;
 
-/// How many sessions are kept.
+/// How many sessions are kept without a store.
 pub(super) const CAPACITY: usize = 8;
+/// How many sessions are kept over the store's mirrors.
+pub(super) const CAPACITY_OVER_MIRRORS: usize = 2;
 
 /// What a deck session needs to show its transcript again and resume it.
 #[derive(Debug, Clone)]
@@ -35,18 +44,33 @@ pub(super) struct Cached {
 }
 
 /// The kept sessions, least recently switched away from first.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct SessionCache {
     entries: Vec<(SessionRef, Cached)>,
+    capacity: usize,
+}
+
+impl Default for SessionCache {
+    fn default() -> Self {
+        Self::new(CAPACITY)
+    }
 }
 
 impl SessionCache {
+    /// A cache of at most `capacity` sessions.
+    pub(super) fn new(capacity: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            capacity,
+        }
+    }
+
     /// Keeps `session`'s transcript as the most recent one, dropping the
-    /// least recent one beyond [`CAPACITY`].
+    /// least recent ones beyond its capacity.
     pub(super) fn put(&mut self, session: SessionRef, cached: Cached) {
         self.entries.retain(|(s, _)| *s != session);
         self.entries.push((session, cached));
-        if self.entries.len() > CAPACITY {
+        while self.entries.len() > self.capacity {
             self.entries.remove(0);
         }
     }

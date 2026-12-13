@@ -623,6 +623,12 @@ impl TailMode {
     }
 }
 
+/// How far behind the output a transcript kept from earlier (the engine's
+/// mirror) may be for its replay to read on from where it ends
+/// ([`run_tail`]'s `resume`); with more, the last
+/// [`TRANSCRIPT_STEP_BYTES`] are read instead, as on a first open.
+pub const RESUME_MAX_BYTES: u64 = 1024 * 1024;
+
 /// Reads a session's output read-only (or the receiver of `updates` goes
 /// away): a running session until it exits, one that `end` already says
 /// has ended only to the current end of its output. Reports
@@ -632,16 +638,22 @@ impl TailMode {
 /// ended), the rest of the output is read and the session reported as
 /// exited with that status. Never writes to the session. `wake` ends the
 /// pauses before trying again after a failure (see [`crate::wake`]).
+///
+/// `resume`: a transcript shown already ends with the line that ends at
+/// this offset: reading starts there when the output is at most
+/// [`RESUME_MAX_BYTES`] longer (its [`Update::Tail`] then starts there),
+/// else as without it. (A Log view never resumes.)
 pub async fn run_tail<T: Transport>(
     transport: &T,
     session: SessionRef,
     mode: TailMode,
+    resume: Option<u64>,
     end: EndSignal,
     updates: UnboundedSender<Update>,
     wake: Wake,
 ) -> Result<()> {
     let timing = Timing::real(wake);
-    let result = drive_tail(transport, session, mode, end, &updates, &timing).await;
+    let result = drive_tail(transport, session, mode, resume, end, &updates, &timing).await;
     if let Err(e) = &result {
         let _ = updates.unbounded_send(Update::State(ConnState::Error(format!("{e:#}"))));
     }
@@ -660,6 +672,7 @@ fn push(
             TailMode::Transcript => Update::Frame {
                 bytes: frame.bytes,
                 start: frame.start,
+                end: frame.end,
             },
             TailMode::Log => Update::LogLine(strip_ansi(&frame.bytes)),
         });
@@ -697,6 +710,7 @@ async fn drive_tail<T: Transport>(
     transport: &T,
     session: SessionRef,
     mode: TailMode,
+    resume: Option<u64>,
     mut end: EndSignal,
     updates: &UnboundedSender<Update>,
     timing: &Timing,
@@ -708,9 +722,22 @@ async fn drive_tail<T: Transport>(
     let status = status_with_retries(transport, &session, updates, timing).await;
     // Or told while `status` was asked again (which can take long).
     let known_end = known_end.or_else(|| end.try_recv().ok().flatten());
-    let start = match mode {
-        TailMode::Transcript => tail_start_within(status.output_bytes, TRANSCRIPT_STEP_BYTES),
-        TailMode::Log => tail_start(status.output_bytes),
+    let resume = resume.filter(|at| {
+        mode == TailMode::Transcript
+            && status.output_bytes >= *at
+            && status.output_bytes - at <= RESUME_MAX_BYTES
+    });
+    let start = match (mode, resume) {
+        // At the start of a line: nothing to drop.
+        (_, Some(at)) => TailStart {
+            start: at,
+            since: at,
+            skip_first_line: false,
+        },
+        (TailMode::Transcript, None) => {
+            tail_start_within(status.output_bytes, TRANSCRIPT_STEP_BYTES)
+        }
+        (TailMode::Log, None) => tail_start(status.output_bytes),
     };
     let mut reader = mode.reader(start);
     let filter = mode.filter();
@@ -1264,8 +1291,16 @@ mod tests {
             pool.spawner()
                 .spawn_local(async move {
                     let session = SessionRef::new("local", "s");
-                    let r = drive_tail(&l, session, TailMode::Transcript, end_rx, &up_tx, &timing)
-                        .await;
+                    let r = drive_tail(
+                        &l,
+                        session,
+                        TailMode::Transcript,
+                        None,
+                        end_rx,
+                        &up_tx,
+                        &timing,
+                    )
+                    .await;
                     *done.borrow_mut() = Some(r);
                 })
                 .unwrap();
@@ -1500,6 +1535,7 @@ mod tests {
             &logs,
             session,
             TailMode::Transcript,
+            None,
             end_rx,
             up_tx,
             Wake::default(),

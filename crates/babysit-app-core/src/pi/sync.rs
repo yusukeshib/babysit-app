@@ -127,12 +127,14 @@ pub enum Update {
     /// A line to apply after sync.
     Line(Line),
     /// A read-only transcript's line as read (a [`crate::framing::Frame`]'s
-    /// bytes, starting at offset `start` of the output), parsed when
-    /// applied; the engine keeps the bytes to rebuild the transcript when
-    /// earlier output is loaded.
+    /// bytes, from offset `start` of the output to `end`, after its LF),
+    /// parsed when applied; the engine keeps the bytes to rebuild the
+    /// transcript when earlier output is loaded, and its mirror reads on
+    /// from `end`.
     Frame {
         bytes: Vec<u8>,
         start: u64,
+        end: u64,
     },
     Notice {
         level: NoticeLevel,
@@ -183,7 +185,7 @@ impl Update {
             Update::Reset { messages } => t.reset_from_messages(messages),
             Update::Dialogs(scan) => t.add_open_dialogs(&scan.open),
             Update::Line(line) => apply(t, line),
-            Update::Frame { bytes, start } => {
+            Update::Frame { bytes, start, .. } => {
                 t.set_source(line_source(*start));
                 apply(t, &Line::parse(bytes));
             }

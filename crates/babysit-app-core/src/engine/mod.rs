@@ -25,7 +25,10 @@
 //!   while their connections do not work;
 //! - [`store`]: what is kept on disk between runs (the session list, the
 //!   outbox, the dialogs' state), loaded at start and written as it
-//!   changes.
+//!   changes;
+//! - [`mirror`]: the sources of the transcripts of the sessions opened
+//!   last, in the store, to show a transcript again at once (also after a
+//!   restart) and read on from where it stopped.
 //!
 //! It holds one [`Wake`] (see [`crate::wake`]): the list watchers and the
 //! open session's driver end their pauses before trying again after a
@@ -43,7 +46,10 @@
 //! `run_tail`) and kills its attach (or log) process. The session itself
 //! keeps running. A synced deck transcript switched away from once its
 //! dialogs were reported is kept ([`cache`]), and resumes from its offset
-//! when the session is reopened.
+//! when the session is reopened. With a store, the transcripts' sources
+//! are kept on disk too ([`mirror`]): a session opened again without a
+//! kept transcript (after a restart too) shows the one rebuilt from them
+//! at once and reads on from where it stopped.
 //!
 //! How a session opens depends on its kind and liveness, both taken from
 //! its list row (babysit's `status`; `babysit status` says `running` for a
@@ -76,6 +82,7 @@ mod cache;
 pub(crate) mod data;
 mod handle;
 mod list;
+mod mirror;
 mod open;
 mod outbox;
 mod publish;
@@ -232,6 +239,9 @@ pub struct Engine {
     clock_task: Option<Task<()>>,
     /// What is kept between runs.
     store: store::Store,
+    /// The transcripts' sources kept in the store, and the open session's
+    /// recorder.
+    mirrors: mirror::Mirrors,
 }
 
 impl Engine {
@@ -244,6 +254,11 @@ impl Engine {
         let (list, state_error) = SessionList::load(state_file);
         // An engine that only observes changes nothing of the app's.
         let (store, stored) = store::Store::open(store_dir.filter(|_| !observe_only));
+        // Over the store's mirrors, only a small layer in memory.
+        let cache = match store.dir() {
+            Some(_) => cache::SessionCache::new(cache::CAPACITY_OVER_MIRRORS),
+            None => cache::SessionCache::default(),
+        };
         let engine = Rc::new_cyclic(|this| {
             RefCell::new(Self {
                 this: this.clone(),
@@ -254,7 +269,7 @@ impl Engine {
                 list,
                 pollers: Vec::new(),
                 open: None,
-                cache: cache::SessionCache::default(),
+                cache,
                 pending_open: None,
                 pending_open_seq: 0,
                 pending_restore: None,
@@ -272,6 +287,7 @@ impl Engine {
                 wake: Wake::default(),
                 clock_task: None,
                 store,
+                mirrors: mirror::Mirrors::default(),
             })
         });
         {
@@ -304,6 +320,9 @@ impl Engine {
 
     /// The tasks to drop when the engine stops.
     fn shutdown(&mut self) -> Vec<Task<()>> {
+        // While the open session is there: its mirror gets what was
+        // recorded.
+        self.mirror_left();
         let mut tasks = std::mem::take(&mut self.pollers);
         if let Some(open) = self.open.take() {
             tasks.extend(open.into_tasks());

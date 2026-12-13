@@ -541,8 +541,14 @@ impl Transcript {
     /// not in the output, so [`Transcript::stamp_dialogs`] would give it a
     /// fresh timeout from now, and one that had timed out would wait again.
     pub fn carry_dialog_stamps(&mut self, old: &Transcript) {
-        let stamps: HashMap<&str, u64> = old
-            .items
+        let stamps = old.dialog_stamps();
+        self.restore_dialog_stamps(&stamps);
+    }
+
+    /// The expiry of every dialog that has one, by request id (see
+    /// [`Transcript::stamp_dialogs`]).
+    pub fn dialog_stamps(&self) -> HashMap<&str, u64> {
+        self.items
             .iter()
             .filter_map(|i| match &i.body {
                 ItemBody::ExtensionDialog {
@@ -552,7 +558,14 @@ impl Transcript {
                 } => Some((request_id.as_str(), *at)),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// Gives the pending dialogs without an expiry the one `stamps` has
+    /// for their request id: when the app first saw them, kept apart from
+    /// the output they were rebuilt from (see
+    /// [`Transcript::carry_dialog_stamps`]).
+    pub fn restore_dialog_stamps(&mut self, stamps: &HashMap<&str, u64>) {
         for item in &mut self.items {
             if let ItemBody::ExtensionDialog {
                 request_id,
