@@ -291,10 +291,20 @@ impl WindowView {
             _subscriptions: vec![appearance, activation],
         };
         // Bounds a move left unsaved are written when the app quits or the
-        // window closes (which drops the view).
+        // window closes (which drops the view). Quitting also has the
+        // engine write its store now (GPUI waits a moment for it); a
+        // closed window drops the engine, which writes it as it stops.
         cx.on_app_quit(|v: &mut Self, cx| {
             v.flush_window_state(cx);
-            async {}
+            let engine = v.engine.clone();
+            async move {
+                let flush = babysit_app_core::engine::Action::Flush;
+                if let Some(engine) = engine
+                    && let Err(e) = engine.action(flush).await
+                {
+                    eprintln!("babysit-app: the store was not written: {e}");
+                }
+            }
         })
         .detach();
         cx.on_release(|v: &mut Self, cx| v.flush_window_state(cx))

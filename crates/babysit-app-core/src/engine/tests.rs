@@ -113,6 +113,8 @@ enum SendHow {
     Unsupported,
     /// The CLI predates `--key` (a usage error).
     UsageError,
+    /// Writes the text, then never answers (the app stops meanwhile).
+    Hang,
 }
 
 /// The [`Fake`]'s `babysit send --key`.
@@ -595,6 +597,12 @@ impl Transport for Fake {
                 anyhow::bail!("babysit send: connection lost")
             }
             SendHow::NoAnswer => anyhow::bail!("babysit send: unreachable"),
+            SendHow::Hang => {
+                write();
+                record(sent);
+                std::future::pending::<()>().await;
+                unreachable!()
+            }
             SendHow::Unwritten => Ok(KeyedSend::Unwritten {
                 error: "input closed".into(),
             }),
@@ -3045,7 +3053,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
             let mut row = (*rows[i]).clone();
             row.title = Some("Renamed".into());
             rows[i] = Arc::new(row);
-            e.set_sessions(rows, true);
+            e.set_sessions(rows, true, &Default::default());
         });
         assert_eq!(deck.data()["session"]["label"], "Renamed", "{name}");
         step(&deck, &mut rx, &mut client, move |e| {
@@ -3059,7 +3067,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         step(&deck, &mut rx, &mut client, |e| {
             let mut rows = e.list.sessions.clone();
             rows.pop();
-            e.set_sessions(rows, true);
+            e.set_sessions(rows, true, &Default::default());
         });
         step(&deck, &mut rx, &mut client, |e| {
             e.list.collapsed_hosts.push("local".into())
@@ -3601,6 +3609,7 @@ fn an_observing_engine_never_writes() {
         SharedTransport::new(fake.clone()),
         super::Options {
             state: None,
+            store: None,
             observe_only: true,
         },
     );
@@ -3818,7 +3827,7 @@ fn a_link_to_a_missing_session_says_so() {
     deck.h.with(move |e| {
         let mut rows = e.list.sessions.clone();
         rows.push(late);
-        e.set_sessions(rows, true);
+        e.set_sessions(rows, true, &Default::default());
     });
     let d = wait_open(&deck, "ts://h1", "late");
     assert_eq!(d["session"]["kind"], "deck");
@@ -5548,4 +5557,463 @@ fn delivery_goes_on_in_other_sessions() {
         SessionRef::new("local", "s1")
     );
     assert!(deck.h.with(|e| e.outbox.entries.is_empty()));
+}
+
+// -- The store ----------------------------------------------------------------
+
+/// An empty directory for a test's store (and no state file beside it).
+fn scratch_store(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("babysit-app-store-{}-{name}", std::process::id()));
+    clean(&dir);
+    dir
+}
+
+/// An engine on `fake` keeping its store in `dir` and its state in a file
+/// beside it, as the app's does. It does not wait for the list: what the
+/// store kept shows at once.
+fn with_store(fake: &Fake, dir: &std::path::Path) -> Deck {
+    let h = Engine::spawn_with(
+        SharedTransport::new(fake.clone()),
+        super::Options {
+            state: Some(StateFile::read_write(dir.with_extension("json"))),
+            store: Some(dir.to_owned()),
+            observe_only: false,
+        },
+    );
+    Deck {
+        fake: fake.clone(),
+        h,
+    }
+}
+
+/// Stops `deck` as the app goes away: `flush` (the store is written), then
+/// the engine stops; returns once its lock on the store is free.
+fn stop(deck: Deck, dir: &std::path::Path) {
+    deck.act(json!({"name": "flush"})).unwrap();
+    drop(deck);
+    wait_for("the store's lock", || {
+        std::fs::File::open(dir.join("lock")).is_ok_and(|f| f.try_lock().is_ok())
+    });
+}
+
+/// Removes a test's store and the state file beside it.
+fn clean(dir: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_file(dir.with_extension("json"));
+}
+
+fn read_json(path: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn notice_text(d: &Value) -> String {
+    d["deck"]["notice"]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The list the store kept shows at the next start before any host
+/// answers, as old as it was kept (`$.deck.list_stale_text` from the stored
+/// time), with the stored hosts; a deck session its row says runs opens
+/// without a driver (nothing is written to it) and takes prompts. Each
+/// host's list replaces its stored rows when it arrives, and the session
+/// opens with its driver then.
+#[test]
+fn the_stored_list_shows_at_once_until_the_hosts_list() {
+    let dir = scratch_store("list");
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    let hosts = json!(fake.host_options());
+    deck.wait_data("the list", |d| {
+        d["deck"]["list_loaded"] == true && d["hosts"] == hosts
+    });
+    let n = deck.h.with(|e| e.list.sessions.len());
+    assert!(n > 2);
+    deck.open("local", "s1");
+    stop(deck, &dir);
+    // As if kept three minutes ago.
+    let path = dir.join("list.json");
+    let mut list = read_json(&path);
+    let ago = super::now_secs() - 3 * 60;
+    for l in list["lists"].as_object_mut().unwrap().values_mut() {
+        l["seen_at"] = json!(ago);
+    }
+    std::fs::write(&path, list.to_string()).unwrap();
+
+    // Started again offline: the stored list shows at once.
+    fake.fail_lists.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    let d = deck.data();
+    assert_eq!(deck.h.with(|e| e.list.sessions.len()), n);
+    assert_eq!(
+        d["deck"]["list_stale_text"],
+        "offline · list updated 3 min ago"
+    );
+    assert_eq!(d["hosts"], hosts);
+    assert!(row(&d, "local", "s1")["running"] == true);
+    // The session opened last, a deck session its stored row says runs,
+    // opens at once: without a driver, and prompts queue.
+    let attaches = fake.log(|l| l.attaches.len());
+    deck.act(json!({"name": "restore_session"})).unwrap();
+    let d = deck.data();
+    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(d["session"]["connected"], false);
+    assert_eq!(d["session"]["stale_text"], "updated 3 min ago");
+    assert!(deck.driver_session().is_none());
+    deck.act(json!({"name": "send_prompt", "text": "on the train"}))
+        .unwrap();
+    // Every host failed: still the stored rows, still as old.
+    let d = deck.wait_data("every host failed", |d| d["deck"]["list_loaded"] == true);
+    assert_eq!(deck.h.with(|e| e.list.sessions.len()), n);
+    assert_eq!(
+        d["deck"]["list_stale_text"],
+        "offline · list updated 3 min ago"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(fake.log(|l| l.attaches.len()), attaches);
+    assert!(fake.keyed_calls().is_empty(), "nothing sent");
+    assert_eq!(outbox(&deck.data())[0]["queued"], true);
+
+    // Online: the lists replace the stored rows (s2 ended meanwhile), the
+    // session attaches and the prompt goes.
+    fake.put_row(json!({"id": "s2", "host": "local", "namespace": "pi-rpc",
+        "state": "killed", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    fake.fail_lists.store(false, Ordering::SeqCst);
+    deck.wait_data("this run's list", |d| d["deck"]["list_stale_text"] == "");
+    deck.wait("the ended row", |_| {
+        deck.h.with(|e| {
+            e.list
+                .row(&SessionRef::new("local", "s2"))
+                .is_some_and(|r| r.ended_status().is_some())
+        })
+    });
+    deck.wait("the attach", |f| f.log(|l| l.attaches.len()) > attaches);
+    assert_eq!(deck.driver_session(), Some(SessionRef::new("local", "s1")));
+    deck.wait("the prompt", |f| prompt_texts(f) == ["on the train"]);
+    clean(&dir);
+}
+
+/// Outbox entries survive a restart: one that was being sent (written,
+/// its answer lost when the app stopped) is queued again, uncertain, and
+/// sent with the same key, which babysit writes once; the next follows in
+/// order. A stored row that says the session ended fails nothing and
+/// opens it read-only: this run's row says it runs, and it is sent then.
+#[test]
+fn outbox_entries_survive_a_restart_and_are_written_once() {
+    let dir = scratch_store("outbox");
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Hang]);
+    deck.act(json!({"name": "send_prompt", "text": "hello"}))
+        .unwrap();
+    deck.act(json!({"name": "send_prompt", "text": "second"}))
+        .unwrap();
+    let d = deck.wait_data("hello being sent", |d| {
+        d["session"]["outbox"][0]["sending"] == true
+    });
+    let hello = d["session"]["outbox"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    deck.wait("the write", |f| prompt_texts(f) == ["hello"]);
+    stop(deck, &dir);
+    let saved = read_json(&dir.join("outbox.json"));
+    assert_eq!(saved["entries"][0]["state"], "sending");
+    assert_eq!(saved["entries"][1]["state"], "queued");
+    // The stored row of s1 says it ended.
+    let path = dir.join("list.json");
+    let mut list = read_json(&path);
+    for r in list["lists"]["local"]["rows"].as_array_mut().unwrap() {
+        if r["id"] == "s1" {
+            r["state"] = json!("killed");
+            r["status"] = json!("killed");
+        }
+    }
+    std::fs::write(&path, list.to_string()).unwrap();
+
+    fake.fail_lists.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s1"}))
+        .unwrap();
+    let d = deck.data();
+    // Read-only by its stored row, not told that it ended.
+    assert_eq!(d["session"]["writable"], false);
+    assert!(
+        deck.h
+            .with(|e| e.open.as_ref().is_some_and(|o| !o.conn.control))
+    );
+    let items = outbox(&d);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["key"], hello.as_str());
+    assert_eq!(items[0]["queued"], true);
+    assert_eq!(items[1]["text"], "second");
+    deck.wait_data("every host failed", |d| d["deck"]["list_loaded"] == true);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(outbox(&deck.data())[0]["queued"], true, "not failed");
+    assert_eq!(fake.keyed_calls().len(), 1, "nothing sent before the list");
+
+    fake.fail_lists.store(false, Ordering::SeqCst);
+    deck.wait("both prompts", |f| prompt_texts(f) == ["hello", "second"]);
+    let calls = fake.keyed_calls();
+    assert_eq!(calls.iter().filter(|(k, _)| *k == hello).count(), 2);
+    assert_eq!(calls.len(), 3);
+    // This run's row says it runs: opened again with control.
+    deck.wait_data("the deck session", |d| d["session"]["can_send"] == true);
+    assert_eq!(deck.driver_session(), Some(SessionRef::new("local", "s1")));
+    clean(&dir);
+}
+
+/// The dialogs the app answered and those a session was left with waiting
+/// (with their timeouts) survive a restart.
+#[test]
+fn dialog_state_survives_a_restart() {
+    let dir = scratch_store("dialogs");
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    deck.inject(vec![
+        Update::Reset { messages: vec![] },
+        scanned(vec![], &[], false),
+        line(json!({"type": "agent_start"})),
+        dialog_request("asked", "confirm", json!({})),
+        dialog_request("timed", "confirm", json!({"timeout": 600_000})),
+    ]);
+    deck.act(json!({"name": "answer_dialog", "host": "local", "id": "s1",
+        "request_id": "asked", "answer": {"confirmed": true}}))
+        .unwrap();
+    deck.wait_data("the answer", |d| {
+        dialog_item(d, "asked")["response"] != Value::Null
+            && dialog_item(d, "asked")["pending"] == false
+    });
+    deck.open("local", "s2");
+    let s1 = SessionRef::new("local", "s1");
+    let waiting = {
+        let s1 = s1.clone();
+        deck.h.with(move |e| e.waiting[&s1].clone())
+    };
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].expires_at.is_some());
+    stop(deck, &dir);
+
+    let deck = with_store(&fake, &dir);
+    {
+        let s1 = s1.clone();
+        assert_eq!(deck.h.with(move |e| e.waiting[&s1].clone()), waiting);
+    }
+    let answered = deck
+        .h
+        .with(|e| e.answered.get_key_value("asked").map(|(_, r)| r.clone()));
+    assert_eq!(
+        answered,
+        Some(json!({"type": "extension_ui_response", "id": "asked", "confirmed": true}))
+    );
+    let d = deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    assert_eq!(row(&d, "local", "s1")["needs_attention"], true);
+    // Opened again, the scan finds the answered one: shown answered.
+    deck.open("local", "s1");
+    deck.inject(vec![
+        Update::Reset { messages: vec![] },
+        scanned(vec![earlier_dialog("asked", true)], &[], false),
+    ]);
+    let d = deck.data();
+    assert_eq!(dialog_item(&d, "asked")["pending"], false);
+    assert_eq!(dialog_item(&d, "timed")["pending"], true);
+    clean(&dir);
+}
+
+/// A part of the store that cannot be read (cut off, not JSON) is left
+/// out, and so are elements of one that cannot be; the rest is used, one
+/// notice says so, and the next write replaces the file. An entry of
+/// another process keeps its key.
+#[test]
+fn unreadable_parts_of_the_store_are_left_out() {
+    let dir = scratch_store("corrupt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("version"), "1\n").unwrap();
+    std::fs::write(
+        dir.join("list.json"),
+        r#"{"hosts": ["ts://h1"], "lists": {"local": {"seen_at": 1, "rows": [{"id": "s1", "#,
+    )
+    .unwrap();
+    let kept = json!({"key": "old-out-1", "host": "local", "id": "s1",
+        "started_at": "2020-01-01T00:00:00Z", "request_id": null,
+        "rpc": {"type": "prompt", "id": "old-out-1", "message": "kept",
+            "streamingBehavior": "steer"},
+        "text": "kept", "state": "queued", "error": null, "maybe": false,
+        "uncertain": false, "cancel": false});
+    std::fs::write(
+        dir.join("outbox.json"),
+        json!({"entries": [kept, {"key": "x"}, 3], "torn": []}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("dialogs.json"), "{").unwrap();
+    std::fs::write(dir.join("list.json.tmp"), "a write cut off").unwrap();
+
+    let fake = Fake::new();
+    fake.fail_lists.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    let text = notice_text(&deck.data());
+    assert!(text.contains("list.json is unreadable"), "{text}");
+    assert!(text.contains("dialogs.json is unreadable"), "{text}");
+    assert!(text.contains("2 outbox entries are unreadable"), "{text}");
+    assert!(deck.h.with(|e| e.list.sessions.is_empty()));
+    assert_eq!(deck.h.with(|e| e.outbox.entries.len()), 1);
+    // Sent with its key once the host lists.
+    fake.fail_lists.store(false, Ordering::SeqCst);
+    deck.wait("the kept prompt", |f| prompt_texts(f) == ["kept"]);
+    assert_eq!(fake.keyed_calls()[0].0, "old-out-1");
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    stop(deck, &dir);
+    let list = read_json(&dir.join("list.json"));
+    assert!(
+        !list["lists"]["local"]["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(read_json(&dir.join("dialogs.json"))["answered"].is_array());
+    clean(&dir);
+}
+
+/// A store of another format is emptied, with a notice, and written anew.
+#[test]
+fn a_store_of_another_version_is_dropped() {
+    let dir = scratch_store("version");
+    std::fs::create_dir_all(dir.join("sessions")).unwrap();
+    std::fs::write(dir.join("sessions").join("x"), "old").unwrap();
+    std::fs::write(dir.join("version"), "0\n").unwrap();
+    std::fs::write(
+        dir.join("outbox.json"),
+        json!({"entries": [{"key": "k", "host": "local", "id": "s1",
+            "rpc": {"type": "prompt"}, "text": "t", "state": "queued"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    let text = notice_text(&deck.data());
+    assert!(
+        text.contains("another version of the app: dropped"),
+        "{text}"
+    );
+    assert!(deck.h.with(|e| e.outbox.entries.is_empty()));
+    assert!(!dir.join("sessions").exists());
+    stop(deck, &dir);
+    assert_eq!(std::fs::read_to_string(dir.join("version")).unwrap(), "1\n");
+    assert_eq!(read_json(&dir.join("outbox.json"))["entries"], json!([]));
+    clean(&dir);
+}
+
+/// An engine that only observes (`ui render --live`) neither reads nor
+/// writes the store, even when given one; `flush` writes nothing.
+#[test]
+fn an_observing_engine_keeps_no_store() {
+    let dir = scratch_store("observe");
+    let fake = Fake::new();
+    let h = Engine::spawn_with(
+        SharedTransport::new(fake.clone()),
+        super::Options {
+            state: None,
+            store: Some(dir.clone()),
+            observe_only: true,
+        },
+    );
+    let deck = Deck {
+        fake: fake.clone(),
+        h,
+    };
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.act(json!({"name": "flush"})).unwrap();
+    drop(deck);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!dir.exists());
+}
+
+/// A write that fails tells once; the engine goes on in memory.
+#[test]
+fn a_failing_store_tells_once_and_goes_on() {
+    let dir = scratch_store("failing");
+    // Where the outbox's file is written first: cannot be a file.
+    std::fs::create_dir_all(dir.join("outbox.json.tmp")).unwrap();
+    std::fs::write(dir.join("version"), "1\n").unwrap();
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    let e = deck.act(json!({"name": "flush"})).unwrap_err();
+    assert!(e.contains("cannot write"), "{e}");
+    let text = notice_text(&deck.data());
+    assert!(
+        text.contains("the app goes on without keeping its data"),
+        "{text}"
+    );
+    deck.h.with(|e| e.notice = None);
+    deck.open("local", "s1");
+    deck.act(json!({"name": "send_prompt", "text": "still sent"}))
+        .unwrap();
+    deck.wait("the prompt", |f| prompt_texts(f) == ["still sent"]);
+    assert!(deck.act(json!({"name": "flush"})).is_err());
+    assert_eq!(deck.data()["deck"]["notice"], Value::Null, "told once");
+    drop(deck);
+    clean(&dir);
+}
+
+/// One engine at a time uses a store: another one keeps nothing.
+#[test]
+fn a_store_in_use_is_not_shared() {
+    let dir = scratch_store("locked");
+    let fake = Fake::new();
+    let first = with_store(&fake, &dir);
+    first.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    let second = with_store(&fake, &dir);
+    let text = notice_text(&second.data());
+    assert!(text.contains("in use by another babysit-app"), "{text}");
+    assert!(second.h.with(|e| e.store_dir().is_none()));
+    drop(second);
+    stop(first, &dir);
+    clean(&dir);
+}
+
+/// A session opened from a stored row that this run's list of its host
+/// does not have is opened again read-only: nothing says it runs.
+#[test]
+fn a_stored_session_the_list_no_longer_has_is_only_read() {
+    let dir = scratch_store("unlisted");
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    stop(deck, &dir);
+    let path = dir.join("list.json");
+    let mut list = read_json(&path);
+    list["lists"]["local"]["rows"].as_array_mut().unwrap().push(
+        json!({"id": "s9", "namespace": "pi-rpc", "state": "running",
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]}),
+    );
+    std::fs::write(&path, list.to_string()).unwrap();
+
+    fake.fail_lists.store(true, Ordering::SeqCst);
+    let deck = with_store(&fake, &dir);
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s9"}))
+        .unwrap();
+    assert_eq!(deck.data()["session"]["can_send"], true);
+    fake.fail_lists.store(false, Ordering::SeqCst);
+    let s9 = SessionRef::new("local", "s9");
+    deck.wait("the read-only driver", |f| {
+        f.log(|l| l.logs.iter().any(|(s, _)| *s == s9))
+    });
+    let d = deck.data();
+    assert_eq!(d["session"]["can_send"], false);
+    assert!(deck.h.with(|e| {
+        e.open
+            .as_ref()
+            .is_some_and(|o| !o.conn.control && !o.unconfirmed)
+    }));
+    assert!(!fake.log(|l| l.attaches.contains(&s9)));
+    drop(deck);
+    clean(&dir);
 }

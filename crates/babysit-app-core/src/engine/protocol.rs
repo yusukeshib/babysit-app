@@ -107,9 +107,10 @@ pub enum Action {
     },
     /// Kill a session. A session that is not a deck session needs a second,
     /// confirming call with no other action than [`Action::LoadEarlier`]
-    /// (which a list scrolled to its start runs) or
-    /// [`Action::NetworkChanged`] (which the system's network does) in
-    /// between, at least
+    /// (which a list scrolled to its start runs),
+    /// [`Action::NetworkChanged`] (which the system's network does) or
+    /// [`Action::Flush`] (which the app going away does) in between, at
+    /// least
     /// [`super::CONFIRM_DELAY`] after the first (an earlier one is the second
     /// click of a double-click and is ignored). The first call sets
     /// `$.deck.confirm_stop` (the default definition's confirmation sheet).
@@ -227,6 +228,13 @@ pub enum Action {
     /// dropped: one through the tailnet can outlive the change. Sent by the
     /// window's platform code, not a definition action.
     NetworkChanged,
+    /// Write what the engine keeps between runs (its store: the session
+    /// list, the outbox, the dialogs' state) now rather than within a
+    /// second: the iOS app sends it when it goes to the background, where
+    /// it can be ended without notice, and the Mac app when it quits. The
+    /// reply comes once it is written (an error when writing failed).
+    /// Sent by the window's platform code, not a definition action.
+    Flush,
     /// Set a session's color tag to `color` (red, orange, yellow, green,
     /// blue, purple, gray), replacing another; its current color clears it.
     /// Persisted by the app.
@@ -279,6 +287,8 @@ impl Action {
             | Action::AddHost { .. }
             | Action::Reconnect
             | Action::NetworkChanged
+            // The app's own store, not a session.
+            | Action::Flush
             | Action::SetTag { .. }
             | Action::SetView { .. }
             | Action::LoadEarlier { .. } => false,

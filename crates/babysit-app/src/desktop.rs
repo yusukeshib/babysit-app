@@ -308,8 +308,15 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
             cx,
             move |window, cx| {
                 cx.new(|cx| {
-                    let state = definition::config_dir().join("state.json");
-                    let engine = Engine::spawn(transport, Some(StateFile::read_write(state)));
+                    let dir = definition::config_dir();
+                    let engine = Engine::spawn_with(
+                        transport,
+                        engine::Options {
+                            state: Some(StateFile::read_write(dir.join("state.json"))),
+                            store: Some(dir.join("store")),
+                            observe_only: false,
+                        },
+                    );
                     let mut v = WindowView::new(first, Some(engine), window, cx);
                     if !first_errors.is_empty() {
                         v.set_ui_errors(first_errors, cx);
@@ -630,11 +637,14 @@ fn live_data(
     let cli = CliTransport::new();
     let state = definition::config_dir().join("state.json");
     // Read-only: rendering must not change the app's saved state (e.g. the
-    // last session when `--session` is given).
+    // last session when `--session` is given). No store: what it renders
+    // is what the hosts say now, not what the app kept, and it must not
+    // write the app's store.
     let engine = Engine::spawn_with(
         SharedTransport::new(cli.clone()),
         engine::Options {
             state: Some(StateFile::read_only(state)),
+            store: None,
             observe_only: true,
         },
     );

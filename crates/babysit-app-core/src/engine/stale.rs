@@ -26,6 +26,12 @@ pub(super) struct Seen {
 }
 
 impl Seen {
+    /// Last known to work at `at` (kept from an earlier run, see
+    /// [`super::store`]): ticks confirm nothing until it delivers again.
+    pub(super) fn stored(at: Option<u64>) -> Self {
+        Self { at, ticking: false }
+    }
+
     /// The connection delivered something (or proved to work) at `now`.
     pub(super) fn confirmed(&mut self, now: u64) {
         self.at = Some(now);
@@ -50,8 +56,7 @@ impl Seen {
             .unwrap_or_default()
     }
 
-    /// When it last worked (tests).
-    #[cfg(test)]
+    /// When it last worked.
     pub(super) fn at(&self) -> Option<u64> {
         self.at
     }

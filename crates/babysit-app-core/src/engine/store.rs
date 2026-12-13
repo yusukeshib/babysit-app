@@ -1,0 +1,689 @@
+//! The store: what the engine keeps on disk between runs, so that an app
+//! started again (iOS ends a suspended app without notice) shows the
+//! session list at once and loses no prompt on its way.
+//!
+//! babysit holds the state; the store keeps a copy of parts of it, which
+//! can be deleted and is read again from babysit, except the outbox, whose
+//! entries are nowhere else until babysit has them. It is a directory of
+//! its own (the app's `store/`, see [`super::Options::store`]), one file
+//! per part:
+//!
+//! - `list.json`: each host's last rows, with when its list was last known
+//!   to be followed, and the last answer of `babysit hosts`;
+//! - `outbox.json`: the outbox entries not written to pi yet (queued, being
+//!   sent, failed) and the sessions whose input may end inside a line (see
+//!   [`super::outbox`]);
+//! - `dialogs.json`: the dialogs the app answered, and the dialogs sessions
+//!   were left with waiting (with when they time out);
+//! - `version`: the format of the files ([`FORMAT`]): a store of another
+//!   format is emptied and written anew;
+//! - `lock`: held while an engine uses the store; another process finds it
+//!   taken and keeps nothing (two outboxes would overwrite each other, and
+//!   a prompt cancelled in one would be sent by the other).
+//!
+//! Later parts (the sources of transcripts) go into files and directories
+//! of their own beside these.
+//!
+//! **Loading** happens once, when the engine starts. A file that cannot be
+//! read or parsed is left out, and so is an element of one (a row, an
+//! entry, a dialog) that cannot be: the rest is used, and one notice says
+//! what was left out when it matters (a file, outbox entries). The next
+//! write replaces the file.
+//!
+//! What is loaded shows at once, never as current: the list's rows carry
+//! the time their host's list was last known to be followed
+//! ([`Seen::stored`]: `$.deck.list_stale_text` says how old they are), and
+//! they tell a session's kind but not whether it runs now. Until its
+//! host's list arrives in this run, a stored row never makes the engine
+//! decide that a session ended or runs for what writes to it or fails
+//! something (see [`super::list::SessionList::unconfirmed`]).
+//!
+//! **Writing**: a change is written within [`DELAY`] (a new outbox entry at
+//! once), only the parts that changed (the list: when its rows or hosts
+//! did). [`super::Action::Flush`] writes every part at once (the iOS app
+//! sends it when it goes to the background, the Mac app when it quits),
+//! and so does an engine that stops; the list then also keeps until when
+//! its hosts were followed. The engine thread only serializes; a thread of
+//! the store's writes each file to a file beside it, flushed to disk, then
+//! renamed over it, so a write cut off (the app ended, the disk full)
+//! leaves the last complete file. A write that fails tells once, and the
+//! engine goes on with what it has in memory; later changes are tried
+//! again.
+//!
+//! A command written to pi just before the app ended can still be stored
+//! as unsent: it is sent again with its key, and babysit, which remembers
+//! a session's last 1024 keys, writes it at most once.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
+
+use async_io::Timer;
+use futures::channel::oneshot;
+use serde_json::{Value, json};
+
+use super::list::ListSeed;
+use super::stale::Seen;
+use super::{Engine, Reply};
+use crate::pi::reducer::{NoticeLevel, OpenDialog};
+use crate::transport::{SessionInfo, SessionRef};
+
+/// The format of the store's files: a store of another one is dropped.
+pub(super) const FORMAT: &str = "1";
+/// How long changes are gathered before they are written. (Short in
+/// tests.)
+const DELAY: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(1)
+};
+
+const VERSION_FILE: &str = "version";
+const LOCK_FILE: &str = "lock";
+const LIST_FILE: &str = "list.json";
+const OUTBOX_FILE: &str = "outbox.json";
+const DIALOGS_FILE: &str = "dialogs.json";
+
+/// The engine's store (see the [module](self)).
+#[derive(Default)]
+pub(super) struct Store {
+    /// The directory; `None`: nothing is kept.
+    dir: Option<PathBuf>,
+    /// The store's lock, held while the engine runs.
+    _lock: Option<File>,
+    /// To the writer thread, started with the first write.
+    writer: Option<std_mpsc::Sender<Job>>,
+    /// What the files hold (as far as the writes sent so far go).
+    written: Written,
+    /// A write is due ([`DELAY`] after a change).
+    scheduled: bool,
+    /// A write failed in this run (and said so).
+    told: bool,
+}
+
+/// What was last written of each part.
+#[derive(Default)]
+struct Written {
+    version: bool,
+    /// The list's revision and `babysit hosts` answer.
+    list: Option<(u64, Option<Vec<String>>)>,
+    outbox: Option<Vec<u8>>,
+    dialogs: Option<Vec<u8>>,
+}
+
+/// Files for the writer thread, and where to say how it went.
+struct Job {
+    dir: PathBuf,
+    files: Vec<(&'static str, Vec<u8>)>,
+    done: oneshot::Sender<Result<(), String>>,
+}
+
+/// What the store held when the engine started.
+#[derive(Default)]
+pub(super) struct Loaded {
+    list: Option<StoredList>,
+    outbox: Option<Value>,
+    dialogs: Option<Value>,
+    /// What to tell about reading it.
+    problems: Vec<String>,
+}
+
+/// The stored session list.
+struct StoredList {
+    hosts: Option<Vec<String>>,
+    /// By host: when its list was last known to be followed, and its rows.
+    lists: BTreeMap<String, (Option<u64>, Vec<Arc<SessionInfo>>)>,
+}
+
+impl Store {
+    /// Opens the store in `dir` (`None`: nothing is kept): takes its lock,
+    /// empties one of another format and reads its parts. Without the lock
+    /// (another process has it) or the directory, nothing is kept in this
+    /// run, as `problems` say.
+    pub(super) fn open(dir: Option<PathBuf>) -> (Self, Loaded) {
+        let Some(dir) = dir else {
+            return (Self::default(), Loaded::default());
+        };
+        let shown = dir.display().to_string();
+        let lock = std::fs::create_dir_all(&dir).and_then(|()| take_lock(&dir));
+        let lock = match lock {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                let text = format!("{shown} is in use by another babysit-app: nothing is kept");
+                return (Self::default(), Loaded::problem(text));
+            }
+            Err(e) => {
+                let text = format!("cannot use {shown} ({e}): nothing is kept");
+                return (Self::default(), Loaded::problem(text));
+            }
+        };
+        let mut loaded = Loaded::default();
+        match std::fs::read_to_string(dir.join(VERSION_FILE)) {
+            Ok(v) if v.trim() == FORMAT => {
+                loaded.list =
+                    read_part(&dir, LIST_FILE, &mut loaded.problems).map(|v| parse_list(&v));
+                loaded.outbox = read_part(&dir, OUTBOX_FILE, &mut loaded.problems);
+                loaded.dialogs = read_part(&dir, DIALOGS_FILE, &mut loaded.problems);
+            }
+            // A new store, or one written by another version of the app,
+            // which this one cannot read: started anew.
+            other => {
+                let stale = match &other {
+                    Ok(_) => true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => has_parts(&dir),
+                    Err(_) => true,
+                };
+                if stale {
+                    loaded.problems.push(match clear(&dir) {
+                        Ok(()) => "kept by another version of the app: dropped".to_owned(),
+                        Err(e) => format!("kept by another version of the app; cannot drop: {e}"),
+                    });
+                }
+            }
+        }
+        let store = Self {
+            dir: Some(dir),
+            _lock: Some(lock),
+            ..Self::default()
+        };
+        (store, loaded)
+    }
+}
+
+impl Loaded {
+    fn problem(text: String) -> Self {
+        Self {
+            problems: vec![text],
+            ..Self::default()
+        }
+    }
+}
+
+/// Takes the store's lock; `None` when another process holds it.
+fn take_lock(dir: &Path) -> std::io::Result<Option<File>> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(LOCK_FILE))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Whether `dir` holds anything besides the lock and files cut off while
+/// they were written (a first run that ended before its first write
+/// completed).
+fn has_parts(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name != LOCK_FILE && !name.ends_with(".tmp")
+        })
+    })
+}
+
+/// Removes everything in `dir` but the lock.
+fn clear(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == std::ffi::OsStr::new(LOCK_FILE) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads part `name` as JSON; `None` (and why in `problems`) when it cannot
+/// be read, `None` alone when there is none.
+fn read_part(dir: &Path, name: &str, problems: &mut Vec<String>) -> Option<Value> {
+    match std::fs::read(dir.join(name)) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                problems.push(format!("{name} is unreadable ({e}): left out"));
+                None
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            problems.push(format!("cannot read {name} ({e}): left out"));
+            None
+        }
+    }
+}
+
+/// The stored list; what cannot be read is left out.
+fn parse_list(v: &Value) -> StoredList {
+    let hosts = v.get("hosts").and_then(Value::as_array).map(|hs| {
+        hs.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    });
+    let mut lists = BTreeMap::new();
+    for (host, list) in v
+        .get("lists")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let seen_at = list.get("seen_at").and_then(Value::as_u64);
+        let rows = list
+            .get("rows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|raw| {
+                let mut raw = raw.clone();
+                raw.as_object_mut()?
+                    .insert("host".to_owned(), Value::String(host.clone()));
+                SessionInfo::from_value(raw).ok().map(Arc::new)
+            })
+            .collect();
+        lists.insert(host.clone(), (seen_at, rows));
+    }
+    StoredList { hosts, lists }
+}
+
+/// A dialog as `dialogs.json` keeps it.
+fn dialog_value(d: &OpenDialog) -> Value {
+    json!({
+        "record": d.record,
+        "in_run": d.in_run,
+        "elapsed": d.elapsed,
+        "expires_at": d.expires_at,
+    })
+}
+
+/// A dialog of `dialogs.json`; `None` when it cannot be read.
+fn parse_dialog(v: &Value) -> Option<OpenDialog> {
+    let d = OpenDialog {
+        record: v.get("record")?.clone(),
+        in_run: v.get("in_run")?.as_bool()?,
+        elapsed: v.get("elapsed")?.as_u64()?,
+        expires_at: match v.get("expires_at")? {
+            Value::Null => None,
+            at => Some(at.as_u64()?),
+        },
+    };
+    (!d.id().is_empty()).then_some(d)
+}
+
+/// Writes `files` into `dir`, each through a file beside it, flushed to
+/// disk and renamed over it once complete.
+fn write_files(dir: &Path, files: &[(&'static str, Vec<u8>)]) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        let tmp = dir.join(format!("{name}.tmp"));
+        let write = || -> std::io::Result<()> {
+            let mut f = File::create(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &path)
+        };
+        write().map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot write {}: {e}", path.display())
+        })?;
+    }
+    Ok(())
+}
+
+/// The writer thread: writes each job's files in turn, until the store is
+/// dropped.
+fn writer(jobs: std_mpsc::Receiver<Job>) {
+    for job in jobs {
+        let _ = job.done.send(write_files(&job.dir, &job.files));
+    }
+}
+
+impl Engine {
+    /// Takes in what the store held when the engine started: the list's
+    /// rows (shown at once, as old as they are; see the [module](self)),
+    /// the outbox and the dialogs. Tells what could not be read.
+    pub(super) fn restore_stored(&mut self, loaded: Loaded) {
+        let Loaded {
+            list,
+            outbox,
+            dialogs,
+            mut problems,
+        } = loaded;
+        if let Some(stored) = list {
+            self.restore_list(stored);
+        }
+        if let Some(v) = outbox {
+            let restored = self.outbox.restore(&v);
+            for request_id in restored.answering {
+                self.answering.insert(request_id);
+            }
+            // Their sessions' rows say whether they run only once their
+            // host's list arrives.
+            self.list.unconfirmed.extend(restored.hosts);
+            if restored.dropped > 0 {
+                problems.push(format!(
+                    "{} outbox entries are unreadable: left out",
+                    restored.dropped
+                ));
+            }
+        }
+        if let Some(v) = dialogs {
+            self.restore_dialogs(&v);
+        }
+        if !problems.is_empty() {
+            let problems = problems.join("; ");
+            // Without a store, the problem names the directory.
+            match &self.store.dir {
+                Some(dir) => {
+                    let text = format!("{}: {problems}", dir.display());
+                    self.notify(NoticeLevel::Warning, text);
+                }
+                None => self.notify(NoticeLevel::Error, problems),
+            }
+        }
+    }
+
+    /// The stored list: its rows show until each host's list arrives, its
+    /// hosts are followed at once, and it is as old as the last time a
+    /// host's list was followed.
+    fn restore_list(&mut self, stored: StoredList) {
+        let list = &mut self.list;
+        let mut rows = BTreeMap::new();
+        for (host, (seen_at, host_rows)) in stored.lists {
+            if let Some(at) = seen_at {
+                list.host_seen.insert(host.clone(), at);
+            }
+            list.unconfirmed.insert(host.clone());
+            rows.insert(host, host_rows);
+        }
+        list.seen = Seen::stored(list.host_seen.values().copied().max());
+        if let Some(hosts) = &stored.hosts {
+            list.hosts = hosts.clone();
+        }
+        list.sessions = rows.values().flatten().cloned().collect();
+        list.listed = Arc::new(
+            list.sessions
+                .iter()
+                .map(|s| SessionRef::new(s.host.clone(), s.id.clone()))
+                .collect(),
+        );
+        list.list_rev += 1;
+        list.seed = Some(ListSeed {
+            hosts: stored.hosts,
+            rows,
+        });
+    }
+
+    /// The stored dialogs: those answered, and those sessions were left
+    /// with waiting (dropped as they time out, see
+    /// [`Engine::track_waiting`]).
+    fn restore_dialogs(&mut self, v: &Value) {
+        for pair in v
+            .get("answered")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some([id, response]) = pair.as_array().map(Vec::as_slice)
+                && let Some(id) = id.as_str()
+            {
+                self.answered.insert(id.to_owned(), response.clone());
+            }
+        }
+        for w in v
+            .get("waiting")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(host), Some(id)) = (
+                w.get("host").and_then(Value::as_str),
+                w.get("id").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let dialogs: Vec<OpenDialog> = w
+                .get("dialogs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(parse_dialog)
+                .collect();
+            if !dialogs.is_empty() {
+                self.waiting.insert(SessionRef::new(host, id), dialogs);
+            }
+        }
+        self.track_waiting();
+    }
+
+    /// Something changed: what the store keeps is written within
+    /// [`DELAY`].
+    pub(super) fn store_touched(&mut self) {
+        if self.store.dir.is_none() || self.store.scheduled {
+            return;
+        }
+        self.store.scheduled = true;
+        self.spawn_task(|weak| async move {
+            Timer::after(DELAY).await;
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            e.store.scheduled = false;
+            e.flush_store(false, None);
+        })
+        .detach();
+    }
+
+    /// The parts that changed since they were last written, with the
+    /// version first in a new store; every part when `all` is set (the list
+    /// then keeps when its hosts were last followed, and the answer says
+    /// whether all of it is on disk, whatever earlier writes still do).
+    fn store_files(&mut self, all: bool) -> Vec<(&'static str, Vec<u8>)> {
+        if all {
+            self.store.written = Written::default();
+        }
+        let mut files = Vec::new();
+        if !self.store.written.version {
+            self.store.written.version = true;
+            files.push((VERSION_FILE, format!("{FORMAT}\n").into_bytes()));
+        }
+        let hosts =
+            (self.list.hosts_read || !self.list.hosts.is_empty()).then(|| self.list.hosts.clone());
+        let key = (self.list.list_rev, hosts);
+        if self.store.written.list.as_ref() != Some(&key) {
+            files.push((LIST_FILE, self.list_bytes(key.1.as_deref())));
+            self.store.written.list = Some(key);
+        }
+        let outbox = to_bytes(&self.outbox.saved());
+        if self.store.written.outbox.as_ref() != Some(&outbox) {
+            files.push((OUTBOX_FILE, outbox.clone()));
+            self.store.written.outbox = Some(outbox);
+        }
+        let dialogs = to_bytes(&self.dialogs_value());
+        if self.store.written.dialogs.as_ref() != Some(&dialogs) {
+            files.push((DIALOGS_FILE, dialogs.clone()));
+            self.store.written.dialogs = Some(dialogs);
+        }
+        files
+    }
+
+    /// `list.json`: every host's rows (in their order) with when its list
+    /// was last known to be followed (now, for one followed now), and the
+    /// last answer of `babysit hosts`.
+    fn list_bytes(&self, hosts: Option<&[String]>) -> Vec<u8> {
+        let list = &self.list;
+        let mut lists: BTreeMap<&str, (Option<u64>, Vec<&Value>)> = BTreeMap::new();
+        for h in list.host_seen.keys() {
+            lists.entry(h).or_default();
+        }
+        for row in &list.sessions {
+            lists.entry(&row.host).or_default().1.push(&row.raw);
+        }
+        for (host, (seen_at, _)) in &mut lists {
+            let stored = list.host_seen.get(*host).copied();
+            *seen_at = if list.connected_hosts.contains(*host) {
+                stored.max(list.seen.at())
+            } else {
+                stored
+            };
+        }
+        let lists: serde_json::Map<String, Value> = lists
+            .into_iter()
+            .map(|(h, (seen_at, rows))| (h.to_owned(), json!({"seen_at": seen_at, "rows": rows})))
+            .collect();
+        to_bytes(&json!({ "hosts": hosts, "lists": lists }))
+    }
+
+    /// `dialogs.json`: the dialogs answered (oldest first) and those left
+    /// waiting, by session (sorted, so unchanged dialogs write the same
+    /// bytes).
+    fn dialogs_value(&self) -> Value {
+        let answered: Vec<Value> = self
+            .answered
+            .iter()
+            .map(|(id, response)| json!([id, response]))
+            .collect();
+        let waiting: BTreeMap<&SessionRef, &Vec<OpenDialog>> = self.waiting.iter().collect();
+        let waiting: Vec<Value> = waiting
+            .into_iter()
+            .map(|(s, dialogs)| {
+                let dialogs: Vec<Value> = dialogs.iter().map(dialog_value).collect();
+                json!({"host": s.host, "id": s.id, "dialogs": dialogs})
+            })
+            .collect();
+        json!({ "answered": answered, "waiting": waiting })
+    }
+
+    /// Writes what changed now (every part when `all`), answering `reply`
+    /// once it is written (or failed). A failure tells once; what failed is
+    /// written again with the next change.
+    pub(super) fn flush_store(&mut self, all: bool, reply: Option<Reply>) {
+        let Some(job) = self.store_job(all) else {
+            if let Some(reply) = reply {
+                self.done(reply, Ok(json!({})));
+            }
+            return;
+        };
+        self.spawn_task(|weak| async move {
+            let r = job
+                .await
+                .unwrap_or_else(|_| Err("the store's writer stopped".to_owned()));
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            if let Err(why) = &r {
+                e.store_failed(why);
+            }
+            if let Some(reply) = reply {
+                e.done(reply, r.map(|()| json!({})));
+            }
+        })
+        .detach();
+    }
+
+    /// The engine stops: writes every part (the list with when its hosts
+    /// were last followed) and waits until it is written.
+    pub(super) fn flush_store_at_exit(&mut self) {
+        if let Some(job) = self.store_job(true) {
+            let _ = futures::executor::block_on(job);
+        }
+    }
+
+    /// Sends what changed to the writer thread: `None` when nothing did.
+    fn store_job(&mut self, all: bool) -> Option<oneshot::Receiver<Result<(), String>>> {
+        let dir = self.store.dir.clone()?;
+        let files = self.store_files(all);
+        if files.is_empty() {
+            return None;
+        }
+        let (done, rx) = oneshot::channel();
+        let job = Job { dir, files, done };
+        let writer = self.store.writer.get_or_insert_with(|| {
+            let (tx, jobs) = std_mpsc::channel();
+            let started = std::thread::Builder::new()
+                .name("babysit-app-store".into())
+                .spawn(move || writer(jobs));
+            if let Err(e) = started {
+                eprintln!("babysit-app: cannot start the store's writer: {e}");
+            }
+            tx
+        });
+        // Without the thread, `done` is dropped: the write failed.
+        let _ = writer.send(job);
+        Some(rx)
+    }
+
+    /// The store's directory, when one is kept (tests).
+    #[cfg(test)]
+    pub(super) fn store_dir(&self) -> Option<&Path> {
+        self.store.dir.as_deref()
+    }
+
+    /// A write failed: told once in this run, and every part is written
+    /// again with the next change.
+    fn store_failed(&mut self, why: &str) {
+        self.store.written = Written::default();
+        if !std::mem::replace(&mut self.store.told, true) {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{why}; the app goes on without keeping its data"),
+            );
+            self.mark();
+        }
+    }
+}
+
+fn to_bytes(v: &Value) -> Vec<u8> {
+    serde_json::to_vec(v).expect("serializable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_round_trips_and_bad_ones_are_left_out() {
+        let d = OpenDialog {
+            record: json!({"type": "extension_ui_request", "id": "q1", "method": "confirm"}),
+            in_run: true,
+            elapsed: 5,
+            expires_at: Some(1_000),
+        };
+        assert_eq!(parse_dialog(&dialog_value(&d)), Some(d.clone()));
+        let none = OpenDialog {
+            expires_at: None,
+            ..d
+        };
+        assert_eq!(parse_dialog(&dialog_value(&none)), Some(none));
+        assert_eq!(parse_dialog(&json!({"record": {}, "in_run": true})), None);
+        assert_eq!(parse_dialog(&json!("x")), None);
+    }
+
+    #[test]
+    fn rows_that_cannot_be_read_are_left_out() {
+        let stored = parse_list(&json!({
+            "hosts": ["ts://a", 3],
+            "lists": {
+                "ts://a": {"seen_at": 7, "rows": [{"id": "s1", "status": "running"}, {"no": "id"}, 4]},
+                "ts://b": "nonsense",
+            },
+        }));
+        assert_eq!(stored.hosts, Some(vec!["ts://a".to_owned()]));
+        let (seen, rows) = &stored.lists["ts://a"];
+        assert_eq!(*seen, Some(7));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].host, "ts://a");
+        assert_eq!(stored.lists["ts://b"], (None, Vec::new()));
+    }
+}

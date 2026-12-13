@@ -67,7 +67,8 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     `actions` (Stop, New, Rename, busy, notices), `outbox` (prompts and
     dialog answers on their way to deck sessions, see The outbox below),
     `data` (`$`) and `publish` (patches) and `stale` (how old a
-    disconnected transcript and list are). `$` is serialized from typed structs, and the
+    disconnected transcript and list are), and `store` (what is kept on
+    disk between runs, see The store below). `$` is serialized from typed structs, and the
     data model schema (`ui::data`) is made of the same types, so the two
     cannot differ. An action that fails says why in `$.deck.notice`; what
     happens in the open session (including a command it refused) is a
@@ -134,10 +135,12 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   the one shown slides in as a push and Back slides it out as a pop: view
   state only, from the page left's data and copies of its lists), pads its content by the window's safe-area and
   keyboard insets, sends `reconnect` when the app comes back to the
-  foreground (iOS drops a suspended app's connections), and
+  foreground (iOS drops a suspended app's connections),
   `network_changed` when Network.framework's path monitor (`ios_network`,
   its C API) reports a change to a path that can be used, but not the
-  report it starts with (see Flaky networks below). The window holds only view state
+  report it starts with (see Flaky networks below), and `flush` when the
+  app goes to the background, where iOS may end it without notice (see
+  The store below). The window holds only view state
   (scroll, expanded blocks, focus, hover, draft text, the New Session and
   Rename sheets, its notice, the app update, the history of sessions it
   showed: every change of the header's session is a visit, and
@@ -214,7 +217,12 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   rejected), and `events` tried again every 60 s; any other end of a stream
   is a disconnect, tried again after 3 s (a stream that ends before `hello`,
   or a failed poll, doubles the pause up to 10 s; see Flaky networks
-  below). `babysit events` ends when its stdin closes,
+  below). At start, the rows and the `babysit hosts` answer the store kept
+  show at once: the stored hosts are followed at once (until `babysit
+  hosts` answers), and each host's stored rows show until its first
+  snapshot of this run replaces them. Stored rows do not count as the
+  host's report (`list_loaded`) or as a followed list; a watcher started
+  again (`reconnect`) starts from the stored rows still shown. `babysit events` ends when its stdin closes,
   so the app keeps that pipe open. Rows are shared (`Arc`) between the
   host watchers and the engine, not copied. Each row's `status` from
   babysit is shown as is (`dead` when the owner died without recording an
@@ -228,7 +236,23 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   log`, which the stream may not have delivered yet) and stops. A deck session is
   `$.session.writable` only while it runs (not exited, its row not
   ended): an ended one has no composer, and `connected` and `can_abort`
-  are false.
+  are false. A stored row (one the store kept, whose host's list has not
+  arrived in this run) tells the session's kind, which does not change,
+  but not whether it runs now: it may have ended since, or (as a stored
+  row that ended) started again. So until its host's list arrives, a
+  stored row never decides what writes to a session or fails something:
+  `open_session`, `restore_session` and links open such a session at once
+  by its kind; a deck session its stored row says runs opens without a
+  driver (connecting, nothing attached or written; the composer takes
+  prompts into the outbox, which hold them), and any other (a deck
+  session it says ended, `pi_rpc`, a process) opens read-only, its driver
+  not told that the session ended. The kept dialogs of a session, and
+  its outbox entries, are not dropped or failed by a stored row. When the
+  host's list arrives, the session opens again as its row now says
+  (unless it opened that way already; read-only when the list does not
+  have it), and its outbox entries go or fail. Showing (the sidebar, the
+  composer or the ended note) follows the stored row, with the list's
+  age (see How old what is shown is).
 - **Opening a deck session that runs**: `status` gives the output size O,
   `attach --since O` streams from there, then `get_state` and
   `get_messages` give the snapshot (sent again on every attach until it
@@ -338,7 +362,16 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   live, and fail when that write fails (they are not written again on
   their own). A command longer than 100 KiB of JSON (babysit takes the
   text as one argument, and Linux takes at most 128 KiB in one) takes the
-  live path instead. The outbox is in memory only.
+  live path instead. The store keeps the entries not written yet across
+  runs (see The store below): one that was being sent comes back queued
+  and is sent again with its key once its host's list arrives, so it is
+  written at most once (babysit remembers a session's last 1024 keys),
+  and one whose cancel waited for that send comes back failed (sent
+  again, it might be written although cancelled). Written entries are
+  not kept (their responses cannot be seen after a restart), nor which
+  sessions fall back to the live path (found again on the first send);
+  the sessions whose input may be torn are. Keys of an earlier run keep
+  their prefix, which no later run's has.
 - **Extension dialogs** (`select`, `confirm`, `input`, `editor`): pi waits
   for an `extension_ui_response` with the request's id; `answer_dialog`
   sends the one the method takes (`value`, `confirmed` or `cancelled`)
@@ -370,8 +403,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   pending: opened again, they join the reported ones unless what was read
   since decides them (the scan read their request, or a run settled after
   one asked in a run), so they survive a scan that misses them; they are
-  dropped when they time out or the session ends. A fresh engine (an app
-  restart) has only the scan. A dialog outside a run that another client
+  dropped when they time out or the session ends (by this run's row, not
+  a stored one). Both survive an app restart in the store (the last 1024
+  answers, the oldest forgotten first; the kept dialogs with their
+  expiry, which is the app's clock). A dialog outside a run that another client
   answered shows as pending until it times out or is answered here (pi
   ignores an answer to a dialog it no longer waits for).
   `needs_attention` (`$.session` and the sidebar rows) marks the open
@@ -459,7 +494,14 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   the one before (the app was suspended, the machine slept) confirms
   nothing, and later ticks confirm nothing until the connection delivers
   again, so a connection that died meanwhile counts from before the gap.
-  A deck transcript kept when switched away from keeps its time. The
+  A deck transcript kept when switched away from keeps its time. What
+  the store kept is as old as it was then: the list counts from the
+  latest time a host's list was known to be followed (so at start it says
+  how old the stored rows are until a host's list is followed), and a
+  session opened from a stored row from its host's. Once any host's list
+  is followed the list's text goes, as for a host that disconnected while
+  another is followed; a host that cannot be reached is named in the
+  list's errors. The
   texts are made by the engine and change at most once a minute; `$` is
   published again only then. The default definition shows them after the
   session's subtitle (the Mac's header, the iPhone's navigation bar) and
@@ -498,6 +540,33 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   file that is not JSON is moved to `state.json.bad`; when it cannot be
   read or moved aside, nothing is saved in that run. It is written
   through a file beside it, renamed over it once complete.
+- **The store** (`engine::store`): what the engine keeps on disk between
+  runs, so an app that iOS ended while it was in the background shows
+  the session list at once on the next start and loses no prompt. babysit
+  holds the state; the store is a copy that can be deleted and is read
+  again from babysit, except the outbox, whose entries are nowhere else
+  until babysit has them. It is the app's `store/` directory (beside
+  `state.json`): `list.json` (each host's last rows with when its list was
+  last known to be followed, and the last `babysit hosts` answer),
+  `outbox.json` (the entries not written yet, and the sessions whose
+  input may be torn), `dialogs.json` (the dialogs answered and those kept
+  waiting), `version` (the format: a store of another one is emptied and
+  written anew, with a notice) and `lock` (one engine at a time: another
+  process finds it taken, says so and keeps nothing, since two outboxes
+  would overwrite each other and a prompt cancelled in one would be sent
+  by the other). It is read once, when the engine starts; a file or an
+  element of one (a row, an entry, a dialog) that cannot be read is left
+  out, with one notice for a file or outbox entries. A change is written
+  within a second (a new outbox entry at once), only the parts that
+  changed; `flush`, an engine action (not a definition action) the iOS
+  window sends when the app goes to the background and the Mac window
+  when the app quits (GPUI waits up to 200 ms for it), writes every part
+  at once, as does an engine that stops. The engine thread only
+  serializes: a thread of the store's writes each file to a file beside
+  it, flushed to disk and renamed over it, so a write cut off leaves the
+  last complete file. A write that fails says so once and the engine goes
+  on in memory, trying again with the next change. An engine that only
+  observes (`ui render --live`) keeps no store, and the app gives it none.
 - **Links** (`babysit://open?host=…&session=…`, from a session's view or
   from the system) open the session they name, with `local` meaning the
   host of the session that shows the link. Any web page or document can
@@ -533,8 +602,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   than 500 ms after the first is the second click of a double-click and is
   ignored. Closing the window never stops a session.
 - **`ui render --live`** only observes: its engine opens every session
-  read-only (deck sessions are replayed) and refuses every action that
-  would write to, start, stop or rename a session.
+  read-only (deck sessions are replayed), refuses every action that
+  would write to, start, stop or rename a session, and neither reads nor
+  writes the store (it renders what the hosts say now).
 
 ## Decisions
 
@@ -553,6 +623,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   input an attachment accepted just before it broke can be lost. The key
   is a generic idempotent send in babysit; what is pi's (command ids,
   accepting by pi's response, ending a torn JSONL line) stays in the app.
+- The store is a cache of babysit, not a second source of truth: no
+  conflict resolution, a store that cannot be read is dropped and read
+  again from babysit, and what it kept decides nothing about a session
+  (whether it runs or ended) until this run's list confirms it. Only the
+  outbox is the app's own, and babysit's keys make sending it again safe.
 - `babysit events` instead of polling: polling all hosts moved about 5 MB
   every 5 s. `--recent` (babysit 0.28.0) keeps the snapshot to recent
   sessions; every session of a host is 2-5 MB.

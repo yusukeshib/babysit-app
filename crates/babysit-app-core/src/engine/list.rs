@@ -1,9 +1,10 @@
 //! The session list and its hosts: one watcher per host, the rows they
 //! report, the filter, the collapsed hosts and the persisted state
-//! (`state.json`).
+//! (`state.json`). At start, the rows and hosts the store kept show until
+//! each host's list arrives (see [`SessionList::unconfirmed`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -44,6 +45,14 @@ const HOSTS_INTERVAL: Duration = if cfg!(test) {
     Duration::from_secs(60)
 };
 
+/// What the store kept of the session list (see [`SessionList::seed`]).
+pub(super) struct ListSeed {
+    /// The last answer of `babysit hosts`.
+    pub(super) hosts: Option<Vec<String>>,
+    /// The rows by host.
+    pub(super) rows: BTreeMap<String, Vec<Arc<SessionInfo>>>,
+}
+
 /// The session list across hosts, and what is persisted with it.
 pub(super) struct SessionList {
     /// Shared with the host watchers' copy (see [`HostSessions::rows`]).
@@ -76,6 +85,19 @@ pub(super) struct SessionList {
     /// When some host's list was last known to be followed
     /// (`$.deck.list_stale_text`).
     pub(super) seen: Seen,
+    /// When each host's list was last known to be followed, as far as the
+    /// store knows (see [`super::store`]): moved on while it is.
+    pub(super) host_seen: BTreeMap<String, u64>,
+    /// The hosts followed now (see [`HostSessions::connected_hosts`]).
+    pub(super) connected_hosts: BTreeSet<String>,
+    /// Hosts the store names (their rows, or outbox entries of their
+    /// sessions) whose list has not arrived in this run: their rows are
+    /// those of an earlier run, which tell a session's kind but not
+    /// whether it runs now (see [`Self::live_row`]).
+    pub(super) unconfirmed: BTreeSet<String>,
+    /// What the store kept of the list, for the first list watcher: the
+    /// rows by host and the last answer of `babysit hosts`.
+    pub(super) seed: Option<ListSeed>,
     /// Session list filter, persisted to `state_file`.
     pub(super) filter: Filter,
     /// `~/.config/babysit-app/state.json`; `None`: not persisted.
@@ -117,6 +139,10 @@ impl SessionList {
             list_loaded: false,
             up: false,
             seen: Seen::default(),
+            host_seen: BTreeMap::new(),
+            connected_hosts: BTreeSet::new(),
+            unconfirmed: BTreeSet::new(),
+            seed: None,
             filter: state.filter,
             state_file,
             collapsed_hosts: state.collapsed_hosts,
@@ -138,6 +164,37 @@ impl SessionList {
 
     pub(super) fn is_listed(&self, session: &SessionRef) -> bool {
         self.row(session).is_some()
+    }
+
+    /// The list row of `session` when it comes from this run's list of
+    /// its host, not from the store: only such a row says whether the
+    /// session runs or ended for what the engine does about it (opening
+    /// it with control, failing outbox entries, dropping waiting dialogs).
+    pub(super) fn live_row(&self, session: &SessionRef) -> Option<&SessionInfo> {
+        if self.unconfirmed.contains(&session.host) {
+            return None;
+        }
+        self.row(session)
+    }
+
+    /// What a list watcher started again starts from: the rows of the
+    /// hosts whose list has not arrived in this run (the store's), and the
+    /// stored `babysit hosts` answer until one arrives.
+    fn stored_seed(&self) -> ListSeed {
+        let mut rows: BTreeMap<String, Vec<Arc<SessionInfo>>> = BTreeMap::new();
+        for row in &self.sessions {
+            if self.unconfirmed.contains(&row.host) {
+                rows.entry(row.host.clone()).or_default().push(row.clone());
+            }
+        }
+        let hosts = (!self.hosts_read && !self.hosts.is_empty()).then(|| self.hosts.clone());
+        ListSeed { hosts, rows }
+    }
+
+    /// Whether `session`'s row is one kept from an earlier run (see
+    /// [`Self::unconfirmed`]).
+    pub(super) fn row_is_stored(&self, session: &SessionRef) -> bool {
+        self.unconfirmed.contains(&session.host) && self.is_listed(session)
     }
 
     /// The session's title from its list row.
@@ -313,8 +370,17 @@ impl Engine {
             self.list.fixed_tx = Some(fixed_tx);
             let fixed = self.list.fixed_hosts();
             let wake = self.wake.clone();
+            // The first watcher starts from the store; one started again
+            // (`reconnect`) from the stored rows still shown (and the
+            // stored hosts, while `babysit hosts` has not answered), so
+            // they do not go before their hosts' lists arrive.
+            let seed = self
+                .list
+                .seed
+                .take()
+                .unwrap_or_else(|| self.list.stored_seed());
             self.pollers = vec![
-                self.spawn_task(|weak| watch_sessions(weak, t, fixed, fixed_rx, wake)),
+                self.spawn_task(|weak| watch_sessions(weak, t, fixed, fixed_rx, seed, wake)),
                 self.spawn_task(|weak| read_this_host(weak, this_host)),
             ];
         }
@@ -337,13 +403,24 @@ impl Engine {
 
     /// The rows of every host (see [`watch_sessions`]). `loaded`: every
     /// known host has reported (`$.deck.list_loaded`, which stays set once
-    /// it is).
-    pub(super) fn set_sessions(&mut self, rows: Vec<Arc<SessionInfo>>, loaded: bool) {
+    /// it is). `listed`: the hosts whose list arrived in this run, so
+    /// their rows are no longer the store's (see
+    /// [`SessionList::unconfirmed`]).
+    pub(super) fn set_sessions(
+        &mut self,
+        rows: Vec<Arc<SessionInfo>>,
+        loaded: bool,
+        listed: &BTreeSet<String>,
+    ) {
         let list = &mut self.list;
         let loaded = loaded || list.list_loaded;
+        let confirmed: Vec<String> = list.unconfirmed.intersection(listed).cloned().collect();
+        for h in &confirmed {
+            list.unconfirmed.remove(h);
+        }
         // Unchanged list (the usual case): nothing to publish. Rows shared
         // with the last list compare by pointer.
-        if loaded == list.list_loaded && rows == list.sessions {
+        if loaded == list.list_loaded && rows == list.sessions && confirmed.is_empty() {
             return;
         }
         if rows != list.sessions {
@@ -359,6 +436,9 @@ impl Engine {
         self.refresh_tags();
         self.drop_ended_waiting();
         self.outbox_rows_changed();
+        // Entries kept from an earlier run go once their host's list says
+        // whether their sessions still run.
+        self.outbox_hosts_listed(&confirmed);
         // Hosts report separately: a session waiting for its row opens once
         // the row is there.
         if let Some(p) = &self.pending_open
@@ -750,13 +830,23 @@ impl Watch {
 /// [`LIST_COALESCE`]. The list is loaded once every known host has
 /// reported. It notifies `wake` when a host lists again, or `babysit
 /// hosts` answers again, after a failure.
+///
+/// It starts from `seed` (what the store kept): the stored rows show until
+/// each host's snapshot replaces them, and the hosts of the stored
+/// `babysit hosts` answer are followed at once, until `babysit hosts`
+/// answers.
 async fn watch_sessions(
     weak: Weak<RefCell<Engine>>,
     transport: SharedTransport,
     fixed: Vec<String>,
     fixed_rx: mpsc::UnboundedReceiver<Vec<String>>,
+    seed: ListSeed,
     wake: Wake,
 ) {
+    let ListSeed {
+        hosts: stored_hosts,
+        rows: stored_rows,
+    } = seed;
     let (tx, rx) = mpsc::unbounded::<(String, HostEvent)>();
     let (hosts_tx, hosts_rx) = mpsc::unbounded::<(u64, anyhow::Result<Vec<String>>)>();
     let (kick, mut kicked) = mpsc::unbounded::<()>();
@@ -766,7 +856,7 @@ async fn watch_sessions(
         transport: transport.clone(),
         tx,
         watchers: HashMap::new(),
-        state: HostSessions::default(),
+        state: HostSessions::with_stored(stored_rows),
         fixed: fixed.clone(),
         reported: None,
         known: None,
@@ -784,6 +874,11 @@ async fn watch_sessions(
     };
     for h in &fixed {
         w.watch(&ex, h);
+    }
+    // The hosts `babysit hosts` named last time are followed at once.
+    if let Some(hosts) = stored_hosts {
+        w.reported = Some(hosts);
+        w.set_known(&ex);
     }
     // A slow `hosts` call does not hold up the host events.
     let _hosts = ex.spawn(async move {
@@ -864,8 +959,14 @@ async fn watch_sessions(
         }
         // Whether the list is followed now (`$.deck.list_stale_text`).
         let up = state.any_connected();
+        let now = now_secs();
         if up {
-            e.list.seen.confirmed(now_secs());
+            e.list.seen.confirmed(now);
+        }
+        let list = &mut e.list;
+        list.connected_hosts = state.connected_hosts().cloned().collect();
+        for h in &list.connected_hosts {
+            list.host_seen.insert(h.clone(), now);
         }
         if up != e.list.up {
             e.list.up = up;
@@ -880,7 +981,8 @@ async fn watch_sessions(
             .collect();
         let now_loaded = w.loaded();
         if std::mem::take(&mut w.changed) || now_loaded != loaded {
-            e.set_sessions(state.rows(), now_loaded);
+            let listed = state.listed_hosts().cloned().collect();
+            e.set_sessions(state.rows(), now_loaded, &listed);
         }
         loaded = now_loaded;
     }

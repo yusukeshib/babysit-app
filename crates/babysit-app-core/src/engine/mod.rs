@@ -22,7 +22,10 @@
 //!   types, see [`crate::ui::data`]);
 //! - [`publish`]: what changed, and the patches built from it;
 //! - [`stale`]: how old the open transcript and the session list are
-//!   while their connections do not work.
+//!   while their connections do not work;
+//! - [`store`]: what is kept on disk between runs (the session list, the
+//!   outbox, the dialogs' state), loaded at start and written as it
+//!   changes.
 //!
 //! It holds one [`Wake`] (see [`crate::wake`]): the list watchers and the
 //! open session's driver end their pauses before trying again after a
@@ -56,10 +59,14 @@
 //!   (once the process ended, taken once) ([`open::Body::Process`]).
 //!
 //! A session whose row says it no longer runs is never followed: its driver
-//! is told ([`crate::pi::sync::EndSignal`]) and reads only what is there. An
-//! engine that only observes (`ui render --live`, [`Options::observe_only`])
-//! opens every session read-only and refuses every action that would write
-//! to, start, stop or rename a session.
+//! is told ([`crate::pi::sync::EndSignal`]) and reads only what is there. A
+//! row the [`store`] kept from an earlier run tells the kind, not whether
+//! the session runs: until its host's list arrives, a deck session it says
+//! runs opens without a driver, anything else read-only without being told
+//! that it ended (see [`open::OpenSession::unconfirmed`]). An engine that
+//! only observes (`ui render --live`, [`Options::observe_only`]) opens
+//! every session read-only, refuses every action that would write to,
+//! start, stop or rename a session, and keeps no store.
 
 pub mod patch;
 pub mod protocol;
@@ -73,6 +80,7 @@ mod open;
 mod outbox;
 mod publish;
 mod stale;
+mod store;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -107,6 +115,10 @@ pub struct Options {
     /// is loaded from, and saved to unless it is read-only. `None`:
     /// defaults, not persisted.
     pub state: Option<StateFile>,
+    /// The directory of the store, what the engine keeps between runs (see
+    /// [`store`]): loaded at start and written as it changes. `None`:
+    /// nothing is kept. An engine that only observes never uses it.
+    pub store: Option<PathBuf>,
     /// Never write to or change a session (`ui render --live`): every
     /// session opens read-only (deck sessions are replayed), and commands,
     /// New, Stop and Rename are refused.
@@ -189,7 +201,7 @@ pub struct Engine {
     /// The extension dialogs the app answered (written), by request id:
     /// the response. A session opened again shows them answered, although
     /// its output does not say so.
-    answered: HashMap<String, Value>,
+    answered: open::Answered,
     /// The dialogs whose answer is being sent (queued in the outbox, or
     /// being written), by request id: another answer to one is refused (pi
     /// takes only the first).
@@ -218,15 +230,20 @@ pub struct Engine {
     wake: Wake,
     /// The clock task.
     clock_task: Option<Task<()>>,
+    /// What is kept between runs.
+    store: store::Store,
 }
 
 impl Engine {
     fn new(transport: Option<SharedTransport>, options: Options) -> Rc<RefCell<Self>> {
         let Options {
             state: state_file,
+            store: store_dir,
             observe_only,
         } = options;
         let (list, state_error) = SessionList::load(state_file);
+        // An engine that only observes changes nothing of the app's.
+        let (store, stored) = store::Store::open(store_dir.filter(|_| !observe_only));
         let engine = Rc::new_cyclic(|this| {
             RefCell::new(Self {
                 this: this.clone(),
@@ -245,7 +262,7 @@ impl Engine {
                 notice: None,
                 pending_stop: None,
                 titled: HashSet::new(),
-                answered: HashMap::new(),
+                answered: open::Answered::default(),
                 answering: HashSet::new(),
                 outbox: outbox::Outbox::default(),
                 waiting: HashMap::new(),
@@ -254,6 +271,7 @@ impl Engine {
                 clock: now_secs(),
                 wake: Wake::default(),
                 clock_task: None,
+                store,
             })
         });
         {
@@ -261,6 +279,7 @@ impl Engine {
             if let Some((level, text)) = state_error {
                 e.notify(level, text);
             }
+            e.restore_stored(stored);
             e.publishing.published = e.data();
             e.publishing.header = e.header();
         }
@@ -293,6 +312,7 @@ impl Engine {
         tasks.extend(self.clock_task.take());
         tasks.extend(self.waiting_timer.take().map(|(_, t)| t));
         self.publishing.subscribers.clear();
+        self.flush_store_at_exit();
         tasks
     }
 
@@ -312,12 +332,16 @@ impl Engine {
 
     fn action(&mut self, action: Action, reply: Reply) {
         // Any other action cancels a Stop waiting for confirmation; loading
-        // earlier output and a change of the network are not ones the user
-        // chose (a list scrolled to its start runs the first, the system
-        // the second).
+        // earlier output, a change of the network and writing the store are
+        // not ones the user chose (a list scrolled to its start runs the
+        // first, the system the second, the app going to the background or
+        // quitting the third).
         if !matches!(
             action,
-            Action::StopSession { .. } | Action::LoadEarlier { .. } | Action::NetworkChanged
+            Action::StopSession { .. }
+                | Action::LoadEarlier { .. }
+                | Action::NetworkChanged
+                | Action::Flush
         ) {
             self.cancel_pending_stop();
         }
@@ -389,6 +413,7 @@ impl Engine {
                 self.wake.notify();
                 Ok(())
             }
+            Action::Flush => return self.flush_store(true, Some(reply)),
             Action::SetTag { host, id, color } => self.set_tag(&host, &id, color),
             Action::SetFilter { field, value } => self.change_filter(|f| f.set(field, &value)),
             Action::ToggleFilter { field, value } => {

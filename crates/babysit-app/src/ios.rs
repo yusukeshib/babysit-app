@@ -10,9 +10,12 @@
 //! directory holds a `ui.json`, read at start. Back in the foreground the
 //! app connects again at once (`reconnect`); when the network path changes
 //! ([`crate::ios_network`]) it tries at once what waits to be tried again
-//! (`network_changed`), dropping no connection.
+//! (`network_changed`), dropping no connection. Going to the background,
+//! where iOS may end it without notice, it has the engine write its store
+//! (`flush`), which keeps the session list, the outbox and the dialogs'
+//! state in the app's container for the next start.
 
-use babysit_app_core::engine::{Engine, StateFile};
+use babysit_app_core::engine::{self, Engine, StateFile};
 use babysit_app_core::link;
 use babysit_app_core::transport::{SharedTransport, TailnetTransport};
 use gpui_kit::*;
@@ -49,8 +52,15 @@ pub fn run() {
         let first_errors = store.errors.clone();
         let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
-                let state = definition::config_dir().join("state.json");
-                let engine = Engine::spawn(transport, Some(StateFile::read_write(state)));
+                let dir = definition::config_dir();
+                let engine = Engine::spawn_with(
+                    transport,
+                    engine::Options {
+                        state: Some(StateFile::read_write(dir.join("state.json"))),
+                        store: Some(dir.join("store")),
+                        observe_only: false,
+                    },
+                );
                 let mut v = WindowView::new(first, Some(engine), window, cx);
                 if !first_errors.is_empty() {
                     v.set_ui_errors(first_errors, cx);
@@ -74,6 +84,10 @@ pub fn run() {
                 let view = view.clone();
                 cx.update(|cx| {
                     cx.on_app_lifecycle(move |phase, cx| {
+                        // The app may be ended without notice from now.
+                        if phase == AppLifecyclePhase::Background {
+                            view.read(cx).flush_store();
+                        }
                         if phase == AppLifecyclePhase::Foreground {
                             view.update(cx, |v, cx| v.reconnect(cx));
                             // The text size setting may have changed meanwhile.

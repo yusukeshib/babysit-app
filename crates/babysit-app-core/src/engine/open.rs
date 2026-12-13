@@ -141,6 +141,15 @@ pub(super) struct OpenSession {
     /// When its connection was last known to work
     /// (`$.session.stale_text`).
     pub(super) seen: Seen,
+    /// Opened from a row kept from an earlier run (see
+    /// [`super::list::SessionList::unconfirmed`]): its kind is known, not
+    /// whether it runs. A deck session such a row says runs waits without
+    /// a driver (nothing is written to it) and takes outbox entries, which
+    /// wait too; any other opens read-only and is not told that it ended.
+    /// Once its host's list arrives, it opens again as that row says,
+    /// unless it was opened that way already, and read-only when the list
+    /// does not have it ([`Engine::follow_open_row`]).
+    pub(super) unconfirmed: bool,
     /// Last progress redraw while replaying a read-only backlog.
     last_progress: Option<Instant>,
     /// When the next pending dialog times out (milliseconds since the
@@ -280,6 +289,7 @@ impl OpenSession {
             driver: None,
             transcript,
             seen: Seen::default(),
+            unconfirmed: false,
             last_progress: None,
             expiry: None,
         }
@@ -386,12 +396,21 @@ impl Engine {
     }
 
     /// Keeps the open session in line with its row: a session opened before
-    /// its row arrived reopens when the row gives another kind, and a
-    /// driver still reading is told when the row says the session ended (a
-    /// dead session's output never ends on its own).
+    /// its row arrived reopens when the row gives another kind, one opened
+    /// from a stored row reopens when this run's row says it opens another
+    /// way (see [`OpenSession::unconfirmed`]), and a driver still reading
+    /// is told when the row says the session ended (a dead session's output
+    /// never ends on its own). A stored row says nothing about whether the
+    /// session ended.
     pub(super) fn follow_open_row(&mut self) {
         let Some(open) = &self.open else { return };
         let Some(row) = self.list.row(&open.session) else {
+            // Opened from a stored row, and this run's list of its host
+            // does not have it: opened again read-only (see `open_as`).
+            if open.unconfirmed && !self.list.unconfirmed.contains(&open.session.host) {
+                let (session, kind) = (open.session.clone(), open.conn.kind);
+                self.open_as(session, kind, true);
+            }
             return;
         };
         let kind = classify(row);
@@ -400,6 +419,19 @@ impl Engine {
             let session = open.session.clone();
             self.open_session_as(session, kind);
             return;
+        }
+        if self.list.row_is_stored(&open.session) {
+            return;
+        }
+        if open.unconfirmed {
+            let control = kind == SessionKind::Deck && ended.is_none() && !self.observe_only;
+            if open.driver.is_none() || open.conn.control != control {
+                let session = open.session.clone();
+                return self.open_as(session, kind, true);
+            }
+            if let Some(open) = self.open.as_mut() {
+                open.unconfirmed = false;
+            }
         }
         if let Some(status) = ended
             && let Some(driver) = self.open.as_mut().and_then(|o| o.driver.as_mut())
@@ -551,18 +583,42 @@ impl Engine {
     /// A deck session switched away from keeps its transcript in the cache
     /// ([`super::cache`]); reopened, it shows that at once and resumes from
     /// its offset, unless its row says it started again since.
+    ///
+    /// A session whose row is a stored one (its host's list has not arrived
+    /// in this run) opens as [`OpenSession::unconfirmed`] says.
     pub(super) fn open_session_as(&mut self, session: SessionRef, kind: SessionKind) {
+        self.open_as(session, kind, false);
+    }
+
+    /// See [`Self::open_session_as`]; `again`: opens the open session again
+    /// even when its driver runs (it was opened from a stored row, and its
+    /// host's list arrived, see [`Self::follow_open_row`]). Opened again
+    /// so while the list does not have it, it opens read-only.
+    fn open_as(&mut self, session: SessionRef, kind: SessionKind, again: bool) {
         // Liveness comes from the row (`babysit status` says running for a
-        // dead session). A session without a row is taken as running.
-        let ended = self.list.row(&session).and_then(SessionInfo::ended_status);
-        let control = kind == SessionKind::Deck && ended.is_none() && !self.observe_only;
+        // dead session). A session without a row is taken as running. A
+        // stored row says what kind the session is, not whether it ended:
+        // read-only sessions are not told it did, and a deck session it
+        // says runs opens without its driver until this run's row arrives
+        // (see `OpenSession::unconfirmed`).
+        let stored = self.list.row_is_stored(&session);
+        let row_ended = self.list.row(&session).and_then(SessionInfo::ended_status);
+        let ended = if stored { None } else { row_ended.clone() };
+        // Opened again because this run's list does not have the session a
+        // stored row showed: nothing says it runs, so it is only read.
+        let unlisted = again && !self.list.is_listed(&session);
+        let control =
+            kind == SessionKind::Deck && row_ended.is_none() && !unlisted && !self.observe_only;
+        let deferred = stored && control;
         // A deck session that ends while open keeps its driver (told by
         // `follow_open_row`) and its transcript.
-        if self.open.as_ref().is_some_and(|o| {
-            o.session == session
-                && o.conn.kind == kind
-                && o.driver.as_ref().is_some_and(|d| !d.done.get())
-        }) {
+        if !again
+            && self.open.as_ref().is_some_and(|o| {
+                o.session == session
+                    && o.conn.kind == kind
+                    && o.driver.as_ref().is_some_and(|d| !d.done.get())
+            })
+        {
             return;
         }
         if let Some(left) = self.current_ref().filter(|s| *s != session) {
@@ -591,6 +647,25 @@ impl Engine {
             return self.mark();
         };
         let mut conn = Connection::new(&session, kind, control);
+        // What a stored row shows is as old as the host's stored list.
+        let stored_seen = || Seen::stored(self.list.host_seen.get(&session.host).copied());
+        if deferred {
+            let seen = stored_seen();
+            self.open = Some(OpenSession {
+                session,
+                body: Body::new(&conn, None),
+                conn,
+                driver: None,
+                transcript: Transcript::new(),
+                seen,
+                unconfirmed: true,
+                last_progress: None,
+                expiry: None,
+            });
+            self.outbox_opened();
+            return self.mark();
+        }
+        let unconfirmed_seen = stored.then(stored_seen);
         // Kept when switched away from: only a deck session that runs and
         // has not started again resumes (any other open drops the entry).
         let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
@@ -609,7 +684,11 @@ impl Engine {
                 };
                 (c.transcript, start, c.seen)
             }
-            None => (Transcript::new(), Start::default(), Seen::default()),
+            None => (
+                Transcript::new(),
+                Start::default(),
+                unconfirmed_seen.unwrap_or_default(),
+            ),
         };
         let (up_tx, mut up_rx) = mpsc::unbounded();
         let target = session.clone();
@@ -682,6 +761,7 @@ impl Engine {
             }),
             transcript,
             seen,
+            unconfirmed: stored,
             last_progress: None,
             expiry: None,
         });
@@ -1190,12 +1270,16 @@ impl Engine {
 
     /// Drops the kept dialogs of the sessions whose row says they ended:
     /// nothing waits in them any more. A session without a row (its host
-    /// cannot be read, or its row has not arrived yet) keeps them.
+    /// cannot be read, or its row has not arrived yet), or with only a
+    /// stored one, keeps them.
     pub(super) fn drop_ended_waiting(&mut self) {
         let list = &self.list;
         let before = self.waiting.len();
-        self.waiting
-            .retain(|s, _| list.row(s).and_then(SessionInfo::ended_status).is_none());
+        self.waiting.retain(|s, _| {
+            list.live_row(s)
+                .and_then(SessionInfo::ended_status)
+                .is_none()
+        });
         if self.waiting.len() != before {
             self.track_waiting();
         }
@@ -1677,10 +1761,48 @@ fn history_lines(history: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// Shows the dialogs of `dialogs` that the app answered (`answered`, by
 /// request id) as answered.
-fn mark_answered(t: &mut Transcript, dialogs: &[OpenDialog], answered: &HashMap<String, Value>) {
+fn mark_answered(t: &mut Transcript, dialogs: &[OpenDialog], answered: &Answered) {
     for d in dialogs {
         if let Some((id, response)) = answered.get_key_value(d.id()) {
             t.extension_ui_responded(id, response);
         }
+    }
+}
+
+/// The extension dialogs the app answered (written), by request id: the
+/// response (see [`Engine::answered`](super::Engine)). The last
+/// [`Answered::MAX`] answers, the oldest forgotten first: they are kept
+/// across runs ([`super::store`]), and a dialog that old no longer waits.
+#[derive(Debug, Default)]
+pub(super) struct Answered {
+    responses: HashMap<String, Value>,
+    /// The request ids, oldest first.
+    order: std::collections::VecDeque<String>,
+}
+
+impl Answered {
+    pub(super) const MAX: usize = 1024;
+
+    /// Remembers the answer `response` to dialog `id`.
+    pub(super) fn insert(&mut self, id: String, response: Value) {
+        if self.responses.insert(id.clone(), response).is_none() {
+            self.order.push_back(id);
+        }
+        while self.order.len() > Self::MAX {
+            if let Some(old) = self.order.pop_front() {
+                self.responses.remove(&old);
+            }
+        }
+    }
+
+    pub(super) fn get_key_value(&self, id: &str) -> Option<(&String, &Value)> {
+        self.responses.get_key_value(id)
+    }
+
+    /// Every answer, oldest first.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.order
+            .iter()
+            .filter_map(|id| self.responses.get_key_value(id))
     }
 }
