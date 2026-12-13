@@ -126,6 +126,13 @@ pub struct SessionData {
     /// Human-readable status, e.g. `reconnecting from offset 1234`,
     /// `loading history… 40%` or `session exited (killed, exit code 143)`.
     status_text: String,
+    /// How old what the session shows is while its connection does not
+    /// work (reconnecting, connecting again, error) after it worked:
+    /// `updated just now`, `updated 3 min ago`, `updated 2 h ago`, from
+    /// when it was last known to work (or, for a transcript kept since it
+    /// was switched away from, when that was). Empty while it works, before
+    /// it ever worked and once the session exited.
+    stale_text: String,
     /// Byte offset read so far.
     offset: u64,
     /// reconnecting: the offset it resumes from.
@@ -186,6 +193,7 @@ impl SessionData {
             id: String::new(),
             status: Status::None,
             status_text: String::new(),
+            stale_text: String::new(),
             offset: 0,
             reconnect_offset: None,
             exit_state: None,
@@ -272,6 +280,7 @@ impl Connection {
             id: self.id.clone(),
             status,
             status_text,
+            stale_text: String::new(),
             offset: self.offset,
             reconnect_offset: match &self.state {
                 ConnState::Reconnecting { offset } => Some(*offset),
@@ -382,6 +391,11 @@ pub struct DeckData<'a> {
     /// Every known host (`local` and `babysit hosts`) has reported its list
     /// or an error at least once.
     list_loaded: bool,
+    /// While the list has rows but no host's list is followed (every
+    /// stream failed): how old the rows are, from when a host's list was
+    /// last known to be followed, e.g. `offline · list updated 3 min ago`.
+    /// Empty otherwise.
+    list_stale_text: String,
     /// A started action is in progress (e.g. starting a session).
     busy: Option<&'a str>,
     /// Result of the last session action.
@@ -546,7 +560,36 @@ impl Engine {
             session.cwd = row.cwd.clone();
         }
         session.needs_attention = self.attention().is_some();
+        session.stale_text = self.session_stale_text();
         session
+    }
+
+    /// `$.session.stale_text`.
+    fn session_stale_text(&self) -> String {
+        let Some(open) = &self.open else {
+            return String::new();
+        };
+        if open.conn.is_live() || matches!(open.conn.state, ConnState::Exited(_)) {
+            return String::new();
+        }
+        open.seen.updated_text(self.clock)
+    }
+
+    /// `$.deck.list_stale_text`.
+    fn list_stale_text(&self) -> String {
+        if self.list.up || self.list.sessions.is_empty() {
+            return String::new();
+        }
+        match self.list.seen.updated_text(self.clock) {
+            t if t.is_empty() => t,
+            t => format!("offline · list {t}"),
+        }
+    }
+
+    /// `$.session.stale_text` and `$.deck.list_stale_text`: the clock
+    /// publishes `$` again when they change.
+    pub(super) fn stale_texts(&self) -> (String, String) {
+        (self.session_stale_text(), self.list_stale_text())
     }
 
     /// The sessions whose rows `needs_attention`: the open one (see
@@ -721,6 +764,7 @@ impl Engine {
             list_error: self.list.list_error.as_deref(),
             hosts_error: self.list.hosts_error.as_deref(),
             list_loaded: self.list.list_loaded,
+            list_stale_text: self.list_stale_text(),
             busy: self.busy.as_deref(),
             notice: self.notice.as_ref().map(|n| NoticeData {
                 level: n.level,

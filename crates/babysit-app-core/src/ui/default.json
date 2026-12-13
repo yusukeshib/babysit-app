@@ -75,6 +75,16 @@
             ]
           },
           {
+            "id": "list-stale",
+            "type": "row",
+            "padding_x": 18,
+            "padding_y": 4,
+            "visible": "$.deck.list_stale_text",
+            "children": [
+              { "id": "list-stale-text", "type": "text", "text": "{{ $.deck.list_stale_text }}", "style": "caption", "truncate": true, "grow": true }
+            ]
+          },
+          {
             "id": "list-error",
             "type": "row",
             "padding_x": 18,
@@ -231,9 +241,11 @@
                   {
                     "id": "nav-subtitle-row",
                     "type": "row",
+                    "gap": 4,
                     "justify": "center",
                     "children": [
-                      { "id": "nav-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true }
+                      { "id": "nav-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true },
+                      { "id": "nav-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "visible": "$.session.stale_text" }
                     ]
                   }
                 ]
@@ -309,8 +321,17 @@
                       { "id": "header-tag", "type": "tag", "value": "$.session.tag" }
                     ]
                   },
-                  { "id": "header-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.kind_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true, "visible": "!$.session.title" },
-                  { "id": "header-subtitle-id", "type": "text", "text": "{{ $.session.id }} · {{ $.session.host_label }} · {{ $.session.kind_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true, "visible": "$.session.title" }
+                  {
+                    "id": "header-subtitle-row",
+                    "type": "row",
+                    "gap": 4,
+                    "align": "center",
+                    "children": [
+                      { "id": "header-subtitle", "type": "text", "text": "{{ $.session.host_label }} · {{ $.session.kind_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true, "visible": "!$.session.title" },
+                      { "id": "header-subtitle-id", "type": "text", "text": "{{ $.session.id }} · {{ $.session.host_label }} · {{ $.session.kind_label }} · {{ $.session.status_text }}", "style": "caption", "truncate": true, "visible": "$.session.title" },
+                      { "id": "header-stale", "type": "text", "text": "· {{ $.session.stale_text }}", "style": "caption", "visible": "$.session.stale_text" }
+                    ]
+                  }
                 ]
               },
               {

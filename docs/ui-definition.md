@@ -466,7 +466,9 @@ refused.
   `$.session.writable` and `$.session.connected` are false, so the default
   definition shows "This session has ended." instead of its composer; one
   that runs keeps `writable` while it connects or reconnects, its composer
-  disabled),
+  disabled; `$.session.stale_text` says how old its transcript is while
+  its connection does not work after it worked, e.g. `updated 3 min ago`,
+  empty otherwise),
   `$.current` (its transcript items, by `kind`; `$.current.stats` is
   pi's footer status line; item keys stay the same
   when earlier output is loaded, and `$.current.prepended` is how far the
@@ -480,6 +482,8 @@ refused.
   a collapsible headed by it, open by default, with each
   child's id as a link to it), `$.log` and
   `$.screen` (process views), `$.filter`, `$.hosts`, `$.deck` (list errors,
+  `list_stale_text`: how old the rows are while no host's list is
+  followed, e.g. `offline · list updated 3 min ago`, empty otherwise;
   busy, the engine's notice, pending Stop), `$.input.<id>` (controls) and
   `$.view`, the window's own state: `notice` (an action the window could
   not carry out, or the engine stopped; the default definition shows it

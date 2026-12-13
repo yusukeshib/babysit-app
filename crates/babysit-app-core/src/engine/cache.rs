@@ -8,6 +8,7 @@
 //! [`CAPACITY`] switched away from. An entry is taken out when its session
 //! opens again: the open session is never in the cache.
 
+use super::stale::Seen;
 use crate::pi::reducer::Transcript;
 use crate::pi::sync::SyncState;
 use crate::transport::SessionRef;
@@ -28,6 +29,9 @@ pub(super) struct Cached {
     /// The session's start (its list row) when it was kept: another start
     /// means another output, which the offset does not belong to.
     pub(super) started_at: Option<String>,
+    /// When its connection was last known to work: how old the transcript
+    /// is when it shows again (`$.session.stale_text`).
+    pub(super) seen: Seen,
 }
 
 /// The kept sessions, least recently switched away from first.
@@ -69,6 +73,7 @@ mod tests {
             offset,
             sync: SyncState::with_prefix("c"),
             started_at: None,
+            seen: Seen::default(),
         }
     }
 

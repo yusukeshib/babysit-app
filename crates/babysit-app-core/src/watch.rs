@@ -13,6 +13,10 @@
 //! every session instead. A host whose babysit rejects the `events`
 //! command line even so (an older babysit) has its list polled instead,
 //! and `events` tried again from time to time.
+//!
+//! The pauses before a host is tried again after a failure end early when
+//! the engine's [`Wake`] says the network may work again; the polls of a
+//! host that answers keep their interval.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,6 +28,7 @@ use serde_json::Value;
 
 use crate::framing::Framer;
 use crate::transport::{ProcessFailed, SessionInfo, SessionScope, Transport};
+use crate::wake::Wake;
 
 /// How often a host without `babysit events` has its list polled. (Short in
 /// tests.)
@@ -38,8 +43,10 @@ const RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(3)
 };
-/// The longest pause before a host's stream (or poll) is tried again.
-const MAX_RETRY: Duration = Duration::from_secs(60);
+/// The longest pause before a host's stream (or poll) is tried again:
+/// short, so a host is tried again within the half minute a train stands
+/// in a station (and at once when the [`Wake`] says the network is back).
+const MAX_RETRY: Duration = Duration::from_secs(10);
 /// How long a host without `babysit events` is polled before `events` is
 /// tried again (its babysit may have been upgraded). (Short in tests.)
 const EVENTS_RETRY: Duration = if cfg!(test) {
@@ -168,6 +175,12 @@ impl HostSessions {
     pub fn reported(&self, host: &str) -> bool {
         self.hosts.contains_key(host) || self.errors.contains_key(host)
     }
+
+    /// Whether any host's list is followed now: its snapshot arrived, and
+    /// its stream (or poll) has not failed since.
+    pub fn any_connected(&self) -> bool {
+        self.hosts.keys().any(|h| !self.errors.contains_key(h))
+    }
 }
 
 /// Whether `e` is babysit rejecting the command line ([`ProcessFailed`]).
@@ -195,11 +208,12 @@ enum StreamEnd {
 /// session at once if it was asked for recent ones (a babysit older than
 /// 0.28.0); if it rejects that too, it has no `events`, and its list is
 /// polled every [`LIST_POLL_INTERVAL`], with `events` tried again every
-/// [`EVENTS_RETRY`].
+/// [`EVENTS_RETRY`]. `wake` ends the pause after a stream that ended early.
 pub async fn watch_host<T: Transport>(
     transport: &T,
     host: String,
     events: UnboundedSender<(String, HostEvent)>,
+    wake: &Wake,
 ) {
     let send = |e: HostEvent| events.unbounded_send((host.clone(), e)).is_ok();
     let mut delay = RETRY;
@@ -219,7 +233,7 @@ pub async fn watch_host<T: Transport>(
                 if !send(HostEvent::Disconnected(why)) {
                     return;
                 }
-                async_io::Timer::after(delay).await;
+                wake.sleep(delay).await;
                 if !hello {
                     delay = (delay * 2).min(MAX_RETRY);
                 }
@@ -228,7 +242,7 @@ pub async fn watch_host<T: Transport>(
                 events_scope = SessionScope::All;
             }
             StreamEnd::Unsupported => {
-                if !poll_host(transport, &host, &mut list_scope, &send).await {
+                if !poll_host(transport, &host, &mut list_scope, &send, wake).await {
                     return;
                 }
                 // The babysit there may have been upgraded meanwhile.
@@ -284,22 +298,24 @@ async fn follow_events<T: Transport>(
 }
 
 /// Polls `babysit list` of `host` for the sessions in `scope`, at once and
-/// then every [`LIST_POLL_INTERVAL`] (backing off while it fails), for
-/// [`EVENTS_RETRY`]; false when the receiver went away. A host that rejects
-/// recent sessions is asked for every session from then on.
+/// then every [`LIST_POLL_INTERVAL`] (backing off while it fails, a pause
+/// `wake` ends), for [`EVENTS_RETRY`]; false when the receiver went away.
+/// A host that rejects recent sessions is asked for every session from
+/// then on.
 async fn poll_host<T: Transport>(
     transport: &T,
     host: &str,
     scope: &mut SessionScope,
     send: &impl Fn(HostEvent) -> bool,
+    wake: &Wake,
 ) -> bool {
     let until = Instant::now() + EVENTS_RETRY;
     let mut delay = LIST_POLL_INTERVAL;
     loop {
-        let event = match transport.list(host, *scope).await {
+        let (event, failed) = match transport.list(host, *scope).await {
             Ok(rows) => {
                 delay = LIST_POLL_INTERVAL;
-                HostEvent::Snapshot(rows)
+                (HostEvent::Snapshot(rows), false)
             }
             Err(e) if *scope == SessionScope::Recent && is_usage_error(&e) => {
                 *scope = SessionScope::All;
@@ -307,17 +323,22 @@ async fn poll_host<T: Transport>(
             }
             Err(e) => {
                 delay = (delay * 2).min(MAX_RETRY);
-                HostEvent::Disconnected(format!("list failed: {e:#}"))
+                let why = format!("list failed: {e:#}");
+                (HostEvent::Disconnected(why), true)
             }
         };
         if !send(event) {
             return false;
         }
-        if Instant::now() + delay > until {
-            async_io::Timer::at(until).await;
+        let wait = delay.min(until.saturating_duration_since(Instant::now()));
+        if failed {
+            wake.sleep(wait).await;
+        } else {
+            async_io::Timer::after(wait).await;
+        }
+        if Instant::now() >= until {
             return true;
         }
-        async_io::Timer::after(delay).await;
     }
 }
 
@@ -557,9 +578,18 @@ mod tests {
 
     /// Runs `watch_host` on `host` until `done` holds (checked every 20 ms,
     /// for at most 5 s); returns the events it sent.
-    fn watch_until(host: &Host, mut done: impl FnMut(&Host) -> bool) -> Vec<HostEvent> {
+    fn watch_until(host: &Host, done: impl FnMut(&Host) -> bool) -> Vec<HostEvent> {
+        watch_until_with(host, &Wake::default(), done)
+    }
+
+    /// [`watch_until`] with `wake`.
+    fn watch_until_with(
+        host: &Host,
+        wake: &Wake,
+        mut done: impl FnMut(&Host) -> bool,
+    ) -> Vec<HostEvent> {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let watch = watch_host(host, "ts://h".into(), tx).boxed_local();
+        let watch = watch_host(host, "ts://h".into(), tx, wake).boxed_local();
         let check = async {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !done(host) {
@@ -597,6 +627,40 @@ mod tests {
             ),
             "{seen:?}"
         );
+    }
+
+    /// The wake ends the pause before a failed stream is tried again: ten
+    /// tries take well under the backoff's 25 s (100 ms doubling to
+    /// [`MAX_RETRY`]) when the network keeps saying it is back.
+    #[test]
+    fn the_wake_cuts_the_pause_after_a_failure_short() {
+        let host = Host::new([Stream::Fails(ProcessFailed {
+            command: "babysit events".into(),
+            code: Some(255),
+            stderr: "connection refused".into(),
+        })]);
+        let wake = Wake::default();
+        let started = Instant::now();
+        watch_until_with(&host, &wake, |h| {
+            wake.notify();
+            h.events.load(Ordering::SeqCst) >= 10
+        });
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    /// The wake does not shorten a stream that works, nor make it
+    /// reconnect.
+    #[test]
+    fn the_wake_leaves_a_working_stream_alone() {
+        let host = Host::new([Stream::Works]);
+        let wake = Wake::default();
+        let mut checks = 0;
+        watch_until_with(&host, &wake, |_| {
+            wake.notify();
+            checks += 1;
+            checks >= 10
+        });
+        assert_eq!(host.events.load(Ordering::SeqCst), 1);
     }
 
     /// A babysit without `events` (a usage error) has its list polled, and

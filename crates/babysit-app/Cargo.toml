@@ -56,6 +56,8 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 gpui_platform_ios = "=0.3.0"
 # Dynamic Type text sizes (`UIFont.preferredFont(forTextStyle:)`).
 objc2-ui-kit = { version = "0.3.2", features = ["UIFont", "UIFontDescriptor", "UIGestureRecognizer", "UIPinchGestureRecognizer", "UIResponder", "UIView", "objc2-core-foundation"] }
+# The network path monitor's handler, a block (see src/ios_network.rs).
+block2 = "0.6"
 # Pinch to zoom: a UIKit recognizer on GPUI's view (see src/ios_pinch.rs).
 objc2 = "0.6"
 objc2-foundation = "0.3.2"

@@ -12,6 +12,8 @@
 //! - [`sessions`]: the session list across hosts, session kinds and
 //!   new-session specs.
 //! - [`watch`]: the session list kept current with `babysit events`.
+//! - [`wake`]: the sign that the network may work again, which cuts retry
+//!   pauses short.
 //! - [`link`]: `babysit://` URLs.
 //! - [`download`]: files from a session's host written here, and the
 //!   names downloads take.
@@ -37,4 +39,5 @@ pub mod tail;
 pub mod transport;
 pub mod ui;
 pub mod upload;
+pub mod wake;
 pub mod watch;

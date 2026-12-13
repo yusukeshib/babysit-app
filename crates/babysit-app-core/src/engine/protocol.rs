@@ -107,7 +107,9 @@ pub enum Action {
     },
     /// Kill a session. A session that is not a deck session needs a second,
     /// confirming call with no other action than [`Action::LoadEarlier`]
-    /// (which a list scrolled to its start runs) in between, at least
+    /// (which a list scrolled to its start runs) or
+    /// [`Action::NetworkChanged`] (which the system's network does) in
+    /// between, at least
     /// [`super::CONFIRM_DELAY`] after the first (an earlier one is the second
     /// click of a double-click and is ignored). The first call sets
     /// `$.deck.confirm_stop` (the default definition's confirmation sheet).
@@ -192,6 +194,12 @@ pub enum Action {
     /// Connect again at once: restart every host's list watcher (its
     /// events stream and backoff) and the open session's connection.
     Reconnect,
+    /// The system says the network path changed (the iOS app's path
+    /// monitor): end every pause before trying again after a failure (see
+    /// [`crate::wake`]). Unlike [`Action::Reconnect`], no connection is
+    /// dropped: one through the tailnet can outlive the change. Sent by the
+    /// window's platform code, not a definition action.
+    NetworkChanged,
     /// Set a session's color tag to `color` (red, orange, yellow, green,
     /// blue, purple, gray), replacing another; its current color clears it.
     /// Persisted by the app.
@@ -240,6 +248,7 @@ impl Action {
             | Action::ToggleHost { .. }
             | Action::AddHost { .. }
             | Action::Reconnect
+            | Action::NetworkChanged
             | Action::SetTag { .. }
             | Action::SetView { .. }
             | Action::LoadEarlier { .. } => false,
