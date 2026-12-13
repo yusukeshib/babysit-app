@@ -522,7 +522,10 @@ refused.
   takes, 100 KiB of JSON) are refused (with a warning toast) unless
   the session is controlled and live (`$.session.connected`), and a
   prompt among them also while the outbox has unsent entries for the
-  session. Until the engine answers, `send_prompt` from the same textarea
+  session. A controlled Claude session takes prompts only (through the
+  outbox: it has no live path, so a longer prompt is refused), and
+  refuses `abort`, `dequeue`, `send_rpc` and `answer_dialog`; its
+  `can_abort` and `needs_attention` stay false. Until the engine answers, `send_prompt` from the same textarea
   sends nothing (a second Return would send the text again); once the
   engine took the prompt, only its text is taken out: what was typed
   after it stays, and text edited otherwise is left as it is; a refused
@@ -538,8 +541,13 @@ refused.
   `stop_session` less than 500 ms after the first is ignored (the second
   click of a double-click); the Stop stays pending.
 - **Data model**: `$.sessions` (the sidebar: a `host` item per host, then
-  its filtered `session` rows, with their color `tag`), `$.session` (the
-  open session and its state, its `tag`; a deck session that no longer runs
+  its filtered `session` rows, with their color `tag`, their
+  `session_kind` (`deck`, `pi_rpc`, `claude`, `process`) with a flag per
+  kind, and `read_only`: a `claude` row may be controlled or read-only),
+  `$.session` (the open session and its state, its `tag`, its `kind`,
+  `kind_label` (`pi`, `Claude`, `process`), `is_process` and
+  `is_claude` (the default definition's read-only note names the right
+  owner with them); a deck session that no longer runs
   (exited, or its row says it ended) is replayed read-only:
   `$.session.writable` and `$.session.connected` are false, so the default
   definition shows "This session has ended." instead of its composer; one
@@ -552,7 +560,8 @@ refused.
   written to pi and not accepted yet, `failed`) with a boolean per
   state, `state_text` (e.g. `waiting to send`, `sending…`, or why it
   failed), `can_cancel` and `can_retry`; one leaves when pi accepts it,
-  and pi's own user message replaces it. The default definition lists
+  and pi's own user message replaces it (a Claude session's once it is
+  written: Claude answers no message by an id). The default definition lists
   them above the composer, with Retry and Cancel;
   `$.session.stale_text` says how old its transcript is while
   its connection does not work after it worked, e.g. `updated 3 min ago`,
@@ -562,22 +571,27 @@ refused.
   retrying: …`), empty once live: the connection's state is the header's,
   never the transcript's, except the session's exit, its last line),
   `$.current` (its transcript items, by `kind`; `$.current.stats` is
-  pi's footer status line; item keys stay the same
+  pi's footer status line, a Claude session's has only its
+  `model_text` and `cost_text`, and `state`, `extension` and `queue` are
+  empty for it; item keys stay the same
   when earlier output is loaded, and `$.current.prepended` is how far the
   items moved), `$.children` (the running sessions started from the open
   one: babysit 0.25.0 `parent` is its id, on any host; oldest first, with
   `label`, `host_label` when another host, `url` (the session's
   `babysit://open` link) and a `duration` that ticks every second;
   `$.children_summary` counts them by kind, e.g. `4 agents, 1 process
-  running` (agents are deck and pi RPC sessions; a kind with none is
-  left out; empty without children). The default definition puts them in
+  running` (agents are deck, pi RPC and Claude sessions; a kind with
+  none is left out; empty without children). The default definition puts them in
   a collapsible headed by it, open by default, with each
   child's id as a link to it), `$.log` (a process's Log view: `lines`,
   first a `log_earlier` row while they do not start at the output's start
   (`loading`, `more`, `kept_all`; the default log list loads it with
   `on_reach_start`), then lines keyed by where they start; `count`;
   `prepended`, as `$.current.prepended`) and
-  `$.screen` (process views), `$.filter` (`total` and `hidden` count the
+  `$.screen` (process views), `$.filter` (`kinds`, by default `deck`,
+  `pi_rpc` and `claude`, with a flag per kind: `kind_deck`,
+  `kind_pi_rpc`, `kind_claude`, `kind_process`; a filter saved before
+  Claude sessions keeps its kinds; `total` and `hidden` count the
   rows loaded: ended sessions not read yet are not counted), `$.hosts`, `$.deck` (list errors,
   `list_loaded` once every host reported its running sessions,
   `ended_loading` while the filter shows ended sessions and some host's
