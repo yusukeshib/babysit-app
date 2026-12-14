@@ -221,10 +221,11 @@ skipped.
   path is underlined under the pointer (with the pointing hand), and a
   click downloads it and opens it with its default app.
 - **Read-only sessions look like the ones the app controls**: a pi
-  subagent (driven by its parent) has the same header (its kind reads
+  session behind a wrapper or a shell has the same header (its kind reads
   `pi`), transcript, extension widgets, status line and dialog cards, each
   in the same place. Only the composer row is a note instead
-  ("Read-only: this subagent is driven by its parent session."), drawn
+  ("Read-only: the app writes only to pi sessions babysit runs directly
+  (pi --mode rpc)."), drawn
   over the composer's row, which stays laid out but hidden, so nothing
   else moves whatever the text size; the queue has no `⌥↑` hint. A
   session the app started has the same note once it has ended (exited,

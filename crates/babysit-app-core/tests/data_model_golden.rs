@@ -33,7 +33,10 @@
 //! `claude` in the default filter's kinds, and the `claude` flag of the
 //! rows of `$.sessions` and `$.children`), and for the app no longer
 //! reading babysit namespaces (no `namespace` in the rows of `$.sessions`,
-//! nor in `$.filter`; nothing else changed).
+//! nor in `$.filter`; nothing else changed), and for the recorded list's
+//! subagents getting the `parent` today's babysit records (by hand: only
+//! their `raw` rows gained `"parent": "lead"`), and for
+//! `$.deck.confirm_stop.owned_elsewhere` (by hand, after `read_only`).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

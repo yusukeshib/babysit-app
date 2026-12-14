@@ -51,6 +51,7 @@
     "last_change": "2026-12-10T21:05:46.308004Z",
     "namespace": "pi/01a25df2-5b6e-70c4-80d5-806e9f2401f4",
     "note": null,
+    "parent": "lead",
     "started_at": "2026-12-10T21:05:46.305151Z",
     "state": "running"
   },
@@ -74,6 +75,7 @@
     "last_change": "2026-12-10T19:50:34.227161914Z",
     "namespace": "pi/01a26050-3bf0-7333-b2bc-17f3a1cc6182",
     "note": null,
+    "parent": "lead",
     "started_at": "2026-12-10T19:50:34.220758110Z",
     "state": "running"
   },
@@ -97,6 +99,7 @@
     "last_change": "2026-12-10T19:50:09.025703930Z",
     "namespace": "pi/01a26050-3bf0-7333-b2bc-17f3a1cc6182",
     "note": null,
+    "parent": "lead",
     "started_at": "2026-12-10T19:50:09.022683006Z",
     "state": "running"
   },
@@ -120,6 +123,7 @@
     "last_change": "2026-12-10T21:03:16.111122837Z",
     "namespace": "pi/01a26050-3bf0-7333-b2bc-17f3a1cc6182",
     "note": null,
+    "parent": "lead",
     "started_at": "2026-12-10T16:20:49.105114029Z",
     "state": "killed"
   },

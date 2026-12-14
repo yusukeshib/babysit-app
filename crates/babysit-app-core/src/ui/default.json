@@ -580,7 +580,7 @@
                             "type": "row",
                             "visible": "!$.session.is_claude",
                             "children": [
-                              { "id": "read-only-pi", "type": "text", "text": "Read-only: this subagent is driven by its parent session.", "style": "tertiary", "visible": "!$.session.is_process" }
+                              { "id": "read-only-pi", "type": "text", "text": "Read-only: the app writes only to pi sessions babysit runs directly (pi --mode rpc).", "style": "tertiary", "visible": "!$.session.is_process" }
                             ]
                           },
                           { "id": "read-only-claude", "type": "text", "text": "Read-only: the app writes only to Claude sessions babysit runs directly with stream-json input.", "style": "tertiary", "visible": "$.session.is_claude" },
@@ -750,8 +750,8 @@
         "dismiss": "cancel_stop",
         "children": [
           { "id": "stop-heading", "type": "text", "text": "Stop “{{ $.deck.confirm_stop.label }}”?", "style": "title" },
-          { "id": "stop-help-own", "type": "text", "text": "Stopping it kills it ({{ $.deck.confirm_stop.id }} on {{ $.deck.confirm_stop.host_label }}) with babysit kill; a run in progress ends, and this cannot be undone.", "style": "secondary", "visible": "!$.deck.confirm_stop.read_only" },
-          { "id": "stop-help", "type": "text", "visible": "$.deck.confirm_stop.read_only", "text": "The app did not start this {{ $.deck.confirm_stop.kind }} session ({{ $.deck.confirm_stop.id }} on {{ $.deck.confirm_stop.host_label }}). Stopping it kills it with babysit kill; its owner may still need it.", "style": "secondary" },
+          { "id": "stop-help-own", "type": "text", "text": "Stopping it kills it ({{ $.deck.confirm_stop.id }} on {{ $.deck.confirm_stop.host_label }}) with babysit kill; a run in progress ends, and this cannot be undone.", "style": "secondary", "visible": "!$.deck.confirm_stop.owned_elsewhere" },
+          { "id": "stop-help", "type": "text", "visible": "$.deck.confirm_stop.owned_elsewhere", "text": "The app did not start this {{ $.deck.confirm_stop.kind }} session ({{ $.deck.confirm_stop.id }} on {{ $.deck.confirm_stop.host_label }}). Stopping it kills it with babysit kill; its owner may still need it.", "style": "secondary" },
           {
             "id": "stop-buttons",
             "type": "row",

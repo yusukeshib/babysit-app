@@ -3176,12 +3176,14 @@ fn a_read_only_session_looks_like_a_deck_session(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
     let fake = Fake::new();
     {
-        // A subagent with the deck session's title.
+        // A subagent with the deck session's title. It runs behind a
+        // shell, so the app only reads it.
         let mut rows = fake.rows.lock().unwrap();
         rows.push(
             SessionInfo::from_value(json!({"id": "sub1", "host": "local",
                 "parent": "lead", "title": "Same", "state": "running",
-                "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]}))
+                "started_at": "2020-01-01T00:00:00Z",
+                "cmd": ["sh", "-c", "exec pi --mode rpc"]}))
             .unwrap(),
         );
         let s1 = rows.iter_mut().find(|r| r.id == "s1").unwrap();

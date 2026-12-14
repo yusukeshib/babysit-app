@@ -207,37 +207,40 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 ## Sessions
 
 - **Kinds**, decided from the list row: the backends' detection
-  (`agent::detect`) gives a class (an agent's session the app controls
-  or only reads, or a process), and the kind is its public name, also
-  saved in `state.json`'s filter:
-  - `deck`: a top-level agent, `pi --mode rpc` as the app starts it
-    (`babysit run -d --no-tty --json --id ID -- pi --mode rpc`): the
-    program is a `pi` executable itself, and the row has no `parent`
-    (babysit records a session's parent from the `BABYSIT_SESSION_ID` it
-    inherits; `list --json` and `events` rows carry it, `null` when
-    none). A session without a parent is the user's. Full control while
-    it runs, whoever started it (the app, or an agent that started a
-    top-level agent for the user). babysit's namespace does not matter;
+  (`agent::detect`) gives a class (an agent's session, whether the app
+  controls it or only reads it and whether it is a child, or a process),
+  and the kind is its public name, also saved in `state.json`'s filter.
+  A pi session's kind says only whether it has a parent; who may write to
+  it is the class's access, shown as `read_only`:
+  - `deck`: a top-level pi agent, a `pi --mode rpc` whose row has no
+    `parent` (babysit records a session's parent from the
+    `BABYSIT_SESSION_ID` it inherits; `list --json` and `events` rows
+    carry it, `null` when none), as the app starts it
+    (`babysit run -d --no-tty --json --id ID -- pi --mode rpc`) or an
+    agent starts one for the user. babysit's namespace does not matter;
     the app neither reads nor sets it.
-  - `pi_rpc`: any other `pi --mode rpc`: a child of another session (its
-    row has a `parent`, e.g. a pi-babysit subagent; its parent session
-    owns it), or pi run by a wrapper or a shell, since the wrapper's
-    stdin need not be pi's. Its command line runs a `pi` executable with
-    `--mode rpc`, directly, as the arguments of a wrapper, or as a
-    command of a shell's `-c` script (the shell possibly started through
-    `env`, `nohup`, `timeout`, `nice` or `exec`; in the script, pi may
-    follow assignments, wrappers and reserved words such as `then` or
-    `!`). A script that only passes `pi --mode rpc` to another program is
-    a process. Read-only, because its stdin belongs to whoever started
-    it: anything the app wrote would be read by pi as if its owner sent
-    it. To instruct it, ask its owner.
+  - `pi_rpc`: a pi agent with a `parent`, a child of another session
+    (e.g. a pi-babysit subagent).
+  - A pi command line runs a `pi` executable with `--mode rpc`, directly,
+    as the arguments of a wrapper, or as a command of a shell's `-c`
+    script (the shell possibly started through `env`, `nohup`,
+    `timeout`, `nice` or `exec`; in the script, pi may follow
+    assignments, wrappers and reserved words such as `then` or `!`). A
+    script that only passes `pi --mode rpc` to another program is a
+    process. The app controls pi run directly (the program is a `pi`
+    executable itself), top-level or a child: pi takes RPC commands from
+    any writer, and pi-babysit keeps a subagent's task apart from what
+    others write to it (it awaits its own commands' responses by id, and
+    a message after a settled task opens a new answer window). pi run by
+    a wrapper or a shell is read-only, since the wrapper's stdin need not
+    be pi's.
   - Known limit of the parent rule: a pi that does not run under babysit
     has no `BABYSIT_SESSION_ID`, so the sessions it starts have no
-    parent, and a `pi --mode rpc` among them shows as a controllable
-    top-level agent (`deck`). The app itself is no babysit session; its
-    babysit calls drop `BABYSIT_SESSION_ID` and `BABYSIT_NAMESPACE` (in
-    case it was started from inside a babysit session), so what it
-    starts is always top-level.
+    parent, and a `pi --mode rpc` among them shows as a top-level agent
+    (`deck`). The app itself is no babysit session; its babysit calls
+    drop `BABYSIT_SESSION_ID` and `BABYSIT_NAMESPACE` (in case it was
+    started from inside a babysit session), so what it starts is always
+    top-level.
   - `claude`: Claude Code in stream-json mode (the example backend, see
     Agent backends): a `claude` executable with `--output-format
     stream-json`, found the same ways. The app controls it only when

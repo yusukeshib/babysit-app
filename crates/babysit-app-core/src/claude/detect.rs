@@ -75,6 +75,7 @@ mod tests {
         SessionClass::Agent {
             agent: AgentId::Claude,
             access,
+            child: false,
         }
     }
 
@@ -185,6 +186,7 @@ mod tests {
         let pi = |access| SessionClass::Agent {
             agent: AgentId::Pi,
             access,
+            child: false,
         };
         assert_eq!(class(&["pi", "--mode", "rpc"]), pi(Access::Control));
         assert_eq!(

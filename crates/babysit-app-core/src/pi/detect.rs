@@ -39,24 +39,17 @@ fn has_rpc_mode(words: &[&str]) -> bool {
 }
 
 /// A row's access when it runs pi in RPC mode (`None` otherwise). The app
-/// controls a top-level agent: pi itself as the program (`pi --mode rpc`,
-/// as the app starts it, [`pi_command`]), so it never writes RPC commands
+/// controls pi run as the program itself (`pi --mode rpc`, as the app and
+/// pi-babysit start it, [`pi_command`]), so it never writes RPC commands
 /// to a wrapper whose stdin is not pi's (`xargs pi …`, a pipeline in a
-/// shell script), and no `parent` (it was not started from another babysit
-/// session, so it is the user's). Any other pi in RPC mode is read-only:
-/// a child's stdin belongs to the session that started it (e.g. a
-/// pi-babysit subagent), a wrapper's to whoever started that. babysit's
-/// namespace does not matter.
-///
-/// A pi that does not run under babysit has no `BABYSIT_SESSION_ID`, so
-/// what it starts has no parent: such a `pi --mode rpc` counts as
-/// top-level here.
+/// shell script); those are read-only. A parent does not matter: pi takes
+/// RPC commands from any writer, and pi-babysit keeps a subagent's task
+/// apart from what others write to it. Neither does babysit's namespace.
 pub fn detect(row: &SessionInfo) -> Option<Access> {
     if !is_pi_rpc_command(&row.cmd) {
         return None;
     }
-    let direct = runs_directly(&row.cmd, is_pi, has_rpc_mode);
-    Some(if direct && row.parent.is_none() {
+    Some(if runs_directly(&row.cmd, is_pi, has_rpc_mode) {
         Access::Control
     } else {
         Access::ReadOnly
@@ -74,14 +67,18 @@ mod tests {
 
     const PI: [&str; 3] = ["pi", "--mode", "rpc"];
 
-    /// `pi --mode rpc` run directly without a parent is controlled, in any
-    /// namespace (the app's old `pi-rpc` one too) or none.
+    /// `pi --mode rpc` run directly is controlled, with a parent (on any
+    /// host) or without, in any namespace (the app's old `pi-rpc` one too)
+    /// or none.
     #[test]
-    fn a_top_level_pi_is_controlled() {
+    fn a_pi_run_directly_is_controlled() {
         for row in [
             json!({"id": "s", "cmd": PI}),
             json!({"id": "s", "cmd": PI, "parent": null}),
             json!({"id": "s", "cmd": PI, "parent": ""}),
+            json!({"id": "s", "cmd": PI, "parent": "lead"}),
+            json!({"id": "s", "cmd": PI, "parent": "lead", "namespace": "pi-rpc"}),
+            json!({"id": "s", "cmd": PI, "parent": "lead", "host": "ts://h"}),
             json!({"id": "s", "cmd": PI, "namespace": "pi-rpc"}),
             json!({"id": "s", "cmd": PI, "namespace": "pi/0001"}),
             json!({"id": "s", "cmd": PI, "namespace": "default", "parent": null}),
@@ -91,16 +88,11 @@ mod tests {
         }
     }
 
-    /// A child (a parent on any host, in any namespace, the app's old
-    /// `pi-rpc` one too) is only read, and so is pi behind a wrapper or a
-    /// shell, parent or not.
+    /// pi behind a wrapper or a shell is only read, parent or not.
     #[test]
-    fn a_child_or_a_wrapped_pi_is_read_only() {
+    fn a_wrapped_pi_is_read_only() {
         let wrap = "stty -icanon -echo 2>/dev/null; exec \"$0\" \"$@\"";
         for row in [
-            json!({"id": "s", "cmd": PI, "parent": "lead"}),
-            json!({"id": "s", "cmd": PI, "parent": "lead", "namespace": "pi-rpc"}),
-            json!({"id": "s", "cmd": PI, "parent": "lead", "host": "ts://h"}),
             json!({"id": "s", "cmd": ["sh", "-c", wrap, "pi", "--mode", "rpc"]}),
             json!({"id": "s", "cmd": ["sh", "-c", "exec pi --mode rpc"], "namespace": "pi-rpc"}),
             json!({"id": "s", "cmd": ["env", "pi", "--mode", "rpc"], "parent": "lead"}),
