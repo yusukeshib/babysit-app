@@ -7619,6 +7619,58 @@ fn reconnect_keeps_every_row_until_the_hosts_report_again() {
     assert_eq!(ids(&deck.data()), shown);
 }
 
+/// Online Only leaves out the section of a host whose list failed, with
+/// its rows (in the counts and for `open_adjacent_session` too), and shows
+/// it again once its list is read again.
+#[test]
+fn online_only_leaves_out_failed_hosts() {
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "x1", "host": "ts://h1", "parent": "lead",
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
+    fake.events_live.store(true, Ordering::SeqCst);
+    let deck = Deck::new(&fake);
+    let host_item = |d: &Value, host: &str| {
+        d["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "host" && i["host"] == host)
+            .cloned()
+    };
+    let has_h1_row = |d: &Value| row_refs(d).iter().any(|r| r.host == "ts://h1");
+    deck.wait_data("h1's row", has_h1_row);
+    deck.act(json!({"name": "toggle_filter", "field": "online_only"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["filter"]["online_only"], true);
+    assert_eq!(d["filter"]["is_default"], false);
+    assert!(has_h1_row(&d), "a followed host shows");
+    let shown_before = d["filter"]["shown"].as_u64().unwrap();
+
+    fake.fail_events.lock().unwrap().push("ts://h1".to_owned());
+    deck.act(json!({"name": "reconnect"})).unwrap();
+    let d = deck.wait_data("h1 left out", |d| host_item(d, "ts://h1").is_none());
+    assert!(!has_h1_row(&d));
+    assert!(host_item(&d, "local").is_some(), "other hosts stay");
+    assert_eq!(d["filter"]["shown"].as_u64().unwrap(), shown_before - 1);
+    assert!(walk(&deck, "next").iter().all(|r| r.host != "ts://h1"));
+
+    // Off, the failed host shows, offline.
+    deck.act(json!({"name": "toggle_filter", "field": "online_only"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(host_item(&d, "ts://h1").unwrap()["offline"], true);
+    assert!(has_h1_row(&d));
+    deck.act(json!({"name": "toggle_filter", "field": "online_only"}))
+        .unwrap();
+
+    fake.fail_events.lock().unwrap().clear();
+    deck.wait_data("h1 back", |d| {
+        host_item(d, "ts://h1").is_some() && has_h1_row(d)
+    });
+}
+
 /// A mirror whose last record was cut off (the app ended while it was
 /// appended) is read up to the offset before it: the lines after that are
 /// read again, not taken as covered.

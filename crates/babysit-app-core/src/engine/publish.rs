@@ -69,6 +69,10 @@ struct ListInputs {
     filter: Filter,
     /// [`super::list::SessionList::host_options`].
     hosts: Vec<String>,
+    /// The hosts whose list cannot be read, with why (their host rows'
+    /// `offline` and `error`), which change without the list; Online
+    /// Only leaves them out.
+    host_errors: std::collections::BTreeMap<String, String>,
 }
 
 /// What `$.sessions` is built from (with [`DataUses::session_raw`]).
@@ -81,9 +85,6 @@ struct SidebarInputs {
     stop_pending: Option<SessionRef>,
     /// The sessions that need attention (a dialog waits).
     attention: Vec<SessionRef>,
-    /// The hosts whose list cannot be read, with why (their host rows'
-    /// `offline` and `error`), which change without the list.
-    host_errors: std::collections::BTreeMap<String, String>,
     /// The hosts whose list is followed (their host rows' `connected`
     /// and `connecting`).
     connected_hosts: std::collections::BTreeSet<String>,
@@ -231,6 +232,7 @@ impl Engine {
             tags_rev: self.list.tags_rev,
             filter: self.list.filter.clone(),
             hosts: self.list.host_options(),
+            host_errors: self.list.host_errors.clone(),
         };
         let sidebar = SidebarInputs {
             list: list.clone(),
@@ -238,7 +240,6 @@ impl Engine {
             selected: self.current_ref(),
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),
-            host_errors: self.list.host_errors.clone(),
             connected_hosts: self.list.connected_hosts.clone(),
         };
         let log = (self.log_revision(), self.replaying());

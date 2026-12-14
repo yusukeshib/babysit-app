@@ -167,6 +167,10 @@ skipped.
   not Headline semibold: a long error reads as text, not a bold block.
   At the bottom, a Filter
   field and a menu that opens upward (kinds, Running Only, hosts, Reset).
+  Under Hosts, Online Only (off by default) leaves out the sections of
+  hosts whose list failed (a red dot: asleep, off the tailnet, or no
+  longer used) until it is read again; a host being connected still
+  shows.
   The list shows "Loading sessions…" (tertiary) until every host has
   reported its running sessions; with Running Only off, "Loading ended
   sessions…" while the ended ones of the last six hours are still being

@@ -392,8 +392,8 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Text>,
     },
-    /// Set filter `field` (query, hosts, kinds, running_only) to
-    /// `value`; lists are comma-separated, hosts `all` means every host.
+    /// Set filter `field` (query, hosts, kinds, running_only, online_only)
+    /// to `value`; lists are comma-separated, hosts `all` means every host.
     /// Persisted.
     SetFilter {
         /// The filter field.
@@ -402,16 +402,17 @@ pub enum ActionSpec {
         /// user types).
         value: Text,
     },
-    /// Flip `running_only`, or add/remove `value` in `kinds` or `hosts`.
-    /// Persisted.
+    /// Flip `running_only` or `online_only`, or add/remove `value` in
+    /// `kinds` or `hosts`. Persisted.
     ToggleFilter {
-        /// The filter field: running_only, kinds or hosts.
+        /// The filter field: running_only, online_only, kinds or hosts.
         field: FilterField,
         /// `kinds` / `hosts`: the kind or host to add or remove.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
     },
-    /// Restore the default filter (deck + pi_rpc, running only).
+    /// Restore the default filter (deck, pi_rpc and claude, running only,
+    /// every host).
     ResetFilter {},
     /// Open or close the sidebar section of host `value` (default: the
     /// template item's `host`). Persisted.
@@ -974,7 +975,7 @@ impl ActionSpec {
             ActionSpec::ToggleFilter { field, .. } if field.is_text() => problem(
                 Some("field"),
                 format!("`{}` is text and cannot be toggled", field.as_str()),
-                "running_only, kinds, hosts (or set_filter)",
+                "running_only, online_only, kinds, hosts (or set_filter)",
             ),
             ActionSpec::ToggleFilter { field, value: None } if field.is_list() => problem(
                 None,
@@ -1593,7 +1594,7 @@ mod tests {
             args("set_text_scale"),
             [("value".into(), true, ArgKind::Text)]
         );
-        let fields = ["query", "hosts", "kinds", "running_only"].map(String::from);
+        let fields = ["query", "hosts", "kinds", "running_only", "online_only"].map(String::from);
         assert_eq!(
             args("set_filter"),
             [

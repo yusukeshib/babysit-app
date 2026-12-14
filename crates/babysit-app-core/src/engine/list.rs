@@ -338,7 +338,8 @@ impl SessionList {
     }
 
     /// Hosts in sidebar order: the fixed hosts, `babysit hosts`, then hosts
-    /// only seen in the list; only the filter's hosts when it names some.
+    /// only seen in the list; those the filter shows (see
+    /// [`Filter::shows_host`]).
     pub(super) fn sidebar_hosts(&self) -> Vec<String> {
         let mut out = self.host_options();
         for s in &self.sessions {
@@ -346,10 +347,20 @@ impl SessionList {
                 out.push(s.host.clone());
             }
         }
-        if !self.filter.hosts.is_empty() {
-            out.retain(|h| self.filter.hosts.contains(h));
-        }
+        out.retain(|h| self.filter.shows_host(h, self.host_offline(h)));
         out
+    }
+
+    /// Whether `host`'s list failed: its section header shows it offline,
+    /// and Online Only leaves it out.
+    pub(super) fn host_offline(&self, host: &str) -> bool {
+        self.host_errors.contains_key(host)
+    }
+
+    /// The rows the filter shows, in list order.
+    pub(super) fn shown(&self) -> Vec<&SessionInfo> {
+        self.filter
+            .apply(&self.sessions, &self.tags, |h| self.host_offline(h))
     }
 
     /// Saves what is persisted, unless it is not (or only read). The error
@@ -698,7 +709,7 @@ impl Engine {
     /// the first row going down and the last going up.
     pub(super) fn open_adjacent_session(&mut self, direction: Direction) {
         let list = &self.list;
-        let shown = list.filter.apply(&list.sessions, &list.tags);
+        let shown = list.shown();
         let rows = sessions::sidebar_sessions(&shown, &list.sidebar_hosts(), &list.collapsed_hosts);
         let current = self.current_ref();
         if let Some(s) = sessions::adjacent(&rows, current.as_ref(), direction) {

@@ -553,13 +553,18 @@ impl Checker {
         }
         self.context_defaults(ptr, spec, ctx, by);
         if let ActionSpec::ToggleFilter {
-            field: crate::filter::FilterField::RunningOnly,
+            field:
+                field @ (crate::filter::FilterField::RunningOnly
+                | crate::filter::FilterField::OnlineOnly),
             value: Some(_),
         } = spec
         {
             self.warning(
                 &format!("{ptr}/value"),
-                "toggle_filter flips `running_only`; its `value` is ignored",
+                format!(
+                    "toggle_filter flips `{}`; its `value` is ignored",
+                    field.as_str()
+                ),
                 Some("no `value` (set_filter sets one)".into()),
             );
         }
@@ -2725,7 +2730,7 @@ mod tests {
             &at(4, "/field"),
             e,
             "unknown filter field `color`",
-            "query, hosts, kinds, running_only",
+            "query, hosts, kinds, running_only, online_only",
         );
         has(
             &at(5, "/value"),
