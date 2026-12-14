@@ -104,8 +104,11 @@ skipped.
   `title`, e.g. a description its starter gave or the first prompt), else its
   id, and right after it the session's color tag as a small dot, as
   Finder shows tags after a file name (a long title is cut before the
-  dot). Finished sessions are dimmed. A `+` appears when the pointer is over a
-  host header and opens the New Session sheet for that host. The New
+  dot). Finished sessions are dimmed. A host header is the host's
+  connection dot and its name, with no host icon; the rows under it are
+  indented so that their kind icons start where its name does. While the
+  pointer is over a host header, the collapse chevron takes the dot's
+  place, and a `+` appears that opens the New Session sheet for that host. The New
   Session sheet (Mac and iOS) chooses the host in a drop-down: the
   header's host, else the open session's (⌘N), else none (Create is
   disabled until one is chosen). A session
@@ -425,8 +428,10 @@ timestamps) and code one more, at Footnote (13): the same steps the Mac
 takes under its 13 pt controls. Body for the transcript read too large on
 an iPhone, a chat app's dense text set like a settings list. A host's
 section header is set as the rows it heads (as Slack sets its sidebar
-sections): the same size, weight and color, set apart by its chevron,
-host icon and connection dot.
+sections): the same size, weight and color, set apart by the connection
+dot before its name (the collapse chevron while the pointer is over the
+header) and by the rows' indent: a row's kind icon starts where the
+header's name does.
 ⌘+ / ⌘- do not exist on iOS. Instead the Settings sheet's Text Size
 scales every role (the sizes above are at 100 %) on top of the system
 setting, which keeps working: `−` and `+` step through 85, 90, 100, 110,
@@ -499,7 +504,8 @@ the same on both. The UI definition names the differing ones by role
   Size, see Text). While there is no host, a short explanation and a
   one-line field (`ts://name`) with an Add button take the first one; the
   others are found through it. One section per host: its name as a section
-  header (as the rows: Subheadline) with the collapse chevron; no
+  header (as the rows: Subheadline) after the collapse chevron and the
+  connection dot (both always shown, as there is no hover); no
   button on the header. Rows: the kind icon (20, secondary), the title
   (Body) and the attention dot at the trailing edge. A tap opens
   the session; a pressed row turns `systemFill`. Finished sessions are
