@@ -31,7 +31,7 @@ use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
 /// The top-level keys of the data model, in order (see [`Engine::key_value`]).
-pub(super) const DATA_KEYS: [&str; 10] = [
+pub(super) const DATA_KEYS: [&str; 11] = [
     "session",
     "current",
     "children",
@@ -41,6 +41,7 @@ pub(super) const DATA_KEYS: [&str; 10] = [
     "log",
     "screen",
     "hosts",
+    "host_items",
     "deck",
 ];
 
@@ -72,7 +73,8 @@ pub fn render_data(
 pub struct SessionData {
     /// A session is open.
     open: bool,
-    /// The host as the sidebar names it (`This Mac`, node name, ...).
+    /// The host as the app names it: the name the user gave it, else its
+    /// own (`This Mac`, node name, ...; see `$.host_items`).
     host_label: String,
     /// The agent's name: `pi` (deck and pi_rpc sessions alike: the header
     /// looks the same whether the app controls the session or only reads
@@ -309,7 +311,8 @@ impl Connection {
         let caps = class.capabilities();
         SessionData {
             open: true,
-            host_label: sessions::host_label(&self.host),
+            // Named as the app names the host by `Engine::session_data`.
+            host_label: sessions::host_name(&self.host),
             kind_label: class.label(),
             show_transcript: view == View::Transcript && status != Status::Loading,
             can_stop: !exited && !stop_pending,
@@ -504,7 +507,7 @@ impl<'a> NoticeData<'a> {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ConfirmStopData<'a> {
     host: &'a str,
-    /// The host as the sidebar names it (`This Mac`, node name, ...).
+    /// The host as the app names it (see `$.host_items`).
     host_label: String,
     id: &'a str,
     /// The session's title, else its id.
@@ -577,6 +580,7 @@ impl Engine {
             "log" => self.log_value(),
             "screen" => self.screen_value(),
             "hosts" => to_value(self.list.host_options()),
+            "host_items" => to_value(self.host_items()),
             "deck" => self.deck_value(),
             other => unreachable!("`{other}` is not in DATA_KEYS"),
         }
@@ -669,6 +673,7 @@ impl Engine {
         let title = self.list.title_of(&open.session);
         session.title = title.map(str::to_owned);
         session.label = title.unwrap_or(&open.session.id).to_owned();
+        session.host_label = self.list.host_labels.label(&open.session.host);
         session.tag = self
             .list
             .tags
@@ -818,6 +823,7 @@ impl Engine {
             Some(open) => to_value(crate::sessions::child_rows(
                 self.list.sessions.iter().map(|s| &**s),
                 &open.session,
+                &self.list.host_labels,
                 self.clock,
             )),
             None => Value::Array(Vec::new()),
@@ -853,6 +859,7 @@ impl Engine {
             &hosts,
             &self.list.collapsed_hosts,
             sessions::HostStates {
+                labels: &self.list.host_labels,
                 errors: &self.list.host_errors,
                 connected: &self.list.connected_hosts,
             },
@@ -868,13 +875,23 @@ impl Engine {
         Value::Array(items.into_iter().map(to_value).collect())
     }
 
+    /// `$.host_items`: the hosts of `$.hosts` with their names.
+    pub(super) fn host_items(&self) -> Vec<crate::host_labels::HostItem> {
+        self.list
+            .host_options()
+            .iter()
+            .map(|h| self.list.host_labels.item(h))
+            .collect()
+    }
+
     /// `$.filter`.
     pub(super) fn filter_value(&self, shown: &[&SessionInfo]) -> Value {
-        to_value(
-            self.list
-                .filter
-                .data(&self.list.sessions, &self.list.host_options(), shown.len()),
-        )
+        to_value(self.list.filter.data(
+            &self.list.sessions,
+            &self.list.host_options(),
+            &self.list.host_labels,
+            shown.len(),
+        ))
     }
 
     /// The revision of the open process's log (`None`: no log).
@@ -918,7 +935,7 @@ impl Engine {
             notices: self.notices.iter().rev().map(NoticeData::new).collect(),
             confirm_stop: self.pending_stop.as_ref().map(|p| ConfirmStopData {
                 host: &p.session.host,
-                host_label: sessions::host_label(&p.session.host),
+                host_label: self.list.host_labels.label(&p.session.host),
                 id: &p.session.id,
                 label: self.list.title_of(&p.session).unwrap_or(&p.session.id),
                 kind: SessionKind::from(self.class_of(&p.session)),

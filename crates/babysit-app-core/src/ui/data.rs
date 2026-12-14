@@ -28,6 +28,7 @@ use super::check::Issue;
 use super::path::Segment;
 use crate::engine::data::{CurrentData, DeckData, ScreenData, SessionData};
 use crate::filter::FilterData;
+use crate::host_labels::HostItem;
 use crate::sessions::SidebarItem;
 use crate::tail::LogData;
 use crate::transport::SessionRef;
@@ -97,6 +98,10 @@ pub struct DataModel {
     /// Hosts a session can be started on: `local`, then `babysit hosts`
     /// (read again every minute).
     hosts: Vec<String>,
+    /// The hosts of `hosts`, in its order, with their names: their own,
+    /// the one the user gave them (`rename_host`, kept by the app in
+    /// state.json), and the one the app shows.
+    host_items: Vec<HostItem>,
     /// Session list and action status.
     deck: DeckData<'static>,
     /// The window's own state: its sheets, its toasts, the app update,
@@ -122,6 +127,8 @@ pub struct ViewData {
     pub new_session: Option<NewSessionData>,
     /// The Rename sheet is open.
     pub rename: Option<RenameData>,
+    /// The Rename sheet of a host is open (`begin_rename_host`).
+    pub rename_host: Option<RenameHostData>,
     /// The Settings sheet is open (`show_settings`; babysit > Settings… on
     /// the Mac).
     pub settings: Option<SettingsData>,
@@ -526,11 +533,12 @@ impl UpdateCheckData {
 /// `$.view.new_session`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct NewSessionData {
-    /// The host chosen when the sheet opened (`""`: none), and its sidebar
-    /// name.
+    /// The host chosen when the sheet opened (`""`: none), and its name
+    /// as the app shows it.
     host: String,
     label: String,
-    /// The hosts to choose from (`$.hosts`), with their sidebar names.
+    /// The hosts to choose from (`$.hosts`), with their names as the app
+    /// shows them (`$.host_items`).
     hosts: Vec<HostChoiceData>,
 }
 
@@ -542,23 +550,57 @@ pub struct HostChoiceData {
 }
 
 impl NewSessionData {
-    /// The sheet for a session on one of `hosts`, `host` chosen first.
-    pub fn new(host: Option<&str>, hosts: &[String]) -> Self {
+    /// The sheet for a session on one of `hosts` (`$.host_items`), `host`
+    /// chosen first.
+    pub fn new(host: Option<&str>, hosts: &[HostItem]) -> Self {
         let host = host.unwrap_or_default();
+        let label = |h: &str| {
+            hosts
+                .iter()
+                .find(|i| i.host == h)
+                .map_or_else(|| crate::sessions::host_name(h), |i| i.label.clone())
+        };
         NewSessionData {
             host: host.to_owned(),
             label: if host.is_empty() {
                 String::new()
             } else {
-                crate::sessions::host_label(host)
+                label(host)
             },
             hosts: hosts
                 .iter()
                 .map(|h| HostChoiceData {
-                    host: h.clone(),
-                    label: crate::sessions::host_label(h),
+                    host: h.host.clone(),
+                    label: h.label.clone(),
                 })
                 .collect(),
+        }
+    }
+}
+
+/// `$.view.rename_host`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct RenameHostData {
+    /// The host being renamed.
+    host: String,
+    /// Its own name (`This Mac`, node name, ...).
+    name: String,
+    /// The name the app shows now: `custom_label`, else `name`.
+    label: String,
+    /// The name the user gave it (`begin_rename_host`'s `label`), null
+    /// without one.
+    custom_label: Option<String>,
+}
+
+impl RenameHostData {
+    /// The sheet renaming `host`, named `custom_label` by the user now.
+    pub fn new(host: &str, custom_label: Option<String>) -> Self {
+        let name = crate::sessions::host_name(host);
+        RenameHostData {
+            host: host.to_owned(),
+            label: custom_label.clone().unwrap_or_else(|| name.clone()),
+            name,
+            custom_label,
         }
     }
 }

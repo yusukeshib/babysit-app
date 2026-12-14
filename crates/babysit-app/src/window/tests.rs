@@ -1507,6 +1507,80 @@ fn rename_sheet(cx: &mut TestAppContext) {
     );
 }
 
+/// A host's Rename sheet (the host header's Rename…): it starts from the
+/// name given to the host, a name replaces the host's own in its header
+/// (which shows its own name beside it), and an empty one clears it.
+#[gpui_kit::test]
+fn rename_host_sheet(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let host_row = |d: &Value| {
+        d["sessions"]
+            .as_array()
+            .and_then(|a| {
+                a.iter()
+                    .find(|r| r["kind"] == "host" && r["host"] == "local")
+                    .cloned()
+            })
+            .unwrap_or(Value::Null)
+    };
+    settle(cx, &view, "the host row", |v, _| {
+        !host_row(v.data()).is_null()
+    });
+
+    // Opened for a host row; Cancel closes it without renaming.
+    let row = host_row(&data(cx, &view));
+    action(cx, &view, json!("begin_rename_host"), Some(row.clone()));
+    let d = data(cx, &view);
+    assert_eq!(
+        d["view"]["rename_host"],
+        json!({"host": "local", "name": "This Mac", "label": "This Mac", "custom_label": null})
+    );
+    assert_eq!(d["view"]["rename"], Value::Null);
+    action(cx, &view, json!("cancel_rename"), None);
+    assert_eq!(data(cx, &view)["view"]["rename_host"], Value::Null);
+
+    // Renaming closes the sheet; the header shows the name, and its own
+    // name beside it.
+    action(cx, &view, json!("begin_rename_host"), Some(row.clone()));
+    set_input(cx, &view, "rename-host-label", "Studio");
+    action(
+        cx,
+        &view,
+        json!({"name": "rename_host", "host": "{{ $.view.rename_host.host }}",
+               "value": "{{ $.input.rename-host-label }}"}),
+        None,
+    );
+    assert_eq!(data(cx, &view)["view"]["rename_host"], Value::Null);
+    settle(cx, &view, "the new name", |v, _| {
+        host_row(v.data())["label"] == "Studio"
+    });
+    let d = data(cx, &view);
+    assert_eq!(host_row(&d)["name"], "This Mac");
+    assert_eq!(d["host_items"][0]["label"], "Studio");
+
+    // The sheet starts from the name given.
+    let row = host_row(&data(cx, &view));
+    action(cx, &view, json!("begin_rename_host"), Some(row));
+    assert_eq!(
+        data(cx, &view)["view"]["rename_host"]["custom_label"],
+        "Studio"
+    );
+    assert_eq!(input_text(cx, &view, "rename-host-label"), "Studio");
+
+    // An empty name gives the host its own name back.
+    action(
+        cx,
+        &view,
+        json!({"name": "rename_host", "host": "local", "value": " "}),
+        None,
+    );
+    settle(cx, &view, "the host's own name", |v, _| {
+        host_row(v.data())["label"] == "This Mac"
+    });
+    assert_eq!(host_row(&data(cx, &view))["custom_label"], Value::Null);
+}
+
 /// ⌘. is the Stop Run button's `shortcut` in the default definition: it
 /// aborts only while the button is shown (`$.session.can_abort`), and the
 /// abort names the open session (the engine refuses one for another

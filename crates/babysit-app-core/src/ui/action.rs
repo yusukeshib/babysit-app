@@ -277,8 +277,22 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<Text>,
     },
-    /// Close the Rename sheet.
+    /// Close the Rename sheet (a session's or a host's).
     CancelRename {},
+    /// Open the Rename sheet for a host (`host`, else the template item's
+    /// `host`); `$.view.rename_host` is set while it is open, and
+    /// `cancel_rename` closes it.
+    BeginRenameHost {
+        /// The host (`local`, `ts://<name>`, ...). Default: the template
+        /// item's `host`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<Text>,
+        /// The name the user gave it now
+        /// (`$.view.rename_host.custom_label`). Default: the template
+        /// item's `custom_label` (without `host`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<Text>,
+    },
     /// Open the Settings sheet; `$.view.settings` is set while it is open.
     ShowSettings {},
     /// Close the Settings sheet.
@@ -427,6 +441,21 @@ pub enum ActionSpec {
     AddHost {
         /// The host.
         value: Text,
+    },
+    /// Name a host (`host`, else the template item's `host`) `value` in
+    /// the app: the sidebar, menus and sheets show it instead of the
+    /// host's own name, which stays as `name` beside it. An empty `value`
+    /// (or the host's own name) gives it its own name back. Kept by the
+    /// app in state.json; babysit is not told. Closes the host's Rename
+    /// sheet.
+    RenameHost {
+        /// The host (`local`, `ts://<name>`, ...). Default: the template
+        /// item's `host`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<Text>,
+        /// The new name (empty: the host's own).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Text>,
     },
     /// Set a session's color tag (`session`/`host`, the template item, or
     /// the open one) to `value` (red, orange, yellow, green, blue, purple,
@@ -874,6 +903,7 @@ impl ActionSpec {
             ActionSpec::CancelStop { .. } => "cancel_stop",
             ActionSpec::BeginRename { .. } => "begin_rename",
             ActionSpec::CancelRename { .. } => "cancel_rename",
+            ActionSpec::BeginRenameHost { .. } => "begin_rename_host",
             ActionSpec::ShowSettings { .. } => "show_settings",
             ActionSpec::HideSettings { .. } => "hide_settings",
             ActionSpec::MakeTextBigger { .. } => "make_text_bigger",
@@ -893,6 +923,7 @@ impl ActionSpec {
             ActionSpec::ResetFilter { .. } => "reset_filter",
             ActionSpec::ToggleHost { .. } => "toggle_host",
             ActionSpec::AddHost { .. } => "add_host",
+            ActionSpec::RenameHost { .. } => "rename_host",
             ActionSpec::SetTag { .. } => "set_tag",
             ActionSpec::SetView { .. } => "set_view",
             ActionSpec::ApplyUpdate { .. } => "apply_update",
@@ -1045,8 +1076,11 @@ pub enum LocalAction {
         session: SessionRef,
         title: Option<String>,
     },
-    /// Close the rename sheet.
+    /// Close the rename sheet (a session's or a host's).
     CancelRename,
+    /// Ask for a new name of `host`, which the user named `label` (opens
+    /// the host's rename sheet).
+    BeginRenameHost { host: String, label: Option<String> },
     /// Open the Settings sheet.
     ShowSettings,
     /// Close the Settings sheet.
@@ -1138,6 +1172,15 @@ fn target(
     };
     let host = item.get("host").and_then(Value::as_str).unwrap_or("local");
     Ok(Some(SessionRef::new(host, id)))
+}
+
+/// The template item's `host`, if it has one.
+fn item_host(scope: Scope<'_>) -> Option<String> {
+    scope
+        .item?
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 /// Resolves `spec` in `cx`: evaluates its bindings. Errors are messages for
@@ -1323,6 +1366,24 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             Local(LocalAction::BeginRename { session, title })
         }
         ActionSpec::CancelRename {} => Local(LocalAction::CancelRename),
+        ActionSpec::BeginRenameHost { host, label } => {
+            let named = text(host);
+            let host = named
+                .clone()
+                .or_else(|| item_host(scope))
+                .ok_or("begin_rename_host: no host (needs `host` or a host item)")?;
+            let label = match label {
+                Some(l) => l.text(scope),
+                // The item's, when it is the host's.
+                None if named.is_none() => scope
+                    .item
+                    .and_then(|i| i.get("custom_label"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                None => None,
+            };
+            Local(LocalAction::BeginRenameHost { host, label })
+        }
         ActionSpec::ShowSettings {} => Local(LocalAction::ShowSettings),
         ActionSpec::HideSettings {} => Local(LocalAction::HideSettings),
         ActionSpec::MakeTextBigger {} => Local(LocalAction::MakeTextBigger),
@@ -1385,17 +1446,17 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::ResetFilter {} => Engine(Action::ResetFilter),
         ActionSpec::ToggleHost { value } => Engine(Action::ToggleHost {
             host: text(value)
-                .or_else(|| {
-                    scope
-                        .item
-                        .and_then(|i| i.get("host"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
+                .or_else(|| item_host(scope))
                 .ok_or("toggle_host: no host (needs `value` or a host item)")?,
         }),
         ActionSpec::AddHost { value } => Engine(Action::AddHost {
             host: value.raw(scope),
+        }),
+        ActionSpec::RenameHost { host, value } => Engine(Action::RenameHost {
+            host: text(host)
+                .or_else(|| item_host(scope))
+                .ok_or("rename_host: no host (needs `host` or a host item)")?,
+            label: text(value),
         }),
         ActionSpec::SetTag {
             host,
@@ -1491,6 +1552,7 @@ mod tests {
                 "cancel_stop",
                 "begin_rename",
                 "cancel_rename",
+                "begin_rename_host",
                 "show_settings",
                 "hide_settings",
                 "make_text_bigger",
@@ -1510,6 +1572,7 @@ mod tests {
                 "reset_filter",
                 "toggle_host",
                 "add_host",
+                "rename_host",
                 "set_tag",
                 "set_view",
                 "apply_update",
@@ -2020,6 +2083,36 @@ mod tests {
             local(json!("cancel_rename"), scope, None),
             LocalAction::CancelRename
         );
+        // A host's: the item's host and the name given to it, or as given.
+        let host = json!({"kind": "host", "host": "ts://h1", "custom_label": "Work"});
+        assert_eq!(
+            local(json!("begin_rename_host"), scope.with_item(&host), None),
+            LocalAction::BeginRenameHost {
+                host: "ts://h1".into(),
+                label: Some("Work".into())
+            }
+        );
+        let plain = json!({"kind": "host", "host": "local", "custom_label": null});
+        assert_eq!(
+            local(json!("begin_rename_host"), scope.with_item(&plain), None),
+            LocalAction::BeginRenameHost {
+                host: "local".into(),
+                label: None
+            }
+        );
+        // Another host than the item: not the item's name.
+        assert_eq!(
+            local(
+                json!({"name": "begin_rename_host", "host": "ts://x"}),
+                scope.with_item(&host),
+                None
+            ),
+            LocalAction::BeginRenameHost {
+                host: "ts://x".into(),
+                label: None
+            }
+        );
+        assert!(resolve(&spec(json!("begin_rename_host")), cx(scope, Some(&current))).is_err());
         assert_eq!(
             local(json!("apply_update"), scope, None),
             LocalAction::ApplyUpdate
@@ -2116,6 +2209,38 @@ mod tests {
                 Action::OpenAdjacentSession { direction: d }
             );
         }
+    }
+
+    /// `rename_host` names the item's host, or the one given; an empty
+    /// value clears the name.
+    #[test]
+    fn rename_host_names_the_item_or_the_given_host() {
+        let data = json!({"input": {"name": "Work Mac", "blank": ""}});
+        let scope = Scope::new(&data);
+        let item = json!({"kind": "host", "host": "ts://h1"});
+        let rename = |v: Value, scope| engine(resolve(&spec(v), cx(scope, None)));
+        assert_eq!(
+            rename(
+                json!({"name": "rename_host", "value": "{{ $.input.name }}"}),
+                scope.with_item(&item)
+            ),
+            Action::RenameHost {
+                host: "ts://h1".into(),
+                label: Some("Work Mac".into())
+            }
+        );
+        assert_eq!(
+            rename(
+                json!({"name": "rename_host", "host": "local", "value": "{{ $.input.blank }}"}),
+                scope.with_item(&item)
+            ),
+            Action::RenameHost {
+                host: "local".into(),
+                label: None
+            }
+        );
+        let err = resolve(&spec(json!("rename_host")), cx(scope, None)).unwrap_err();
+        assert!(err.contains("no host"), "{err}");
     }
 
     #[test]

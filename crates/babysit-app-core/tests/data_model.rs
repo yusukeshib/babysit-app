@@ -17,10 +17,12 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    HistoryData, NewSessionData, RenameData, SettingsData, Shape, TextSizeData, UiData,
-    UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
+    HistoryData, NewSessionData, RenameData, RenameHostData, SettingsData, Shape, TextSizeData,
+    UiData, UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice,
+    shape,
 };
 use babysit_app_core::ui::{Issue, Severity};
 use common::engine_states;
@@ -38,6 +40,7 @@ fn view_states() -> Vec<ViewData> {
         toasts: Vec::new(),
         new_session: None,
         rename: None,
+        rename_host: None,
         settings: None,
         update: None,
         update_check: None,
@@ -69,8 +72,12 @@ fn view_states() -> Vec<ViewData> {
                 })
                 .toast(),
             ],
-            new_session: Some(NewSessionData::new(Some("ts://h"), &["ts://h".to_owned()])),
+            new_session: Some(NewSessionData::new(
+                Some("ts://h"),
+                &[HostLabels::default().item("ts://h")],
+            )),
             rename: Some(RenameData::new(&session, Some("Title".into()))),
+            rename_host: Some(RenameHostData::new("ts://h", Some("Work".into()))),
             settings: Some(SettingsData::new(
                 TextSizeData {
                     text: "13 pt".into(),

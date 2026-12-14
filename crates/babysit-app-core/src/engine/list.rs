@@ -23,6 +23,7 @@ use super::stale::Seen;
 use super::{Engine, Reply, StateFile, now_secs};
 use crate::driver::NoticeLevel;
 use crate::filter::{Filter, SavedSession, SavedState};
+use crate::host_labels::HostLabels;
 use crate::sessions::{self, Direction, POLL_INTERVAL};
 use crate::tags::{self, TagColor, Tags};
 use crate::transport::{SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _};
@@ -146,6 +147,8 @@ pub(super) struct SessionList {
     /// Hosts whose last list report was not an error: only their
     /// sessions' tags can be pruned (see [`Tags::refresh`]).
     pub(super) healthy_hosts: HashSet<String>,
+    /// The names the user gave hosts (persisted).
+    pub(super) host_labels: HostLabels,
 }
 
 impl SessionList {
@@ -191,6 +194,7 @@ impl SessionList {
             tags: state.tags,
             tags_rev: 0,
             healthy_hosts: HashSet::new(),
+            host_labels: state.host_labels,
         };
         (list, error)
     }
@@ -383,6 +387,7 @@ impl SessionList {
             tags: self.tags.clone(),
             hosts: self.configured_hosts.clone(),
             process_view: self.process_view,
+            host_labels: self.host_labels.clone(),
         };
         // Through a file beside it, renamed over it once complete: a crash
         // or a full disk while writing leaves the old file, never a part.
@@ -789,6 +794,19 @@ impl Engine {
         self.list.tags.set(host, id, color, tags::now());
         self.list.tags_rev += 1;
         self.save_state();
+        Ok(())
+    }
+
+    /// Names `host` `label` in the app; none (or an empty one, or the
+    /// host's own name) gives it its own name back (see
+    /// [`HostLabels::set`]).
+    pub(super) fn rename_host(&mut self, host: &str, label: Option<&str>) -> Result<(), String> {
+        if host.trim().is_empty() {
+            return Err("rename_host: no host".to_owned());
+        }
+        if self.list.host_labels.set(host, label) {
+            self.save_state();
+        }
         Ok(())
     }
 
@@ -1224,7 +1242,7 @@ async fn watch_sessions(
             state
                 .errors
                 .iter()
-                .map(|(h, e)| format!("{}: {e}", sessions::host_label(h)))
+                .map(|(h, e)| format!("{}: {e}", sessions::host_name(h)))
                 .collect::<Vec<_>>()
                 .join("; ")
         });

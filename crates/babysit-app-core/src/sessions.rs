@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::agent::detect::shell_c;
 use crate::agent::{AgentId, SessionClass};
+use crate::host_labels::HostLabels;
 use crate::tags::Tags;
 use crate::transcript::one_line;
 use crate::transport::{RunSpec, SessionInfo, SessionRef};
@@ -158,8 +159,12 @@ pub struct HostRow<'a> {
     key: String,
     kind: HostRowKind,
     host: &'a str,
-    /// The host as the sidebar names it (`This Mac`, node name, ...).
+    /// How the app names the host: `custom_label`, else `name`.
     label: String,
+    /// The host's own name (`This Mac`, node name, ...).
+    name: String,
+    /// The name the user gave the host (`rename_host`), null without one.
+    custom_label: Option<String>,
     /// The host is `local`.
     local: bool,
     /// The first section of the list (no section above it).
@@ -182,9 +187,12 @@ pub struct HostRow<'a> {
     error: Option<&'a str>,
 }
 
-/// The state of each host's list, for its section header.
+/// What each host's section header shows of it: its names and the state
+/// of its list.
 #[derive(Debug, Clone, Copy)]
 pub struct HostStates<'a> {
+    /// The names the user gave hosts.
+    pub labels: &'a HostLabels,
     /// Why each host whose list is not followed failed.
     pub errors: &'a BTreeMap<String, String>,
     /// The hosts whose list is followed now.
@@ -447,8 +455,8 @@ pub struct ChildRow<'a> {
     /// The title (pi-babysit sets the tool call's description), else the
     /// command on one line.
     label: String,
-    /// The host as the sidebar names it, only when it is not the open
-    /// session's host.
+    /// The host as the app names it (see `$.host_items`), only when it is
+    /// not the open session's host.
     host_label: Option<String>,
     /// RFC 3339 start time.
     started_at: Option<&'a str>,
@@ -525,11 +533,12 @@ fn children_summary_wording() {
 }
 
 /// The `$.children` rows: the running sessions in `list` whose `parent` is
-/// `open`'s id (on any host; ids are global), oldest first. `now`: seconds
-/// since the epoch.
+/// `open`'s id (on any host; ids are global), oldest first, their hosts
+/// named as `labels` says. `now`: seconds since the epoch.
 pub fn child_rows<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
     open: &SessionRef,
+    labels: &HostLabels,
     now: u64,
 ) -> Vec<ChildRow<'a>> {
     let mut rows: Vec<&SessionInfo> = list
@@ -560,7 +569,7 @@ pub fn child_rows<'a>(
                     Some(t) => one_line(t, 120),
                     None => one_line(&command_text(&s.cmd), 120),
                 },
-                host_label: (s.host != open.host).then(|| host_label(&s.host)),
+                host_label: (s.host != open.host).then(|| labels.label(&s.host)),
                 started_at: s.started_at.as_deref(),
                 duration: s
                     .started_at
@@ -636,18 +645,20 @@ pub fn epoch_secs(t: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + h * 3600 + mi * 60 + s - offset).ok()
 }
 
-/// How a host is named in the sidebar: `This Mac` for `local`, the node
-/// name for `ts://<name>`, else the SSH destination.
-pub fn host_label(host: &str) -> String {
+/// A host's own name: `This Mac` for `local`, the node name for
+/// `ts://<name>`, else the SSH destination. The app shows the name the user
+/// gave it instead, when there is one ([`HostLabels::label`]); messages
+/// about what failed on a host name it by its own name.
+pub fn host_name(host: &str) -> String {
     match host {
         "local" => "This Mac".to_owned(),
         h => h.strip_prefix("ts://").unwrap_or(h).to_owned(),
     }
 }
 
-/// The sidebar (`$.sessions`): one `host` item per host in `hosts` order,
-/// each followed by its sessions from `shown` (newest first) unless the host
-/// is in `collapsed`.
+/// The sidebar (`$.sessions`): one `host` item per host in `hosts` order
+/// (named as `states.labels` says), each followed by its sessions from `shown`
+/// (newest first) unless the host is in `collapsed`.
 ///
 /// Session items are the rows of [`session_rows`].
 pub fn sidebar_items<'a>(
@@ -668,11 +679,14 @@ pub fn sidebar_items<'a>(
             with_raw,
         );
         let is_collapsed = collapsed.contains(host);
+        let names = states.labels.item(host);
         out.push(SidebarItem::Host(HostRow {
             key: format!("host:{host}"),
             kind: HostRowKind,
             host,
-            label: host_label(host),
+            label: names.label,
+            name: names.name,
+            custom_label: names.custom_label,
             local: host == "local",
             first: out.is_empty(),
             collapsed: is_collapsed,
@@ -718,7 +732,10 @@ mod tests {
         let hosts = vec!["local".to_owned(), "ts://a".to_owned(), "ts://b".to_owned()];
         let errors = BTreeMap::from([("ts://b".to_owned(), "event stream ended".to_owned())]);
         let connected = std::collections::BTreeSet::from(["local".to_owned()]);
+        let mut labels = HostLabels::default();
+        labels.set("ts://b", Some("Build box"));
         let states = HostStates {
+            labels: &labels,
             errors: &errors,
             connected: &connected,
         };
@@ -745,6 +762,12 @@ mod tests {
         );
         assert_eq!(items[0]["label"], "This Mac");
         assert_eq!(items[2]["label"], "a");
+        assert_eq!(items[2]["name"], "a");
+        assert_eq!(items[2]["custom_label"], Value::Null);
+        // A host the user named shows that name, and keeps its own.
+        assert_eq!(items[5]["label"], "Build box");
+        assert_eq!(items[5]["name"], "b");
+        assert_eq!(items[5]["custom_label"], "Build box");
         assert_eq!(items[2]["count"], 2);
         assert_eq!(items[5]["empty"], true);
         // Each header says whether its host's list is followed, being
@@ -925,6 +948,7 @@ mod tests {
             &hosts,
             &[],
             HostStates {
+                labels: &HostLabels::default(),
                 errors: &errors,
                 connected: &Default::default(),
             },

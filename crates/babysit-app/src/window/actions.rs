@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::history::Step;
 use super::stack::Move;
-use super::{TextStep, WindowView};
+use super::{RenameTarget, TextStep, WindowView};
 
 /// What to do when the engine answers an action.
 pub(super) enum Then {
@@ -292,7 +292,7 @@ impl WindowView {
                 self.sheet_closed(window, cx);
                 Then::Nothing
             }
-            Action::RenameSession { .. } => {
+            Action::RenameSession { .. } | Action::RenameHost { .. } => {
                 self.rename_target = None;
                 self.sheet_closed(window, cx);
                 Then::Nothing
@@ -340,7 +340,10 @@ impl WindowView {
                 cx.notify();
             }
             LocalAction::BeginRename { session, title } => {
-                self.begin_rename(session, title, window, cx)
+                self.begin_rename(RenameTarget::Session { session, title }, window, cx)
+            }
+            LocalAction::BeginRenameHost { host, label } => {
+                self.begin_rename(RenameTarget::Host { host, label }, window, cx)
             }
             LocalAction::CancelRename => {
                 self.rename_target = None;

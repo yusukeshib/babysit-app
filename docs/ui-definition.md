@@ -482,7 +482,11 @@ refused.
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
   `reset_filter`, `toggle_host`, `add_host` (a host followed besides the transport's own, saved in
   `state.json` once it answers; one that does not is refused with an error
-  toast),
+  toast), `rename_host` (`host`, by default the item's; `value`: the name
+  the app shows for the host instead of its own, on one line with its
+  spaces collapsed; empty, or the host's own name, gives it its own name
+  back; kept in `state.json`, keyed by the host, and never told to
+  babysit; it closes the host's Rename sheet),
   `reconnect` (connect again at once, without waiting for the retry),
   `set_tag`, `set_view`, `load_earlier`, and
   the window-only `copy_text` (puts `text` on the clipboard; a session
@@ -510,8 +514,12 @@ refused.
   is not one of `fonts` is the system's), `set_text_scale`
   (`value`: 85, 90, 100, 110, 120, 135 or 150, e.g.
   `{{ $.view.settings.larger }}`; the iOS app's text size as a percentage
-  of the system's, kept in `settings.json`; the Mac ignores it) and `begin_rename` / `cancel_rename` (the Rename sheet,
-  `title`: the session's title, by default the item's), `apply_update`
+  of the system's, kept in `settings.json`; the Mac ignores it), `begin_rename` / `cancel_rename` (the Rename sheet,
+  `title`: the session's title, by default the item's), `begin_rename_host`
+  (the host's Rename sheet, `cancel_rename` closes it too:
+  `$.view.rename_host` is `{host, name, label, custom_label}` as
+  `$.host_items`; `host` by default the item's, and `label`, the name the
+  user gave it, by default the item's `custom_label`), `apply_update`
   (install the update in `$.view.update` and restart; see Updates in
   [development.md](development.md)) and `dismiss_update` (close the result of Check for Updates…
   when `$.view.update_check` shows one, else hide the update toast for
@@ -665,12 +673,20 @@ refused.
   `kind_pi_rpc`, `kind_claude`, `kind_process`; a filter saved before
   Claude sessions keeps its kinds; a namespace saved by an earlier version
   is ignored; `total` and `hidden` count the
-  rows loaded: ended sessions not read yet are not counted), `$.hosts`, `$.deck` (list errors,
+  rows loaded: ended sessions not read yet are not counted), `$.hosts`,
+  `$.host_items` (the hosts of `$.hosts`, in its order, as `{host, name,
+  label, custom_label}`: `name` is the host's own (`This Mac`, the node
+  name, the SSH destination), `custom_label` the name the user gave it
+  with `rename_host` (null without one), and `label` the one the app
+  shows, `custom_label` else `name`; every `host_label` and host `label`
+  of the data model is that `label`, while messages about what failed on
+  a host name it by its own name), `$.deck` (list errors,
   `list_loaded` once every host reported its running sessions,
   `ended_loading` while the filter shows ended sessions and some host's
   are still being read, `list_stale_text`: how old the rows are while no host's list is
   followed, e.g. `list updated 3 min ago` (after a red dot in the
-  default layout), empty otherwise; host rows have `connected`,
+  default layout), empty otherwise; host rows have `label`, `name` and
+  `custom_label` (as `$.host_items`), and `connected`,
   `connecting` and `offline`, one at a time (followed; being connected;
   failed, with `error`);
   a host whose list stream worked in this run and ended is not an error
@@ -678,7 +694,8 @@ refused.
   busy, `notices`: the engine's notices, newest first, at most 3, each
   with `key`, `id`, `level`, `error`, `warning` and `text`, until
   dismissed; pending Stop), `$.input.<id>` (controls) and
-  `$.view`, the window's own state: `toasts` (see Toasts), the open `new_session` and `rename` sheets,
+  `$.view`, the window's own state: `toasts` (see Toasts), the open `new_session`, `rename` and
+  `rename_host` sheets,
   `update` (a verified app update with `version`, `state` (`ready`,
   `installing`, `failed`), the booleans `ready`, `installing` and
   `failed` for conditions, `toast` (not dismissed with `dismiss_update`,
