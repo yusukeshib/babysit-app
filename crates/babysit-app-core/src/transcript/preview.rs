@@ -1,29 +1,26 @@
-//! What a collapsed tool block shows below its header, per tool, mostly as
-//! pi's terminal interface (1.9.0) renders a tool that is not expanded:
+//! What a collapsed tool block shows below its header. A collapsed block
+//! is the header alone unless a few lines say more than the header does
+//! and are not the result itself:
 //!
-//! - `edit`: nothing (pi has no collapsed edit: its diff is always shown).
-//!   The default definition opens an edit block until the user collapses
-//!   it, so the diff shows as in pi and collapsed is the header alone. An
-//!   error shows like the fallback.
-//! - `write`: the first 10 lines of the content written.
-//! - `bash`: the last 5 lines of the output, also while it runs.
-//! - `find` and `ls`: the first 20 lines of the result.
-//! - `read`: nothing (images show anyway); an error shows like the fallback.
-//! - `grep`: nothing, unlike pi (which shows the first 15 lines): a search
-//!   result is often that short, so its preview was the whole result and
-//!   collapsing the block hid only the arguments. An error shows like the
-//!   fallback.
-//! - `tool_search`: nothing, for the same reason as `grep`: its result
-//!   (one line per tool it loaded, with that tool's description) is
-//!   rarely more than ten lines, but its lines are long, so a preview
-//!   was the whole result. Its header carries the query. An error shows
-//!   like the fallback.
-//! - any other tool: the first 10 lines of the result
-//!   (`FALLBACK_PREVIEW_LINES`).
+//! - `bash`: the last 5 lines of the output, also while it runs (as pi's
+//!   terminal interface 1.9.0 shows it): how far the command got.
+//! - `write`: the first 10 lines of the content written (as pi shows it),
+//!   as an `edit` shows its diff. The default definition opens an `edit`
+//!   block until the user collapses it, so its preview here is nothing.
+//! - any other tool, built in (`read`, `grep`, `find`, `ls`) or not
+//!   (`tool_search`, an extension's or an MCP server's): nothing. Unlike
+//!   pi, which shows the first lines of most results, the app does not: a
+//!   result's first lines are either the whole of a short result, so
+//!   collapsing hid nothing, or the start of a long one (a fetched page, a
+//!   search's stored content), which is noise without the rest. Images
+//!   show anyway.
+//! - an error, whatever the tool, the first 10 lines of its result
+//!   (`FALLBACK_LINES`): why it failed.
 //!
 //! A call that states its purpose in a `description` argument, whatever
-//! the tool, shows nothing: its header carries the description, and its
-//! arguments and result are in the body.
+//! the tool, shows nothing, even when it fails: its header carries the
+//! description and its status, and its arguments and result are in the
+//! body.
 //!
 //! The lines left out are named by pi's hint, `... (N more lines)` or, for
 //! the tail of `bash`, `... (N earlier lines)` above the lines.
@@ -34,9 +31,7 @@ use serde_json::Value;
 pub const BASH_LINES: usize = 5;
 /// Lines of `write` content (write.js).
 pub const WRITE_LINES: usize = 10;
-/// Lines of a `find` / `ls` result (find.js, ls.js).
-pub const LIST_LINES: usize = 20;
-/// Lines of any other tool's result (`FALLBACK_PREVIEW_LINES`).
+/// Lines of an error result (pi's `FALLBACK_PREVIEW_LINES`).
 pub const FALLBACK_LINES: usize = 10;
 /// A preview line longer than this is cut (the block stays bounded).
 const MAX_LINE_CHARS: usize = 400;
@@ -71,14 +66,13 @@ pub fn tool_preview(name: &str, args: &Value, result: &str, is_error: bool) -> P
         return Preview::default();
     }
     let (source, pick): (&str, Pick) = match name {
-        "edit" | "read" | "grep" | "tool_search" if !is_error => ("", Pick::None),
-        "write" if !is_error => (
+        "bash" => (result, Pick::Tail(BASH_LINES)),
+        _ if is_error => (result, Pick::Head(FALLBACK_LINES)),
+        "write" => (
             args.get("content").and_then(Value::as_str).unwrap_or(""),
             Pick::Head(WRITE_LINES),
         ),
-        "bash" => (result, Pick::Tail(BASH_LINES)),
-        "find" | "ls" if !is_error => (result, Pick::Head(LIST_LINES)),
-        _ => (result, Pick::Head(FALLBACK_LINES)),
+        _ => ("", Pick::None),
     };
     let lines: Vec<&str> = source.trim_end_matches(['\n', '\r']).lines().collect();
     let total = lines.len();
@@ -152,17 +146,17 @@ mod tests {
     }
 
     #[test]
-    fn listing_tools_show_their_first_lines() {
-        for tool in ["find", "ls"] {
-            let p = tool_preview(tool, &json!({}), &numbered(40), false);
-            assert_eq!(p.text.lines().count(), 20, "{tool}");
-            assert_eq!(p.hint, "... (20 more lines)", "{tool}");
-        }
-    }
-
-    #[test]
-    fn read_edit_grep_and_tool_search_show_only_the_header_unless_they_fail() {
-        for tool in ["read", "edit", "grep", "tool_search"] {
+    fn other_tools_show_only_the_header_unless_they_fail() {
+        for tool in [
+            "read",
+            "edit",
+            "grep",
+            "find",
+            "ls",
+            "tool_search",
+            "get_search_content",
+            "my_tool",
+        ] {
             assert_eq!(
                 tool_preview(tool, &json!({}), &numbered(30), false),
                 Preview::default(),
@@ -175,15 +169,15 @@ mod tests {
     }
 
     #[test]
-    fn other_tools_show_the_first_ten_lines() {
-        let p = tool_preview("my_tool", &json!({}), &numbered(11), false);
+    fn errors_show_their_first_ten_lines() {
+        let p = tool_preview("my_tool", &json!({}), &numbered(11), true);
         assert_eq!(p.text.lines().count(), 10);
         assert_eq!(p.hint, "... (1 more lines)");
         // Exactly ten: no hint. Nothing or blank lines: no preview.
-        assert_eq!(tool_preview("x", &json!({}), &numbered(10), false).hint, "");
-        assert_eq!(tool_preview("x", &json!({}), "", false), Preview::default());
+        assert_eq!(tool_preview("x", &json!({}), &numbered(10), true).hint, "");
+        assert_eq!(tool_preview("x", &json!({}), "", true), Preview::default());
         assert_eq!(
-            tool_preview("x", &json!({}), "\n\n", false),
+            tool_preview("x", &json!({}), "\n\n", true),
             Preview::default()
         );
     }
@@ -197,13 +191,13 @@ mod tests {
                 Preview::default()
             );
         }
-        // The same call without a description keeps the fallback preview,
-        // and so does one whose description is blank.
+        // The same call without a description keeps its preview, and so
+        // does one whose description is blank.
         for args in [
             json!({"command": "make"}),
             json!({"command": "make", "description": "  \n "}),
         ] {
-            let p = tool_preview("run", &args, &numbered(30), false);
+            let p = tool_preview("run", &args, &numbered(30), true);
             assert_eq!(p.text.lines().count(), 10, "{args}");
             assert_eq!(p.hint, "... (20 more lines)", "{args}");
         }
@@ -212,7 +206,7 @@ mod tests {
     #[test]
     fn long_lines_are_cut() {
         let long = "x".repeat(1000);
-        let p = tool_preview("x", &json!({}), &long, false);
+        let p = tool_preview("x", &json!({}), &long, true);
         assert_eq!(p.text.chars().count(), MAX_LINE_CHARS + 1);
         assert!(p.text.ends_with('…'));
     }

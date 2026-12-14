@@ -65,6 +65,9 @@ pub enum Kind {
     ToolExecutionEnd(ToolExecution),
     ExtensionUiRequest(ExtensionUiRequest),
     QueueUpdate(QueueUpdate),
+    /// An extension stored a custom session entry (`pi.appendEntry()`):
+    /// its own state, not part of the conversation.
+    EntryAppended,
     /// A `type` the app does not know (or no `type` at all).
     Unknown,
     /// A known `type` whose typed parse failed.
@@ -120,6 +123,7 @@ impl Kind {
             "tool_execution_end" => typed(raw, Kind::ToolExecutionEnd),
             "extension_ui_request" => typed(raw, Kind::ExtensionUiRequest),
             "queue_update" => typed(raw, Kind::QueueUpdate),
+            "entry_appended" => Kind::EntryAppended,
             _ => Kind::Unknown,
         }
     }

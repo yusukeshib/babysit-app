@@ -330,6 +330,16 @@ fn tool_call_joined_mid_stream_gets_its_id_at_the_end() {
 }
 
 #[test]
+fn extension_entries_are_not_shown() {
+    let mut t = Transcript::new();
+    apply(
+        &mut t,
+        &Line::parse(br#"{"type":"entry_appended","entry":{"type":"custom","customType":"web-search","data":{}}}"#),
+    );
+    assert!(t.items.is_empty(), "{:#?}", t.items);
+}
+
+#[test]
 fn unknown_malformed_and_text_lines_are_shown() {
     let mut t = Transcript::new();
     for raw in [
@@ -594,12 +604,12 @@ fn described_tool_calls_show_the_description_alone() {
     let output: String = (1..=30).map(|i| format!("out {i}\n")).collect();
     let calls = [
         (
-            "run",
+            "bash",
             json!({"command": "make all", "description": "  Build all\n targets "}),
         ),
-        ("run", json!({"command": "make all", "description": " \n"})),
-        ("run", json!({"command": "make all"})),
+        ("bash", json!({"command": "make all", "description": " \n"})),
         ("bash", json!({"command": "make all"})),
+        ("run", json!({"command": "make all"})),
         ("read", json!({"path": "a.txt"})),
         ("write", json!({"path": "a.txt", "content": output})),
         (
@@ -638,7 +648,7 @@ fn described_tool_calls_show_the_description_alone() {
             r("Build all…", "Build all\n targets", false),
             r("make all", "", true),
             r("make all", "", true),
-            r("make all", "", true),
+            r("make all", "", false),
             r("a.txt", "", false),
             r("a.txt", "", true),
             r("a.txt", "", false),
@@ -663,9 +673,10 @@ fn described_tool_calls_show_the_description_alone() {
     );
     assert_eq!(tools[0]["preview_text"], "");
     assert_eq!(tools[0]["preview_hint"], "");
-    // Without a description: the fallback head, bash's tail, write's head.
-    assert_eq!(tools[2]["preview_hint"], "... (20 more lines)");
-    assert_eq!(tools[3]["preview_hint"], "... (25 earlier lines)");
+    // Without a description: bash's tail, write's head; another tool's
+    // result is not previewed.
+    assert_eq!(tools[2]["preview_hint"], "... (25 earlier lines)");
+    assert_eq!(tools[3]["preview_hint"], "");
     assert_eq!(tools[5]["preview_hint"], "... (20 more lines, 30 total)");
     assert_eq!(tools[6]["has_diff"], true);
 }

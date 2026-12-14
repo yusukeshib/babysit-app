@@ -824,6 +824,10 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             }
         }
         Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd => {}
+        // An extension's stored state: pi's terminal interface shows a
+        // custom entry only through that extension's own renderer, which
+        // the app does not have.
+        Kind::EntryAppended => {}
         Kind::MessageStart(m) => {
             // A message starts when pi sends it: its time follows every
             // dialog before it.
