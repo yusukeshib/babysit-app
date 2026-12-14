@@ -31,7 +31,9 @@
 //! (`$.deck.confirm_stop.read_only`), and a session row's `info`, and
 //! for Claude sessions (`$.session.is_claude`, `$.filter.kind_claude`,
 //! `claude` in the default filter's kinds, and the `claude` flag of the
-//! rows of `$.sessions` and `$.children`; nothing else changed).
+//! rows of `$.sessions` and `$.children`), and for the app no longer
+//! reading babysit namespaces (no `namespace` in the rows of `$.sessions`,
+//! nor in `$.filter`; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

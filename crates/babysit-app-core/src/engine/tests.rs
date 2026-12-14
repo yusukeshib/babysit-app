@@ -184,7 +184,7 @@ impl Fake {
         let mut rows = parse_list(LIST_FIXTURE).unwrap();
         for id in ["s1", "s2"] {
             rows.push(
-                SessionInfo::from_value(json!({"id": id, "host": "local", "namespace": "pi-rpc",
+                SessionInfo::from_value(json!({"id": id, "host": "local",
                     "state": "running", "started_at": "2020-01-01T00:00:00Z",
                     "cmd": ["pi", "--mode", "rpc"]}))
                 .unwrap(),
@@ -638,7 +638,7 @@ impl Transport for Fake {
             }
             .into());
         }
-        let row = json!({"id": id, "host": spec.host, "namespace": spec.namespace,
+        let row = json!({"id": id, "host": spec.host,
             "state": "running", "started_at": "2030-01-01T00:00:00Z", "cmd": spec.command});
         self.rows
             .lock()
@@ -1150,7 +1150,6 @@ fn new_session_runs_pi_and_opens_it() {
     let new1 = runs[0].id.clone().expect("run --id");
     assert_eq!(r["session"], json!({"host": "ts://h2", "id": new1}));
     assert_eq!(runs[0].host, "ts://h2");
-    assert_eq!(runs[0].namespace, "pi-rpc");
     assert_eq!(runs[0].command, ["pi", "--mode", "rpc"]);
     assert_eq!(
         deck.driver_session(),
@@ -1183,8 +1182,8 @@ fn new_session_runs_pi_and_opens_it() {
 }
 
 /// A `run` whose answer was lost is repeated with the same id: babysit
-/// refuses the id it started, which counts as started (its row is in
-/// pi-rpc), so one session starts and opens.
+/// refuses the id it started, which counts as started (its row runs pi
+/// without a parent), so one session starts and opens.
 #[test]
 fn new_session_repeats_a_lost_run_with_its_id() {
     let fake = Fake::new();
@@ -1780,7 +1779,7 @@ fn dialogs_left_pending_come_back() {
     deck.inject(vec![dialog_request("late", "confirm", json!({}))]);
     deck.open("local", "s2");
     assert_eq!(row(&deck.data(), "local", "s1")["needs_attention"], true);
-    fake.put_row(row_json("s1", "pi-rpc", PI, "exited", "exited"));
+    fake.put_row(row_json("s1", None, PI, "exited", "exited"));
     let s1 = SessionRef::new("local", "s1");
     let ended = s1.clone();
     wait_for("the ended row", || {
@@ -2515,7 +2514,7 @@ fn read_only_kinds_never_attach_or_write() {
 #[test]
 fn an_ended_process_is_screenshot_once() {
     let fake = Fake::new();
-    fake.put_row(row_json("p", "work", &["sleep", "1"], "exited", "exited"));
+    fake.put_row(row_json("p", None, &["sleep", "1"], "exited", "exited"));
     let p = SessionRef::new("local", "p");
     fake.set_output(&p, b"done\n".to_vec());
     let deck = Deck::new(&fake);
@@ -2549,7 +2548,7 @@ fn an_ended_process_is_screenshot_once() {
 fn processes_open_in_the_view_chosen_last() {
     let fake = Fake::new();
     for id in ["p", "q"] {
-        fake.put_row(row_json(id, "work", &["sleep", "9"], "running", "running"));
+        fake.put_row(row_json(id, None, &["sleep", "9"], "running", "running"));
     }
     let deck = Deck::new(&fake);
     deck.open("local", "p");
@@ -3589,7 +3588,7 @@ fn host_lists_show_at_once_and_load_when_every_host_reported() {
         }
     };
     let row = |id: &str, state: &str| {
-        json!({"id": id, "namespace": "pi-rpc", "state": state,
+        json!({"id": id, "state": state,
             "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]})
     };
     let listed = |d: &Value, id: &str| sessions(d).iter().any(|r| r["id"] == id);
@@ -3653,7 +3652,7 @@ fn host_lists_show_at_once_and_load_when_every_host_reported() {
 fn ended_rows_are_read_once_when_needed() {
     let t = Events::default();
     let row = |id: &str, state: &str| {
-        json!({"id": id, "namespace": "pi-rpc", "state": state,
+        json!({"id": id, "state": state,
             "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]})
     };
     {
@@ -3806,7 +3805,7 @@ fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
         )
     };
     let row = |state: &str| {
-        json!({"id": "s", "namespace": "pi-rpc", "state": state,
+        json!({"id": "s", "state": state,
             "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]})
     };
     let call = |h: &EngineHandle, m: Method| futures::executor::block_on(h.call(m)).unwrap();
@@ -3890,9 +3889,10 @@ fn running_tool_recs(id: &str) -> Vec<u8> {
     b
 }
 
-/// A row of `host/id`: `namespace`, `cmd`, babysit `state` and `status`.
-fn row_json(id: &str, namespace: &str, cmd: &[&str], state: &str, status: &str) -> Value {
-    json!({"id": id, "host": "local", "namespace": namespace, "cmd": cmd,
+/// A row of `host/id`: its `parent` session (none: top-level), `cmd`,
+/// babysit `state` and `status`.
+fn row_json(id: &str, parent: Option<&str>, cmd: &[&str], state: &str, status: &str) -> Value {
+    json!({"id": id, "host": "local", "parent": parent, "cmd": cmd,
         "state": state, "status": status, "started_at": "2020-01-01T00:00:00Z"})
 }
 
@@ -3923,7 +3923,7 @@ fn act_within(deck: &Deck, action: Value) -> Result<Value, String> {
 #[test]
 fn dead_sessions_are_replayed_not_followed() {
     let fake = Fake::new();
-    fake.put_row(row_json("dead1", "pi-rpc", PI, "running", "dead"));
+    fake.put_row(row_json("dead1", None, PI, "running", "dead"));
     let dead = SessionRef::new("local", "dead1");
     let mut out = user_rec("what happened?");
     out.extend(assistant_rec("it died"));
@@ -3960,7 +3960,7 @@ fn dead_sessions_are_replayed_not_followed() {
 #[test]
 fn exited_deck_sessions_replay_their_transcript() {
     let fake = Fake::new();
-    fake.put_row(row_json("done1", "pi-rpc", PI, "exited", "exited"));
+    fake.put_row(row_json("done1", None, PI, "exited", "exited"));
     let done = SessionRef::new("local", "done1");
     let mut out = user_rec("hello");
     out.extend(assistant_rec("hi there"));
@@ -3981,7 +3981,7 @@ fn exited_deck_sessions_replay_their_transcript() {
 #[test]
 fn a_session_whose_row_dies_stops_being_followed() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     let sub = SessionRef::new("local", "sub");
     fake.set_output(&sub, user_rec("working"));
     let deck = Deck::new(&fake);
@@ -3990,7 +3990,7 @@ fn a_session_whose_row_dies_stops_being_followed() {
     // Its window, then following after it.
     assert_eq!(fake.log(|l| l.follows.clone()), [false, true]);
     // Its owner dies; `babysit status` still says running.
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "dead"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "dead"));
     let d = deck.wait_data("exited", |d| d["session"]["status"] == "exited");
     assert_eq!(d["session"]["exit_state"], "dead");
     // The rest is read without following.
@@ -4000,31 +4000,62 @@ fn a_session_whose_row_dies_stops_being_followed() {
     deck.open("local", "s1");
     deck.inject(vec![Update::Synced]);
     assert_eq!(deck.data()["session"]["connected"], true);
-    fake.put_row(row_json("s1", "pi-rpc", PI, "running", "dead"));
+    fake.put_row(row_json("s1", None, PI, "running", "dead"));
     let d = deck.wait_data("s1 exited", |d| d["session"]["status"] == "exited");
     assert_composer(&d, false);
     wait_for("the attachment to end", || fake.open() == 0);
 }
 
-/// `deck` needs the `pi-rpc` namespace and a `pi --mode rpc` command line:
-/// anything else there is opened read-only.
+/// `deck` needs a top-level `pi --mode rpc` command line (no parent, any
+/// namespace, the app's old `pi-rpc` one too): anything else, a child of
+/// another session in particular, is opened read-only, and never written
+/// to.
 #[test]
-fn only_pi_rpc_commands_in_the_namespace_are_controlled() {
+fn only_top_level_pi_rpc_commands_are_controlled() {
     let fake = Fake::new();
     fake.put_row(row_json(
         "sleeper",
-        "pi-rpc",
+        None,
         &["sleep", "100"],
         "running",
         "running",
     ));
+    let mut child = row_json("child", Some("lead"), PI, "running", "running");
+    child["namespace"] = json!("pi-rpc");
+    fake.put_row(child);
+    let child = SessionRef::new("local", "child");
+    fake.set_output(&child, user_rec("working"));
     let deck = Deck::new(&fake);
     deck.open("local", "sleeper");
     let d = deck.data();
     assert_eq!(d["session"]["kind"], "process");
     assert_eq!(d["session"]["writable"], false);
+    deck.open("local", "child");
+    let d = deck.wait_data("the transcript", |d| has_text(d, "working"));
+    assert_eq!(d["session"]["kind"], "pi_rpc");
+    assert_eq!(d["session"]["writable"], false);
+    assert_composer(&d, false);
+    let _ = deck.act(json!({"name": "send_prompt", "host": "local", "id": "child", "text": "hi"}));
+    let _ = deck.act(json!({"name": "abort", "host": "local", "id": "child"}));
     assert_eq!(fake.log(|l| l.attaches.len()), 0);
     assert!(fake.log(|l| l.writes.is_empty()));
+    assert!(fake.keyed.lock().unwrap().calls.is_empty());
+
+    // The same pi without a parent, in the app's old namespace or any
+    // other, is the user's: controlled.
+    for (id, ns) in [
+        ("top1", Some("pi-rpc")),
+        ("top2", Some("pi/0001")),
+        ("top3", None),
+    ] {
+        let mut row = row_json(id, None, PI, "running", "running");
+        if let Some(ns) = ns {
+            row["namespace"] = json!(ns);
+        }
+        fake.put_row(row);
+        deck.open("local", id);
+        assert_eq!(deck.data()["session"]["kind"], "deck", "{id}");
+    }
 }
 
 /// Actions on the open session name it; one that names another session is
@@ -4149,7 +4180,7 @@ fn a_pending_open_reopens_when_its_row_arrives() {
             .unwrap();
     }
     // A list change while it waits starts no other timer.
-    fake.put_row(row_json("other", "pi-rpc", PI, "running", "running"));
+    fake.put_row(row_json("other", None, PI, "running", "running"));
     deck.wait_data("the other row", |d| {
         d["sessions"]
             .as_array()
@@ -4162,7 +4193,7 @@ fn a_pending_open_reopens_when_its_row_arrives() {
     assert_eq!(d["session"]["kind"], "process");
     deck.wait("the log", |f| f.log(|l| l.logs.len()) == 1);
     // The row arrives: a running deck session.
-    fake.put_row(row_json("late", "pi-rpc", PI, "running", "running"));
+    fake.put_row(row_json("late", None, PI, "running", "running"));
     deck.wait_data("reopened", |d| d["session"]["kind"] == "deck");
     deck.wait("the attach", |f| {
         f.log(|l| l.attaches.clone()) == [SessionRef::new("local", "late")]
@@ -4186,7 +4217,7 @@ fn new_session_cancels_a_pending_open() {
         let new = SessionRef::new("local", id);
         assert_eq!(deck.driver_session(), Some(new.clone()));
         if row_arrives {
-            fake.put_row(row_json("late", "pi-rpc", PI, "running", "running"));
+            fake.put_row(row_json("late", None, PI, "running", "running"));
             deck.wait_data("the late row", |d| {
                 sessions(d).iter().any(|r| r["id"] == "late")
             });
@@ -4207,7 +4238,7 @@ fn new_session_cancels_a_pending_open() {
 fn link_fake() -> Fake {
     let fake = Fake::new();
     for id in ["r1", "r2"] {
-        let mut r = row_json(id, "pi-rpc", PI, "running", "running");
+        let mut r = row_json(id, None, PI, "running", "running");
         r["host"] = json!("ts://h1");
         fake.put_row(r);
     }
@@ -4381,7 +4412,7 @@ fn a_link_to_a_missing_session_says_so() {
 
     // A row that arrives while the link waits opens it.
     open_link(&deck, "ts://h1", "late", None);
-    let mut r = row_json("late", "pi-rpc", PI, "running", "running");
+    let mut r = row_json("late", None, PI, "running", "running");
     r["host"] = json!("ts://h1");
     let late = Arc::new(SessionInfo::from_value(r).unwrap());
     deck.h.with(move |e| {
@@ -4397,7 +4428,7 @@ fn a_link_to_a_missing_session_says_so() {
 /// the host's full list only.
 fn old_session_fake() -> Fake {
     let fake = link_fake();
-    let mut r = row_json("old", "pi-rpc", PI, "killed", "killed");
+    let mut r = row_json("old", None, PI, "killed", "killed");
     r["host"] = json!("ts://h1");
     r["title"] = json!("an old task");
     let row = SessionInfo::from_value(r).unwrap();
@@ -4527,7 +4558,7 @@ fn a_link_to_an_unknown_host_is_refused() {
 #[test]
 fn load_earlier_keeps_keys_notices_and_the_end() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     let sub = SessionRef::new("local", "sub");
     let mut out = Vec::new();
     let pad = "x".repeat(200);
@@ -4611,7 +4642,7 @@ fn load_earlier_keeps_keys_notices_and_the_end() {
 #[test]
 fn live_lines_past_the_bound_keep_the_view_where_it_was() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     let sub = SessionRef::new("local", "sub");
     let out = user_rec("first question");
     let mut start = out.len() as u64;
@@ -4679,7 +4710,7 @@ fn live_lines_past_the_bound_keep_the_view_where_it_was() {
 #[test]
 fn load_earlier_keeps_dialog_expiries() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     let sub = SessionRef::new("local", "sub");
     let mut out = Vec::new();
     let mut n = 0;
@@ -4713,7 +4744,7 @@ fn load_earlier_keeps_dialog_expiries() {
 #[test]
 fn a_replay_from_inside_a_run_closes_its_dialogs() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     let sub = SessionRef::new("local", "sub");
     let mut out = rec(json!({"type": "agent_start"}));
     let mut n = 0;
@@ -4744,7 +4775,7 @@ fn a_replay_from_inside_a_run_closes_its_dialogs() {
 #[test]
 fn load_earlier_ends_without_a_later_line() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     let sub = SessionRef::new("local", "sub");
     let step = crate::tail::TRANSCRIPT_STEP_BYTES as usize;
     let mut out = Vec::new();
@@ -4788,8 +4819,8 @@ fn load_earlier_ends_without_a_later_line() {
 #[test]
 fn load_earlier_of_a_session_no_longer_open_is_dropped_silently() {
     let fake = Fake::new();
-    fake.put_row(row_json("long", "pi/parent", PI, "running", "running"));
-    fake.put_row(row_json("short", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("long", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json("short", Some("lead"), PI, "running", "running"));
     let long = SessionRef::new("local", "long");
     let step = crate::tail::TRANSCRIPT_STEP_BYTES as usize;
     let mut out = Vec::new();
@@ -4858,7 +4889,7 @@ fn hosts_without_events_are_polled() {
     let lists = fake.log(|l| l.lists);
     deck.wait("more polls", |f| f.log(|l| l.lists) > lists);
     // Polled rows change the list.
-    fake.put_row(row_json("polled", "pi-rpc", PI, "running", "running"));
+    fake.put_row(row_json("polled", None, PI, "running", "running"));
     deck.wait_data("the polled row", |d| {
         sessions(d).iter().any(|r| r["id"] == "polled")
     });
@@ -4881,7 +4912,7 @@ fn the_host_set_follows_babysit_hosts() {
         .lock()
         .unwrap()
         .retain(|h| h != "ts://yusuke-t4-3");
-    let mut row = row_json("remote1", "pi-rpc", PI, "running", "running");
+    let mut row = row_json("remote1", None, PI, "running", "running");
     row["host"] = json!("ts://h3");
     fake.put_row(row);
     fake.hosts.lock().unwrap().push("ts://h3".into());
@@ -4993,7 +5024,7 @@ fn switching_back_shows_the_kept_transcript_and_resumes_it() {
 fn switching_back_starts_over_when_the_kept_transcript_cannot_resume() {
     let a = SessionRef::new("local", "s1");
     let restarted = |fake: &Fake| {
-        fake.put_row(json!({"id": "s1", "host": "local", "namespace": "pi-rpc",
+        fake.put_row(json!({"id": "s1", "host": "local",
             "state": "running", "started_at": "2021-01-01T00:00:00Z",
             "cmd": ["pi", "--mode", "rpc"]}));
         fake.set_output(&SessionRef::new("local", "s1"), user_rec("new run"));
@@ -5122,7 +5153,7 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
                 "contextUsage": {"contextWindow": 200_000, "percent": 0.5}}}),
     ];
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     fake.set_output(
         &SessionRef::new("local", "sub"),
         records.iter().flat_map(|r| rec(r.clone())).collect(),
@@ -5246,7 +5277,7 @@ fn read_only_stats_come_from_the_latest_answer_read() {
     // An answer in the earlier output only: what the transcript tells
     // first, the answer once the earlier output is loaded.
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     let mut out = usage_rec("early", 20_000);
     out.extend(stats_rec(3_000, 10.0));
     pad(&mut out, step * 3 / 2);
@@ -5268,7 +5299,7 @@ fn read_only_stats_come_from_the_latest_answer_read() {
 
     // Answers in both parts: the later one, before and after loading.
     let fake = Fake::new();
-    fake.put_row(row_json("sub", "pi/parent", PI, "running", "running"));
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     let mut out = usage_rec("early", 20_000);
     out.extend(stats_rec(3_000, 10.0));
     pad(&mut out, step * 3 / 2);
@@ -5327,7 +5358,7 @@ impl Transport for NoLocal {
         let id = format!("{}-s", host.trim_start_matches("ts://"));
         Ok(vec![SessionInfo::from_value(
             json!({"id": id, "host": host,
-            "namespace": "pi-rpc", "state": "running",
+            "state": "running",
             "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]}),
         )?])
     }
@@ -6279,7 +6310,7 @@ fn entries_of_a_session_that_ended_fail() {
     deck.act(json!({"name": "send_prompt", "text": "too late"}))
         .unwrap();
     deck.wait_data("queued", |d| !outbox(d).is_empty());
-    fake.put_row(row_json("s1", "pi-rpc", PI, "exited", "exited"));
+    fake.put_row(row_json("s1", None, PI, "exited", "exited"));
     let d = deck.wait_data("failed", |d| {
         outbox(d).first().is_some_and(|e| e["failed"] == true)
     });
@@ -6519,7 +6550,7 @@ fn the_stored_list_shows_at_once_until_the_hosts_list() {
 
     // Online: the lists replace the stored rows (s2 ended meanwhile), the
     // session attaches and the prompt goes.
-    fake.put_row(json!({"id": "s2", "host": "local", "namespace": "pi-rpc",
+    fake.put_row(json!({"id": "s2", "host": "local",
         "state": "killed", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     fake.fail_lists.store(false, Ordering::SeqCst);
@@ -6839,10 +6870,11 @@ fn a_stored_session_the_list_no_longer_has_is_only_read() {
     stop(deck, &dir);
     let path = dir.join("list.json");
     let mut list = read_json(&path);
-    list["lists"]["local"]["rows"].as_array_mut().unwrap().push(
-        json!({"id": "s9", "namespace": "pi-rpc", "state": "running",
-            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]}),
-    );
+    list["lists"]["local"]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "s9", "state": "running",
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]}));
     std::fs::write(&path, list.to_string()).unwrap();
 
     fake.fail_lists.store(true, Ordering::SeqCst);
@@ -7082,7 +7114,7 @@ fn a_deck_mirror_records_only_what_its_history_keeps() {
 fn a_replay_mirror_shows_its_transcript_and_reads_on_from_its_end() {
     let dir = scratch_store("mirror-replay");
     let fake = Fake::new();
-    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+    fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     let r1 = SessionRef::new("local", "r1");
@@ -7154,7 +7186,7 @@ fn mirror_started_at(dir: &std::path::Path, host: &str, id: &str) -> Option<Stri
 fn an_ended_session_restored_at_launch_keeps_its_row_and_mirror() {
     let dir = scratch_store("mirror-restored-ended");
     let fake = Fake::new();
-    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+    fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     let r1 = SessionRef::new("local", "r1");
@@ -7224,7 +7256,7 @@ fn an_ended_session_restored_at_launch_keeps_its_row_and_mirror() {
 fn an_older_session_restored_at_launch_is_looked_up_and_keeps_its_mirror() {
     let dir = scratch_store("mirror-restored-old");
     let fake = Fake::new();
-    let row = json!({"id": "r1", "host": "local", "namespace": "work",
+    let row = json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]});
     fake.put_row(row.clone());
@@ -7278,7 +7310,7 @@ fn an_older_session_restored_at_launch_is_looked_up_and_keeps_its_mirror() {
 fn stored_ended_rows_stay_shown_at_launch_until_the_ended_rows_arrive() {
     let dir = scratch_store("ended-at-launch");
     let fake = Fake::new();
-    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+    fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     fake.events_live.store(true, Ordering::SeqCst);
@@ -7332,7 +7364,7 @@ fn outbox_entries_of_a_session_missing_from_the_stream_wait_for_the_ended_rows()
 
     // s1 ended meanwhile; streams report only the sessions that have not
     // finished, and its host's ended rows are slow.
-    fake.put_row(json!({"id": "s1", "host": "local", "namespace": "pi-rpc",
+    fake.put_row(json!({"id": "s1", "host": "local",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     fake.events_live.store(true, Ordering::SeqCst);
@@ -7379,7 +7411,7 @@ fn outbox_entries_of_a_session_missing_from_the_stream_wait_for_the_ended_rows()
 #[test]
 fn reconnect_keeps_the_ended_rows() {
     let fake = Fake::new();
-    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+    fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
         "title": "an old task", "cmd": ["pi", "--mode", "rpc"]}));
     fake.events_live.store(true, Ordering::SeqCst);
@@ -7415,7 +7447,7 @@ fn reconnect_keeps_the_ended_rows() {
 #[test]
 fn reconnect_keeps_every_row_until_the_hosts_report_again() {
     let fake = Fake::new();
-    fake.put_row(json!({"id": "x1", "host": "ts://h1", "namespace": "work",
+    fake.put_row(json!({"id": "x1", "host": "ts://h1", "parent": "lead",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     fake.events_live.store(true, Ordering::SeqCst);
@@ -7539,7 +7571,7 @@ fn a_mirror_of_another_start_is_dropped() {
     stop(deck, &dir);
     assert!(mirror_file(&dir, "local", "s1").exists());
 
-    fake.put_row(json!({"id": "s1", "host": "local", "namespace": "pi-rpc",
+    fake.put_row(json!({"id": "s1", "host": "local",
         "state": "running", "started_at": "2021-06-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     let deck = with_store(&fake, &dir);
@@ -7660,7 +7692,7 @@ fn a_deferred_deck_session_shows_its_mirror() {
 fn a_replay_mirror_too_far_behind_is_replaced_by_the_end_of_the_output() {
     let dir = scratch_store("mirror-replay-gap");
     let fake = Fake::new();
-    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+    fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     let r1 = SessionRef::new("local", "r1");
@@ -7719,10 +7751,10 @@ fn a_replay_mirror_too_far_behind_is_replaced_by_the_end_of_the_output() {
 fn sessions_switched_away_from_come_back_from_their_mirrors() {
     let dir = scratch_store("mirror-switch");
     let fake = Fake::new();
-    fake.put_row(json!({"id": "s3", "host": "local", "namespace": "pi-rpc",
+    fake.put_row(json!({"id": "s3", "host": "local",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
-    fake.put_row(json!({"id": "r1", "host": "local", "namespace": "work",
+    fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
         "cmd": ["pi", "--mode", "rpc"]}));
     let r1 = SessionRef::new("local", "r1");
@@ -7818,7 +7850,7 @@ fn claude_fake() -> Fake {
         ("c1", CLAUDE.to_vec()),
         ("c2", vec!["sh", "-c", script.as_str()]),
     ] {
-        fake.put_row(json!({"id": id, "host": "local", "namespace": "work",
+        fake.put_row(json!({"id": id, "host": "local", "parent": "lead",
             "state": "running", "started_at": "2020-01-01T00:00:00Z", "cmd": cmd}));
         fake.set_output(&SessionRef::new("local", id), claude_output());
     }

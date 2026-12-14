@@ -2697,7 +2697,7 @@ mod tests {
             &at(4, "/field"),
             e,
             "unknown filter field `color`",
-            "query, hosts, kinds, running_only, namespace",
+            "query, hosts, kinds, running_only",
         );
         has(
             &at(5, "/value"),

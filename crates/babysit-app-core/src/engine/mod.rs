@@ -54,13 +54,13 @@
 //! How a session opens depends on its kind and liveness, both taken from
 //! its list row (babysit's `status`; `babysit status` says `running` for a
 //! dead session):
-//! - `deck` (`pi --mode rpc` in namespace `pi-rpc`) that runs: the end of
-//!   its output, then attach and full control (with load earlier;
-//!   [`open::Body::Deck`]);
+//! - `deck` (a top-level `pi --mode rpc`, without a parent session) that
+//!   runs: the end of its output, then attach and full control (with load
+//!   earlier; [`open::Body::Deck`]);
 //! - `deck` that does not run (exited, killed, dead), and `pi_rpc` (another
-//!   `pi --mode rpc`): read-only transcript replayed from `babysit log`
-//!   (with load earlier); the driver has no command channel at all
-//!   ([`open::Body::Replay`]);
+//!   `pi --mode rpc`: a child of another session, or pi behind a wrapper):
+//!   read-only transcript replayed from `babysit log` (with load earlier);
+//!   the driver has no command channel at all ([`open::Body::Replay`]);
 //! - `claude` (Claude Code in stream-json mode): its transcript replayed
 //!   as a read-only one is; a Claude session the app controls (babysit
 //!   runs `claude` itself with stream-json input) that runs also takes

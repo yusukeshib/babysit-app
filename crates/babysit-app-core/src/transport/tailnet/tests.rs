@@ -504,16 +504,7 @@ fn run_and_title_send_the_cli_arguments() {
             assert_eq!(
                 c.args(),
                 [
-                    "run",
-                    "-d",
-                    "--no-tty",
-                    "--json",
-                    "--namespace",
-                    "pi-rpc",
-                    "--",
-                    "pi",
-                    "--mode",
-                    "rpc"
+                    "run", "-d", "--no-tty", "--json", "--", "pi", "--mode", "rpc"
                 ]
             );
             c.send(STDOUT, br#"{"id":"n1"}"#);
@@ -527,7 +518,6 @@ fn run_and_title_send_the_cli_arguments() {
     let spec = RunSpec {
         host: HOST.into(),
         id: None,
-        namespace: "pi-rpc".into(),
         command: vec!["pi".into(), "--mode".into(), "rpc".into()],
     };
     let started = async_io::block_on(t.run(&spec)).unwrap();

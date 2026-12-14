@@ -112,8 +112,8 @@ skipped.
   The app keeps the colors in `state.json`; the filter also matches color
   names (`red`). Stop always asks first in a sheet, as a Mac app
   confirms a destructive action: “Stop “title”?” with Cancel (Esc) and a
-  destructive Stop button; for a session the app did not start (one it
-  only reads), the sheet adds that its owner may still need it. When a verified update of the app is ready, it
+  destructive Stop button; for a session the app only reads (another
+  session's child, or one it did not start), the sheet adds that its owner may still need it. When a verified update of the app is ready, it
   shows as a toast floating
   at the top center of the window, over the content (nothing moves): a
   pill on a translucent material (dark in dark mode, light in light mode)

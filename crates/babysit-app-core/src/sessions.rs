@@ -26,11 +26,12 @@ use crate::ui::data::const_str;
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SessionKind {
-    /// `pi --mode rpc` in namespace `pi-rpc` (how the app starts sessions):
-    /// full control while it runs.
+    /// A top-level agent: `pi --mode rpc` run directly, without a parent
+    /// session (how the app starts sessions): full control while it runs.
     Deck,
-    /// Another `pi --mode rpc`, one the app did not start (e.g. a
-    /// subagent another program runs): read-only transcript.
+    /// Another `pi --mode rpc`: a child of another session (e.g. a
+    /// subagent pi-babysit runs) or pi behind a wrapper: read-only
+    /// transcript.
     PiRpc,
     /// Claude Code in stream-json mode (`claude -p --output-format
     /// stream-json`): controlled when babysit runs `claude` itself with
@@ -62,8 +63,9 @@ impl SessionKind {
     }
 }
 
-/// The public name of a class: a pi session the app controls is `deck`,
-/// one it only reads `pi_rpc`; any Claude session is `claude`.
+/// The public name of a class: a pi session the app controls (a
+/// top-level agent) is `deck`, one it only reads `pi_rpc`; any Claude
+/// session is `claude`.
 impl From<SessionClass> for SessionKind {
     fn from(class: SessionClass) -> Self {
         match class {
@@ -85,11 +87,11 @@ impl From<SessionClass> for SessionKind {
 }
 
 /// The kind of a list row: its class ([`crate::agent::detect`]) by its
-/// public name. `deck` needs both the `pi-rpc` namespace and pi itself as
-/// the program (`pi --mode rpc`, as the app starts it, see
+/// public name. `deck` needs pi itself as the program (`pi --mode rpc`,
+/// as the app starts it) and no parent session (see
 /// [`crate::pi::detect`]), so the app never writes RPC commands to
-/// something else that runs in that namespace, nor to a wrapper whose
-/// stdin is not pi's (`xargs pi …`, a pipeline in a shell script).
+/// another session's child, nor to a wrapper whose stdin is not pi's
+/// (`xargs pi …`, a pipeline in a shell script).
 pub fn classify(s: &SessionInfo) -> SessionKind {
     SessionKind::from(crate::agent::detect(s))
 }
@@ -108,15 +110,17 @@ pub fn command_text(cmd: &[String]) -> String {
 /// call that failed (also after earlier ones succeeded).
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// `babysit --host HOST run -d --no-tty --namespace pi-rpc --json --id ID -- pi --mode rpc`,
+/// `babysit --host HOST run -d --no-tty --json --id ID -- pi --mode rpc`,
 /// in the home folder of `host` (see [`crate::transport::RunSpec`]), with
 /// an id of the app's own ([`new_session_id`]), so a `run` whose answer
-/// was lost can be repeated without starting a second session.
+/// was lost can be repeated without starting a second session. It has no
+/// parent (the app is not a babysit session, and its babysit calls drop
+/// the variables of one it may have been started from), so it is a
+/// top-level agent the app controls.
 pub fn new_session_spec(host: &str) -> RunSpec {
     RunSpec {
         host: host.to_owned(),
         id: Some(new_session_id()),
-        namespace: crate::pi::detect::NAMESPACE.to_owned(),
         command: crate::pi::detect::pi_command(),
     }
 }
@@ -196,9 +200,10 @@ pub struct SessionRow<'a> {
     /// `host/id`.
     key: String,
     kind: SessionRowKind,
-    /// deck (namespace pi-rpc), pi_rpc (another `pi --mode rpc`, one
-    /// the app did not start), claude (Claude Code in stream-json mode)
-    /// or process (anything else).
+    /// deck (a top-level `pi --mode rpc`, no parent), pi_rpc (another
+    /// `pi --mode rpc`: a child of another session, or behind a wrapper),
+    /// claude (Claude Code in stream-json mode) or process (anything
+    /// else).
     session_kind: SessionKind,
     /// One flag per kind.
     deck: bool,
@@ -215,7 +220,6 @@ pub struct SessionRow<'a> {
     title: Option<&'a str>,
     /// The title, else the id.
     label: &'a str,
-    namespace: Option<&'a str>,
     /// The command line on one line (an exec wrapper is left out).
     command: String,
     /// Working directory, when babysit reports one (0.20.0 does not).
@@ -334,7 +338,6 @@ pub fn session_rows<'a>(
                 id: &s.id,
                 title: s.title.as_deref(),
                 label: s.title.as_deref().unwrap_or(&s.id),
-                namespace: s.namespace.as_deref(),
                 command: one_line(&command_text(&s.cmd), 60),
                 cwd: s.cwd.as_deref(),
                 state: &s.state,
@@ -905,10 +908,10 @@ mod tests {
             format!(
                 r#"[
             {{"id":"proc-new","host":"local","state":"running","started_at":"2026-12-10T20:00:00Z","cmd":["sleep","9"]}},
-            {{"id":"sub-old","host":"local","state":"running","started_at":"2026-12-10T17:00:00Z","namespace":"pi/p",{pi}}},
-            {{"id":"deck-old","host":"local","state":"running","started_at":"2026-12-10T16:00:00Z","namespace":"pi-rpc",{pi}}},
-            {{"id":"sub-new","host":"local","state":"running","started_at":"2026-12-10T19:00:00Z","namespace":"pi/p",{pi}}},
-            {{"id":"deck-new","host":"local","state":"running","started_at":"2026-12-10T18:00:00Z","namespace":"pi-rpc",{pi}}},
+            {{"id":"sub-old","host":"local","state":"running","started_at":"2026-12-10T17:00:00Z","parent":"deck-old",{pi}}},
+            {{"id":"deck-old","host":"local","state":"running","started_at":"2026-12-10T16:00:00Z","parent":null,{pi}}},
+            {{"id":"sub-new","host":"local","state":"running","started_at":"2026-12-10T19:00:00Z","parent":"deck-new",{pi}}},
+            {{"id":"deck-new","host":"local","state":"running","started_at":"2026-12-10T18:00:00Z",{pi}}},
             {{"id":"proc-old","host":"local","state":"running","started_at":"2026-12-10T15:00:00Z","cmd":["sleep","1"]}}
         ]"#
             )
@@ -946,28 +949,43 @@ mod tests {
         args.iter().map(|s| s.to_string()).collect()
     }
 
-    fn info(namespace: Option<&str>, args: &[&str]) -> SessionInfo {
-        SessionInfo::from_value(json!({"id": "x", "namespace": namespace, "cmd": args})).unwrap()
+    /// A row running `args`, started from session `parent` (none: a
+    /// top-level session).
+    fn info(parent: Option<&str>, args: &[&str]) -> SessionInfo {
+        SessionInfo::from_value(json!({"id": "x", "parent": parent, "cmd": args})).unwrap()
     }
 
     #[test]
     fn classifies_deck_subagent_and_process_rows() {
         let wrap = "stty -icanon -echo 2>/dev/null; exec \"$0\" \"$@\"";
-        // Deck: namespace pi-rpc and a pi RPC command line.
+        // Deck: a top-level pi RPC command line, whatever its namespace.
         assert_eq!(
-            classify(&info(Some("pi-rpc"), &["pi", "--mode", "rpc"])),
+            classify(&info(None, &["pi", "--mode", "rpc"])),
             SessionKind::Deck
         );
         assert_eq!(
-            classify(&info(Some("pi-rpc"), &["/usr/local/bin/pi", "--mode=rpc"])),
+            classify(&info(None, &["/usr/local/bin/pi", "--mode=rpc"])),
             SessionKind::Deck
         );
-        // Anything else in that namespace is not controlled.
+        for ns in ["pi-rpc", "pi/01a2-parent", "other"] {
+            let row = json!({"id": "x", "namespace": ns, "cmd": ["pi", "--mode", "rpc"]});
+            let row = SessionInfo::from_value(row).unwrap();
+            assert_eq!(classify(&row), SessionKind::Deck, "{ns}");
+        }
+        // A child is read-only, in the app's old namespace too.
         assert_eq!(
-            classify(&info(Some("pi-rpc"), &["sleep", "1"])),
-            SessionKind::Process
+            classify(&info(Some("lead"), &["pi", "--mode", "rpc"])),
+            SessionKind::PiRpc
         );
-        // pi behind a wrapper in that namespace is read-only: the
+        let child = json!({"id": "x", "namespace": "pi-rpc", "parent": "lead",
+            "cmd": ["pi", "--mode", "rpc"]});
+        assert_eq!(
+            classify(&SessionInfo::from_value(child).unwrap()),
+            SessionKind::PiRpc
+        );
+        // Anything else is not controlled.
+        assert_eq!(classify(&info(None, &["sleep", "1"])), SessionKind::Process);
+        // pi behind a wrapper is read-only, top-level or not: the
         // wrapper's stdin is not pi's.
         for args in [
             &["xargs", "pi", "--mode", "rpc"][..],
@@ -975,17 +993,13 @@ mod tests {
             &["sh", "-c", "cat in | pi --mode rpc"],
             &["env", "pi", "--mode", "rpc"],
         ] {
-            assert_eq!(
-                classify(&info(Some("pi-rpc"), args)),
-                SessionKind::PiRpc,
-                "{args:?}"
-            );
+            assert_eq!(classify(&info(None, args)), SessionKind::PiRpc, "{args:?}");
         }
         assert_eq!(
-            classify(&info(Some("pi-rpc"), &["pi", "--mode", "json"])),
+            classify(&info(None, &["pi", "--mode", "json"])),
             SessionKind::Process
         );
-        // pi as the arguments of an exec wrapper, in another namespace.
+        // pi as the arguments of an exec wrapper (a pi-babysit subagent).
         let sub = [
             "sh",
             "-c",
@@ -998,10 +1012,8 @@ mod tests {
             "--append-system-prompt",
             "x",
         ];
-        assert_eq!(
-            classify(&info(Some("pi/01a2-parent"), &sub)),
-            SessionKind::PiRpc
-        );
+        assert_eq!(classify(&info(Some("lead"), &sub)), SessionKind::PiRpc);
+        assert_eq!(classify(&info(None, &sub)), SessionKind::PiRpc);
         assert_eq!(
             command_text(&cmd(&sub)),
             "pi --mode rpc --model m --append-system-prompt x"
@@ -1059,7 +1071,11 @@ mod tests {
             &["sh", "-c", "env -u HOME pi --mode rpc"],
         ] {
             assert!(is_pi_rpc_command(&cmd(args)), "{args:?}");
-            assert_eq!(classify(&info(None, args)), SessionKind::PiRpc, "{args:?}");
+            assert_eq!(
+                classify(&info(Some("lead"), args)),
+                SessionKind::PiRpc,
+                "{args:?}"
+            );
         }
         // Plain processes, including scripts that only mention pi --mode rpc.
         for args in [
@@ -1078,7 +1094,7 @@ mod tests {
         ] {
             assert!(!is_pi_rpc_command(&cmd(args)), "{args:?}");
             assert_eq!(
-                classify(&info(Some("pi/p"), args)),
+                classify(&info(None, args)),
                 SessionKind::Process,
                 "{args:?}"
             );
@@ -1167,7 +1183,8 @@ mod tests {
         let sub = rows.iter().find(|r| r["id"] == "worker-2-f477e8").unwrap();
         assert_eq!(sub["read_only"], true);
         assert_eq!(sub["pi_rpc"], true);
-        assert!(sub["namespace"].as_str().unwrap().starts_with("pi/"));
+        assert!(sub.get("namespace").is_none(), "namespaces are not shown");
+        assert!(sub["raw"]["namespace"].as_str().unwrap().starts_with("pi/"));
         assert!(
             sub["command"]
                 .as_str()
@@ -1191,14 +1208,29 @@ mod tests {
     fn new_session_spec_runs_pi_in_rpc_mode() {
         let s = new_session_spec("ts://h");
         assert_eq!(s.host, "ts://h");
-        let id = s.id.expect("an id of the app's own");
+        let id = s.id.clone().expect("an id of the app's own");
         assert!(
             id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "{id}"
         );
         assert_ne!(new_session_spec("ts://h").id.unwrap(), id);
-        assert_eq!(s.namespace, "pi-rpc");
         assert_eq!(s.command, ["pi", "--mode", "rpc"]);
+        // No namespace: babysit runs it as the app asks.
+        assert_eq!(
+            crate::transport::args::run(&s, None),
+            [
+                "run",
+                "-d",
+                "--no-tty",
+                "--json",
+                "--id",
+                id.as_str(),
+                "--",
+                "pi",
+                "--mode",
+                "rpc"
+            ]
+        );
     }
 }
 

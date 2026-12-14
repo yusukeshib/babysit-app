@@ -366,7 +366,6 @@ fn dialogs_asked_before_attaching_are_answered() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         id: None,
-        namespace: "babysit-app-test".into(),
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
     .expect("start fake pi");
@@ -493,7 +492,6 @@ fn dialogs_asked_before_large_responses_are_found() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         id: None,
-        namespace: "babysit-app-test".into(),
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
     .expect("start fake pi");
@@ -588,7 +586,6 @@ fn a_long_session_opens_from_its_end_and_joins_earlier_output() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         id: None,
-        namespace: "babysit-app-test".into(),
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
     .expect("start fake pi");
@@ -733,7 +730,6 @@ fn open_live_and_resume_by_offset() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         id: None,
-        namespace: "babysit-app-test".into(),
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
     .expect("start fake pi");
@@ -885,7 +881,6 @@ fn earlier_output_is_filtered_when_babysit_can() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         id: None,
-        namespace: "babysit-app-test".into(),
         command: vec!["sh".into(), "-c".into(), format!("printf '%s\\n' {script}")],
     }))
     .expect("start printf");
@@ -965,7 +960,6 @@ fn keyed_sends_are_written_once() {
     let session = futures::executor::block_on(cli.run(&RunSpec {
         host: "local".into(),
         id: None,
-        namespace: "babysit-app-test".into(),
         command: vec!["python3".into(), "-u".into(), script.into()],
     }))
     .expect("start fake pi");

@@ -99,7 +99,6 @@ fn a_claude_session_is_detected_shown_and_prompted() {
     let session = block(cli.run(&RunSpec {
         host: "local".into(),
         id: None,
-        namespace: "babysit-app-test".into(),
         command: vec![
             claude.to_string_lossy().into_owned(),
             "-p".into(),
