@@ -26,7 +26,7 @@ use crate::pi::rpc::{
     AssistantEvent, Content, ContentBlock, ExtensionUiRequest, Kind, Line, Message, QueueUpdate,
     Record, ToolExecution, block_value,
 };
-use crate::pi::state::{Queue, Widget};
+use crate::pi::state::{PiModel, Queue, Widget};
 use crate::transcript::{
     Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, next_rev,
 };
@@ -71,7 +71,30 @@ impl Transcript {
         if let Some(s) = state.get("isStreaming").and_then(Value::as_bool) {
             self.streaming = s;
         }
-        self.pi_mut().state = Some(state);
+        let pi = self.pi_mut();
+        let before = pi.model_value();
+        pi.state = Some(state);
+        pi.model_changed_from(before);
+    }
+
+    /// pi switched to `model` (a successful `set_model`'s answer): the
+    /// state has it until the next `get_state`.
+    fn set_model(&mut self, model: &Value) {
+        let pi = self.pi_mut();
+        let before = pi.model_value();
+        let Some(Value::Object(state)) = pi.state.as_mut() else {
+            return;
+        };
+        state.insert("model".to_owned(), model.clone());
+        pi.model_changed_from(before);
+    }
+
+    /// pi reported its thinking level (`thinking_level_changed`): the state
+    /// has it until the next `get_state`.
+    fn set_thinking_level(&mut self, level: &str) {
+        if let Some(Value::Object(state)) = self.pi_mut().state.as_mut() {
+            state.insert("thinkingLevel".to_owned(), Value::String(level.to_owned()));
+        }
     }
 
     /// The session ended (see [`Transcript::session_ended`]): nothing is
@@ -790,6 +813,29 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                 // A pi without the command: no status line (and no
                 // notice after every turn).
                 t.pi_mut().session_stats = r.data.clone().filter(|d| r.success && d.is_object());
+            } else if r.command.as_deref() == Some("get_available_models") {
+                // A pi without the command: no choice of models (and no
+                // notice on every attachment).
+                t.pi_mut().models = r
+                    .data
+                    .as_ref()
+                    .filter(|_| r.success)
+                    .and_then(|d| d.get("models"))
+                    .and_then(Value::as_array)
+                    .map(|ms| ms.iter().filter_map(PiModel::from_value).collect());
+            } else if r.command.as_deref() == Some("get_available_thinking_levels") {
+                t.pi_mut().thinking_levels = r
+                    .data
+                    .as_ref()
+                    .filter(|_| r.success)
+                    .and_then(|d| d.get("levels"))
+                    .and_then(Value::as_array)
+                    .map(|ls| {
+                        ls.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    });
             } else if !r.success {
                 t.push_notice(
                     NoticeLevel::Error,
@@ -803,6 +849,10 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                 && let Some(d) = &r.data
             {
                 t.set_state(d.clone());
+            } else if r.command.as_deref() == Some("set_model")
+                && let Some(d) = r.data.as_ref().filter(|d| d.is_object())
+            {
+                t.set_model(d);
             }
         }
         Kind::AgentStart => {
@@ -824,6 +874,8 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             }
         }
         Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd => {}
+        // Shown in the status line, as pi's terminal interface shows it.
+        Kind::ThinkingLevelChanged { level } => t.set_thinking_level(level),
         // An extension's stored state: pi's terminal interface shows a
         // custom entry only through that extension's own renderer, which
         // the app does not have.

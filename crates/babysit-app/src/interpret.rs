@@ -1538,12 +1538,50 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
     let active = env.condition(&p.active);
     let color = if active { pal.accent } else { pal.secondary };
     let touch = env.touch;
-    let b = if touch {
+    let b = if let Some(text) = &p.text {
+        // Text in its role, one line cut at the end, a fill on hover (a
+        // touch screen has no hover: the text is the target, padded).
+        let style = p.style.unwrap_or(TextStyle::Caption);
+        let (size, weight, mono) = text_metrics(style);
+        let size = size * env.scale;
+        let mut b = div()
+            .id(env.element_id(&node.id))
+            .flex()
+            .flex_row()
+            .items_center()
+            .min_w_0()
+            .overflow_hidden()
+            .px(px(4.))
+            .rounded(px(RADIUS - 1.))
+            .whitespace_nowrap()
+            .text_size(px(size))
+            .line_height(px((size * 1.35).round()))
+            .font_weight(weight)
+            .font_family(font_of(mono))
+            .text_color(if active {
+                pal.accent
+            } else {
+                env.text_color(style, None, cx)
+            })
+            .hover(move |s| s.bg(pal.hover))
+            .child(div().min_w_0().truncate().child(env.text(text)));
+        if style == TextStyle::Numeric {
+            b = b.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+        }
+        if touch {
+            b = b.py(px(6.));
+        }
+        if let Some(t) = p.tooltip.as_ref().filter(|_| !touch) {
+            let t = env.text(t);
+            b = b.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx));
+        }
+        b
+    } else if touch {
         // A 44 pt button in tint.
         let b = button(
             env.element_id(&node.id),
             None,
-            Some(p.icon),
+            p.icon,
             None,
             ButtonVariant::Tinted,
             false,
@@ -1564,8 +1602,10 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             .w(px(26.))
             .h(px(24.))
             .rounded(px(RADIUS - 1.))
-            .hover(move |s| s.bg(pal.hover))
-            .child(icon_el(p.icon, color, 14.));
+            .hover(move |s| s.bg(pal.hover));
+        if let Some(icon) = p.icon {
+            b = b.child(icon_el(icon, color, 14.));
+        }
         if let Some(t) = &p.tooltip {
             let t = env.text(t);
             b = b.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx));
@@ -1582,6 +1622,9 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
     let entries = p.items.clone();
     let item = env.item.clone();
     let upward = p.upward;
+    // Typing filters a searchable menu on the Mac (no keyboard on a touch
+    // screen).
+    let searchable = p.searchable && !touch;
     let b = b
         .relative()
         .child(
@@ -1597,7 +1640,10 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
                 .unwrap_or_else(|| Bounds::new(e.position, Size::default()));
             let (at, corner) = menu_placement(b, window.viewport_size(), upward, touch);
             let (entries, item) = (entries.clone(), item.clone());
-            let _ = view.update(cx, |v, cx| v.open_menu_at(at, corner, entries, item, cx));
+            let _ = view.update(cx, |v, cx| {
+                v.open_menu_at(at, corner, entries, item, cx);
+                v.set_menu_searchable(searchable, cx);
+            });
         });
     b.into_any_element()
 }

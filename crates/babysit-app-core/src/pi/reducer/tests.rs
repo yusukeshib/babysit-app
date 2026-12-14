@@ -1765,3 +1765,172 @@ fn tool_result_messages_add_nothing_to_the_items() {
         .any(|b| b["type"] == "image");
     assert!(image);
 }
+
+fn resp(command: &str, data: Value) -> Line {
+    line(json!({"type": "response", "command": command, "success": true, "data": data}))
+}
+
+fn model(provider: &str, id: &str, name: Option<&str>, reasoning: bool) -> Value {
+    let mut m =
+        json!({"provider": provider, "id": id, "reasoning": reasoning, "contextWindow": 1000});
+    if let Some(n) = name {
+        m["name"] = json!(n);
+    }
+    m
+}
+
+/// The model settings come from pi's answers only: the current model and
+/// level from `get_state`, the options from `get_available_models` and
+/// `get_available_thinking_levels`; nothing is known before them.
+#[test]
+fn model_settings_come_from_pis_answers() {
+    let mut t = Transcript::new();
+    let s = t.model_settings();
+    assert_eq!(s, crate::agent::ModelSettingsData::default());
+
+    let opus = model(
+        "anthropic",
+        "claude-opus-5-5",
+        Some("Claude Opus 5.5"),
+        true,
+    );
+    let mini = model("openrouter", "openai/gpt-mini", None, false);
+    apply(
+        &mut t,
+        &resp("get_state", json!({"model": opus, "thinkingLevel": "high"})),
+    );
+    apply(
+        &mut t,
+        &resp(
+            "get_available_models",
+            json!({"models": [opus, mini, {"id": "no-provider"}]}),
+        ),
+    );
+    apply(
+        &mut t,
+        &resp(
+            "get_available_thinking_levels",
+            json!({"levels": ["off", "low", "high"]}),
+        ),
+    );
+    let s = serde_json::to_value(t.model_settings()).unwrap();
+    assert_eq!(
+        s,
+        json!({
+            "model": {"value": "anthropic/claude-opus-5-5", "id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
+            "thinking": {"value": "high", "label": "high"},
+            "models": [
+                {"value": "anthropic/claude-opus-5-5", "id": "claude-opus-5-5",
+                 "label": "Claude Opus 5.5", "group": "anthropic", "checked": true},
+                {"value": "openrouter/openai/gpt-mini", "id": "openai/gpt-mini",
+                 "label": "openai/gpt-mini", "group": "openrouter", "checked": false},
+            ],
+            "thinking_levels": [
+                {"value": "off", "label": "off", "checked": false},
+                {"value": "low", "label": "low", "checked": false},
+                {"value": "high", "label": "high", "checked": true},
+            ],
+        })
+    );
+    assert!(t.items.is_empty(), "answers make no items");
+
+    // A level reported by pi (any client's change) shows at once.
+    apply(
+        &mut t,
+        &line(json!({"type": "thinking_level_changed", "level": "off"})),
+    );
+    let s = t.model_settings();
+    assert_eq!(s.thinking.as_ref().unwrap().label, "thinking off");
+    assert!(s.thinking_levels[0].checked);
+    assert!(t.items.is_empty(), "no raw record for it");
+
+    // An accepted model change shows at once; the levels known were the
+    // old model's, and a model without reasoning has none.
+    apply(&mut t, &resp("set_model", mini.clone()));
+    let s = t.model_settings();
+    assert_eq!(
+        s.model.as_ref().unwrap().value,
+        "openrouter/openai/gpt-mini"
+    );
+    assert!(s.models[1].checked && !s.models[0].checked);
+    assert_eq!(s.thinking, None);
+    assert!(s.thinking_levels.is_empty());
+    assert_eq!(t.pi().thinking_levels, None);
+}
+
+/// A pi without the list commands answers them with an error: no choice,
+/// and no notice on every attachment. A refused change is a notice.
+#[test]
+fn failed_option_answers_are_silent_and_refused_changes_are_notices() {
+    let mut t = Transcript::new();
+    for command in ["get_available_models", "get_available_thinking_levels"] {
+        apply(
+            &mut t,
+            &line(
+                json!({"type": "response", "command": command, "success": false,
+                "error": format!("Unknown command: {command}")}),
+            ),
+        );
+    }
+    assert!(t.items.is_empty());
+    assert_eq!(t.pi().models, None);
+    apply(
+        &mut t,
+        &line(
+            json!({"type": "response", "command": "set_model", "success": false,
+            "error": "No API key for x/y"}),
+        ),
+    );
+    assert_eq!(kinds(&t), ["notice"]);
+}
+
+/// The option answers are not kept in a transcript's history (they are
+/// asked for again on every attachment); a rebuild keeps those of the
+/// transcript it replaces, the levels only for the same model.
+#[test]
+fn option_answers_are_skipped_by_the_history_and_kept_by_rebuilds() {
+    use crate::agent::Keep;
+    let models = resp("get_available_models", json!({"models": []}));
+    let levels = resp("get_available_thinking_levels", json!({"levels": []}));
+    let state = resp("get_state", json!({}));
+    for controlled in [false, true] {
+        assert_eq!(crate::pi::agent::keep(&models, controlled), Keep::Skip);
+        assert_eq!(crate::pi::agent::keep(&levels, controlled), Keep::Skip);
+        assert_eq!(crate::pi::agent::keep(&state, controlled), Keep::Line);
+    }
+
+    let opus = model("anthropic", "claude-opus-5-5", None, true);
+    let mut old = Transcript::new();
+    apply(
+        &mut old,
+        &resp("get_state", json!({"model": opus, "thinkingLevel": "low"})),
+    );
+    apply(
+        &mut old,
+        &resp("get_available_models", json!({"models": [opus]})),
+    );
+    apply(
+        &mut old,
+        &resp(
+            "get_available_thinking_levels",
+            json!({"levels": ["off", "low"]}),
+        ),
+    );
+    let mut same = Transcript::new();
+    apply(
+        &mut same,
+        &resp("get_state", json!({"model": opus, "thinkingLevel": "low"})),
+    );
+    same.keep_status_of(&old);
+    assert_eq!(same.model_settings(), old.model_settings());
+
+    let other = model("anthropic", "claude-haiku-5-5", None, true);
+    let mut changed = Transcript::new();
+    apply(
+        &mut changed,
+        &resp("get_state", json!({"model": other, "thinkingLevel": "low"})),
+    );
+    changed.keep_status_of(&old);
+    assert_eq!(changed.model_settings().models.len(), 1);
+    assert!(changed.model_settings().thinking_levels.is_empty());
+}

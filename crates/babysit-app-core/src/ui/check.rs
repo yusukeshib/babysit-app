@@ -276,6 +276,17 @@ impl Checker {
             if let Some(c) = &e.visible {
                 self.condition(&format!("{ep}/visible"), c, ectx);
             }
+            if let Some(g) = &e.group {
+                if e.for_each.is_some() && e.label.is_some() {
+                    self.path(&format!("{ep}/group"), g, ectx, false);
+                } else {
+                    self.warning(
+                        &format!("{ep}/group"),
+                        "`group` applies to a `label` entry with `for_each`; ignored",
+                        Some("`group` with `for_each` and `label`".into()),
+                    );
+                }
+            }
             if let Some(t) = &e.tag {
                 self.path(&format!("{ep}/tag"), t, ectx, false);
                 if e.action.is_none() {
@@ -1125,6 +1136,23 @@ impl Checker {
             }
             "menu_button" => {
                 let t: MenuButtonProps = self.props(p, &ty, &props)?;
+                if t.icon.is_some() == t.text.is_some() {
+                    self.error(
+                        p,
+                        "a menu_button shows one of `icon` or `text`",
+                        Some("\"icon\": \"filter\", or \"text\": \"{{ path }}\"".into()),
+                    );
+                }
+                if let Some(s) = &t.text {
+                    self.template_string(&format!("{p}/text"), s, ctx);
+                }
+                if t.style.is_some() && t.text.is_none() {
+                    self.warning(
+                        &format!("{p}/style"),
+                        "`style` applies to a menu_button's `text`; an icon ignores it",
+                        Some("`style` with `text`".into()),
+                    );
+                }
                 if let Some(a) = &t.active {
                     self.condition(&format!("{p}/active"), a, ctx);
                 }

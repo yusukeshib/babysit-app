@@ -13,7 +13,9 @@ pub const LABEL: &str = "Claude";
 /// Prompts only: Claude Code's stream-json input takes user messages,
 /// answers none of them by an id, and has no documented interrupt, queue
 /// or permission prompt commands. The status line has the model and the
-/// cost.
+/// cost. Changing the model or the effort needs its control protocol
+/// (`control_request`), which is not officially documented: the model and
+/// the effort show, read-only.
 pub const CAPABILITIES: Capabilities = Capabilities {
     prompt: true,
     steer: false,
@@ -23,6 +25,8 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     raw_commands: false,
     acks_by_id: false,
     status_line: true,
+    set_model: false,
+    set_thinking: false,
 };
 
 /// `cmd` as a stream-json input line. Only a prompt encodes, as a user
@@ -39,6 +43,8 @@ pub fn encode(cmd: AgentCommand<'_>) -> Result<Encoded, Unsupported> {
         AgentCommand::ClearQueue => refused("queue commands"),
         AgentCommand::DialogAnswer { .. } => refused("dialog answers"),
         AgentCommand::Raw(_) => refused("raw commands"),
+        AgentCommand::SetModel { .. } => refused("model changes"),
+        AgentCommand::SetThinking { .. } => refused("effort changes"),
     }
 }
 
@@ -123,6 +129,8 @@ mod tests {
             AgentCommand::Abort,
             AgentCommand::ClearQueue,
             AgentCommand::Raw(&json!({"type": "user"})),
+            AgentCommand::SetModel { value: "sonnet" },
+            AgentCommand::SetThinking { value: "high" },
         ] {
             assert!(AgentId::Claude.encode(cmd, None).is_err(), "{cmd:?}");
         }

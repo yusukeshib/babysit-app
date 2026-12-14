@@ -161,6 +161,23 @@ pub enum Action {
         id: String,
         rpc: Value,
     },
+    /// Switch the open session's model to option `value` of
+    /// `$.current.model_settings.models`, on the live path as
+    /// [`Action::SendRpc`] is: only while connected, and only to a model
+    /// offered now. The reply comes once it is written; the status line
+    /// follows the agent's answer.
+    SetModel {
+        host: String,
+        id: String,
+        value: String,
+    },
+    /// Switch the open session's thinking level to option `value` of
+    /// `$.current.model_settings.thinking_levels`, as [`Action::SetModel`].
+    SetThinking {
+        host: String,
+        id: String,
+        value: String,
+    },
     /// Answer the open (deck) session's pending extension dialog
     /// `request_id` with an `extension_ui_response`: `{"value": text}`
     /// (select, input, editor), `{"confirmed": bool}` (confirm) or
@@ -276,6 +293,8 @@ impl Action {
             | Action::Abort { .. }
             | Action::Dequeue { .. }
             | Action::SendRpc { .. }
+            | Action::SetModel { .. }
+            | Action::SetThinking { .. }
             | Action::AnswerDialog { .. }
             | Action::RetryOutbox { .. } => true,
             // Reading sessions, and the app's own state (the filter,
@@ -310,6 +329,8 @@ impl Action {
             | Action::Abort { host, id }
             | Action::Dequeue { host, id }
             | Action::SendRpc { host, id, .. }
+            | Action::SetModel { host, id, .. }
+            | Action::SetThinking { host, id, .. }
             | Action::AnswerDialog { host, id, .. }
             | Action::CancelOutbox { host, id, .. }
             | Action::RetryOutbox { host, id, .. }

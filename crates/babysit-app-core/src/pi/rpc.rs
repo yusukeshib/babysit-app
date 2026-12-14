@@ -68,6 +68,11 @@ pub enum Kind {
     /// An extension stored a custom session entry (`pi.appendEntry()`):
     /// its own state, not part of the conversation.
     EntryAppended,
+    /// The session's thinking level changed (from any client, or pi
+    /// itself when the model changed).
+    ThinkingLevelChanged {
+        level: String,
+    },
     /// A `type` the app does not know (or no `type` at all).
     Unknown,
     /// A known `type` whose typed parse failed.
@@ -124,6 +129,9 @@ impl Kind {
             "extension_ui_request" => typed(raw, Kind::ExtensionUiRequest),
             "queue_update" => typed(raw, Kind::QueueUpdate),
             "entry_appended" => Kind::EntryAppended,
+            "thinking_level_changed" => {
+                field(raw, "level", |level| Kind::ThinkingLevelChanged { level })
+            }
             _ => Kind::Unknown,
         }
     }
@@ -406,6 +414,18 @@ pub mod command {
     }
     pub fn get_session_stats() -> Value {
         json!({"type": "get_session_stats"})
+    }
+    pub fn get_available_models() -> Value {
+        json!({"type": "get_available_models"})
+    }
+    pub fn get_available_thinking_levels() -> Value {
+        json!({"type": "get_available_thinking_levels"})
+    }
+    pub fn set_model(provider: &str, model_id: &str) -> Value {
+        json!({"type": "set_model", "provider": provider, "modelId": model_id})
+    }
+    pub fn set_thinking_level(level: &str) -> Value {
+        json!({"type": "set_thinking_level", "level": level})
     }
     pub fn extension_ui_cancel(request_id: &str) -> Value {
         extension_ui_response(request_id, &DialogAnswer::Cancelled)

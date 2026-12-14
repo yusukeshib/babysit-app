@@ -208,7 +208,8 @@ async fn open_and_prompt<T: Transport>(transport: &T, session: SessionRef, promp
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut sent = false;
         // After the run settled the driver asks for the state and the
-        // session stats (the status line); the run ends with their answers.
+        // session stats (the status line); the run ends with their answers
+        // (and what is asked after them, see `until_quiet`).
         let mut settled = false;
         let mut refreshed = false;
         loop {
@@ -256,6 +257,7 @@ async fn open_and_prompt<T: Transport>(transport: &T, session: SessionRef, promp
                 break;
             }
         }
+        until_quiet(&mut up_rx, &mut run).await;
         drop(cmd_tx); // closes the driver
         while let Some(u) = up_rx.next().await {
             apply_update(&mut run.transcript, &u);
@@ -266,6 +268,26 @@ async fn open_and_prompt<T: Transport>(transport: &T, session: SessionRef, promp
     let (result, run) = futures::join!(driver, collector);
     result.expect("driver");
     run
+}
+
+/// Takes the updates that come until the session is quiet for a while. A
+/// refresh asked while an earlier one was outstanding is sent once that is
+/// answered (e.g. the thinking levels a reconnect's probe asked for, then
+/// those after a run's `get_state`): a client closed before its answers
+/// came would leave them in the output, after what it read.
+async fn until_quiet(up_rx: &mut mpsc::UnboundedReceiver<Update>, run: &mut Run) {
+    loop {
+        let next = up_rx.next();
+        let quiet = async_io::Timer::after(Duration::from_millis(500));
+        pin_mut!(next, quiet);
+        match select(next, quiet).await {
+            Either::Left((Some(u), _)) => {
+                apply_update(&mut run.transcript, &u);
+                run.updates.push(u);
+            }
+            _ => break,
+        }
+    }
 }
 
 /// Runs a client of `session` until `step` returns true. `step` is called
@@ -307,6 +329,7 @@ async fn client<T: Transport>(
                 break;
             }
         }
+        until_quiet(&mut up_rx, &mut run).await;
         drop(cmd_tx);
         while let Some(u) = up_rx.next().await {
             apply_update(&mut run.transcript, &u);
@@ -632,8 +655,6 @@ fn a_long_session_opens_from_its_end_and_joins_earlier_output() {
             let shown = numbered(&window);
             assert_eq!(shown.last(), Some(&3999));
             assert!(shown.windows(2).all(|w| w[1] == w[0] + 1), "contiguous");
-            // The attach starts where the window ends: the first line after
-            // it is the first after the window's last.
             let last_end = frames.last().unwrap().end;
             let first_live = second
                 .updates
@@ -643,7 +664,27 @@ fn a_long_session_opens_from_its_end_and_joins_earlier_output() {
                     _ => None,
                 })
                 .expect("a live line");
-            assert_eq!(first_live, last_end);
+            // The attach starts where the window ends: the first line after
+            // it is the first after the window's last, but for command
+            // responses, which a window leaves out (the client's answers to
+            // what it asked when the attachment worked can come before
+            // the attach's first line).
+            assert!(first_live >= last_end, "{first_live} < {last_end}");
+            let mut between = Vec::new();
+            let mut log = cli.log(&session, last_end, false).unwrap();
+            futures::AsyncReadExt::read_to_end(&mut log.reader, &mut between)
+                .await
+                .unwrap();
+            let between = &between[..((first_live - last_end) as usize).min(between.len())];
+            for l in between.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                let v: serde_json::Value = serde_json::from_slice(l).unwrap_or_default();
+                assert_eq!(
+                    v["type"],
+                    "response",
+                    "only responses between the window and the attach: {}",
+                    String::from_utf8_lossy(l)
+                );
+            }
             assert_eq!(user_texts(&second.transcript).last().unwrap(), "after");
 
             // 3. Scrolling up: the output before the window joins it.

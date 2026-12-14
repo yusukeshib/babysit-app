@@ -989,7 +989,8 @@ backend (`agent`) does. A backend provides:
   `state.json`'s filter).
 - Capabilities (`Capabilities`): prompts, steering, interrupts, taking
   the queue back, dialogs, raw commands (`send_rpc`), whether the agent
-  answers a command by its id, a status line. The `$.session.can_*`
+  answers a command by its id, a status line, changing the model and the
+  thinking level (`set_model`, `set_thinking`). The `$.session.can_*`
   flags and `needs_attention` follow them, and the engine refuses a
   command the controlled session's agent does not take.
 - The control path (`ControlPath`): `Attached`, the backend's own driver
@@ -1010,7 +1011,7 @@ backend (`agent`) does. A backend provides:
   transcript.
 - Encoding: the engine's commands (`AgentCommand`: a prompt that may
   steer, an interrupt, taking the queue back, a dialog answer, a raw
-  command) in the agent's format, the texts an accepted queue command
+  command, a model or thinking level option) in the agent's format, the texts an accepted queue command
   took, and what a raw command is (`RawKind`: a prompt, which must not
   overtake the outbox, or a dialog answer).
 - Transcript state: the transcript (`transcript::Transcript`) holds the
@@ -1018,7 +1019,31 @@ backend (`agent`) does. A backend provides:
   pi's `pi::state::PiState`: the status line's data, extension state,
   the queue, the reducer's bookkeeping). `$.current.state`, `stats`,
   `extension`, `footer` and `queue` are the sections the backend makes
-  from it (`AgentSections`); their shape is pi's.
+  from it (`AgentSections`); their shape is pi's. `model_settings` is
+  the one section of a common shape (`ModelSettingsData`, see below).
+- Model settings: the current model and thinking level, and the options
+  the agent offers for them, in `$.current.model_settings`. The app holds
+  no models, levels or rules of its own: the options are what the agent
+  reported while the session runs, and an option's `value` is the
+  backend's (the engine and the definition pass it back). `set_model` and
+  `set_thinking` take the live path, as `send_rpc` does: only while
+  connected on an attachment, and only to an option offered now
+  (`$.session.can_set_model`, `can_set_thinking`: a model to switch to,
+  more than one level). pi: the options come from
+  `get_available_models` (asked when an attachment is first answered:
+  pi reads it) and `get_available_thinking_levels` (the current model's,
+  asked after each of the app's `get_state` answers, and forgotten when
+  the model changes); a value is `<provider>/<modelId>`; a change is
+  `set_model` or `set_thinking_level`, whose accepted answer asks for the
+  state again (`set_model`'s answer has the new model, and pi reports
+  `thinking_level_changed`, which the status line shows at once). The
+  answers with the options are left out of the history (and so of the
+  mirrors): a rebuild keeps the options of the transcript it replaces, the
+  levels only for the same model. A pi without the commands answers them
+  with an error, which shows nothing: there is no choice then. pi changes
+  only the session (not its settings' defaults). A change another client
+  or pi itself makes (an extension, the agent's own tool) shows once the
+  app asks for the state again: after a run, or a change of its own.
 
 Dispatch is a closed enum (`AgentId`: `Pi`, and `Claude`, the example
 below) matched in the functions of `agent`, which call the agent's own
@@ -1050,8 +1075,11 @@ Code support.
   without `send --key` fails its prompts (no attachment to fall back
   to).
 - Capabilities: prompts and a status line (the model of the last
-  `system`/`init`, the cost of the last `result`); no steering,
-  interrupt, queue, dialogs or raw commands, which the engine refuses
+  `system`/`init`, the cost of the last `result`); its model settings
+  have the model and the effort of the last `system`/`init` (`effort`),
+  without options: changing them needs the control protocol (below). No
+  steering, interrupt, queue, dialogs, raw commands or model and effort
+  changes, which the engine refuses
   (`$.session.can_abort` and `needs_attention` stay false), and no
   prompt longer than the outbox takes (100 KiB of JSON).
 - Transcript: `assistant` text and thinking blocks into an assistant
@@ -1065,8 +1093,8 @@ Code support.
 Limits: it is written from the documented stream-json format, and its
 fixture (`tests/fixtures/claude-session.jsonl`) and fake
 (`tests/fake_claude.py`) are hand-written from it, not captured from a
-real CLI. Interrupts and permission prompts are not implemented: the
-control protocol they need (`control_request` / `control_response`) is
+real CLI. Interrupts, permission prompts and model or effort changes are
+not implemented: the control protocol they need (`control_request` / `control_response`) is
 not officially documented (its lines show raw). The app's prompts show in
 the transcript only when the session runs with
 `--replay-user-messages`: otherwise Claude does not print them.

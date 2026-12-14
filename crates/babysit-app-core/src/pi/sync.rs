@@ -169,6 +169,11 @@ pub struct SyncState {
     /// The status line's `get_session_stats` and `get_state` refreshes.
     stats_refresh: Refresh,
     state_refresh: Refresh,
+    /// The options of `$.current.model_settings`: the models pi offers
+    /// (`get_available_models`) and the current model's thinking levels
+    /// (`get_available_thinking_levels`).
+    models_refresh: Refresh,
+    levels_refresh: Refresh,
     /// Long responses to other clients skipped without parsing them (see
     /// [`SyncState::on_frame`]).
     pub skipped: u64,
@@ -229,6 +234,8 @@ impl SyncState {
             answered: false,
             stats_refresh: Refresh::default(),
             state_refresh: Refresh::default(),
+            models_refresh: Refresh::default(),
+            levels_refresh: Refresh::default(),
             skipped: 0,
             before: None,
             window: None,
@@ -305,8 +312,18 @@ impl SyncState {
     pub fn attached(&mut self) {
         self.unanswered.clear();
         self.answered = false;
-        self.stats_refresh.outstanding = None;
-        self.state_refresh.outstanding = None;
+        for refresh in self.refreshes() {
+            refresh.outstanding = None;
+        }
+    }
+
+    fn refreshes(&mut self) -> [&mut Refresh; 4] {
+        [
+            &mut self.stats_refresh,
+            &mut self.state_refresh,
+            &mut self.models_refresh,
+            &mut self.levels_refresh,
+        ]
     }
 
     /// A command written when the current attachment started was answered.
@@ -400,8 +417,11 @@ impl SyncState {
     /// Notes what `line` makes the status line need (see
     /// [`crate::pi::stats`]): the session stats after each assistant
     /// message, and the state too (model, thinking level) once a run
-    /// settles. Never on a timer. The commands come from
-    /// [`SyncState::take_refresh`].
+    /// settles or the model or thinking level was changed (our successful
+    /// `set_model`, `cycle_model`, `set_thinking_level` or
+    /// `cycle_thinking_level`); and the thinking levels after each of our
+    /// `get_state` answers (the model may have changed). Never on a timer.
+    /// The commands come from [`SyncState::take_refresh`].
     pub fn refresh_after(&mut self, line: &Line) {
         let Line::Json(r) = line else {
             return;
@@ -412,6 +432,13 @@ impl SyncState {
                 self.state_refresh.wanted = true;
                 self.stats_refresh.wanted = true;
             }
+            Kind::Response(resp) if resp.success => match resp.command.as_deref() {
+                Some("get_state") => self.levels_refresh.wanted = true,
+                Some(
+                    "set_model" | "cycle_model" | "set_thinking_level" | "cycle_thinking_level",
+                ) => self.state_refresh.wanted = true,
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -430,6 +457,16 @@ impl SyncState {
         if self.stats_refresh.due() {
             let (id, bytes) = self.prepare_with_id(command::get_session_stats());
             self.stats_refresh.sent(id);
+            out.push(bytes);
+        }
+        if self.models_refresh.due() {
+            let (id, bytes) = self.prepare_with_id(command::get_available_models());
+            self.models_refresh.sent(id);
+            out.push(bytes);
+        }
+        if self.levels_refresh.due() {
+            let (id, bytes) = self.prepare_with_id(command::get_available_thinking_levels());
+            self.levels_refresh.sent(id);
             out.push(bytes);
         }
         out
@@ -458,11 +495,14 @@ impl SyncState {
             {
                 self.answered = true;
                 self.unanswered.clear();
+                // pi reads this attachment: ask for the models it offers
+                // now (they may have changed since the last attachment).
+                self.models_refresh.wanted = true;
             }
             let ours = resp.id.as_deref().is_some_and(|id| self.is_ours(id));
             if let Some(id) = &resp.id {
                 self.given.remove(id);
-                for refresh in [&mut self.stats_refresh, &mut self.state_refresh] {
+                for refresh in self.refreshes() {
                     if refresh.outstanding.as_ref() == Some(id) {
                         refresh.outstanding = None;
                     }
@@ -1594,6 +1634,77 @@ mod tests {
         assert!(s.take_refresh().is_empty());
     }
 
+    /// The options of the model settings: the models once per attachment
+    /// (when pi first answers it), the thinking levels after each of our
+    /// `get_state` answers, and the state after a change of model or level
+    /// was accepted (another client's change is not ours: its answer is
+    /// not read, and a run's end refreshes the state anyway).
+    #[test]
+    fn model_options_are_asked_for_on_attaching_and_after_changes() {
+        let mut s = SyncState::with_prefix("c");
+        let start = s.start_commands();
+        let id_of = |b: &[u8]| {
+            serde_json::from_slice::<Value>(b).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let state = id_of(&start[0]);
+        let l = s
+            .on_line(line(response(&state, "get_state", json!({}))))
+            .unwrap();
+        s.refresh_after(&l);
+        let asked = s.take_refresh();
+        assert_eq!(
+            types_of(&asked),
+            ["get_available_models", "get_available_thinking_levels"]
+        );
+        for (b, command) in asked
+            .iter()
+            .zip(["get_available_models", "get_available_thinking_levels"])
+        {
+            let l = s
+                .on_line(line(response(&id_of(b), command, json!({}))))
+                .unwrap();
+            s.refresh_after(&l);
+        }
+        assert!(s.take_refresh().is_empty(), "once");
+
+        // Our accepted change: the state, then the levels of its model.
+        let set = s.prepare(json!({"type": "set_model", "provider": "p", "modelId": "m"}));
+        let l = s
+            .on_line(line(response(&id_of(&set), "set_model", json!({}))))
+            .unwrap();
+        s.refresh_after(&l);
+        let asked = s.take_refresh();
+        assert_eq!(types_of(&asked), ["get_state"]);
+        let l = s
+            .on_line(line(response(&id_of(&asked[0]), "get_state", json!({}))))
+            .unwrap();
+        s.refresh_after(&l);
+        assert_eq!(
+            types_of(&s.take_refresh()),
+            ["get_available_thinking_levels"]
+        );
+
+        // A refused change asks for nothing.
+        let set = s.prepare(json!({"type": "set_thinking_level", "level": "x"}));
+        let refused = json!({"id": id_of(&set), "type": "response",
+            "command": "set_thinking_level", "success": false, "error": "no"});
+        let l = s.on_line(line(refused)).unwrap();
+        s.refresh_after(&l);
+        assert!(s.take_refresh().is_empty());
+
+        // A new attachment asks for the models again once pi answers it.
+        s.attached();
+        let probe = s.probe_commands();
+        let l = s
+            .on_line(line(response(&id_of(&probe[0]), "get_state", json!({}))))
+            .unwrap();
+        s.refresh_after(&l);
+        assert_eq!(types_of(&s.take_refresh()), OPTIONS);
+    }
+
     /// A catch-up through many assistant messages asks for the stats once,
     /// and once more when more came while that was asked; a new attachment
     /// asks again (the answer on the old one may never come).
@@ -2222,6 +2333,8 @@ mod tests {
     }
 
     const START: [&str; 2] = ["get_state", "get_session_stats"];
+    /// What follows pi's answer to `get_state` on a new attachment.
+    const OPTIONS: [&str; 2] = ["get_available_models", "get_available_thinking_levels"];
 
     fn response(id: &str, command: &str, data: Value) -> Value {
         json!({"id": id, "type": "response", "command": command, "success": true, "data": data})
@@ -2282,7 +2395,7 @@ mod tests {
         assert_eq!(h.count(|u| matches!(u, Update::Synced)), 1);
         h.advance(APP_SYNC_TIMEOUT * 4);
         assert_eq!(h.attaches(), 2);
-        assert_eq!(h.writes(1).len(), 2);
+        assert_eq!(h.types(1)[2..], OPTIONS);
         let written: Vec<String> = (0..2).flat_map(|i| h.types(i)).collect();
         assert!(!written.iter().any(|t| t == "get_messages"), "{written:?}");
     }
@@ -2495,7 +2608,8 @@ mod tests {
         h.output(0, response(&state, "get_state", json!({})));
         h.advance(APP_SYNC_TIMEOUT * 4);
         assert_eq!(h.attaches(), 1);
-        assert_eq!(h.writes(0).len(), 2);
+        // Then the options of the model settings, once.
+        assert_eq!(h.types(0)[2..], OPTIONS);
     }
 
     /// Input to a resumed transcript's attachment can get lost too: what it

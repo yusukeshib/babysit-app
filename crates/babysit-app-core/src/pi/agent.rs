@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::agent::{
-    AgentCommand, Capabilities, CommandResponse, Encoded, Keep, LineFacts, RawKind,
+    AgentCommand, Capabilities, CommandResponse, Encoded, Keep, LineFacts, RawKind, Unsupported,
 };
 use crate::pi::rpc::{Kind, Line, Response, StreamingBehavior, command};
 
@@ -14,7 +14,8 @@ use crate::pi::rpc::{Kind, Line, Response, StreamingBehavior, command};
 pub const LABEL: &str = "pi";
 
 /// Everything: pi steers a prompt sent while it streams, answers every
-/// command but a dialog answer by its id, and reports its status line.
+/// command but a dialog answer by its id, reports its status line, and
+/// switches models and thinking levels (`set_model`, `set_thinking_level`).
 pub const CAPABILITIES: Capabilities = Capabilities {
     prompt: true,
     steer: true,
@@ -24,13 +25,30 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     raw_commands: true,
     acks_by_id: true,
     status_line: true,
+    set_model: true,
+    set_thinking: true,
 };
+
+/// A model option's value: `<provider>/<modelId>`. A provider has no `/`
+/// (a model id may: OpenRouter's `anthropic/claude-…`), so the value splits
+/// at the first one ([`model_of_value`]).
+pub fn model_value(provider: &str, id: &str) -> String {
+    format!("{provider}/{id}")
+}
+
+/// The provider and model id of a model option's value ([`model_value`]).
+pub fn model_of_value(value: &str) -> Option<(&str, &str)> {
+    value
+        .split_once('/')
+        .filter(|(p, id)| !p.is_empty() && !id.is_empty())
+}
 
 /// `cmd` as a pi RPC command, with id `id` when given. A prompt that may
 /// steer says `streamingBehavior: "steer"`, which pi reads only while a
 /// run streams. A dialog answer (`extension_ui_response`) has the
-/// request's id, and pi does not answer it.
-pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Encoded {
+/// request's id, and pi does not answer it. A model value that is not
+/// one of pi's ([`model_value`]) is refused.
+pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupported> {
     let mut value = match cmd {
         AgentCommand::Prompt { text, steer } => {
             command::prompt(text, steer.then_some(StreamingBehavior::Steer))
@@ -38,21 +56,27 @@ pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Encoded {
         AgentCommand::Abort => command::abort(),
         AgentCommand::ClearQueue => command::clear_queue(),
         AgentCommand::DialogAnswer { request_id, answer } => {
-            return Encoded {
+            return Ok(Encoded {
                 value: command::extension_ui_response(request_id, answer),
                 expects_response: false,
-            };
+            });
         }
         AgentCommand::Raw(v) => v.clone(),
+        AgentCommand::SetModel { value } => {
+            let (provider, model) = model_of_value(value)
+                .ok_or_else(|| Unsupported(format!("`{value}` is not a pi model")))?;
+            command::set_model(provider, model)
+        }
+        AgentCommand::SetThinking { value } => command::set_thinking_level(value),
     };
     if let Some(id) = id {
         value["id"] = json!(id);
     }
     let expects_response = !matches!(describe(&value), RawKind::DialogAnswer { .. });
-    Encoded {
+    Ok(Encoded {
         value,
         expects_response,
-    }
+    })
 }
 
 /// What pi command `raw` is, by its `type`: `prompt`, `steer` and
@@ -119,8 +143,21 @@ pub fn keep(line: &Line, controlled: bool) -> Keep {
             needed: ev.kind.starts_with("toolcall"),
         },
         Kind::MessageEnd(_) => Keep::MessageEnd,
+        // The options pi offers are asked for again on every attachment
+        // and are only of use while the session runs (see
+        // `crate::agent::ModelSettingsData`): a rebuild keeps those of the
+        // transcript it replaces (`PiState::keep_status_of`).
+        Kind::Response(r) if is_options_command(r.command.as_deref()) => Keep::Skip,
         _ => Keep::Line,
     }
+}
+
+/// Whether `command` asks for the options of `$.current.model_settings`.
+pub fn is_options_command(command: Option<&str>) -> bool {
+    matches!(
+        command,
+        Some("get_available_models" | "get_available_thinking_levels")
+    )
 }
 
 /// A pi command response as the engine reads it.
@@ -294,5 +331,40 @@ mod tests {
             !AgentId::Pi
                 .is_failed_response(br#"{"type":"response","command":"prompt","success":true}"#)
         );
+    }
+
+    /// A model option's value is `<provider>/<modelId>`, split at the first
+    /// `/` (a model id may have more); the thinking level is sent as is.
+    #[test]
+    fn model_settings_encode_as_pi_commands() {
+        assert_eq!(
+            encoded(
+                AgentCommand::SetModel {
+                    value: "openrouter/openai/gpt-x"
+                },
+                Some("c-1")
+            )
+            .value,
+            json!({"type": "set_model", "provider": "openrouter", "modelId": "openai/gpt-x", "id": "c-1"})
+        );
+        assert_eq!(
+            model_value("openrouter", "openai/gpt-x"),
+            "openrouter/openai/gpt-x"
+        );
+        for bad in ["no-slash", "/id", "provider/"] {
+            assert!(
+                AgentId::Pi
+                    .encode(AgentCommand::SetModel { value: bad }, None)
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let level = encoded(AgentCommand::SetThinking { value: "high" }, None);
+        assert_eq!(
+            level.value,
+            json!({"type": "set_thinking_level", "level": "high"})
+        );
+        assert!(level.expects_response);
+        assert_eq!(describe(&level.value), RawKind::Other);
     }
 }

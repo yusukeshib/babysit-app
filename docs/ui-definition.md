@@ -334,6 +334,16 @@ refused.
   session such as a subagent); a second one kills it, and `cancel_stop` (or any other
   action but `load_earlier`) drops it. The default definition asks in a
   sheet.
+- **Menu buttons**: a `menu_button` shows an `icon` or a `text` (one of
+  them; `{{ path }}` interpolation, in its `style`, default `caption`,
+  cut at the end, a fill on hover), e.g. the status line's model. With
+  `"searchable": true` (Mac) its menu shows what is typed at its top and
+  only the items whose label has it (any case), under their headers;
+  Backspace takes a character away, Return chooses the highlighted item
+  (the first one left). A menu taller than the window scrolls. A
+  `label` entry with `for_each` can have a `group` (a path, e.g.
+  `item.group`): each run of elements of one group gets a header with
+  its name.
 - **Color tags**: a `tag` node (`{"type": "tag", "value": "item.tag"}`)
   draws a session's color tag as a small dot in its system color, and
   nothing without one. A `pressable` can have a `context_menu` (a right
@@ -463,7 +473,9 @@ refused.
   and no `when`). Items without a template show as
   a collapsed raw-JSON row, so new pi record types stay visible.
 - **Actions** (a name, or an object with `name` and arguments):
-  `send_prompt`, `abort`, `dequeue`, `send_rpc`, `answer_dialog`,
+  `send_prompt`, `abort`, `dequeue`, `send_rpc`, `set_model` and
+  `set_thinking` (an option of `$.current.model_settings`: its `value`,
+  by default the item's), `answer_dialog`,
   `cancel_outbox` and `retry_outbox` (an entry of `$.session.outbox`,
   by its `key`, by default the item's), `open_session`,
   `open_adjacent_session`, `new_session`,
@@ -537,7 +549,7 @@ refused.
   but interpolates to nothing is such a rejection: the action never falls
   back to the item or the open session then (a confirmed Stop whose
   pending session is gone stops nothing). `send_prompt`, `abort`, `dequeue`,
-  `send_rpc`, `answer_dialog`, `cancel_outbox`, `retry_outbox`,
+  `send_rpc`, `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`, `retry_outbox`,
   `set_view` and `load_earlier` act on the session the window
   shows open (from the engine's session header): the window adds it, and
   the engine refuses the action when another session is open by then,
@@ -547,13 +559,16 @@ refused.
   [architecture.md](architecture.md)) while the session is controlled
   and runs (`$.session.can_send`), connected or not: the engine answers
   once the entry is queued, and it is sent once the network lets it.
+  `set_model` and `set_thinking` take the live path too, and only an
+  option the agent offers now (else a warning toast); the status line
+  follows the agent's answer.
   `abort`, `dequeue` and `send_rpc` (and a prompt longer than the outbox
   takes, 100 KiB of JSON) are refused (with a warning toast) unless
   the session is controlled and live (`$.session.connected`), and a
   prompt among them also while the outbox has unsent entries for the
   session. A controlled Claude session takes prompts only (through the
   outbox: it has no live path, so a longer prompt is refused), and
-  refuses `abort`, `dequeue`, `send_rpc` and `answer_dialog`; its
+  refuses `abort`, `dequeue`, `send_rpc`, `set_model`, `set_thinking` and `answer_dialog`; its
   `can_abort` and `needs_attention` stay false. Until the engine answers, `send_prompt` from the same textarea
   sends nothing (a second Return would send the text again); once the
   engine took the prompt, only its text is taken out: what was typed
@@ -615,7 +630,21 @@ refused.
   `$.current` (its transcript items, by `kind`; `$.current.stats` is
   pi's footer status line, a Claude session's has only its
   `model_text` and `cost_text`, and `state`, `extension` and `queue` are
-  empty for it; item keys stay the same
+  empty for it; `$.current.model_settings` is the model and thinking
+  level in a shape common to every agent: `model` (`{value, id, label}`,
+  null while unknown), `thinking` (`{value, label}`, null while unknown
+  and for a model without thinking; pi's label is `thinking off` when
+  off), and the options the agent offers, in its order: `models`
+  (`{value, id, label, group, checked}`; pi groups them by provider) and
+  `thinking_levels` (`{value, label, checked}`, the current model's). The
+  app has no options of its own: they are empty until the agent
+  answered, for a pi without the commands, and for Claude (its model and
+  effort show, read-only). `$.session.can_set_model` and
+  `can_set_thinking` hold while the session is connected on an attachment
+  and there is a choice (a model; more than one level); the default
+  definition then makes the status line's model and level menu buttons
+  (Mac: a searchable model menu grouped by provider, and a level menu;
+  touch: one menu with both). Item keys stay the same
   when earlier output is loaded, and `$.current.prepended` is how far the
   items moved), `$.children` (the running sessions started from the open
   one: babysit 0.25.0 `parent` is its id, on any host; oldest first, with

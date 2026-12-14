@@ -156,8 +156,43 @@ impl WindowView {
             item,
             highlighted: None,
             commands: Vec::new(),
+            filter: None,
         });
         cx.notify();
+    }
+
+    /// Makes the open menu searchable (a `menu_button`'s `searchable`):
+    /// typing filters its items (see [`Self::menu_type`]).
+    pub fn set_menu_searchable(&mut self, searchable: bool, cx: &mut Context<Self>) {
+        if let Some(m) = &mut self.context_menu {
+            m.filter = searchable.then(String::new);
+            cx.notify();
+        }
+    }
+
+    /// Text typed while a searchable menu is open: `text` is added to its
+    /// filter, `None` takes the last character away (Backspace). The first
+    /// item that is left is highlighted, so Return chooses it. Returns
+    /// whether the menu took it.
+    pub(super) fn menu_type(&mut self, text: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let Some(filter) = self.context_menu.as_mut().and_then(|m| m.filter.as_mut()) else {
+            return false;
+        };
+        match text {
+            Some(t) => filter.push_str(t),
+            None => {
+                filter.pop();
+            }
+        }
+        let typed = !filter.is_empty();
+        let mut env = self.env(cx);
+        env.view = Some(cx.entity().downgrade());
+        if let Some(m) = &mut self.context_menu {
+            let rows = m.rows(&env);
+            m.highlighted = typed.then(|| menu::step(&rows, None, true)).flatten();
+        }
+        cx.notify();
+        true
     }
 
     /// Opens select `id`'s options as a pop-up button's menu (a touch
@@ -210,6 +245,7 @@ impl WindowView {
             item: None,
             highlighted: None,
             commands,
+            filter: None,
         });
         cx.notify();
     }

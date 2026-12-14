@@ -413,6 +413,8 @@ impl Engine {
             Action::Abort { .. } => return self.take_queue(true, reply),
             Action::Dequeue { .. } => return self.take_queue(false, reply),
             Action::SendRpc { rpc, .. } => return self.send_rpc(rpc, reply),
+            Action::SetModel { value, .. } => return self.set_model(&value, reply),
+            Action::SetThinking { value, .. } => return self.set_thinking(&value, reply),
             Action::AnswerDialog {
                 request_id, answer, ..
             } => return self.answer_dialog(request_id, answer, reply),

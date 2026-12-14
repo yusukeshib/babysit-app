@@ -38,6 +38,10 @@ pub struct ContextMenuState {
     /// The app's own items, before the definition's `entries` (Download
     /// on an image or a file).
     pub commands: Vec<(String, MenuCommand)>,
+    /// A searchable menu's filter (what was typed; `None`: not
+    /// searchable). While it is not empty, only the items whose label has
+    /// it (any case) show, under their group's header.
+    pub filter: Option<String>,
 }
 
 /// What a menu item does.
@@ -76,9 +80,18 @@ pub enum Row {
 }
 
 impl ContextMenuState {
-    /// The rows shown now: hidden entries left out, and separators only
-    /// between shown rows.
+    /// The rows shown now: hidden entries left out, separators only
+    /// between shown rows, a header before each group of a grouped
+    /// `for_each`, and only the items the filter matches.
     pub fn rows(&self, env: &Env) -> Vec<Row> {
+        let rows = self.all_rows(env);
+        match self.filter.as_deref().filter(|f| !f.is_empty()) {
+            Some(f) => filtered(rows, f),
+            None => rows,
+        }
+    }
+
+    fn all_rows(&self, env: &Env) -> Vec<Row> {
         let mut env = env.clone();
         env.item = self.item.clone();
         let mut rows: Vec<Row> = self
@@ -99,6 +112,7 @@ impl ContextMenuState {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
+                let mut group: Option<String> = None;
                 for el in elements {
                     let mut scoped = env.clone();
                     let el = Rc::new(el);
@@ -109,6 +123,19 @@ impl ContextMenuState {
                     if let Some(l) = &e.label {
                         if std::mem::take(&mut separator) {
                             rows.push(Row::Separator);
+                        }
+                        if let Some(g) = &e.group {
+                            let name = match path::eval(g, scoped.scope()) {
+                                Value::String(s) => s.clone(),
+                                Value::Null => String::new(),
+                                other => other.to_string(),
+                            };
+                            if group.as_ref() != Some(&name) {
+                                if !name.is_empty() {
+                                    rows.push(Row::Header(name.clone()));
+                                }
+                                group = Some(name);
+                            }
                         }
                         rows.push(Row::Item {
                             label: scoped.text(l),
@@ -151,6 +178,33 @@ impl ContextMenuState {
         }
         rows
     }
+}
+
+/// The items of `rows` whose label has `filter` (any case), each under the
+/// header it was under; separators and tag rows go.
+fn filtered(rows: Vec<Row>, filter: &str) -> Vec<Row> {
+    let filter = filter.to_lowercase();
+    let mut out = Vec::new();
+    let mut header = None;
+    for r in rows {
+        match r {
+            Row::Header(_) => header = Some(r),
+            Row::Item { ref label, .. } if label.to_lowercase().contains(&filter) => {
+                out.extend(header.take());
+                out.push(r);
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        out.push(Row::Item {
+            label: "No Results".into(),
+            action: None,
+            item: None,
+            checked: false,
+        });
+    }
+    out
 }
 
 /// Whether row `r` can be highlighted (an item with an action).
@@ -232,9 +286,10 @@ const METRICS: Metrics = if cfg!(target_os = "ios") {
 };
 
 /// The menu over the window: a transparent layer that closes it on a click
-/// outside, and the menu at its position (kept inside the window; on a
-/// touch screen inside its safe area, scrolling when it is taller than the
-/// room on its side, as iOS's menus do).
+/// outside, and the menu at its position (kept inside the window, its items
+/// scrolling when they are taller than it; on a touch screen inside its
+/// safe area, scrolling when it is taller than the room on its side, as
+/// iOS's menus do). A searchable menu shows what was typed at its top.
 pub fn render(
     state: &ContextMenuState,
     env: &Env,
@@ -287,21 +342,56 @@ pub fn render(
         // Clicks inside do not reach the layer that closes the menu.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-    if env.touch {
+    let margin = px(8.);
+    let room = if env.touch {
         // The room between the safe area's edge and the menu's anchored
         // edge, a margin apart.
-        let margin = px(8.);
         let s = env.safe_area;
         let downward = matches!(state.corner, gpui::Anchor::TopLeft | gpui::Anchor::TopRight);
-        let room = if downward {
+        if downward {
             viewport.height - s.bottom - margin - state.at.y
         } else {
             state.at.y - s.top - margin
+        }
+    } else {
+        // The window: the menu moves to fit in it, and scrolls only when
+        // it is taller (a long list, such as models).
+        viewport.height - margin * 2.
+    };
+    let filter_row = state.filter.as_ref().map(|f| {
+        let (text, color) = if f.is_empty() {
+            ("Type to search".to_owned(), p.tertiary)
+        } else {
+            (f.clone(), p.label)
         };
-        panel = panel
-            .max_h(room.max(px(m.item_height * 3.)))
-            .overflow_y_scroll();
-    }
+        div()
+            .h(px(m.item_height))
+            .px(px(m.item_inset))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(m.check_gap))
+            .text_color(color)
+            .child(
+                Icon::new(IconName::Search)
+                    .with_size(px(m.check))
+                    .text_color(p.secondary),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(text))
+    });
+    let chrome = px(m.panel_padding * 2.)
+        + if filter_row.is_some() {
+            px(m.item_height)
+        } else {
+            px(0.)
+        };
+    let mut list = div()
+        .id("context-menu-rows")
+        .flex()
+        .flex_col()
+        .max_h((room - chrome).max(px(m.item_height * 3.)))
+        .overflow_y_scroll();
+    panel = panel.children(filter_row);
     let has_checks = state
         .entries
         .iter()
@@ -433,8 +523,9 @@ pub fn render(
                     .into_any_element()
             }
         };
-        panel = panel.child(div().flex_none().child(row_el));
+        list = list.child(div().flex_none().child(row_el));
     }
+    let panel = panel.child(list);
     let close = cx.listener(|v, _: &MouseDownEvent, _, cx| v.close_context_menu(cx));
     let close_right = cx.listener(|v, _: &MouseDownEvent, _, cx| v.close_context_menu(cx));
     deferred(
@@ -504,7 +595,42 @@ fn menu_text(m: &Metrics) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActionProp, MenuCommand, Row, step};
+    use super::{ActionProp, MenuCommand, Row, filtered, step};
+
+    fn labels(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| match r {
+                Row::Item { label, action, .. } if action.is_some() => label.clone(),
+                Row::Item { label, .. } => format!("({label})"),
+                Row::Header(h) => format!("# {h}"),
+                Row::Separator => "-".into(),
+                Row::Tags { .. } => "tags".into(),
+            })
+            .collect()
+    }
+
+    /// Typing keeps the items that have the text (any case), under their
+    /// headers; nothing left says so.
+    #[test]
+    fn the_filter_keeps_matching_items_under_their_headers() {
+        let rows = vec![
+            Row::Header("anthropic".into()),
+            item("Claude Opus"),
+            item("Claude Haiku"),
+            Row::Separator,
+            Row::Header("openai".into()),
+            item("GPT"),
+        ];
+        assert_eq!(
+            labels(&filtered(rows.clone(), "haiku")),
+            ["# anthropic", "Claude Haiku"]
+        );
+        assert_eq!(
+            labels(&filtered(rows.clone(), "p")),
+            ["# anthropic", "Claude Opus", "# openai", "GPT"]
+        );
+        assert_eq!(labels(&filtered(rows, "zz")), ["(No Results)"]);
+    }
 
     fn item(l: &str) -> Row {
         Row::Item {

@@ -26,12 +26,16 @@ const SESSIONS: [&[u8]; 2] = [
     include_bytes!("../fixtures/pi-session-tools.jsonl"),
 ];
 /// Records of the item kinds the recorded sessions lack: a dialog, a title
-/// (a notice), unknown records (raw) and a line that is not JSON (text).
+/// (a notice), unknown records (raw) and a line that is not JSON (text);
+/// and, last, the options of the model settings (after the recorded
+/// `get_state`, whose model is `anthropic/claude-opus-5-5`).
 const EXTRA: &str = r#"{"type":"extension_ui_request","id":"d1","method":"select","title":"Pick","options":["a","b"],"timeout":600000}
 {"type":"extension_ui_request","id":"d2","method":"setTitle","title":"Recorded"}
 {"type":"mystery_record","n":1}
 {"type":"mystery_record","n":2}
 not a JSON line
+{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"anthropic","id":"claude-opus-5-5","name":"Claude Opus 5.5","reasoning":true},{"provider":"openai","id":"gpt-6","reasoning":true}]}}
+{"type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off","low","high"]}}
 "#;
 
 /// A transport without processes: `log` streams the session's output from

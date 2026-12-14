@@ -794,6 +794,8 @@ impl Deck {
             "abort",
             "dequeue",
             "send_rpc",
+            "set_model",
+            "set_thinking",
             "set_view",
             "load_earlier",
         ];
@@ -5872,7 +5874,17 @@ fn a_deck_session_opens_from_the_end_of_its_output_and_loads_earlier() {
     );
     let written: Vec<Value> =
         fake.log(|l| l.writes.iter().map(|(_, v)| v["type"].clone()).collect());
-    assert_eq!(written, [json!("get_state"), json!("get_session_stats")]);
+    // The status line; once pi answered, the models it offers, and the
+    // thinking levels of the model `get_state` named.
+    assert_eq!(
+        written,
+        [
+            json!("get_state"),
+            json!("get_session_stats"),
+            json!("get_available_models"),
+            json!("get_available_thinking_levels")
+        ]
+    );
 
     // A line read since, a notice and an answered dialog.
     deck.inject(vec![message(
@@ -8046,6 +8058,14 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
         "Claude sessions take no raw commands",
     );
     refused(
+        json!({"name": "set_model", "value": "claude-x"}),
+        "Claude sessions take no model changes",
+    );
+    refused(
+        json!({"name": "set_thinking", "value": "high"}),
+        "Claude sessions take no thinking level changes",
+    );
+    refused(
         json!({"name": "answer_dialog", "host": "local", "id": "c1",
             "request_id": "r", "answer": {"confirmed": true}}),
         "Claude sessions take no dialog answers",
@@ -8257,4 +8277,65 @@ fn a_claude_session_comes_back_from_its_replay_mirror() {
     assert_eq!(items_with(&d, "first answer"), 1);
     drop(deck);
     clean(&dir);
+}
+
+/// The model and thinking level change on the live path, only while
+/// connected and only to an option pi offers now; `$.session.can_set_*`
+/// say when.
+#[test]
+fn model_and_thinking_change_to_the_options_pi_offers() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let e = deck
+        .act(json!({"name": "set_model", "value": "anthropic/m1"}))
+        .unwrap_err();
+    assert!(e.starts_with("not connected"), "{e}");
+    deck.inject(synced());
+    let d = deck.data();
+    assert_eq!(d["session"]["can_set_model"], false, "nothing offered yet");
+    assert_eq!(d["session"]["can_set_thinking"], false);
+    let e = deck
+        .act(json!({"name": "set_model", "value": "anthropic/m1"}))
+        .unwrap_err();
+    assert_eq!(e, "model `anthropic/m1` is not offered: not sent");
+
+    let m1 = json!({"provider": "anthropic", "id": "m1", "name": "M1", "reasoning": true});
+    let m2 = json!({"provider": "anthropic", "id": "m2", "reasoning": true});
+    let response = |command: &str, data: Value| {
+        line(json!({"type": "response", "command": command, "success": true, "data": data}))
+    };
+    deck.inject(vec![
+        response("get_state", json!({"model": m1, "thinkingLevel": "low"})),
+        response("get_available_models", json!({"models": [m1, m2]})),
+        response(
+            "get_available_thinking_levels",
+            json!({"levels": ["off", "low", "high"]}),
+        ),
+    ]);
+    let d = deck.wait_data("options", |d| d["session"]["can_set_thinking"] == true);
+    assert_eq!(d["session"]["can_set_model"], true);
+    let s = &d["current"]["model_settings"];
+    assert_eq!(s["model"]["label"], "M1");
+    assert_eq!(s["models"][0]["checked"], true);
+    assert_eq!(s["thinking"]["value"], "low");
+
+    let before = fake.log(|l| l.writes.len());
+    deck.act(json!({"name": "set_model", "value": "anthropic/m2"}))
+        .unwrap();
+    deck.act(json!({"name": "set_thinking", "value": "high"}))
+        .unwrap();
+    let written: Vec<Value> =
+        fake.log(|l| l.writes[before..].iter().map(|(_, v)| v.clone()).collect());
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[0]["type"], "set_model");
+    assert_eq!(written[0]["provider"], "anthropic");
+    assert_eq!(written[0]["modelId"], "m2");
+    assert_eq!(written[1]["type"], "set_thinking_level");
+    assert_eq!(written[1]["level"], "high");
+    let e = deck
+        .act(json!({"name": "set_thinking", "value": "max"}))
+        .unwrap_err();
+    assert_eq!(e, "thinking level `max` is not offered: not sent");
+    assert_eq!(fake.log(|l| l.writes.len()), before + 2);
 }

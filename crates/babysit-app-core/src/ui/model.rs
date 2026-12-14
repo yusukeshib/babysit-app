@@ -696,13 +696,32 @@ pub struct MenuEntry {
     /// Path to an array: one item per element, with the element as `item`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_each: Option<String>,
+    /// With `for_each` on a `label` entry: path to an element's group
+    /// (e.g. `item.group`). Each run of elements of one group is headed by
+    /// a header with the group's name (none for an empty one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
-/// A borderless button that opens a menu.
+/// A borderless button that opens a menu. It shows an `icon`, or a `text`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MenuButtonProps {
-    pub icon: Symbol,
+    /// The button's symbol (one of `icon` and `text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Symbol>,
+    /// The button's text instead of a symbol (`{{ path }}` interpolation):
+    /// one line, cut with an ellipsis when it does not fit, in `style`, a
+    /// fill on hover (e.g. the status line's model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Text role of `text` (default `caption`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<TextStyle>,
+    /// The menu has a search field: typing filters its items by label (for
+    /// long lists, such as models). Ignored on a touch screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub searchable: bool,
     /// Help tag shown on hover (`{{ path }}` interpolation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tooltip: Option<String>,

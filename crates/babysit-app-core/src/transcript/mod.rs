@@ -241,6 +241,11 @@ impl Transcript {
         self.agent.sections()
     }
 
+    /// `$.current.model_settings` (one of [`Self::agent_sections`]).
+    pub fn model_settings(&self) -> crate::agent::ModelSettingsData {
+        self.agent.model_settings()
+    }
+
     /// Keeps what `old`, the transcript this one replaces (rebuilt from
     /// the same output, more or less of it), knows from the answers to
     /// commands when this one read none (see [`AgentState::keep_status_of`]).

@@ -19,7 +19,10 @@
 //!   the agent answers ([`CommandResponse`], [`AgentId::queue_taken`]), and
 //!   what a raw command from the definition is ([`RawKind`]);
 //! - its own transcript state ([`AgentState`]) and the `$.current`
-//!   sections made from it ([`AgentSections`]).
+//!   sections made from it ([`AgentSections`]), among them the model
+//!   settings in a common shape ([`ModelSettingsData`]): the model and
+//!   thinking level, and the options the agent reported for them (the app
+//!   has none of its own).
 //!
 //! Dispatch is a closed enum ([`AgentId`]) matched in the functions here:
 //! no trait objects and no generic parameters on the engine. The
@@ -167,6 +170,14 @@ pub struct Capabilities {
     pub acks_by_id: bool,
     /// The agent reports a status line (`$.current.stats`, `footer`).
     pub status_line: bool,
+    /// The model can be changed (`set_model`, `$.session.can_set_model`)
+    /// to one of the options the agent reports
+    /// (`$.current.model_settings.models`).
+    pub set_model: bool,
+    /// The thinking level can be changed (`set_thinking`,
+    /// `$.session.can_set_thinking`) to one of the options the agent
+    /// reports (`$.current.model_settings.thinking_levels`).
+    pub set_thinking: bool,
 }
 
 impl Capabilities {
@@ -180,6 +191,8 @@ impl Capabilities {
         raw_commands: false,
         acks_by_id: false,
         status_line: false,
+        set_model: false,
+        set_thinking: false,
     };
 }
 
@@ -218,6 +231,12 @@ pub enum AgentCommand<'a> {
     /// A command already in the agent's format (the definition's
     /// `send_rpc`).
     Raw(&'a Value),
+    /// Switch to the model of option `value` (an element of
+    /// [`ModelSettingsData::models`], whose value only the backend reads).
+    SetModel { value: &'a str },
+    /// Switch to the thinking level of option `value` (an element of
+    /// [`ModelSettingsData::thinking_levels`]).
+    SetThinking { value: &'a str },
 }
 
 /// A command in the agent's format, as written to its input (one JSON
@@ -426,7 +445,7 @@ impl AgentId {
     /// id is pi's request id).
     pub fn encode(self, cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupported> {
         match self {
-            AgentId::Pi => Ok(crate::pi::agent::encode(cmd, id)),
+            AgentId::Pi => crate::pi::agent::encode(cmd, id),
             AgentId::Claude => crate::claude::agent::encode(cmd),
         }
     }
@@ -525,6 +544,14 @@ impl AgentState {
         }
     }
 
+    /// `$.current.model_settings`.
+    pub(crate) fn model_settings(&self) -> ModelSettingsData {
+        match self {
+            AgentState::Pi(p) => p.model_settings(),
+            AgentState::Claude(c) => c.model_settings(),
+        }
+    }
+
     /// The `$.current` sections made from it.
     pub(crate) fn sections(&self) -> AgentSections<'_> {
         match self {
@@ -561,6 +588,98 @@ pub struct AgentSections<'a> {
     pub footer: FooterData,
     /// Pending steering and follow-up messages (`queue_update`).
     pub queue: QueueData<'a>,
+    /// The model and thinking level, and the options the agent offers.
+    pub model_settings: ModelSettingsData,
+}
+
+/// `$.current.model_settings`: the session's model and thinking level, and
+/// the options its agent reported for them, in the agent's order. The app
+/// knows no models or levels of its own: everything here comes from the
+/// agent while the session runs (the lists are asked for when the app
+/// attaches, and after a change), so a list is empty until the agent
+/// answered, and for an agent that reports none. A `value` is the
+/// backend's: the engine and the definition only pass it back
+/// (`set_model`, `set_thinking`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+pub struct ModelSettingsData {
+    /// The current model; null while unknown.
+    pub model: Option<ModelChoice>,
+    /// The current thinking level; null while unknown, and for a model
+    /// without thinking.
+    pub thinking: Option<ThinkingChoice>,
+    /// The models the session can switch to.
+    pub models: Vec<ModelOption>,
+    /// The thinking levels of the current model.
+    pub thinking_levels: Vec<ThinkingOption>,
+}
+
+/// The current model.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ModelChoice {
+    /// Its option value (see [`ModelOption::value`]).
+    pub value: String,
+    /// The model's id, as the agent names it (`claude-opus-5-5`).
+    pub id: String,
+    /// Its display name (`Claude Opus 5.5`), else its id.
+    pub label: String,
+}
+
+/// A model the session can switch to.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ModelOption {
+    /// What `set_model` takes for it (the backend's encoding).
+    pub value: String,
+    /// The model's id.
+    pub id: String,
+    /// Its display name, else its id.
+    pub label: String,
+    /// What it is grouped under (pi: its provider).
+    pub group: String,
+    /// It is the current model.
+    pub checked: bool,
+}
+
+/// The current thinking level.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ThinkingChoice {
+    /// Its option value (see [`ThinkingOption::value`]).
+    pub value: String,
+    /// How the status line names it (pi: `high`, `thinking off`).
+    pub label: String,
+}
+
+/// A thinking level the current model takes.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ThinkingOption {
+    /// What `set_thinking` takes for it.
+    pub value: String,
+    /// The level as the agent names it.
+    pub label: String,
+    /// It is the current level.
+    pub checked: bool,
+}
+
+impl ModelSettingsData {
+    /// Whether `value` is one of the models offered now.
+    pub fn offers_model(&self, value: &str) -> bool {
+        self.models.iter().any(|m| m.value == value)
+    }
+
+    /// Whether `value` is one of the thinking levels offered now.
+    pub fn offers_thinking(&self, value: &str) -> bool {
+        self.thinking_levels.iter().any(|t| t.value == value)
+    }
+
+    /// There is a choice of models (`$.session.can_set_model`, with the
+    /// capability and a live control path).
+    pub fn model_choice(&self) -> bool {
+        !self.models.is_empty()
+    }
+
+    /// There is a choice of thinking levels: more than one.
+    pub fn thinking_choice(&self) -> bool {
+        self.thinking_levels.len() > 1
+    }
 }
 
 /// A controlled session's attached driver state ([`ControlPath::Attached`]):

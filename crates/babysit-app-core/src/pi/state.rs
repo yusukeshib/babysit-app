@@ -25,6 +25,13 @@ pub struct PiState {
     pub state: Option<Value>,
     /// Last `get_session_stats` data (see [`crate::pi::stats`]).
     pub session_stats: Option<Value>,
+    /// The models of the last `get_available_models` answer, in pi's
+    /// order; `None` before one (or from a pi without the command).
+    pub models: Option<Vec<PiModel>>,
+    /// The levels of the last `get_available_thinking_levels` answer: the
+    /// current model's, so `None` again once the model changes, until the
+    /// next answer.
+    pub thinking_levels: Option<Vec<String>>,
     /// What the transcript tells about the status line: the latest
     /// assistant message's `usage` (its cache hit rate is pi's `CH`), the
     /// context it used and its model (see [`crate::pi::stats`]).
@@ -64,6 +71,37 @@ pub struct Widget {
     pub lines: Vec<String>,
     /// `widgetPlacement: "belowEditor"` (default is above the editor).
     pub below: bool,
+}
+
+/// A model pi offers (the fields of its Model object the app shows).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PiModel {
+    pub provider: String,
+    pub id: String,
+    /// Its display name, if pi gives one.
+    pub name: Option<String>,
+}
+
+impl PiModel {
+    /// From one of pi's Model objects; `None` without a provider or id.
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let text = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        Some(PiModel {
+            provider: text("provider")?,
+            id: text("id")?,
+            name: text("name"),
+        })
+    }
+
+    /// Its option value ([`crate::pi::agent::model_value`]).
+    pub fn value(&self) -> String {
+        crate::pi::agent::model_value(&self.provider, &self.id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -205,6 +243,105 @@ impl PiState {
         if self.session_stats.is_none() {
             self.session_stats.clone_from(&old.session_stats);
         }
+        if self.models.is_none() {
+            self.models.clone_from(&old.models);
+        }
+        // The levels belong to the model they were asked for: kept only
+        // while the model is the same.
+        if self.thinking_levels.is_none() && self.model_value() == old.model_value() {
+            self.thinking_levels.clone_from(&old.thinking_levels);
+        }
+    }
+
+    /// The model may have changed from the one of option value `before`:
+    /// when it did, the thinking levels known are the old model's.
+    pub(crate) fn model_changed_from(&mut self, before: Option<String>) {
+        if self.model_value() != before {
+            self.thinking_levels = None;
+        }
+    }
+
+    /// The current model (`get_state`'s `model`), if known.
+    fn model(&self) -> Option<&Value> {
+        self.state
+            .as_ref()
+            .and_then(|s| s.get("model"))
+            .filter(|m| m.is_object())
+    }
+
+    /// The current model's option value, if known.
+    pub(crate) fn model_value(&self) -> Option<String> {
+        self.model()
+            .and_then(PiModel::from_value)
+            .map(|m| m.value())
+    }
+
+    /// `$.current.model_settings`: the model and thinking level of the
+    /// last `get_state` (and later changes pi reported), and the options of
+    /// the last `get_available_models` and `get_available_thinking_levels`.
+    /// The thinking level shows for a model with `reasoning` only, as pi's
+    /// footer shows it (`thinking off` when off).
+    pub(crate) fn model_settings(&self) -> crate::agent::ModelSettingsData {
+        use crate::agent::{ModelChoice, ModelOption, ThinkingChoice, ThinkingOption};
+        let model = self.model();
+        let current = model.and_then(PiModel::from_value);
+        let current_value = current.as_ref().map(PiModel::value);
+        let reasoning = model
+            .and_then(|m| m.get("reasoning"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let level = self
+            .state
+            .as_ref()
+            .and_then(|s| s.get("thinkingLevel"))
+            .and_then(Value::as_str)
+            .unwrap_or("off");
+        let thinking = (current.is_some() && reasoning).then(|| ThinkingChoice {
+            value: level.to_owned(),
+            label: if level == "off" {
+                "thinking off".to_owned()
+            } else {
+                level.to_owned()
+            },
+        });
+        let models = self
+            .models
+            .iter()
+            .flatten()
+            .map(|m| {
+                let value = m.value();
+                ModelOption {
+                    checked: current_value.as_ref() == Some(&value),
+                    value,
+                    id: m.id.clone(),
+                    label: m.name.clone().unwrap_or_else(|| m.id.clone()),
+                    group: m.provider.clone(),
+                }
+            })
+            .collect();
+        let thinking_levels = match &thinking {
+            Some(t) => self
+                .thinking_levels
+                .iter()
+                .flatten()
+                .map(|l| ThinkingOption {
+                    value: l.clone(),
+                    label: l.clone(),
+                    checked: *l == t.value,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        crate::agent::ModelSettingsData {
+            model: current.map(|m| ModelChoice {
+                value: m.value(),
+                label: m.name.clone().unwrap_or_else(|| m.id.clone()),
+                id: m.id,
+            }),
+            thinking,
+            models,
+            thinking_levels,
+        }
     }
 
     /// The `$.current` sections: `state`, `stats`, `extension`, `footer`
@@ -216,6 +353,7 @@ impl PiState {
             extension: self.extension_data(),
             footer: self.footer_data(),
             queue: self.queue_data(),
+            model_settings: self.model_settings(),
         }
     }
 

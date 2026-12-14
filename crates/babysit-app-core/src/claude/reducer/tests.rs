@@ -334,3 +334,36 @@ fn the_sections_have_the_model_and_the_cost() {
         assert_eq!(keys(&v[k]), keys(&pi[k]), "{k}");
     }
 }
+
+/// The model settings have the model and the effort of the last `init`
+/// (null there: the model's default, not known), and no options: changing
+/// them needs Claude's control protocol, which is not read.
+#[test]
+fn model_settings_have_the_model_and_effort_of_init_only() {
+    let mut t = transcript(&[]);
+    apply(
+        &mut t,
+        json!({"type": "system", "subtype": "init", "model": "claude-x", "effort": "high"}),
+    );
+    let s = serde_json::to_value(t.model_settings()).unwrap();
+    assert_eq!(
+        s,
+        json!({
+            "model": {"value": "claude-x", "id": "claude-x", "label": "claude-x"},
+            "thinking": {"value": "high", "label": "high"},
+            "models": [],
+            "thinking_levels": [],
+        })
+    );
+    apply(
+        &mut t,
+        json!({"type": "system", "subtype": "init", "model": "claude-x", "effort": null}),
+    );
+    assert_eq!(t.model_settings().thinking, None);
+    // An `init` without the field (an older CLI) leaves it.
+    apply(
+        &mut t,
+        json!({"type": "system", "subtype": "init", "model": "claude-y"}),
+    );
+    assert_eq!(t.model_settings().model.unwrap().id, "claude-y");
+}
