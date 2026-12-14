@@ -413,6 +413,13 @@ refused.
   The `spinner` symbol of an `icon` turns. An `icon` with `"pulse":
   true` fades out and back in for as long as it shows (something under
   way; the default layout's orange connection dots).
+- **Hover icons**: inside a `pressable`, an `icon` with `"hover_only":
+  true` shows only while the pointer is over the pressable, and one with
+  `"hover_hidden": true` only while it is not. A hidden one takes no
+  room and no gap, so the two can take turns in one place: the default
+  layout's host header shows its connection dot, and the collapse
+  chevron instead while hovered. On a touch screen (no hover) both
+  show.
 - **History**: the window keeps the sessions it showed, as a browser
   does, in memory: every change of the open session is a visit (a click
   in the sidebar, `open_adjacent_session`, a `babysit://` link, a new

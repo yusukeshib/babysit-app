@@ -978,6 +978,7 @@
         "type": "column",
         "padding_y": 2,
         "children": [
+          { "id": "host-space", "type": "row", "padding_y": 5, "visible": "!item.first" },
           {
             "id": "host-row",
             "type": "pressable",
@@ -986,20 +987,11 @@
             "padding_x": 4,
             "gap": 6,
             "children": [
-              { "id": "host-open", "type": "icon", "symbol": "chevron_down", "style": "tertiary", "visible": "!item.collapsed" },
-              { "id": "host-closed", "type": "icon", "symbol": "chevron_right", "style": "tertiary", "visible": "item.collapsed" },
-              {
-                "id": "host-icons",
-                "type": "row",
-                "visible": "!$.view.touch",
-                "children": [
-                  { "id": "host-local", "type": "icon", "symbol": "laptop", "style": "secondary", "visible": "item.local" },
-                  { "id": "host-remote", "type": "icon", "symbol": "globe", "style": "secondary", "visible": "!item.local" }
-                ]
-              },
-              { "id": "host-connected", "type": "icon", "symbol": "dot", "style": "caption", "tint": "green", "visible": "item.connected" },
-              { "id": "host-connecting", "type": "icon", "symbol": "dot", "style": "caption", "tint": "orange", "pulse": true, "visible": "item.connecting" },
-              { "id": "host-offline", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red", "visible": "item.offline" },
+              { "id": "host-open", "type": "icon", "symbol": "chevron_down", "style": "tertiary", "hover_only": true, "visible": "!item.collapsed" },
+              { "id": "host-closed", "type": "icon", "symbol": "chevron_right", "style": "tertiary", "hover_only": true, "visible": "item.collapsed" },
+              { "id": "host-connected", "type": "icon", "symbol": "dot", "style": "caption", "tint": "green", "hover_hidden": true, "visible": "item.connected" },
+              { "id": "host-connecting", "type": "icon", "symbol": "dot", "style": "caption", "tint": "orange", "pulse": true, "hover_hidden": true, "visible": "item.connecting" },
+              { "id": "host-offline", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red", "hover_hidden": true, "visible": "item.offline" },
               { "id": "host-label", "type": "text", "text": "{{ item.label }}", "truncate": true, "grow": true },
               { "id": "host-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary", "visible": "item.collapsed" },
               {

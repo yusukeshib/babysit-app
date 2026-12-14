@@ -162,6 +162,8 @@ pub struct HostRow<'a> {
     label: String,
     /// The host is `local`.
     local: bool,
+    /// The first section of the list (no section above it).
+    first: bool,
     /// The section is closed (its sessions are left out).
     collapsed: bool,
     /// The host's sessions that pass the filter, and whether there
@@ -672,6 +674,7 @@ pub fn sidebar_items<'a>(
             host,
             label: host_label(host),
             local: host == "local",
+            first: out.is_empty(),
             collapsed: is_collapsed,
             count: rows.len(),
             empty: rows.is_empty(),
