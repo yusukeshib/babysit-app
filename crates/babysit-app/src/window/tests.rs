@@ -1573,6 +1573,54 @@ fn abort_key_follows_can_abort(cx: &mut TestAppContext) {
     assert!(!refused(cx));
 }
 
+/// On a touch screen, which has no Esc or ⌘., the default definition's
+/// composer has a Stop button while `$.session.can_abort`: beside Send
+/// when the composer has text (a prompt steers the run), alone when it
+/// has none. Tapping it aborts the run. The Mac has the keys and no such
+/// button.
+#[gpui_kit::test]
+fn touch_stop_button_follows_can_abort(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let drawn = |cx: &mut VisualTestContext, id: &str| {
+        redraw(cx, &view);
+        cx.update(|window, _| find(window, &[], &id.to_owned().into()).map(|e| e.bounds()))
+    };
+    let aborts = || fake.log(|l| l.writes.iter().filter(|w| w["type"] == "abort").count());
+    live_s1(cx, &view, &fake);
+    fake.output(&json!({"type": "agent_start"}));
+    settle(cx, &view, "the run", |v, _| {
+        v.data()["session"]["can_abort"] == true
+    });
+    assert!(drawn(cx, "touch-stop-slot").is_none(), "the Mac");
+
+    view.update(cx, |v, _| {
+        v.touch = true;
+        v.compose();
+    });
+    let stop = drawn(cx, "touch-stop-slot").expect("Stop while a run can be aborted");
+    assert!(
+        drawn(cx, "touch-send-slot").is_none(),
+        "no Send without text"
+    );
+    set_input(cx, &view, "input", "steer");
+    let send = drawn(cx, "touch-send-slot").expect("Send with text");
+    let stop_beside = drawn(cx, "touch-stop-slot").expect("Stop beside Send");
+    assert!(stop_beside.origin.x < send.origin.x, "Send stays last");
+    set_input(cx, &view, "input", "");
+
+    cx.simulate_click(stop.center(), gpui_kit::Modifiers::none());
+    settle(cx, &view, "the abort", |_, _| aborts() >= 1);
+    assert_eq!(aborts(), 1);
+
+    fake.output(&json!({"type": "agent_settled"}));
+    settle(cx, &view, "settled", |v, _| {
+        v.data()["session"]["can_abort"] == false
+    });
+    assert!(drawn(cx, "touch-stop-slot").is_none(), "no run: no Stop");
+}
+
 /// Esc in the composer (when there is nothing to dismiss; the composer's
 /// `keys`), ⌘. (`shortcuts`) and the `abort` action
 /// interrupt the run as pi does: `clear_queue`, then

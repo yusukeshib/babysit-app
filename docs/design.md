@@ -511,8 +511,11 @@ the same on both. The UI definition names the differing ones by role
 - **Composer**: as in Messages. A rounded text field on a fill (Body,
   grows to 8 lines) with a round send button (↑, white
   on tint, 30 drawn in a 44 target) at its trailing edge, shown when the
-  field has text. During a run, sending steers it, as on the Mac. There
-  is no stop button: a run is not interrupted from iOS. Queued messages show above
+  field has text. During a run, sending steers it, as on the Mac, and a
+  round stop button (■, the same look) before it interrupts the run, as
+  Esc does on the Mac (there is no Esc on the on-screen keyboard); it
+  shows while the run can be interrupted, with or without text in the
+  field, and the send button stays last. Queued messages show above
   the field as on the Mac. The keyboard opens only when the field is
   tapped, not when a session opens.
 - **Status line**: one line under the composer. The context usage comes

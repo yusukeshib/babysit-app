@@ -547,7 +547,9 @@ refused.
   it is), else to the composer (the first `autofocus` textarea), before
   its text. The default definition runs `abort` from ⌘. (in `shortcuts`,
   while `$.session.can_abort`), and from the composer's `keys` Esc (while
-  `$.session.can_abort`) and ⌥↑ (`dequeue`). A confirming
+  `$.session.can_abort`) and ⌥↑ (`dequeue`); on a touch screen, which has
+  neither key, from the composer's round Stop button (`touch-stop`, shown
+  while `$.session.can_abort`, before Send). A confirming
   `stop_session` less than 500 ms after the first is ignored (the second
   click of a double-click); the Stop stays pending.
 - **Data model**: `$.sessions` (the sidebar: a `host` item per host, then

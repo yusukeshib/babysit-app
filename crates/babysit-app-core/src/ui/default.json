@@ -539,8 +539,17 @@
                       {
                         "id": "touch-composer-button",
                         "type": "row",
+                        "gap": 8,
                         "visible": "$.view.touch",
                         "children": [
+                          {
+                            "id": "touch-stop-slot",
+                            "type": "row",
+                            "visible": "$.session.can_abort",
+                            "children": [
+                              { "id": "touch-stop", "type": "button", "icon": "stop", "variant": "round", "tooltip": "Stop", "action": "abort" }
+                            ]
+                          },
                           {
                             "id": "touch-send-slot",
                             "type": "row",

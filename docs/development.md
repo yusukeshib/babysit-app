@@ -75,7 +75,8 @@ hosts. At first the app has no host: enter one in the list, as
 `ts://<name>` or `<name>`; it is kept only if it answers. One host is enough: the others it knows are
 found through it. The app has no other way to add or remove hosts. On an iPhone the list and a session take turns (the list
 button at the top right, or the leading edge swipe, returns to the list). The iOS app is a limited
-edition: it has no Rename, Stop, color tags or interrupt. Its settings and
+edition: it has no Rename, Stop, or color tags; a run is interrupted
+with the composer's stop button. Its settings and
 store are in the app's container (`Library/Application Support/babysit-app`);
 going to the background, it writes its store at once, since iOS may end it
 there without notice. Back in the foreground, the
