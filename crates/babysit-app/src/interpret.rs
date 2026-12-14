@@ -256,6 +256,13 @@ const INFO_CIRCLE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewB
 const LOADER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>"#;
 /// Lucide `x`: the close mark of a toast.
 const CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
+/// Lucide `list`: three dots, each with a line to its right (as SF
+/// Symbols' `list.bullet`).
+const LIST_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></svg>"#;
+/// Lucide `settings`: a gear.
+const SETTINGS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>"#;
+/// Lucide `minus`.
+const MINUS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"#;
 const STOP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>"#;
 
 fn symbol_icon(s: Symbol) -> Icon {
@@ -266,6 +273,7 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::Laptop => Icon::default().data(LAPTOP_SVG),
         Symbol::Globe => Icon::new(IconName::Globe),
         Symbol::Plus => Icon::new(IconName::Plus),
+        Symbol::Minus => Icon::default().data(MINUS_SVG),
         Symbol::Filter => Icon::default().data(FILTER_SVG),
         Symbol::Search => Icon::new(IconName::Search),
         Symbol::ChevronLeft => Icon::new(IconName::ChevronLeft),
@@ -280,6 +288,8 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::DownloadCircle => Icon::default().data(DOWNLOAD_CIRCLE_SVG),
         Symbol::ArrowUp => Icon::new(IconName::ArrowUp),
         Symbol::Sidebar => Icon::new(IconName::PanelLeft),
+        Symbol::List => Icon::default().data(LIST_SVG),
+        Symbol::Settings => Icon::default().data(SETTINGS_SVG),
         Symbol::Info => Icon::default().data(INFO_CIRCLE_SVG),
         Symbol::Spinner => Icon::default().data(LOADER_SVG),
     }

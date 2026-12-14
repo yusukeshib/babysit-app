@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    HistoryData, NewSessionData, RenameData, Shape, UiData, UpdateCheckData, UpdateCheckStage,
-    UpdateData, UpdateStage, ViewData, ViewNotice, shape,
+    HistoryData, NewSessionData, RenameData, SettingsData, Shape, UiData, UpdateCheckData,
+    UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::{Issue, Severity};
 use common::engine_states;
@@ -38,6 +38,7 @@ fn view_states() -> Vec<ViewData> {
         toasts: Vec::new(),
         new_session: None,
         rename: None,
+        settings: None,
         update: None,
         update_check: None,
         ui: UiData::new(Vec::new()),
@@ -70,6 +71,7 @@ fn view_states() -> Vec<ViewData> {
             ],
             new_session: Some(NewSessionData::new(Some("ts://h"), &["ts://h".to_owned()])),
             rename: Some(RenameData::new(&session, Some("Title".into()))),
+            settings: Some(SettingsData::new(100)),
             ui: UiData::new(vec![issue]),
             history: HistoryData {
                 can_go_back: true,

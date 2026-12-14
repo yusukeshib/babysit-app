@@ -422,7 +422,9 @@ refused.
   dragged out of the window), named `image-<hash>.<ext>`.
 - **Roles, not values**: appearance is chosen by role names (text `style`,
   `surface`, `tint`, button and textarea variants, `symbol`); see
-  [design.md](design.md). There are no colors or font sizes in a definition.
+  [design.md](design.md). Symbols include `list` (bulleted lines: the
+  default definition's session list buttons), `settings` (a gear) and
+  `minus`; `sidebar` stays for definitions that use it. There are no colors or font sizes in a definition.
 - **Bindings**: paths start at `$` (the data model) or `item` (inside a
   template), then `.key` / `[index]`. Conditions are `path` or `!path`;
   strings interpolate `{{ path }}`. There is no expression language.
@@ -471,7 +473,13 @@ refused.
   Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to
   choose from, `{host, label}`. On the Mac there is no sheet: it runs
-  `new_session` at once on that host, else `local`) and `begin_rename` / `cancel_rename` (the Rename sheet,
+  `new_session` at once on that host, else `local`), `show_settings` / `hide_settings` (the Settings sheet:
+  `$.view.settings` while it is open, with `text_scale` (percent),
+  `text_scale_text` (`120%`), `smaller` / `larger` (the next step, null
+  at either end) and `matches_system` (100 %)), `set_text_scale` (`value`:
+  85, 90, 100, 110, 120, 135 or 150, e.g. `{{ $.view.settings.larger }}`;
+  the iOS app's text size as a percentage of the system's, kept in
+  `settings.json`; the Mac ignores it) and `begin_rename` / `cancel_rename` (the Rename sheet,
   `title`: the session's title, by default the item's), `apply_update`
   (install the update in `$.view.update` and restart; see Updates in
   [development.md](development.md)) and `dismiss_update` (close the result of Check for Updates…

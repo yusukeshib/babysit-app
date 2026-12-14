@@ -62,8 +62,8 @@ use std::rc::Rc;
 use babysit_app_core::engine::{EngineHandle, Event, Op, SessionHeader, patch};
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    HistoryData, NewSessionData, RenameData, UiData, UpdateCheckData, UpdateCheckStage, UpdateData,
-    UpdateStage, ViewData, ViewNotice,
+    HistoryData, NewSessionData, RenameData, SettingsData, UiData, UpdateCheckData,
+    UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice,
 };
 use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Resizable};
 use futures::StreamExt as _;
@@ -74,7 +74,7 @@ use std::time::Instant;
 
 use crate::interpret::{Env, render_node};
 use crate::menu::{self, ContextMenuState};
-use crate::style::{self, Accent, Palette, TextSize, UI_FONT};
+use crate::style::{self, Accent, Palette, TextScale, TextSize, UI_FONT};
 use crate::{update, window_state};
 
 use drawer::Drawer;
@@ -143,6 +143,10 @@ pub struct WindowView {
     /// The session the rename sheet renames, and its title, while it is
     /// open.
     rename_target: Option<(SessionRef, Option<String>)>,
+    /// The Settings sheet is open (`$.view.settings`).
+    settings_open: bool,
+    /// The text scale (the iOS app's Text Size, `$.view.settings`).
+    text_scale: TextScale,
     /// On a touch screen (the iOS app): `$.view.touch`.
     touch: bool,
     /// Touch and narrower than [`COMPACT_WIDTH`]: the session fills the
@@ -193,6 +197,9 @@ pub struct WindowView {
     /// `window.json`, where the bounds and `widths` are saved (`None` in
     /// `ui render` and tests).
     window_state: Option<PathBuf>,
+    /// `settings.json`, where the text scale is saved (`None` on the Mac,
+    /// in `ui render` and tests).
+    settings_file: Option<PathBuf>,
     /// Bounds a move or resize gave that are not saved yet, and the timer
     /// that saves them (see [`Self::window_bounds_changed`]).
     unsaved_bounds: Option<WindowBounds>,
@@ -280,6 +287,8 @@ impl WindowView {
             title: String::new(),
             new_session: None,
             rename_target: None,
+            settings_open: false,
+            text_scale: TextScale::global(cx),
             touch: cfg!(target_os = "ios"),
             compact: false,
             drawer: Drawer::default(),
@@ -300,6 +309,7 @@ impl WindowView {
             prompts_in_flight: HashSet::new(),
             history: History::default(),
             window_state: None,
+            settings_file: None,
             unsaved_bounds: None,
             bounds_save: None,
             accent,
@@ -607,6 +617,9 @@ impl WindowView {
                 .rename_target
                 .as_ref()
                 .map(|(s, title)| RenameData::new(s, title.clone())),
+            settings: self
+                .settings_open
+                .then(|| SettingsData::new(self.text_scale.0)),
             update,
             update_check,
             ui: UiData::new(self.ui_errors.clone()),
@@ -888,13 +901,52 @@ impl WindowView {
             return;
         }
         style::set_text_size(size, cx);
+        self.remeasure_lists();
+        self.save_window_state(window, cx);
+        window.refresh();
+        cx.notify();
+    }
+
+    /// Every list's rows are measured again (the text size changed).
+    fn remeasure_lists(&self) {
         for entry in self.lists.values() {
             let n = entry.state.item_count();
             if n > 0 {
                 entry.state.remeasure_items(0..n);
             }
         }
-        self.save_window_state(window, cx);
+    }
+
+    /// Applies the text scale saved in `path` (the iOS app's Text Size;
+    /// before the first render) and saves it there when it changes.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn keep_settings(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let scale = crate::settings::load(&path);
+        self.settings_file = Some(path);
+        self.text_scale = scale;
+        style::set_text_scale(scale, cx);
+        self.remeasure_lists();
+        self.compose();
+    }
+
+    /// Sets the text scale (`set_text_scale`), remeasures the lists and
+    /// saves it.
+    pub(super) fn set_text_scale(
+        &mut self,
+        scale: TextScale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if scale == self.text_scale {
+            return;
+        }
+        self.text_scale = scale;
+        style::set_text_scale(scale, cx);
+        self.remeasure_lists();
+        if let Some(path) = &self.settings_file {
+            crate::settings::save(path, scale);
+        }
+        self.compose();
         window.refresh();
         cx.notify();
     }

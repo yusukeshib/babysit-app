@@ -38,18 +38,10 @@
                 "height": 44,
                 "align": "center",
                 "children": [
+                  { "id": "sidebar-settings", "type": "button", "icon": "settings", "variant": "tinted", "tooltip": "Settings", "action": "show_settings" },
                   { "id": "sidebar-touch-spacer", "type": "row", "grow": true },
                   { "id": "sidebar-add", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "New Session", "action": "begin_new_session" },
-                  { "id": "sidebar-close-slot", "type": "row", "visible": "$.view.compact", "children": [{ "id": "sidebar-close", "type": "button", "icon": "sidebar", "variant": "tinted", "action": "hide_list", "visible": "$.session.open" }] }
-                ]
-              },
-              {
-                "id": "sidebar-touch-title-row",
-                "type": "row",
-                "padding_x": 8,
-                "padding_y": 2,
-                "children": [
-                  { "id": "sidebar-touch-title", "type": "text", "text": "Sessions", "style": "large_title", "truncate": true }
+                  { "id": "sidebar-close-slot", "type": "row", "visible": "$.view.compact", "children": [{ "id": "sidebar-close", "type": "button", "icon": "list", "variant": "tinted", "action": "hide_list", "visible": "$.session.open" }] }
                 ]
               }
             ]
@@ -237,7 +229,7 @@
                 "align": "center",
                 "justify": "end",
                 "children": [
-                  { "id": "nav-list", "type": "button", "icon": "sidebar", "variant": "tinted", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" }
+                  { "id": "nav-list", "type": "button", "icon": "list", "variant": "tinted", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" }
                 ]
               }
             ]
@@ -803,6 +795,39 @@
               { "id": "new-create", "type": "button", "label": "Create", "variant": "default", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}" } }
             ]
           }
+        ]
+      },
+      {
+        "id": "settings-sheet",
+        "type": "sheet",
+        "visible": "$.view.settings",
+        "dismiss": "hide_settings",
+        "children": [
+          {
+            "id": "settings-touch-bar",
+            "type": "row",
+            "height": 44,
+            "align": "center",
+            "children": [
+              { "id": "settings-touch-leading", "type": "row", "width": 88 },
+              { "id": "settings-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "settings-touch-heading", "type": "text", "text": "Settings", "style": "title", "truncate": true }] },
+              { "id": "settings-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "settings-done", "type": "button", "label": "Done", "variant": "tinted", "action": "hide_settings" }] }
+            ]
+          },
+          {
+            "id": "settings-text-size",
+            "type": "row",
+            "gap": 8,
+            "align": "center",
+            "children": [
+              { "id": "settings-text-size-label", "type": "text", "text": "Text Size", "grow": true, "truncate": true },
+              { "id": "settings-text-reset", "type": "button", "label": "Reset", "variant": "tinted", "visible": "!$.view.settings.matches_system", "action": { "name": "set_text_scale", "value": "100" } },
+              { "id": "settings-text-smaller", "type": "button", "icon": "minus", "variant": "tinted", "tooltip": "Smaller Text", "disabled": "!$.view.settings.smaller", "action": { "name": "set_text_scale", "value": "{{ $.view.settings.smaller }}" } },
+              { "id": "settings-text-scale", "type": "text", "text": "{{ $.view.settings.text_scale_text }}", "style": "numeric" },
+              { "id": "settings-text-larger", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "Larger Text", "disabled": "!$.view.settings.larger", "action": { "name": "set_text_scale", "value": "{{ $.view.settings.larger }}" } }
+            ]
+          },
+          { "id": "settings-text-help", "type": "text", "text": "Scales the system's text size (Settings > Display & Brightness > Text Size). 100% matches it.", "style": "secondary" }
         ]
       }
     ]

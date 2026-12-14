@@ -268,6 +268,18 @@ pub enum ActionSpec {
     },
     /// Close the Rename sheet.
     CancelRename {},
+    /// Open the Settings sheet; `$.view.settings` is set while it is open.
+    ShowSettings {},
+    /// Close the Settings sheet.
+    HideSettings {},
+    /// Set the iOS app's text size to `value` percent of the system's
+    /// (Dynamic Type) sizes: 85, 90, 100, 110, 120, 135 or 150; 100
+    /// matches the system. Every text role follows; the app keeps it
+    /// (`settings.json`). The Mac's text size is ⌘+ / ⌘- and ignores it.
+    SetTextScale {
+        /// The scale in percent, e.g. `{{ $.view.settings.larger }}`.
+        value: Text,
+    },
     /// Set a session's title (`session`/`host`, the template item, or the
     /// open one) to `value` with babysit title; an empty `value` removes it.
     /// Closes the Rename sheet.
@@ -813,6 +825,9 @@ impl ActionSpec {
             ActionSpec::CancelStop { .. } => "cancel_stop",
             ActionSpec::BeginRename { .. } => "begin_rename",
             ActionSpec::CancelRename { .. } => "cancel_rename",
+            ActionSpec::ShowSettings { .. } => "show_settings",
+            ActionSpec::HideSettings { .. } => "hide_settings",
+            ActionSpec::SetTextScale { .. } => "set_text_scale",
             ActionSpec::RenameSession { .. } => "rename_session",
             ActionSpec::SendRpc { .. } => "send_rpc",
             ActionSpec::AnswerDialog { .. } => "answer_dialog",
@@ -977,6 +992,12 @@ pub enum LocalAction {
     },
     /// Close the rename sheet.
     CancelRename,
+    /// Open the Settings sheet.
+    ShowSettings,
+    /// Close the Settings sheet.
+    HideSettings,
+    /// Set the text scale (percent, one of `data::TEXT_SCALES`).
+    SetTextScale { scale: u16 },
     /// Install the verified update and restart.
     ApplyUpdate,
     /// Hide the update toast for the offered version.
@@ -1210,6 +1231,25 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             Local(LocalAction::BeginRename { session, title })
         }
         ActionSpec::CancelRename {} => Local(LocalAction::CancelRename),
+        ActionSpec::ShowSettings {} => Local(LocalAction::ShowSettings),
+        ActionSpec::HideSettings {} => Local(LocalAction::HideSettings),
+        ActionSpec::SetTextScale { value } => {
+            let raw = value.raw(scope);
+            let scale = raw
+                .trim()
+                .trim_end_matches('%')
+                .parse::<u16>()
+                .ok()
+                .filter(|s| super::data::is_text_scale(*s))
+                .ok_or_else(|| {
+                    format!(
+                        "set_text_scale: `{}` is not a text scale ({})",
+                        raw.trim(),
+                        super::data::TEXT_SCALES.map(|s| s.to_string()).join(", ")
+                    )
+                })?;
+            Local(LocalAction::SetTextScale { scale })
+        }
         ActionSpec::ApplyUpdate {} => Local(LocalAction::ApplyUpdate),
         ActionSpec::DismissUpdate {} => Local(LocalAction::DismissUpdate),
         ActionSpec::CopyText { text } => Local(LocalAction::CopyText {
@@ -1352,6 +1392,9 @@ mod tests {
                 "cancel_stop",
                 "begin_rename",
                 "cancel_rename",
+                "show_settings",
+                "hide_settings",
+                "set_text_scale",
                 "rename_session",
                 "send_rpc",
                 "answer_dialog",
@@ -1422,6 +1465,11 @@ mod tests {
         );
         assert_eq!(args("send_rpc"), [("rpc".into(), true, ArgKind::Json)]);
         assert_eq!(args("new_session"), [("host".into(), true, ArgKind::Text)]);
+        assert_eq!(args("show_settings"), []);
+        assert_eq!(
+            args("set_text_scale"),
+            [("value".into(), true, ArgKind::Text)]
+        );
         let fields = ["query", "hosts", "kinds", "running_only", "namespace"].map(String::from);
         assert_eq!(
             args("set_filter"),
@@ -1856,6 +1904,38 @@ mod tests {
             local(json!("dismiss_update"), scope, None),
             LocalAction::DismissUpdate
         );
+        // Settings: the sheet and the text scale, a step from the data or
+        // a literal; anything but a step is refused.
+        assert_eq!(
+            local(json!("show_settings"), scope, None),
+            LocalAction::ShowSettings
+        );
+        assert_eq!(
+            local(json!("hide_settings"), scope, None),
+            LocalAction::HideSettings
+        );
+        let settings = json!({"view": {"settings": {"larger": 110, "smaller": null}}});
+        let s = Scope::new(&settings);
+        assert_eq!(
+            local(
+                json!({"name": "set_text_scale", "value": "{{ $.view.settings.larger }}"}),
+                s,
+                None
+            ),
+            LocalAction::SetTextScale { scale: 110 }
+        );
+        assert_eq!(
+            local(
+                json!({"name": "set_text_scale", "value": "150%"}),
+                scope,
+                None
+            ),
+            LocalAction::SetTextScale { scale: 150 }
+        );
+        for bad in ["105", "200", "big", "{{ $.view.settings.smaller }}"] {
+            let a = spec(json!({"name": "set_text_scale", "value": bad}));
+            assert!(resolve(&a, cx(s, None)).is_err(), "{bad}");
+        }
         // The history is the window's; going through it needs no open
         // session.
         assert_eq!(local(json!("go_back"), scope, None), LocalAction::GoBack);

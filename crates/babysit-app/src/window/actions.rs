@@ -347,6 +347,15 @@ impl WindowView {
                 self.sheet_closed(window, cx);
                 cx.notify();
             }
+            LocalAction::ShowSettings => self.show_settings(window, cx),
+            LocalAction::HideSettings => {
+                self.settings_open = false;
+                self.sheet_closed(window, cx);
+                cx.notify();
+            }
+            LocalAction::SetTextScale { scale } => {
+                self.set_text_scale(crate::style::TextScale(scale), window, cx)
+            }
             LocalAction::ApplyUpdate => self.apply_update(cx),
             LocalAction::DismissUpdate => self.dismiss_update(cx),
             LocalAction::DismissToast { key } => self.close_toast(&key, cx),

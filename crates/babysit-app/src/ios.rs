@@ -16,7 +16,9 @@
 //! ([`babysit_app_core::diag`]). Going to the background,
 //! where iOS may end it without notice, it has the engine write its store
 //! (`flush`), which keeps the session list, the outbox and the dialogs'
-//! state in the app's container for the next start.
+//! state in the app's container for the next start. The app's Text Size
+//! setting is kept in `settings.json` there ([`crate::settings`]),
+//! written as it changes.
 
 use babysit_app_core::engine::{self, Engine, StateFile};
 use babysit_app_core::link;
@@ -69,6 +71,8 @@ pub fn run() {
                     },
                 );
                 let mut v = WindowView::new(first, Some(engine), window, cx);
+                // The Text Size setting, before the first render.
+                v.keep_settings(crate::settings::path(), cx);
                 if !first_errors.is_empty() {
                     v.set_ui_errors(first_errors, cx);
                 }

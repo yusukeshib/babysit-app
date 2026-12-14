@@ -122,6 +122,8 @@ pub struct ViewData {
     pub new_session: Option<NewSessionData>,
     /// The Rename sheet is open.
     pub rename: Option<RenameData>,
+    /// The Settings sheet is open (`show_settings`; the iOS app's).
+    pub settings: Option<SettingsData>,
     /// A verified update of babysit.app is ready (only when the app runs
     /// from its app bundle).
     pub update: Option<UpdateData>,
@@ -580,6 +582,46 @@ impl RenameData {
             id: session.id.clone(),
             label: title.clone().unwrap_or_else(|| session.id.clone()),
             title,
+        }
+    }
+}
+
+/// The text scales of the iOS app's Text Size setting, in percent of the
+/// system's Dynamic Type sizes.
+pub const TEXT_SCALES: [u16; 7] = [85, 90, 100, 110, 120, 135, 150];
+/// The text scale that matches the system's text size (the default).
+pub const DEFAULT_TEXT_SCALE: u16 = 100;
+
+/// Whether `scale` is one of [`TEXT_SCALES`].
+pub fn is_text_scale(scale: u16) -> bool {
+    TEXT_SCALES.contains(&scale)
+}
+
+/// `$.view.settings`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct SettingsData {
+    /// The text size, in percent of the system's (Dynamic Type) sizes:
+    /// 85, 90, 100, 110, 120, 135 or 150.
+    text_scale: u16,
+    /// `text_scale` as shown, e.g. `120%`.
+    text_scale_text: String,
+    /// The next smaller scale, null at the smallest (for `set_text_scale`).
+    smaller: Option<u16>,
+    /// The next larger scale, null at the largest.
+    larger: Option<u16>,
+    /// `text_scale` is 100: the text is the system's size.
+    matches_system: bool,
+}
+
+impl SettingsData {
+    /// The sheet with the text scale `text_scale` (one of [`TEXT_SCALES`]).
+    pub fn new(text_scale: u16) -> Self {
+        SettingsData {
+            text_scale,
+            text_scale_text: format!("{text_scale}%"),
+            smaller: TEXT_SCALES.iter().rev().copied().find(|s| *s < text_scale),
+            larger: TEXT_SCALES.iter().copied().find(|s| *s > text_scale),
+            matches_system: text_scale == DEFAULT_TEXT_SCALE,
         }
     }
 }
