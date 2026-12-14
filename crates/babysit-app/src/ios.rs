@@ -17,8 +17,8 @@
 //! where iOS may end it without notice, it has the engine write its store
 //! (`flush`), which keeps the session list, the outbox and the dialogs'
 //! state in the app's container for the next start. The app's Text Size
-//! setting is kept in `settings.json` there ([`crate::settings`]),
-//! written as it changes.
+//! and font settings are kept in `settings.json` there
+//! ([`crate::settings`]), written as they change.
 
 use babysit_app_core::engine::{self, Engine, StateFile};
 use babysit_app_core::link;

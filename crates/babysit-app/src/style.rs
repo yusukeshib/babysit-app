@@ -65,34 +65,35 @@ pub fn chosen_fonts() -> Fonts {
 }
 
 /// The font families that can be chosen, sorted: the installed ones
-/// without the system's hidden ones (`.SF NS`, ...). None on iOS, whose
-/// GPUI text system loads no installed font.
+/// and the embedded ones ([`load_fonts`]), without the system's hidden
+/// ones (`.SF NS`, ...).
 #[cfg(not(target_os = "ios"))]
-pub fn font_families(cx: &App) -> Option<Vec<String>> {
-    Some(
-        cx.text_system()
-            .all_font_names()
-            .into_iter()
-            .filter(|f| !f.is_empty() && !f.starts_with('.'))
-            .collect(),
-    )
+pub fn font_families(cx: &App) -> Vec<String> {
+    cx.text_system()
+        .all_font_names()
+        .into_iter()
+        .filter(|f| !f.is_empty() && !f.starts_with('.'))
+        .collect()
 }
+/// The font families that can be chosen on iOS, sorted: the embedded
+/// ones ([`load_fonts`]). GPUI's iOS text system loads no installed font
+/// but the system UI font, so they are the only ones there are.
 #[cfg(target_os = "ios")]
-pub fn font_families(_: &App) -> Option<Vec<String>> {
-    None
+pub fn font_families(_: &App) -> Vec<String> {
+    let mut families: Vec<String> = EMBEDDED_FONTS
+        .iter()
+        .map(|(family, _)| (*family).to_owned())
+        .collect();
+    families.sort_unstable();
+    families.dedup();
+    families
 }
 
 /// Uses the families `ui` and `mono` (`None`: the system's) for every
 /// text from the next frame on, GPUI Kit's controls included. A family
-/// that is not in `families` (one that is no longer installed; every
-/// family on iOS, where `families` is `None`) is the system's. Returns the
-/// fonts in use.
-pub fn set_fonts(
-    ui: Option<&str>,
-    mono: Option<&str>,
-    families: Option<&[String]>,
-    cx: &mut App,
-) -> Fonts {
+/// that is not in `families` (one that is no longer installed) is the
+/// system's. Returns the fonts in use.
+pub fn set_fonts(ui: Option<&str>, mono: Option<&str>, families: &[String], cx: &mut App) -> Fonts {
     let fonts = Fonts {
         ui: installed(ui, families),
         mono: installed(mono, families),
@@ -105,9 +106,9 @@ pub fn set_fonts(
 }
 
 /// `family` when it is one of `families`.
-fn installed(family: Option<&str>, families: Option<&[String]>) -> Option<SharedString> {
+fn installed(family: Option<&str>, families: &[String]) -> Option<SharedString> {
     let family = family?;
-    families?
+    families
         .iter()
         .any(|known| known == family)
         .then(|| SharedString::from(family.to_owned()))
@@ -139,10 +140,69 @@ const SYSTEM_MONO_FAMILY: &str = ".SF NS Mono";
 #[cfg(not(target_os = "ios"))]
 const TERMINAL_MONO_FAMILY: &str = "SF Mono";
 
-/// Registers SF Mono with the text system (once per process): Terminal's
-/// static faces when they are there, else the system's variable font.
-#[cfg(not(target_os = "ios"))]
+/// The fonts the app embeds, with their families. All are under the SIL
+/// Open Font License (`fonts/lato`, `ios/fonts`).
+///
+/// - Lato, on both platforms, so it can be chosen in Settings without
+///   installing it (the Mac) and at all (iOS). Its regular and bold
+///   faces, upright and italic: GPUI picks bold for semibold and regular
+///   for medium.
+/// - On iOS, Noto Sans Mono, the monospaced font there, and Noto Sans: a
+///   family of GPUI's fallback stack, which a family that cannot be found
+///   resolves to instead of panicking (GPUI Kit's theme probes one at its
+///   init).
+const EMBEDDED_FONTS: &[(&str, &[u8])] = &[
+    (
+        "Lato",
+        include_bytes!("../../../fonts/lato/Lato-Regular.ttf"),
+    ),
+    (
+        "Lato",
+        include_bytes!("../../../fonts/lato/Lato-Italic.ttf"),
+    ),
+    ("Lato", include_bytes!("../../../fonts/lato/Lato-Bold.ttf")),
+    (
+        "Lato",
+        include_bytes!("../../../fonts/lato/Lato-BoldItalic.ttf"),
+    ),
+    #[cfg(target_os = "ios")]
+    (
+        "Noto Sans",
+        include_bytes!("../../../ios/fonts/NotoSans-Regular.ttf"),
+    ),
+    #[cfg(target_os = "ios")]
+    (
+        "Noto Sans Mono",
+        include_bytes!("../../../ios/fonts/NotoSansMono-Regular.ttf"),
+    ),
+    #[cfg(target_os = "ios")]
+    (
+        "Noto Sans Mono",
+        include_bytes!("../../../ios/fonts/NotoSansMono-Bold.ttf"),
+    ),
+];
+
+/// Registers the embedded fonts ([`EMBEDDED_FONTS`]) and, on the Mac, SF
+/// Mono with the text system (once per process).
 pub fn load_fonts(cx: &App) {
+    static LOADED: std::sync::Once = std::sync::Once::new();
+    LOADED.call_once(|| {
+        let fonts = EMBEDDED_FONTS
+            .iter()
+            .map(|(_, bytes)| std::borrow::Cow::Borrowed(*bytes))
+            .collect();
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            eprintln!("babysit-app: cannot load the embedded fonts: {e:#}");
+        }
+        #[cfg(not(target_os = "ios"))]
+        load_sf_mono(cx);
+    });
+}
+
+/// Registers SF Mono: Terminal's static faces when they are there, else
+/// the system's variable font.
+#[cfg(not(target_os = "ios"))]
+fn load_sf_mono(cx: &App) {
     const TERMINAL_FONTS: &str =
         "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts";
     MONO_FAMILY.get_or_init(|| {
@@ -175,33 +235,6 @@ pub fn load_fonts(cx: &App) {
             eprintln!("babysit-app: cannot load SF Mono: {e:#}");
         }
         SYSTEM_MONO_FAMILY
-    });
-}
-
-/// Registers the fonts embedded for iOS (once per process). GPUI's iOS
-/// text system loads no installed font but the system UI font (it cannot
-/// read their traits), so the monospaced font is embedded, and so is Noto
-/// Sans: a family of GPUI's fallback stack, which a family that cannot be
-/// found resolves to instead of panicking (GPUI Kit's theme probes one at
-/// its init). Both are under the SIL Open Font License (`ios/fonts`).
-#[cfg(target_os = "ios")]
-pub fn load_fonts(cx: &App) {
-    static LOADED: std::sync::Once = std::sync::Once::new();
-    LOADED.call_once(|| {
-        let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![
-            include_bytes!("../../../ios/fonts/NotoSans-Regular.ttf")
-                .as_slice()
-                .into(),
-            include_bytes!("../../../ios/fonts/NotoSansMono-Regular.ttf")
-                .as_slice()
-                .into(),
-            include_bytes!("../../../ios/fonts/NotoSansMono-Bold.ttf")
-                .as_slice()
-                .into(),
-        ];
-        if let Err(e) = cx.text_system().add_fonts(fonts) {
-            eprintln!("babysit-app: cannot load the embedded fonts: {e:#}");
-        }
     });
 }
 
@@ -947,14 +980,11 @@ mod tests {
     #[test]
     fn only_installed_fonts_are_used() {
         let families = ["Lato".to_owned(), "Menlo".to_owned()];
-        assert_eq!(
-            installed(Some("Lato"), Some(&families)).as_deref(),
-            Some("Lato")
-        );
-        assert_eq!(installed(Some("Gone"), Some(&families)), None);
-        assert_eq!(installed(None, Some(&families)), None);
-        // iOS: none can be chosen.
-        assert_eq!(installed(Some("Lato"), None), None);
+        assert_eq!(installed(Some("Lato"), &families).as_deref(), Some("Lato"));
+        assert_eq!(installed(Some("Gone"), &families), None);
+        assert_eq!(installed(None, &families), None);
+        // Before the families are listed.
+        assert_eq!(installed(Some("Lato"), &[]), None);
     }
 
     #[cfg(not(target_os = "ios"))]

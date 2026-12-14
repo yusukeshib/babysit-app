@@ -485,8 +485,8 @@ refused.
   larger, normal}`: the size as shown, `13 pt` on the Mac or `120%` on
   iOS, whether there is a smaller and a larger step, and whether it is the
   normal size), `fonts` (`{family, label}` per font to choose from, the
-  system's first with an empty `family` and the label `System Font`; null
-  on iOS, where fonts cannot be chosen), `ui_font` / `mono_font` (the
+  system's first with an empty `family` and the label `System Font`),
+  `ui_font` / `mono_font` (the
   families in use, empty for the system's), and the iOS text scale:
   `text_scale` (percent), `text_scale_text` (`120%`), `smaller` / `larger`
   (the next step, null at either end) and `matches_system` (100 %)),
@@ -495,7 +495,7 @@ refused.
   iOS; kept in `settings.json`), `set_font` (`role`: `ui` for all text but
   code, or `mono` for code, diffs and raw JSON; `value`: a family of
   `fonts`, empty for the system's; kept in `settings.json`; a family that
-  is not installed is the system's, and iOS ignores it), `set_text_scale`
+  is not one of `fonts` is the system's), `set_text_scale`
   (`value`: 85, 90, 100, 110, 120, 135 or 150, e.g.
   `{{ $.view.settings.larger }}`; the iOS app's text size as a percentage
   of the system's, kept in `settings.json`; the Mac ignores it) and `begin_rename` / `cancel_rename` (the Rename sheet,

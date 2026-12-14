@@ -90,7 +90,8 @@ one, and the first to connect is used. Lifecycle phases, network changes,
 slow or failed connects and the open session's connection state go to the
 unified log (Console.app: the device, process `babysit`, search
 `babysit-app`), with the seconds since the first such line. The fonts embedded for iOS (`ios/fonts`) are Noto Sans and
-Noto Sans Mono, under the SIL Open Font License.
+Noto Sans Mono; Lato (`fonts/lato`, from Google Fonts) is embedded on both
+platforms. All are under the SIL Open Font License.
 
 ## App icon
 

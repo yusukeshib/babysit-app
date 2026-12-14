@@ -844,7 +844,6 @@
             "id": "settings-fonts",
             "type": "column",
             "gap": 8,
-            "visible": "$.view.settings.fonts",
             "children": [
               {
                 "id": "settings-ui-font-row",
