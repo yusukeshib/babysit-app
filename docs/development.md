@@ -276,10 +276,12 @@ check.
   staged update is gone (the cache was cleared, or another app process
   replaced it), the app stages it again and offers it anew. The app never
   restarts on its own. The click copies the update next to the running
-  bundle, checks its signature again and swaps the two bundles in one
-  step (on APFS; elsewhere it moves the old bundle aside, moves the new
-  one into place and puts the old one back when that fails) and removes
-  the old one; the toast says why a step failed. Then it opens the new
+  bundle, checks its signature again and swaps the two bundles' `Contents`
+  in one step (on APFS; elsewhere it moves the old `Contents` aside, moves
+  the new one in and puts the old one back when that fails) and removes
+  the old one. The `.app` directory itself stays the same file, so the
+  Dock's item (which refers to the file, not the path) and Finder aliases
+  keep working; the toast says why a step failed. Then it opens the new
   bundle with `open -n` (passing on `HOME`, `BABYSIT_APP_BABYSIT` and the
   `--ui` it was started with) and quits.
 

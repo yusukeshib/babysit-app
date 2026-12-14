@@ -18,9 +18,10 @@
 //!
 //! Installing ([`install`]) happens only when the user clicks Restart to
 //! Update: the staged app is copied next to the running bundle, checked
-//! again, swapped in ([`swap`]: one atomic exchange where the volume
-//! supports it, else renames that put the old bundle back when a step
-//! fails), and the app reopens itself ([`relaunch`]). When the staged app
+//! again, swapped in ([`swap`]: the bundle's `Contents` is replaced, so
+//! the `.app` stays the same file and the Dock keeps it; one atomic
+//! exchange where the volume supports it, else renames that put the old
+//! `Contents` back when a step fails), and the app reopens itself ([`relaunch`]). When the staged app
 //! is gone by then, the update thread stages it again
 //! ([`Checker::restage`]).
 //!
@@ -1138,51 +1139,57 @@ fn copy_staged(staged: &Staged, incoming: &Path) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Puts `incoming` (in the same directory) in the place of `bundle`. Where
-/// the volume supports it (APFS; most Linux file systems, which the tests
-/// use), the two are exchanged in one step ([`exchange`]), so a bundle is
-/// at that path at every moment, and the old one, now at `incoming`, is
-/// removed. Elsewhere the old bundle is moved aside, `incoming` is moved
-/// into place and the old one removed; when moving `incoming` fails, the
-/// old bundle is moved back.
+/// Puts the update `incoming` (a bundle in the same directory) in the
+/// place of `bundle` by replacing the bundle's `Contents`, not the bundle:
+/// the `.app` directory stays the same file, so what refers to it by file
+/// (the Dock's item, Finder aliases, Login Items) still finds it after
+/// the update. Where the volume supports it (APFS; most Linux file
+/// systems, which the tests use), the two `Contents` are exchanged in one
+/// step ([`exchange`]), so the bundle is whole at every moment. Elsewhere
+/// the old `Contents` is moved into `incoming`, the new one into the
+/// bundle, and the old one moved back when that fails. `incoming`, holding
+/// the old `Contents` then, is removed.
 pub fn swap(bundle: &Path, incoming: &Path) -> Result<()> {
-    let name = bundle
-        .file_name()
-        .with_context(|| format!("{} has no file name", bundle.display()))?;
-    let old = bundle.with_file_name(format!(
-        ".{}.old-{}",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    // Left by an earlier two-step swap that was cut short.
-    if old.exists() {
-        std::fs::remove_dir_all(&old).with_context(|| format!("removing {}", old.display()))?;
+    let current = bundle.join("Contents");
+    let new = incoming.join("Contents");
+    if !current.is_dir() {
+        bail!("{} is not a bundle (no Contents)", bundle.display());
     }
-    match exchange(incoming, bundle) {
-        Ok(()) => {
-            if let Err(e) = std::fs::remove_dir_all(incoming) {
-                log(format!("could not remove {}: {e}", incoming.display()));
-            }
-            return Ok(());
-        }
+    if !new.is_dir() {
+        bail!(
+            "moving the update to {}: {} has no Contents",
+            bundle.display(),
+            incoming.display()
+        );
+    }
+    match exchange(&new, &current) {
+        Ok(()) => {}
         Err(e) if !exchange_unsupported(&e) => {
             return Err(anyhow!(e).context(format!("moving the update to {}", bundle.display())));
         }
-        Err(_) => {}
+        Err(_) => move_in(&current, &new, &incoming.join("Contents.old"))
+            .with_context(|| format!("moving the update to {}", bundle.display()))?,
     }
-    std::fs::rename(bundle, &old).with_context(|| format!("moving {} aside", bundle.display()))?;
-    if let Err(e) = std::fs::rename(incoming, bundle) {
-        let e = anyhow!(e).context(format!("moving the update to {}", bundle.display()));
-        return match std::fs::rename(&old, bundle) {
+    if let Err(e) = std::fs::remove_dir_all(incoming) {
+        log(format!("could not remove {}: {e}", incoming.display()));
+    }
+    Ok(())
+}
+
+/// Where [`exchange`] is not supported: moves `current` to `old`, then
+/// `new` to `current`; when that fails, `old` back to `current`.
+fn move_in(current: &Path, new: &Path, old: &Path) -> Result<()> {
+    std::fs::rename(current, old).with_context(|| format!("moving {} aside", current.display()))?;
+    if let Err(e) = std::fs::rename(new, current) {
+        let e = anyhow!(e).context(format!("moving {} in", new.display()));
+        return match std::fs::rename(old, current) {
             Ok(()) => Err(e),
             Err(r) => Err(e.context(format!(
-                "and restoring the old bundle from {} failed: {r}",
+                "and restoring {} from {} failed: {r}",
+                current.display(),
                 old.display()
             ))),
         };
-    }
-    if let Err(e) = std::fs::remove_dir_all(&old) {
-        log(format!("could not remove {}: {e}", old.display()));
     }
     Ok(())
 }

@@ -218,11 +218,41 @@ fn swap_replaces_the_bundle() {
     let incoming = dir.path().join(".babysit-app-update.app");
     write_app(&bundle, "1", "old");
     write_app(&incoming, "2", "new");
+    let file_id = |p: &Path| {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(p).unwrap().ino()
+    };
+    let before = file_id(&bundle);
     swap(&bundle, &incoming).unwrap();
     assert_eq!(bundle_build(&bundle).unwrap(), 2);
     assert_eq!(binary(&bundle), "new");
+    // The `.app` is the same file (the Dock refers to it by file).
+    assert_eq!(file_id(&bundle), before);
     // Only the bundle is left: neither the incoming copy nor the old one.
     assert_eq!(entries(dir.path()), ["babysit.app"]);
+}
+
+/// Without an atomic exchange: renames, and the old `Contents` back when
+/// moving the new one in fails.
+#[test]
+fn moving_in_puts_the_old_contents_back_on_failure() {
+    let dir = TempDir::new("movein");
+    let bundle = dir.path().join("babysit.app");
+    let incoming = dir.path().join(".babysit-app-update.app");
+    write_app(&bundle, "1", "old");
+    write_app(&incoming, "2", "new");
+    let old = incoming.join("Contents.old");
+    move_in(&bundle.join("Contents"), &incoming.join("Contents"), &old).unwrap();
+    assert_eq!(binary(&bundle), "new");
+    assert!(old.join("Info.plist").exists());
+    let err = move_in(
+        &bundle.join("Contents"),
+        &incoming.join("Missing"),
+        &incoming.join("Contents.old2"),
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("moving"), "{err:#}");
+    assert_eq!(binary(&bundle), "new");
 }
 
 #[test]
@@ -233,7 +263,7 @@ fn a_failed_swap_restores_the_old_bundle() {
     // Moving the update into place fails (it is not there): the old bundle
     // is moved back.
     let err = swap(&bundle, &dir.path().join(".missing.app")).unwrap_err();
-    assert!(format!("{err:#}").contains("moving the update"), "{err:#}");
+    assert!(format!("{err:#}").contains("has no Contents"), "{err:#}");
     assert_eq!(bundle_build(&bundle).unwrap(), 1);
     assert_eq!(binary(&bundle), "old");
     assert_eq!(entries(dir.path()), ["babysit.app"]);
@@ -246,22 +276,6 @@ fn a_swap_without_the_bundle_changes_nothing() {
     write_app(&incoming, "2", "new");
     assert!(swap(&dir.path().join("babysit.app"), &incoming).is_err());
     assert_eq!(entries(dir.path()), [".babysit-app-update.app"]);
-}
-
-#[test]
-fn a_leftover_old_bundle_is_replaced() {
-    let dir = TempDir::new("leftover");
-    let bundle = dir.path().join("babysit.app");
-    let incoming = dir.path().join(".babysit-app-update.app");
-    write_app(&bundle, "1", "old");
-    write_app(&incoming, "2", "new");
-    let leftover = dir
-        .path()
-        .join(format!(".babysit.app.old-{}", std::process::id()));
-    write_app(&leftover, "0", "older");
-    swap(&bundle, &incoming).unwrap();
-    assert_eq!(binary(&bundle), "new");
-    assert_eq!(entries(dir.path()), ["babysit.app"]);
 }
 
 // ---------------------------------------------------------------------------
