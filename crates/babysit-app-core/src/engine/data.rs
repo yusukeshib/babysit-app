@@ -501,9 +501,13 @@ pub struct ConfirmStopData<'a> {
     label: &'a str,
     /// deck, pi_rpc, claude or process.
     kind: SessionKind,
-    /// The app only reads it (not a deck session, nor a Claude session it
-    /// controls): its owner may still need it.
+    /// The app only reads it (pi or Claude Code behind a wrapper, a
+    /// process).
     read_only: bool,
+    /// Its owner may still need it: the app only reads it, or another
+    /// session started it (a child, e.g. a pi-babysit subagent, which the
+    /// app controls too).
+    owned_elsewhere: bool,
 }
 
 /// A row of `$.current.items`: rows with equal ids are equal (for the same
@@ -900,6 +904,8 @@ impl Engine {
                 label: self.list.title_of(&p.session).unwrap_or(&p.session.id),
                 kind: SessionKind::from(self.class_of(&p.session)),
                 read_only: !self.class_of(&p.session).controlled(),
+                owned_elsewhere: !self.class_of(&p.session).controlled()
+                    || self.class_of(&p.session).child(),
             }),
         })
     }

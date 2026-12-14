@@ -74,9 +74,9 @@ pub enum Access {
     /// The app controls it: prompts, dialog answers and the live commands
     /// are written to it while it runs.
     Control,
-    /// Read-only: its input belongs to whoever started it (e.g. a subagent
-    /// another program drives), so anything the app wrote would be read as
-    /// if its owner sent it.
+    /// Read-only: the app cannot tell that what it writes reaches the
+    /// agent (e.g. the agent runs behind a wrapper or a shell, whose stdin
+    /// is not the agent's), so it writes nothing.
     ReadOnly,
 }
 
@@ -85,8 +85,15 @@ pub enum Access {
 /// from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionClass {
-    /// A coding agent, shown as a transcript.
-    Agent { agent: AgentId, access: Access },
+    /// A coding agent, shown as a transcript. `child`: babysit records a
+    /// parent session for it (e.g. a pi-babysit subagent). Who started it
+    /// does not decide who may write to it: the user may write to a child
+    /// as well as its parent does.
+    Agent {
+        agent: AgentId,
+        access: Access,
+        child: bool,
+    },
     /// Anything else: read-only Log and Screen views.
     Process,
 }
@@ -109,6 +116,12 @@ impl SessionClass {
                 ..
             }
         )
+    }
+
+    /// An agent babysit records a parent session for (see
+    /// [`SessionClass::Agent`]).
+    pub fn child(self) -> bool {
+        matches!(self, SessionClass::Agent { child: true, .. })
     }
 
     /// What the view may offer for it (nothing for a process).

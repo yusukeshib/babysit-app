@@ -324,8 +324,10 @@ refused.
   keys from the composer while it is shown. `ui check` reports a `focus`
   that names no textarea of the sheet.
 - **Stop confirmation**: the first `stop_session` of any session sets
-  `$.deck.confirm_stop` (`host`, `host_label`, `id`, `label`, `kind`, and
-  `read_only` for a session the app only reads); a second one kills it, and `cancel_stop` (or any other
+  `$.deck.confirm_stop` (`host`, `host_label`, `id`, `label`, `kind`,
+  `read_only` for a session the app only reads, and `owned_elsewhere`
+  for one its owner may still need: read-only, or a child of another
+  session such as a subagent); a second one kills it, and `cancel_stop` (or any other
   action but `load_earlier`) drops it. The default definition asks in a
   sheet.
 - **Color tags**: a `tag` node (`{"type": "tag", "value": "item.tag"}`)
@@ -553,11 +555,12 @@ refused.
 - **Data model**: `$.sessions` (the sidebar: a `host` item per host, then
   its filtered `session` rows, with their color `tag`, their
   `session_kind` (`deck`, `pi_rpc`, `claude`, `process`) with a flag per
-  kind, and `read_only`: a `claude` row may be controlled or read-only;
-  `deck` is a top-level pi agent, a `pi --mode rpc` run directly with no
-  `parent` session, the app controls it; `pi_rpc` any other pi RPC
-  session, a child of another session in particular, is read-only; see
-  architecture.md, Sessions, for the rule and its known limit; rows have
+  kind, and `read_only`: `deck` is a top-level pi agent (no `parent`
+  session), `pi_rpc` a pi agent with a `parent` (a child, e.g. a
+  subagent); either is controlled when pi runs directly and read-only
+  behind a wrapper or a shell; a `claude` row may be controlled or
+  read-only; see architecture.md, Sessions, for the rules and their known
+  limit; rows have
   no namespace, the babysit row in `raw` still does),
   `$.session` (the open session and its state, its `tag`, its `kind`,
   `kind_label` (`pi`, `Claude`, `process`), `is_process` and

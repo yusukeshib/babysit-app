@@ -15,15 +15,22 @@ type Detect = fn(&SessionInfo) -> Option<super::Access>;
 /// The class of a list row: the first backend that recognises its command
 /// line decides the agent and who may write to it (pi's first, so a
 /// command line that runs pi is pi's whatever else it runs); anything
-/// else is a process.
+/// else is a process. An agent with a parent session is a child.
 pub fn detect(row: &SessionInfo) -> SessionClass {
     let backends: [(AgentId, Detect); 2] = [
         (AgentId::Pi, crate::pi::detect::detect),
         (AgentId::Claude, crate::claude::detect::detect),
     ];
+    let child = row.parent.is_some();
     backends
         .into_iter()
-        .find_map(|(agent, detect)| detect(row).map(|access| SessionClass::Agent { agent, access }))
+        .find_map(|(agent, detect)| {
+            detect(row).map(|access| SessionClass::Agent {
+                agent,
+                access,
+                child,
+            })
+        })
         .unwrap_or(SessionClass::Process)
 }
 
@@ -205,26 +212,31 @@ mod tests {
         args.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    /// The backends' class of a row: pi run directly without a parent is
-    /// controlled, a child or pi run any other way is read-only, and
-    /// anything else is a process.
+    /// The backends' class of a row: pi run directly is controlled, with
+    /// or without a parent; pi run any other way is read-only; a row with
+    /// a parent is a child; anything else is a process.
     #[test]
-    fn detect_gives_the_agent_and_who_may_write() {
-        let pi = |access| SessionClass::Agent {
+    fn detect_gives_the_agent_who_may_write_and_whether_it_is_a_child() {
+        let pi = |access, child| SessionClass::Agent {
             agent: AgentId::Pi,
             access,
+            child,
         };
         assert_eq!(
             detect(&row(None, &["pi", "--mode", "rpc"])),
-            pi(Access::Control)
+            pi(Access::Control, false)
         );
         assert_eq!(
             detect(&row(None, &["sh", "-c", "exec pi --mode rpc"])),
-            pi(Access::ReadOnly)
+            pi(Access::ReadOnly, false)
         );
         assert_eq!(
             detect(&row(Some("lead"), &["pi", "--mode", "rpc"])),
-            pi(Access::ReadOnly)
+            pi(Access::Control, true)
+        );
+        assert_eq!(
+            detect(&row(Some("lead"), &["sh", "-c", "exec pi --mode rpc"])),
+            pi(Access::ReadOnly, true)
         );
         assert_eq!(detect(&row(None, &["sleep", "1"])), SessionClass::Process);
     }

@@ -589,6 +589,7 @@ fn fixture_data(
     let class = babysit_app_core::agent::SessionClass::Agent {
         agent: AgentId::Pi,
         access: babysit_app_core::agent::Access::Control,
+        child: false,
     };
     let mut transcript = Transcript::for_agent(AgentId::Pi);
     let mut framer = Framer::new(0);

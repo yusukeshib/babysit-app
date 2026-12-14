@@ -245,6 +245,7 @@ impl Engine {
         let class = SessionClass::Agent {
             agent: AgentId::Pi,
             access: Access::Control,
+            child: false,
         };
         let label = class.label();
         self.busy = Some(format!("starting {label} on {host}…"));

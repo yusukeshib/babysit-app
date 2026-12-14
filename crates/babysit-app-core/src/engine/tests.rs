@@ -1236,6 +1236,7 @@ fn stop_session_kills_the_named_session() {
     assert_eq!(d["deck"]["confirm_stop"]["id"], r_ref.id.as_str());
     assert_eq!(d["deck"]["confirm_stop"]["kind"], "deck");
     assert_eq!(d["deck"]["confirm_stop"]["read_only"], false);
+    assert_eq!(d["deck"]["confirm_stop"]["owned_elsewhere"], false);
     // The reply comes once it is killed.
     std::thread::sleep(super::CONFIRM_DELAY);
     deck.act(target("stop_session", &running)).unwrap();
@@ -2626,6 +2627,7 @@ fn stop_needs_a_confirming_call() {
     assert_eq!(d["session"]["stop_label"], "Confirm Stop");
     assert_eq!(d["deck"]["confirm_stop"]["kind"], "pi_rpc");
     assert_eq!(d["deck"]["confirm_stop"]["read_only"], true);
+    assert_eq!(d["deck"]["confirm_stop"]["owned_elsewhere"], true);
     // What the confirmation sheet names.
     assert_eq!(
         d["deck"]["confirm_stop"]["label"],
@@ -3467,6 +3469,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
             crate::agent::SessionClass::Agent {
                 agent: crate::agent::AgentId::Pi,
                 access: crate::agent::Access::Control,
+                child: false,
             },
         );
         e.close_session();
@@ -3897,6 +3900,8 @@ fn row_json(id: &str, parent: Option<&str>, cmd: &[&str], state: &str, status: &
 }
 
 const PI: &[&str] = &["pi", "--mode", "rpc"];
+/// pi behind a shell: the app only reads it (its stdin may not be pi's).
+const READ_ONLY_PI: &[&str] = &["sh", "-c", "exec pi --mode rpc"];
 
 fn items(d: &Value) -> Vec<Value> {
     d["current"]["items"].as_array().unwrap().clone()
@@ -3981,7 +3986,13 @@ fn exited_deck_sessions_replay_their_transcript() {
 #[test]
 fn a_session_whose_row_dies_stops_being_followed() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let sub = SessionRef::new("local", "sub");
     fake.set_output(&sub, user_rec("working"));
     let deck = Deck::new(&fake);
@@ -3990,7 +4001,13 @@ fn a_session_whose_row_dies_stops_being_followed() {
     // Its window, then following after it.
     assert_eq!(fake.log(|l| l.follows.clone()), [false, true]);
     // Its owner dies; `babysit status` still says running.
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "dead"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "dead",
+    ));
     let d = deck.wait_data("exited", |d| d["session"]["status"] == "exited");
     assert_eq!(d["session"]["exit_state"], "dead");
     // The rest is read without following.
@@ -4006,12 +4023,12 @@ fn a_session_whose_row_dies_stops_being_followed() {
     wait_for("the attachment to end", || fake.open() == 0);
 }
 
-/// `deck` needs a top-level `pi --mode rpc` command line (no parent, any
-/// namespace, the app's old `pi-rpc` one too): anything else, a child of
-/// another session in particular, is opened read-only, and never written
-/// to.
+/// The app controls `pi --mode rpc` run directly, top-level (`deck`, in any
+/// namespace, the app's old `pi-rpc` one too) or a child of another session
+/// (`pi_rpc`, e.g. a pi-babysit subagent). Anything else, pi behind a
+/// wrapper in particular, is opened read-only and never written to.
 #[test]
-fn only_top_level_pi_rpc_commands_are_controlled() {
+fn pi_run_directly_is_controlled_with_or_without_a_parent() {
     let fake = Fake::new();
     fake.put_row(row_json(
         "sleeper",
@@ -4020,7 +4037,7 @@ fn only_top_level_pi_rpc_commands_are_controlled() {
         "running",
         "running",
     ));
-    let mut child = row_json("child", Some("lead"), PI, "running", "running");
+    let mut child = row_json("child", Some("lead"), READ_ONLY_PI, "running", "running");
     child["namespace"] = json!("pi-rpc");
     fake.put_row(child);
     let child = SessionRef::new("local", "child");
@@ -4041,8 +4058,8 @@ fn only_top_level_pi_rpc_commands_are_controlled() {
     assert!(fake.log(|l| l.writes.is_empty()));
     assert!(fake.keyed.lock().unwrap().calls.is_empty());
 
-    // The same pi without a parent, in the app's old namespace or any
-    // other, is the user's: controlled.
+    // pi run directly without a parent, in the app's old namespace or any
+    // other, is a top-level agent: controlled.
     for (id, ns) in [
         ("top1", Some("pi-rpc")),
         ("top2", Some("pi/0001")),
@@ -4054,8 +4071,36 @@ fn only_top_level_pi_rpc_commands_are_controlled() {
         }
         fake.put_row(row);
         deck.open("local", id);
-        assert_eq!(deck.data()["session"]["kind"], "deck", "{id}");
+        let d = deck.data();
+        assert_eq!(d["session"]["kind"], "deck", "{id}");
+        assert_eq!(d["session"]["read_only"], false, "{id}");
     }
+
+    // With a parent (a subagent), it is a child, and controlled too: the
+    // user's prompt is written to it.
+    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    deck.open("local", "sub");
+    let d = deck.data();
+    assert_eq!(d["session"]["kind"], "pi_rpc");
+    assert_eq!(d["session"]["read_only"], false);
+    assert_eq!(d["session"]["can_send"], true);
+    assert_composer(&d, true);
+    deck.act(json!({"name": "send_prompt", "text": "hello"}))
+        .unwrap();
+    deck.wait("the prompt", |f| writes_of(f, "prompt").len() == 1);
+    assert_eq!(writes_of(&fake, "prompt")[0]["message"], "hello");
+    assert_eq!(
+        fake.keyed_calls()[0].0,
+        writes_of(&fake, "prompt")[0]["id"].as_str().unwrap()
+    );
+    // Stopping it warns that its parent may still need it.
+    let r = deck
+        .act(json!({"name": "stop_session", "host": "local", "id": "sub"}))
+        .unwrap();
+    assert_eq!(r["confirm"], true);
+    let d = deck.data();
+    assert_eq!(d["deck"]["confirm_stop"]["read_only"], false);
+    assert_eq!(d["deck"]["confirm_stop"]["owned_elsewhere"], true);
 }
 
 /// Actions on the open session name it; one that names another session is
@@ -4558,7 +4603,13 @@ fn a_link_to_an_unknown_host_is_refused() {
 #[test]
 fn load_earlier_keeps_keys_notices_and_the_end() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let sub = SessionRef::new("local", "sub");
     let mut out = Vec::new();
     let pad = "x".repeat(200);
@@ -4642,7 +4693,13 @@ fn load_earlier_keeps_keys_notices_and_the_end() {
 #[test]
 fn live_lines_past_the_bound_keep_the_view_where_it_was() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let sub = SessionRef::new("local", "sub");
     let out = user_rec("first question");
     let mut start = out.len() as u64;
@@ -4710,7 +4767,13 @@ fn live_lines_past_the_bound_keep_the_view_where_it_was() {
 #[test]
 fn load_earlier_keeps_dialog_expiries() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let sub = SessionRef::new("local", "sub");
     let mut out = Vec::new();
     let mut n = 0;
@@ -4744,7 +4807,13 @@ fn load_earlier_keeps_dialog_expiries() {
 #[test]
 fn a_replay_from_inside_a_run_closes_its_dialogs() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let sub = SessionRef::new("local", "sub");
     let mut out = rec(json!({"type": "agent_start"}));
     let mut n = 0;
@@ -4775,7 +4844,13 @@ fn a_replay_from_inside_a_run_closes_its_dialogs() {
 #[test]
 fn load_earlier_ends_without_a_later_line() {
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let sub = SessionRef::new("local", "sub");
     let step = crate::tail::TRANSCRIPT_STEP_BYTES as usize;
     let mut out = Vec::new();
@@ -4819,8 +4894,20 @@ fn load_earlier_ends_without_a_later_line() {
 #[test]
 fn load_earlier_of_a_session_no_longer_open_is_dropped_silently() {
     let fake = Fake::new();
-    fake.put_row(row_json("long", Some("lead"), PI, "running", "running"));
-    fake.put_row(row_json("short", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "long",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
+    fake.put_row(row_json(
+        "short",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let long = SessionRef::new("local", "long");
     let step = crate::tail::TRANSCRIPT_STEP_BYTES as usize;
     let mut out = Vec::new();
@@ -5153,7 +5240,13 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
                 "contextUsage": {"contextWindow": 200_000, "percent": 0.5}}}),
     ];
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     fake.set_output(
         &SessionRef::new("local", "sub"),
         records.iter().flat_map(|r| rec(r.clone())).collect(),
@@ -5277,7 +5370,13 @@ fn read_only_stats_come_from_the_latest_answer_read() {
     // An answer in the earlier output only: what the transcript tells
     // first, the answer once the earlier output is loaded.
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let mut out = usage_rec("early", 20_000);
     out.extend(stats_rec(3_000, 10.0));
     pad(&mut out, step * 3 / 2);
@@ -5299,7 +5398,13 @@ fn read_only_stats_come_from_the_latest_answer_read() {
 
     // Answers in both parts: the later one, before and after loading.
     let fake = Fake::new();
-    fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
+    fake.put_row(row_json(
+        "sub",
+        Some("lead"),
+        READ_ONLY_PI,
+        "running",
+        "running",
+    ));
     let mut out = usage_rec("early", 20_000);
     out.extend(stats_rec(3_000, 10.0));
     pad(&mut out, step * 3 / 2);
@@ -7116,7 +7221,7 @@ fn a_replay_mirror_shows_its_transcript_and_reads_on_from_its_end() {
     let fake = Fake::new();
     fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
-        "cmd": ["pi", "--mode", "rpc"]}));
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
     let r1 = SessionRef::new("local", "r1");
     let mut out = message_line("user", "question one");
     out.extend(message_line("assistant", "answer one"));
@@ -7188,7 +7293,7 @@ fn an_ended_session_restored_at_launch_keeps_its_row_and_mirror() {
     let fake = Fake::new();
     fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
-        "cmd": ["pi", "--mode", "rpc"]}));
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
     let r1 = SessionRef::new("local", "r1");
     let mut out = message_line("user", "question one");
     out.extend(message_line("assistant", "answer one"));
@@ -7258,7 +7363,7 @@ fn an_older_session_restored_at_launch_is_looked_up_and_keeps_its_mirror() {
     let fake = Fake::new();
     let row = json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
-        "cmd": ["pi", "--mode", "rpc"]});
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]});
     fake.put_row(row.clone());
     let r1 = SessionRef::new("local", "r1");
     let mut out = message_line("user", "question one");
@@ -7312,7 +7417,7 @@ fn stored_ended_rows_stay_shown_at_launch_until_the_ended_rows_arrive() {
     let fake = Fake::new();
     fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
-        "cmd": ["pi", "--mode", "rpc"]}));
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
     fake.events_live.store(true, Ordering::SeqCst);
     let deck = with_store(&fake, &dir);
     deck.show_all();
@@ -7413,7 +7518,7 @@ fn reconnect_keeps_the_ended_rows() {
     let fake = Fake::new();
     fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "exited", "started_at": "2020-01-01T00:00:00Z",
-        "title": "an old task", "cmd": ["pi", "--mode", "rpc"]}));
+        "title": "an old task", "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
     fake.events_live.store(true, Ordering::SeqCst);
     let deck = Deck::new(&fake);
     let r1 = SessionRef::new("local", "r1");
@@ -7449,7 +7554,7 @@ fn reconnect_keeps_every_row_until_the_hosts_report_again() {
     let fake = Fake::new();
     fake.put_row(json!({"id": "x1", "host": "ts://h1", "parent": "lead",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
-        "cmd": ["pi", "--mode", "rpc"]}));
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
     fake.events_live.store(true, Ordering::SeqCst);
     let deck = Deck::new(&fake);
     let ids = |d: &Value| -> std::collections::BTreeSet<String> {
@@ -7694,7 +7799,7 @@ fn a_replay_mirror_too_far_behind_is_replaced_by_the_end_of_the_output() {
     let fake = Fake::new();
     fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
-        "cmd": ["pi", "--mode", "rpc"]}));
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
     let r1 = SessionRef::new("local", "r1");
     let mut out = message_line("user", "question one");
     fake.set_output(&r1, out.clone());
@@ -7756,7 +7861,7 @@ fn sessions_switched_away_from_come_back_from_their_mirrors() {
         "cmd": ["pi", "--mode", "rpc"]}));
     fake.put_row(json!({"id": "r1", "host": "local", "parent": "lead",
         "state": "running", "started_at": "2020-01-01T00:00:00Z",
-        "cmd": ["pi", "--mode", "rpc"]}));
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
     let r1 = SessionRef::new("local", "r1");
     let out = message_line("user", "replayed");
     fake.set_output(&r1, out.clone());
