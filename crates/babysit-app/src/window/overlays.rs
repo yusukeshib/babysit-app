@@ -1,5 +1,5 @@
-//! What opens over the layout: the new-session and rename sheets
-//! (`$.view.new_session`, `$.view.rename`) and the focus of shown sheets,
+//! What opens over the layout: the new-session, rename and Settings
+//! sheets (`$.view.new_session`, `$.view.rename`, `$.view.settings`) and the focus of shown sheets,
 //! and the context menu of a row (the image preview is in `preview`).
 
 use std::rc::Rc;
@@ -32,6 +32,7 @@ impl WindowView {
             return self.send_action(Action::NewSession { host }, Then::Nothing, cx);
         }
         self.rename_target = None;
+        self.settings_open = false;
         self.new_session = Some(host);
         self.compose();
         // (Re)opened: its field starts again, even if it was open.
@@ -50,9 +51,20 @@ impl WindowView {
         cx: &mut Context<Self>,
     ) {
         self.new_session = None;
+        self.settings_open = false;
         self.rename_target = Some((session, title));
         self.compose();
         self.shown_sheets.clear();
+        self.focus_shown_sheets(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the Settings sheet (`$.view.settings`).
+    pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_session = None;
+        self.rename_target = None;
+        self.settings_open = true;
+        self.compose();
         self.focus_shown_sheets(window, cx);
         cx.notify();
     }

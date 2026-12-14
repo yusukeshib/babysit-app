@@ -2421,6 +2421,61 @@ fn text_size_steps_and_is_saved(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[gpui_kit::test]
+fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
+    use crate::style::{TextScale, TextSize};
+    let dir =
+        std::env::temp_dir().join(format!("babysit-app-settings-sheet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("settings.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&path, r#"{"text_scale": 120}"#).unwrap();
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    // The saved scale is applied at once.
+    view.update(cx, |v, cx| v.keep_settings(path.clone(), cx));
+    let scale = |cx: &mut VisualTestContext| cx.update(|_, cx| TextScale::global(cx).0);
+    assert_eq!(scale(cx), 120);
+    assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);
+
+    action(cx, &view, json!("show_settings"), None);
+    let s = data(cx, &view)["view"]["settings"].clone();
+    assert_eq!(s["text_scale"], 120);
+    assert_eq!(s["text_scale_text"], "120%");
+    assert_eq!(
+        (s["smaller"].clone(), s["larger"].clone()),
+        (json!(110), json!(135))
+    );
+    assert_eq!(s["matches_system"], false);
+
+    // The default definition's buttons: larger up to the end, where it
+    // has no next step.
+    let larger = json!({"name": "set_text_scale", "value": "{{ $.view.settings.larger }}"});
+    action(cx, &view, larger.clone(), None);
+    action(cx, &view, larger.clone(), None);
+    assert_eq!(scale(cx), 150);
+    assert_eq!(data(cx, &view)["view"]["settings"]["larger"], Value::Null);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["text_scale"], 150);
+    // Reset: 100 matches the system and is not written.
+    action(
+        cx,
+        &view,
+        json!({"name": "set_text_scale", "value": "100"}),
+        None,
+    );
+    assert_eq!(scale(cx), 100);
+    assert_eq!(data(cx, &view)["view"]["settings"]["matches_system"], true);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved.get("text_scale").is_none(), "{saved}");
+    // The Mac's text size is its own.
+    assert_eq!(cx.update(|_, cx| TextSize::global(cx)), TextSize::default());
+
+    action(cx, &view, json!("hide_settings"), None);
+    assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The window writes only `$.view`: its copy of `$` without `view` is the
 /// engine's, whatever its sheets and notices show.
 #[gpui_kit::test]

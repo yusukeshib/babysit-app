@@ -794,6 +794,15 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   file that is not JSON is moved to `state.json.bad`; when it cannot be
   read or moved aside, nothing is saved in that run. It is written
   through a file beside it, renamed over it once complete.
+- **`settings.json`** (the app's, not the engine's; iOS only for now):
+  the Text Size setting as `text_scale`, a percentage of the Dynamic
+  Type sizes (85 to 150, absent at 100). It is read before the window's
+  first render, a missing or invalid value being 100, and written,
+  through a file beside it, whenever the value changes, since iOS may
+  end the app in the background without notice. `style::dynamic_type`
+  multiplies every size it returns by it, so every text role, the
+  controls' and base text size and GPUI Kit's theme follow; the lists
+  are remeasured on a change, as ⌘+ does on the Mac.
 - **The store** (`engine::store`): what the engine keeps on disk between
   runs, so an app that iOS ended while it was in the background shows
   the session list at once on the next start and loses no prompt. babysit

@@ -23,6 +23,9 @@ mod ios_network;
 #[cfg(target_os = "ios")]
 mod ios_pinch;
 mod menu;
+// Read and written by the iOS app (and tests) only.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod settings;
 mod sigterm;
 mod style;
 mod syntax;

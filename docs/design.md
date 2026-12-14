@@ -383,11 +383,13 @@ suggests.
 
 Sizes come from Dynamic Type (`UIFont.preferredFont(forTextStyle:)`), so
 they follow the user's text size setting; they are read again when the
-app comes back to the foreground. SF Pro and SF Mono as on the Mac.
+app comes back to the foreground. The app's own Text Size setting (the
+Settings sheet) scales them all: 85, 90, 100, 110, 120, 135 or 150 %,
+100 % matching the system. SF Pro and SF Mono as on the Mac.
 
 | Role | Used for | Mac | iOS text style (default size) |
 |---|---|---|---|
-| large title | the list page's title | (none) | Large Title, bold (34) |
+| large title | (unused by the default definition) | (none) | Large Title, bold (34) |
 | `title` | the header's title, a sheet's heading | 13 semibold | Headline (17 semibold) |
 | list row | a session's title in the list | 13 (`body`) | Subheadline (15) |
 | `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Subheadline (15) |
@@ -406,7 +408,12 @@ takes under its 13 pt controls. Body for the transcript read too large on
 an iPhone, a chat app's dense text set like a settings list. A host's
 section header is semibold Subheadline: the size of the rows it heads, set apart by
 weight and the secondary color, never larger than them.
-⌘+ / ⌘- do not exist on iOS; the system setting replaces them.
+⌘+ / ⌘- do not exist on iOS. Instead the Settings sheet's Text Size
+scales every role (the sizes above are at 100 %) on top of the system
+setting, which keeps working: `−` and `+` step through 85, 90, 100, 110,
+120, 135 and 150 %, each disabled at its end, and Reset (shown while not
+at 100 %) matches the system again. Touch targets keep their sizes. The
+value is kept in `settings.json` and applied before the first frame.
 
 ### Color
 
@@ -462,10 +469,13 @@ the same on both. The UI definition names the differing ones by role
   fields and menus as plain shapes). Opening a session from the list, iPad in a regular width and the Mac switch at once; so does
   everything when the system asks for reduced motion. Only the view
   moves: the history and the engine are as without it.
-- **List (the drawer on iPhone)**: a bar with `+` (tint) and the close
-  button (the list symbol, at the trailing edge where the list button
-  is; only while a session is shown) at the right, then a Large Title "Sessions"; `+` opens the
-  New Session sheet. While there is no host, a short explanation and a
+- **List (the drawer on iPhone)**: a bar with the gear (tint) at the
+  left, and `+` (tint) and the close button (the list symbol, three
+  bulleted lines as SF Symbols' `list.bullet`, at the trailing edge where
+  the list button is; only while a session is shown) at the right; no
+  title under it. `+` opens the New Session sheet, the gear the Settings
+  sheet (its bar: "Settings" centered, Done in tint; one row, Text
+  Size, see Text). While there is no host, a short explanation and a
   one-line field (`ts://name`) with an Add button take the first one; the
   others are found through it. One section per host: its name as a section
   header (Headline, secondary) with the collapse chevron; no

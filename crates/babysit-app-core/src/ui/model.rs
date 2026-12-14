@@ -140,6 +140,8 @@ pub enum Symbol {
     /// A remote host.
     Globe,
     Plus,
+    /// A minus sign (less, smaller).
+    Minus,
     Filter,
     Search,
     /// Back (e.g. in the history).
@@ -160,8 +162,14 @@ pub enum Symbol {
     DownloadCircle,
     /// An upward arrow (send).
     ArrowUp,
-    /// A window with a sidebar (show the session list).
+    /// A window with a sidebar (kept for definitions that use it; the
+    /// default definition's session list buttons use `list`).
     Sidebar,
+    /// A bulleted list: three dots, each with a line to its right (show
+    /// the session list).
+    List,
+    /// A gear (settings).
+    Settings,
     /// A filled circle with an `i` (information).
     Info,
     /// A spinning activity indicator (something is in progress).

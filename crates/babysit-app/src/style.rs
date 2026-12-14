@@ -5,6 +5,7 @@
 //! (light or dark) and the user's accent color.
 
 use babysit_app_core::tags::TagColor;
+use babysit_app_core::ui::data::{DEFAULT_TEXT_SCALE, is_text_scale};
 use babysit_app_core::ui::{Surface, TextStyle, Tint};
 use gpui_kit::component::Theme;
 use gpui_kit::*;
@@ -183,9 +184,56 @@ pub fn set_text_size(size: TextSize, cx: &mut App) {
     apply_theme_text_size(size, cx);
 }
 
+/// The iOS app's Text Size setting: a percentage of the system's Dynamic
+/// Type sizes (one of `data::TEXT_SCALES`; 100 matches the system). Every
+/// text role follows it; touch target sizes ([`touch`]) do not. The Mac
+/// keeps it but does not use it: its text size is [`TextSize`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextScale(pub u16);
+
+impl Global for TextScale {}
+
+impl Default for TextScale {
+    fn default() -> Self {
+        Self(DEFAULT_TEXT_SCALE)
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+impl TextScale {
+    /// The app's text scale (the default before one is set).
+    pub fn global(cx: &App) -> Self {
+        cx.try_global::<TextScale>().copied().unwrap_or_default()
+    }
+
+    /// `scale` when it is one of the steps, else the default.
+    pub fn valid(scale: Option<u16>) -> Self {
+        Self(
+            scale
+                .filter(|s| is_text_scale(*s))
+                .unwrap_or(DEFAULT_TEXT_SCALE),
+        )
+    }
+
+    /// The factor the system's sizes are multiplied by.
+    pub fn factor(self) -> f32 {
+        f32::from(self.0) / 100.
+    }
+}
+
+/// Sets the app's text scale: on iOS the Dynamic Type sizes every role
+/// reads ([`dynamic_type::sizes`]) and GPUI Kit's theme follow it.
+pub fn set_text_scale(scale: TextScale, cx: &mut App) {
+    cx.set_global(scale);
+    #[cfg(target_os = "ios")]
+    dynamic_type::set_scale(scale.factor());
+    apply_theme_text_size(TextSize::global(cx), cx);
+}
+
 /// GPUI Kit's controls (selects, their lists, fields) take the theme's
 /// sizes: the window's text size on the Mac, Subheadline (and Footnote
-/// for monospaced text) of Dynamic Type on iOS, the transcript's.
+/// for monospaced text) of Dynamic Type on iOS (scaled by [`TextScale`]),
+/// the transcript's.
 fn apply_theme_text_size(size: TextSize, cx: &mut App) {
     #[cfg(target_os = "ios")]
     let (text, mono) = {
@@ -541,7 +589,8 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
 
 /// Text sizes on iOS: the system's Dynamic Type sizes for the user's
 /// text size setting (Settings > Display & Brightness > Text Size), read
-/// with `UIFont.preferredFont(forTextStyle:)`.
+/// with `UIFont.preferredFont(forTextStyle:)`, times the app's own Text
+/// Size setting ([`super::TextScale`], [`set_scale`]).
 #[cfg(target_os = "ios")]
 pub mod dynamic_type {
     use std::cell::Cell;
@@ -567,11 +616,33 @@ pub mod dynamic_type {
     }
 
     thread_local! {
+        /// The system's sizes, unscaled.
         static SIZES: Cell<Option<Sizes>> = const { Cell::new(None) };
+        /// The app's text scale (1 matches the system).
+        static SCALE: Cell<f32> = const { Cell::new(1.) };
     }
 
-    /// The sizes for the current setting (read once, until [`refresh`]).
+    /// Multiplies every size by `factor` from now on (the app's Text Size
+    /// setting).
+    pub fn set_scale(factor: f32) {
+        SCALE.set(factor);
+    }
+
+    /// The sizes for the current setting (the system's read once, until
+    /// [`refresh`]), scaled.
     pub fn sizes() -> Sizes {
+        let s = system_sizes();
+        let k = SCALE.get();
+        Sizes {
+            large_title: s.large_title * k,
+            headline: s.headline * k,
+            body: s.body * k,
+            subheadline: s.subheadline * k,
+            footnote: s.footnote * k,
+        }
+    }
+
+    fn system_sizes() -> Sizes {
         if let Some(s) = SIZES.get() {
             return s;
         }
@@ -598,7 +669,7 @@ pub mod dynamic_type {
     /// while the app was in the background. Returns whether they changed.
     pub fn refresh() -> bool {
         let old = SIZES.take();
-        old != Some(sizes())
+        old != Some(system_sizes())
     }
 }
 
@@ -618,7 +689,8 @@ pub mod touch {
 }
 
 /// The size of controls' text (buttons, list rows, fields): 13 pt scaled
-/// (⌘+ / ⌘-) on the Mac, Body of Dynamic Type on iOS.
+/// (⌘+ / ⌘-) on the Mac, Body of Dynamic Type (scaled by [`TextScale`])
+/// on iOS.
 pub fn control_text_size(scale: f32) -> f32 {
     #[cfg(target_os = "ios")]
     {
@@ -632,7 +704,7 @@ pub fn control_text_size(scale: f32) -> f32 {
 }
 
 /// The window's base text size: 13 pt scaled (⌘+ / ⌘-) on the Mac, the
-/// Body size of Dynamic Type on iOS.
+/// Body size of Dynamic Type (scaled by [`TextScale`]) on iOS.
 pub fn base_text_size(scale: f32) -> f32 {
     #[cfg(target_os = "ios")]
     {
@@ -750,7 +822,17 @@ pub fn apply_appearance(accent: Accent, window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_TEXT_SIZE, TextSize};
+    use super::{DEFAULT_TEXT_SIZE, TextScale, TextSize};
+
+    #[test]
+    fn text_scale_takes_only_its_steps() {
+        assert_eq!(TextScale::default(), TextScale(100));
+        assert_eq!(TextScale::valid(Some(135)), TextScale(135));
+        assert_eq!(TextScale::valid(Some(105)), TextScale(100));
+        assert_eq!(TextScale::valid(Some(0)), TextScale(100));
+        assert_eq!(TextScale::valid(None), TextScale(100));
+        assert!((TextScale(150).factor() - 1.5).abs() < 1e-6);
+    }
 
     #[test]
     fn text_size_steps_and_limits() {
