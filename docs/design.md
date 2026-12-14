@@ -409,9 +409,9 @@ Noto Sans and Noto Sans Mono.
 |---|---|---|---|
 | large title | (unused by the default definition) | (none) | Large Title, bold (34) |
 | `title` | the header's title, a sheet's heading | 13 semibold | Headline (17 semibold) |
-| list row | a session's title in the list | 13 (`body`) | Subheadline (15) |
+| list row | a session's title and a host's section header in the list | 13 (`body`) | Subheadline (15) |
 | `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Subheadline (15) |
-| `headline` | a host's section header | 11 semibold, secondary | Subheadline, semibold (15), secondary |
+| `headline` | (unused by the default definition) | 11 semibold, secondary | Subheadline, semibold (15), secondary |
 | `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Footnote (13) |
 | `code`, `diff` | commands, results, diffs | 12 mono | Footnote, mono (13) |
 | `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Footnote, mono, bold (13) |
@@ -424,8 +424,9 @@ Subheadline (15), and its secondary lines (subtitles, the status line,
 timestamps) and code one more, at Footnote (13): the same steps the Mac
 takes under its 13 pt controls. Body for the transcript read too large on
 an iPhone, a chat app's dense text set like a settings list. A host's
-section header is semibold Subheadline: the size of the rows it heads, set apart by
-weight and the secondary color, never larger than them.
+section header is set as the rows it heads (as Slack sets its sidebar
+sections): the same size, weight and color, set apart by its chevron,
+host icon and connection dot.
 ⌘+ / ⌘- do not exist on iOS. Instead the Settings sheet's Text Size
 scales every role (the sizes above are at 100 %) on top of the system
 setting, which keeps working: `−` and `+` step through 85, 90, 100, 110,
@@ -498,7 +499,7 @@ the same on both. The UI definition names the differing ones by role
   Size, see Text). While there is no host, a short explanation and a
   one-line field (`ts://name`) with an Add button take the first one; the
   others are found through it. One section per host: its name as a section
-  header (Headline, secondary) with the collapse chevron; no
+  header (as the rows: Subheadline) with the collapse chevron; no
   button on the header. Rows: the kind icon (20, secondary), the title
   (Body) and the attention dot at the trailing edge. A tap opens
   the session; a pressed row turns `systemFill`. Finished sessions are
