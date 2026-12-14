@@ -114,7 +114,7 @@ pub(super) enum RenameTarget {
         session: SessionRef,
         title: Option<String>,
     },
-    /// A host, with the name the user gave it (`$.view.rename_host`).
+    /// A host, with its label (`$.view.rename_host`).
     Host { host: String, label: Option<String> },
 }
 

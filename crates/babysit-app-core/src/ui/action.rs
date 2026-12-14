@@ -287,7 +287,7 @@ pub enum ActionSpec {
         /// item's `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// The name the user gave it now
+        /// Its label now
         /// (`$.view.rename_host.custom_label`). Default: the template
         /// item's `custom_label` (without `host`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -442,12 +442,11 @@ pub enum ActionSpec {
         /// The host.
         value: Text,
     },
-    /// Name a host (`host`, else the template item's `host`) `value` in
-    /// the app: the sidebar, menus and sheets show it instead of the
-    /// host's own name, which stays as `name` beside it. An empty `value`
-    /// (or the host's own name) gives it its own name back. Kept by the
-    /// app in state.json; babysit is not told. Closes the host's Rename
-    /// sheet.
+    /// Set a host's label (`host`, else the template item's `host`) to
+    /// `value` on the host (`babysit host-label`, babysit 0.40.0 there):
+    /// the sidebar, menus, sheets, every other app and `babysit hosts` show
+    /// it instead of the host's own name, which stays as `name` beside it.
+    /// An empty `value` removes it. Closes the host's Rename sheet.
     RenameHost {
         /// The host (`local`, `ts://<name>`, ...). Default: the template
         /// item's `host`.
@@ -2083,7 +2082,7 @@ mod tests {
             local(json!("cancel_rename"), scope, None),
             LocalAction::CancelRename
         );
-        // A host's: the item's host and the name given to it, or as given.
+        // A host's: the item's host and its label, or as given.
         let host = json!({"kind": "host", "host": "ts://h1", "custom_label": "Work"});
         assert_eq!(
             local(json!("begin_rename_host"), scope.with_item(&host), None),

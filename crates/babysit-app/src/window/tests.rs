@@ -34,6 +34,8 @@ struct Log {
     runs: Vec<RunSpec>,
     kills: Vec<SessionRef>,
     titles: Vec<(SessionRef, Option<String>)>,
+    /// The hosts' labels (`babysit host-label`).
+    labels: std::collections::BTreeMap<String, String>,
     writes: Vec<Value>,
     /// `write_file` calls: the session, the name and the bytes.
     uploads: Vec<Upload>,
@@ -294,6 +296,24 @@ impl Transport for Fake {
     async fn kill(&self, session: &SessionRef) -> Result<()> {
         self.log.lock().unwrap().kills.push(session.clone());
         Ok(())
+    }
+    async fn host_label(
+        &self,
+        host: &str,
+        change: babysit_app_core::transport::LabelChange,
+    ) -> Result<Option<String>> {
+        use babysit_app_core::transport::LabelChange;
+        let labels = &mut self.log.lock().unwrap().labels;
+        match change {
+            LabelChange::Read => {}
+            LabelChange::Set(l) => {
+                labels.insert(host.to_owned(), l);
+            }
+            LabelChange::Clear => {
+                labels.remove(host);
+            }
+        }
+        Ok(labels.get(host).cloned())
     }
     async fn set_title(&self, session: &SessionRef, title: Option<&str>) -> Result<()> {
         self.log
@@ -1508,7 +1528,7 @@ fn rename_sheet(cx: &mut TestAppContext) {
 }
 
 /// A host's Rename sheet (the host header's Rename…): it starts from the
-/// name given to the host, a name replaces the host's own in its header
+/// host's label, a label (set on the host) replaces its own name in its header
 /// (which shows its own name beside it), and an empty one clears it.
 #[gpui_kit::test]
 fn rename_host_sheet(cx: &mut TestAppContext) {

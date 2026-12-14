@@ -99,8 +99,8 @@ pub struct DataModel {
     /// (read again every minute).
     hosts: Vec<String>,
     /// The hosts of `hosts`, in its order, with their names: their own,
-    /// the one the user gave them (`rename_host`, kept by the app in
-    /// state.json), and the one the app shows.
+    /// their label (`babysit host-label`, set with `rename_host`), and the
+    /// one the app shows.
     host_items: Vec<HostItem>,
     /// Session list and action status.
     deck: DeckData<'static>,
@@ -587,7 +587,7 @@ pub struct RenameHostData {
     name: String,
     /// The name the app shows now: `custom_label`, else `name`.
     label: String,
-    /// The name the user gave it (`begin_rename_host`'s `label`), null
+    /// Its label (`begin_rename_host`'s `label`), null
     /// without one.
     custom_label: Option<String>,
 }

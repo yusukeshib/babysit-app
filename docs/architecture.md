@@ -805,17 +805,17 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   was last listed. An entry whose session has not been listed for 7 days
   is dropped, but only while its host's list is read without an error,
   so an unreachable host keeps its sessions' colors.
-- **Host names** are the app's too: the name the user gave a host
-  (`rename_host`), in `state.json` under `host_labels`, keyed by the host
-  as babysit names it (`local`, `ts://<name>`, an SSH destination), which
-  does not change. Entries are never pruned (a host keeps its name while
-  it is unreachable or gone); an empty name, or the host's own, removes
-  the entry. `host_labels::HostLabels::label` is how the data model names
+- **Host labels** are babysit's (`babysit host-label`, 0.40.0): each
+  host keeps its own. The engine asks each host whose list is followed
+  for it (`Transport::host_label`) when the list is first followed and
+  again every 5 minutes, and `rename_host` sets or clears it there; a
+  host whose babysit is older has none. The labels are not stored: until
+  a host's label is read, it shows its own name. `host_labels::HostLabels::label` is how the data model names
   a host everywhere (`$.host_items`, host rows, `host_label`s, the
   filter's host items); `sessions::host_name`, the host's own name, is
   what notices and errors use.
 - **`state.json`** (the filter, collapsed hosts, the session opened last,
-  color tags, host names) is read value by value: a value the app cannot read (a
+  color tags) is read value by value: a value the app cannot read (a
   kind, color or field of a newer version) loses only itself, and a copy
   of the file is kept as `state.json.bad` before it is saved again. A
   file that is not JSON is moved to `state.json.bad`; when it cannot be

@@ -53,6 +53,8 @@ struct Log {
     kills: Vec<SessionRef>,
     /// `set_title` calls.
     titles: Vec<(SessionRef, Option<String>)>,
+    /// The hosts' labels (`babysit host-label`).
+    labels: std::collections::BTreeMap<String, String>,
     lists: usize,
     /// `babysit list` calls for every session (no `--recent`).
     full_lists: usize,
@@ -743,6 +745,23 @@ impl Transport for Fake {
             }
         }
         Ok(())
+    }
+    async fn host_label(
+        &self,
+        host: &str,
+        change: crate::transport::LabelChange,
+    ) -> Result<Option<String>> {
+        let labels = &mut self.log.lock().unwrap().labels;
+        match change {
+            crate::transport::LabelChange::Read => {}
+            crate::transport::LabelChange::Set(l) => {
+                labels.insert(host.to_owned(), l);
+            }
+            crate::transport::LabelChange::Clear => {
+                labels.remove(host);
+            }
+        }
+        Ok(labels.get(host).cloned())
     }
     async fn set_title(&self, session: &SessionRef, title: Option<&str>) -> Result<()> {
         self.log
@@ -2852,14 +2871,19 @@ fn color_tags_are_toggled_persisted_and_searched() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-/// A name given to a host replaces its own wherever the app names it, the
-/// host rows keep its own name, and the name is saved; clearing it gives
-/// the host its own name back.
+/// A host's label is babysit's (`babysit host-label`): read from each
+/// host whose list is followed, set and cleared with `rename_host`, and
+/// shown wherever the app names the host, while host rows keep its own
+/// name.
 #[test]
-fn host_names_are_shown_persisted_and_cleared() {
-    let path = scratch_state("host-labels");
+fn host_labels_are_read_set_shown_and_cleared() {
     let fake = Fake::all_kinds();
-    let deck = Deck::with_state(&fake, Some(path.clone()));
+    fake.log
+        .lock()
+        .unwrap()
+        .labels
+        .insert("local".into(), "Studio Mac".into());
+    let deck = Deck::new(&fake);
     deck.show_all();
     let host_row = |d: &Value, host: &str| {
         d["sessions"]
@@ -2868,7 +2892,7 @@ fn host_names_are_shown_persisted_and_cleared() {
             .iter()
             .find(|r| r["kind"] == "host" && r["host"] == host)
             .cloned()
-            .unwrap_or_else(|| panic!("no host row {host}"))
+            .unwrap_or(Value::Null)
     };
     let item = |d: &Value, host: &str| {
         d["host_items"]
@@ -2877,7 +2901,7 @@ fn host_names_are_shown_persisted_and_cleared() {
             .iter()
             .find(|i| i["host"] == host)
             .cloned()
-            .unwrap_or_else(|| panic!("no host item {host}"))
+            .unwrap_or(Value::Null)
     };
     let filter_label = |d: &Value, host: &str| {
         d["filter"]["host_items"]
@@ -2888,34 +2912,28 @@ fn host_names_are_shown_persisted_and_cleared() {
             .map(|i| i["label"].clone())
             .unwrap()
     };
+    // Read from the host once its list is followed.
+    let d = deck.wait_data("the label of local", |d| {
+        host_row(d, "local")["label"] == "Studio Mac"
+    });
+    assert_eq!(host_row(&d, "local")["name"], "This Mac");
+    assert_eq!(item(&d, "local")["custom_label"], "Studio Mac");
     let d = deck.wait_data("the remote host", |d| {
-        d["host_items"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|i| i["host"] == "ts://yusuke-t4"))
+        !item(d, "ts://yusuke-t4").is_null() && !host_row(d, "ts://yusuke-t4").is_null()
     });
     assert_eq!(
         item(&d, "ts://yusuke-t4"),
         json!({"host": "ts://yusuke-t4", "name": "yusuke-t4", "label": "yusuke-t4",
                "custom_label": null})
     );
-    assert_eq!(
-        d["hosts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|h| h.as_str().unwrap())
-            .collect::<Vec<_>>(),
-        d["host_items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|i| i["host"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        "one item per host, in order"
-    );
 
+    // Set on the host, and shown at once.
     deck.act(json!({"name": "rename_host", "host": "ts://yusuke-t4", "label": " GPU  box "}))
         .unwrap();
+    assert_eq!(
+        fake.log(|l| l.labels.get("ts://yusuke-t4").cloned()),
+        Some("GPU  box".into())
+    );
     let d = deck.data();
     let h = host_row(&d, "ts://yusuke-t4");
     assert_eq!(h["label"], "GPU box");
@@ -2923,11 +2941,6 @@ fn host_names_are_shown_persisted_and_cleared() {
     assert_eq!(h["custom_label"], "GPU box");
     assert_eq!(item(&d, "ts://yusuke-t4")["label"], "GPU box");
     assert_eq!(filter_label(&d, "ts://yusuke-t4"), "GPU box");
-    assert_eq!(host_row(&d, "local")["custom_label"], Value::Null);
-    let saved = crate::filter::SavedState::parse(&std::fs::read_to_string(&path).unwrap())
-        .unwrap()
-        .0;
-    assert_eq!(saved.host_labels.get("ts://yusuke-t4"), Some("GPU box"));
 
     // The open session's host and its Stop confirmation name it so.
     let r = sessions(&d)
@@ -2941,36 +2954,30 @@ fn host_names_are_shown_persisted_and_cleared() {
     assert_eq!(deck.data()["deck"]["confirm_stop"]["host_label"], "GPU box");
     deck.act(json!({"name": "cancel_stop"})).unwrap();
 
-    // Loaded again at the next start.
-    drop(deck);
-    let deck = Deck::with_state(&fake, Some(path.clone()));
-    deck.show_all();
-    let d = deck.wait_data("the remote host", |d| {
-        d["sessions"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|r| r["host"] == "ts://yusuke-t4"))
+    // A label set elsewhere shows once it is read again.
+    fake.log
+        .lock()
+        .unwrap()
+        .labels
+        .insert("ts://yusuke-t4".into(), "Render box".into());
+    deck.wait_data("the label set elsewhere", |d| {
+        host_row(d, "ts://yusuke-t4")["label"] == "Render box"
     });
-    assert_eq!(host_row(&d, "ts://yusuke-t4")["label"], "GPU box");
 
-    // The host's own name (or none) clears it, and the file loses it.
-    deck.act(json!({"name": "rename_host", "host": "ts://yusuke-t4", "label": "yusuke-t4"}))
+    // An empty label clears it on the host.
+    deck.act(json!({"name": "rename_host", "host": "ts://yusuke-t4", "label": " "}))
         .unwrap();
+    assert_eq!(fake.log(|l| l.labels.get("ts://yusuke-t4").cloned()), None);
     let d = deck.data();
     let h = host_row(&d, "ts://yusuke-t4");
     assert_eq!(h["label"], "yusuke-t4");
     assert_eq!(h["custom_label"], Value::Null);
     assert_eq!(filter_label(&d, "ts://yusuke-t4"), "yusuke-t4");
-    assert!(
-        !std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("host_labels")
-    );
     // A host is needed.
     assert!(
         deck.act(json!({"name": "rename_host", "host": " ", "label": "x"}))
             .is_err()
     );
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]

@@ -109,10 +109,9 @@ skipped.
   session's tag dot), with no host icon; the rows under it are indented
   so that their kind icons start where its name does. A right click (or
   Control-click) on a host header opens its context menu: Rename… opens
-  the host's Rename sheet, as a session's does, where the name the app
-  shows for the host is set (the app's alone: babysit is not told, and
-  the host keeps its own name); empty, it shows the host's own name
-  again. A renamed host's header shows its own name in the tertiary
+  the host's Rename sheet, as a session's does, where the host's label is set: babysit keeps it on the
+  host (`babysit host-label`), so every app and `babysit hosts` show it;
+  empty, it shows the host's own name again. A renamed host's header shows its own name in the tertiary
   color after the connection dot, and every other place the app names
   the host (the session header, the filter's and the New Session sheet's
   host lists, a child's host, the Stop sheet) uses the new name;

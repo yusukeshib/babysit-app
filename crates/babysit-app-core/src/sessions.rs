@@ -163,7 +163,7 @@ pub struct HostRow<'a> {
     label: String,
     /// The host's own name (`This Mac`, node name, ...).
     name: String,
-    /// The name the user gave the host (`rename_host`), null without one.
+    /// The host's label (`babysit host-label`), null without one.
     custom_label: Option<String>,
     /// The host is `local`.
     local: bool,
@@ -191,7 +191,7 @@ pub struct HostRow<'a> {
 /// of its list.
 #[derive(Debug, Clone, Copy)]
 pub struct HostStates<'a> {
-    /// The names the user gave hosts.
+    /// The hosts' labels.
     pub labels: &'a HostLabels,
     /// Why each host whose list is not followed failed.
     pub errors: &'a BTreeMap<String, String>,
@@ -646,9 +646,9 @@ pub fn epoch_secs(t: &str) -> Option<u64> {
 }
 
 /// A host's own name: `This Mac` for `local`, the node name for
-/// `ts://<name>`, else the SSH destination. The app shows the name the user
-/// gave it instead, when there is one ([`HostLabels::label`]); messages
-/// about what failed on a host name it by its own name.
+/// `ts://<name>`, else the SSH destination. The app shows the host's label
+/// instead, when it has one ([`HostLabels::label`]); messages about what
+/// failed on a host name it by its own name.
 pub fn host_name(host: &str) -> String {
     match host {
         "local" => "This Mac".to_owned(),

@@ -381,9 +381,6 @@ pub struct SavedState {
     /// The view a process opens with: the one chosen last.
     #[serde(skip_serializing_if = "SavedView::is_default")]
     pub process_view: SavedView,
-    /// The names the user gave hosts, by host (see [`crate::host_labels`]).
-    #[serde(skip_serializing_if = "HostLabels::is_empty")]
-    pub host_labels: HostLabels,
 }
 
 /// A process's view as saved in the state file.
@@ -428,7 +425,6 @@ impl SavedState {
                 "tags",
                 "hosts",
                 "process_view",
-                "host_labels",
             ],
             "",
         );
@@ -452,10 +448,6 @@ impl SavedState {
                 .unwrap_or_default(),
             hosts: field(&fields, "hosts", "hosts", &mut dropped).unwrap_or_default(),
             process_view: field(&fields, "process_view", "process_view", &mut dropped)
-                .unwrap_or_default(),
-            host_labels: fields
-                .get("host_labels")
-                .map(|v| HostLabels::from_value_lenient(v, &mut dropped))
                 .unwrap_or_default(),
         };
         Ok((state, dropped))
@@ -863,12 +855,6 @@ mod tests {
         s.tags.set("local", "a", crate::tags::TagColor::Green, 7);
         assert_eq!(parse(&s.to_json()).unwrap(), s);
         assert!(!SavedState::default().to_json().contains("tags"));
-        // So do the names of hosts.
-        let mut s = SavedState::default();
-        s.host_labels.set("ts://a", Some("Work Mac"));
-        assert_eq!(parse(&s.to_json()).unwrap(), s);
-        assert!(s.to_json().contains(r#""ts://a": "Work Mac""#));
-        assert!(!SavedState::default().to_json().contains("host_labels"));
     }
 
     /// A value this version of the app cannot read (e.g. written by a newer one) loses
@@ -883,7 +869,6 @@ mod tests {
                 "local/a": {"color": "red", "seen": 1},
                 "local/b": {"color": "teal", "seen": 1}
             },
-            "host_labels": {"ts://a": "A", "ts://b": 2},
             "future": 1
         }"#;
         let (s, dropped) = SavedState::parse(text).unwrap();
@@ -894,10 +879,8 @@ mod tests {
         assert_eq!(s.last_session, None);
         assert_eq!(s.tags.get("local", "a"), Some(crate::tags::TagColor::Red));
         assert_eq!(s.tags.get("local", "b"), None);
-        assert_eq!(s.host_labels.get("ts://a"), Some("A"));
-        assert_eq!(s.host_labels.get("ts://b"), None);
-        // robot, running_only, last_session, local/b, ts://b and future.
-        assert_eq!(dropped.len(), 6, "{dropped:?}");
+        // robot, running_only, last_session, local/b and future.
+        assert_eq!(dropped.len(), 5, "{dropped:?}");
     }
 
     #[test]

@@ -1057,6 +1057,11 @@ impl Transport for TailnetTransport {
             .await
             .map(|_| ())
     }
+
+    async fn host_label(&self, host: &str, change: super::LabelChange) -> Result<Option<String>> {
+        let out = self.output(host, args::host_label(&change)).await?;
+        super::parse_host_label(&out)
+    }
 }
 
 #[cfg(test)]

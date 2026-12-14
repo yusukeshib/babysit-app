@@ -482,11 +482,9 @@ refused.
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
   `reset_filter`, `toggle_host`, `add_host` (a host followed besides the transport's own, saved in
   `state.json` once it answers; one that does not is refused with an error
-  toast), `rename_host` (`host`, by default the item's; `value`: the name
-  the app shows for the host instead of its own, on one line with its
-  spaces collapsed; empty, or the host's own name, gives it its own name
-  back; kept in `state.json`, keyed by the host, and never told to
-  babysit; it closes the host's Rename sheet),
+  toast), `rename_host` (`host`, by default the item's; `value`: the host's
+  label, set on the host with `babysit host-label`, which needs babysit
+  0.40.0 there; empty removes it; it closes the host's Rename sheet),
   `reconnect` (connect again at once, without waiting for the retry),
   `set_tag`, `set_view`, `load_earlier`, and
   the window-only `copy_text` (puts `text` on the clipboard; a session
@@ -518,8 +516,7 @@ refused.
   `title`: the session's title, by default the item's), `begin_rename_host`
   (the host's Rename sheet, `cancel_rename` closes it too:
   `$.view.rename_host` is `{host, name, label, custom_label}` as
-  `$.host_items`; `host` by default the item's, and `label`, the name the
-  user gave it, by default the item's `custom_label`), `apply_update`
+  `$.host_items`; `host` by default the item's, and `label`, its label now, by default the item's `custom_label`), `apply_update`
   (install the update in `$.view.update` and restart; see Updates in
   [development.md](development.md)) and `dismiss_update` (close the result of Check for Updates…
   when `$.view.update_check` shows one, else hide the update toast for
@@ -676,8 +673,10 @@ refused.
   rows loaded: ended sessions not read yet are not counted), `$.hosts`,
   `$.host_items` (the hosts of `$.hosts`, in its order, as `{host, name,
   label, custom_label}`: `name` is the host's own (`This Mac`, the node
-  name, the SSH destination), `custom_label` the name the user gave it
-  with `rename_host` (null without one), and `label` the one the app
+  name, the SSH destination), `custom_label` its label (`babysit
+  host-label`, babysit 0.40.0: the host keeps it, so every app and `babysit
+  hosts` show the same one; read from each host whose list is followed,
+  again every 5 minutes; null without one), and `label` the one the app
   shows, `custom_label` else `name`; every `host_label` and host `label`
   of the data model is that `label`, while messages about what failed on
   a host name it by its own name), `$.deck` (list errors,

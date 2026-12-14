@@ -834,11 +834,11 @@
             ]
           },
           { "id": "rename-host-heading", "type": "text", "text": "Rename {{ $.view.rename_host.label }}", "style": "title", "visible": "!$.view.touch" },
-          { "id": "rename-host-help", "type": "text", "text": "The name is shown instead of the host's own name ({{ $.view.rename_host.name }}), in this app only. Leave it empty to show {{ $.view.rename_host.name }} again.", "style": "secondary" },
+          { "id": "rename-host-help", "type": "text", "text": "The label is shown instead of the host's own name ({{ $.view.rename_host.name }}). The host keeps it (babysit host-label), so every app and babysit hosts show it. Leave it empty to show {{ $.view.rename_host.name }} again.", "style": "secondary" },
           {
             "id": "rename-host-label",
             "type": "textarea",
-            "placeholder": "Name",
+            "placeholder": "Label",
             "max_rows": 1,
             "value": "{{ $.view.rename_host.custom_label }}",
             "submit": { "name": "rename_host", "host": "{{ $.view.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" }

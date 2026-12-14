@@ -237,10 +237,10 @@ pub enum Action {
     AddHost {
         host: String,
     },
-    /// Name `host` `label` in the app (the sidebar, menus and sheets show
-    /// it instead of the host's own name), on one line with its spaces
-    /// collapsed; `None`, an empty label or the host's own name gives it
-    /// its own name back. Saved in the state file; babysit is not told.
+    /// Set `host`'s label on the host (`babysit host-label`, babysit
+    /// 0.40.0): the human-readable name every app and `babysit hosts` show
+    /// instead of the host's own name. `None` or an empty label removes
+    /// it. The reply comes once babysit answered.
     RenameHost {
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,9 +305,11 @@ impl Action {
             | Action::SetModel { .. }
             | Action::SetThinking { .. }
             | Action::AnswerDialog { .. }
-            | Action::RetryOutbox { .. } => true,
+            | Action::RetryOutbox { .. }
+            // Writes the host's label (`babysit host-label`).
+            | Action::RenameHost { .. } => true,
             // Reading sessions, and the app's own state (the filter,
-            // collapsed hosts, color tags and host names are in `state.json`).
+            // collapsed hosts and color tags are in `state.json`).
             Action::OpenSession { .. }
             | Action::OpenLink { .. }
             | Action::OpenAdjacentSession { .. }
@@ -320,7 +322,6 @@ impl Action {
             | Action::ResetFilter
             | Action::ToggleHost { .. }
             | Action::AddHost { .. }
-            | Action::RenameHost { .. }
             | Action::Reconnect
             | Action::NetworkChanged
             // The app's own store, not a session.
@@ -713,6 +714,7 @@ mod tests {
             "dequeue",
             "send_rpc",
             "answer_dialog",
+            "rename_host",
         ];
         let s = json!({"host": "local", "id": "s1"});
         let with = |name: &str, extra: Value| {

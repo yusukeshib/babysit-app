@@ -448,7 +448,7 @@ impl Engine {
                 Ok(())
             }
             Action::AddHost { host } => return self.add_host(&host, reply),
-            Action::RenameHost { host, label } => self.rename_host(&host, label.as_deref()),
+            Action::RenameHost { host, label } => return self.rename_host(host, label, reply),
             Action::Reconnect => {
                 self.reconnect();
                 Ok(())
