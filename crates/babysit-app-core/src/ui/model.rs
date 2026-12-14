@@ -470,14 +470,6 @@ pub struct IconProps {
     /// (e.g. a connection being made).
     #[serde(default)]
     pub pulse: bool,
-    /// Shown only while the pointer is over the enclosing pressable (as a
-    /// button's `hover_only`); always on a touch screen.
-    #[serde(default)]
-    pub hover_only: bool,
-    /// Hidden while the pointer is over the enclosing pressable, e.g. for
-    /// a `hover_only` icon in its place; never on a touch screen.
-    #[serde(default)]
-    pub hover_hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

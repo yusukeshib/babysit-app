@@ -12,10 +12,9 @@ use std::sync::Arc;
 use babysit_app_core::tags::TagColor;
 use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{
-    ActionProp, Align, ButtonVariant, ContainerProps, Direction, Edge, IconProps, Justify,
-    MenuButtonProps, Node, NodeKind, PressStyle, Resizable, SelectProps, SheetProps, Surface,
-    Symbol, Template, TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps, markdown,
-    select_template,
+    ActionProp, Align, ButtonVariant, ContainerProps, Direction, Edge, Justify, MenuButtonProps,
+    Node, NodeKind, PressStyle, Resizable, SelectProps, SheetProps, Surface, Symbol, Template,
+    TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps, markdown, select_template,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
@@ -555,24 +554,11 @@ impl IntoStateful for Stateful<Div> {
     }
 }
 
-/// Whether `node` is shown: its `visible` condition holds, if any, and an
-/// icon's hover condition does.
+/// Whether `node` is shown (its `visible` condition holds, if any).
 fn shown(node: &Node, env: &Env) -> bool {
     node.visible
         .as_ref()
         .is_none_or(|cond| path::condition(cond, env.scope()))
-        && match &node.kind {
-            NodeKind::Icon(p) => icon_hover_shown(p, env.in_hover, env.touch),
-            _ => true,
-        }
-}
-
-/// Whether an icon is shown given its hover props, while the pointer is or
-/// is not over its pressable (`in_hover`). A hidden icon takes no room (nor
-/// a gap), so a `hover_only` icon and a `hover_hidden` one take turns in
-/// one place. Without hover (a touch screen) the hover props do nothing.
-fn icon_hover_shown(p: &IconProps, in_hover: bool, touch: bool) -> bool {
-    touch || (!p.hover_only || in_hover) && (!p.hover_hidden || !in_hover)
 }
 
 /// The visible children (hidden ones take no space, not even a gap); a
@@ -2184,8 +2170,8 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             }
             .id(env.element_id(&node.id))
             // The gap and indent scale with the text, as the icons do: a
-            // row indented by its section's leading icon and gap stays
-            // aligned with the section's name at any text size.
+            // row indented by its section's chevron and gap stays aligned
+            // with the section's name at any text size.
             .gap(px(p.gap.unwrap_or(6.) * env.scale))
             .px(px(p.padding_x.unwrap_or(8.)))
             .pl(px(
@@ -2664,31 +2650,7 @@ mod image_cache_tests {
 mod tests {
     use gpui_kit::{Anchor, Bounds, point, px, size};
 
-    use babysit_app_core::ui::{IconProps, Symbol};
-
-    use super::{icon_hover_shown, menu_placement};
-
-    /// A section header's connection dot gives its place to the chevron
-    /// while the pointer is over the header; a touch screen shows both.
-    #[test]
-    fn hover_icons_take_turns() {
-        let icon = |hover_only, hover_hidden| IconProps {
-            symbol: Symbol::Dot,
-            style: None,
-            tint: None,
-            pulse: false,
-            hover_only,
-            hover_hidden,
-        };
-        let (chevron, dot, plain) = (icon(true, false), icon(false, true), icon(false, false));
-        let shown = |in_hover, touch| {
-            [&chevron, &dot, &plain].map(|p| icon_hover_shown(p, in_hover, touch))
-        };
-        assert_eq!(shown(false, false), [false, true, true]);
-        assert_eq!(shown(true, false), [true, false, true]);
-        assert_eq!(shown(false, true), [true, true, true]);
-        assert_eq!(shown(true, true), [true, true, true]);
-    }
+    use super::menu_placement;
 
     #[test]
     fn a_mac_menu_opens_against_its_button() {
