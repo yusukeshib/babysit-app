@@ -811,15 +811,26 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   file that is not JSON is moved to `state.json.bad`; when it cannot be
   read or moved aside, nothing is saved in that run. It is written
   through a file beside it, renamed over it once complete.
-- **`settings.json`** (the app's, not the engine's; iOS only for now):
-  the Text Size setting as `text_scale`, a percentage of the Dynamic
-  Type sizes (85 to 150, absent at 100). It is read before the window's
-  first render, a missing or invalid value being 100, and written,
-  through a file beside it, whenever the value changes, since iOS may
-  end the app in the background without notice. `style::dynamic_type`
-  multiplies every size it returns by it, so every text role, the
-  controls' and base text size and GPUI Kit's theme follow; the lists
-  are remeasured on a change, as ⌘+ does on the Mac.
+- **`settings.json`** (the app's, not the engine's): what the Settings
+  sheet changes. `text_size` (the Mac's body size in points, ⌘+ / ⌘-;
+  absent at 13), `text_scale` (iOS: a percentage of the Dynamic Type
+  sizes, 85 to 150; absent at 100), `ui_font` and `mono_font` (the Mac's
+  chosen families; absent for the system's). Each value is read on its
+  own before the window's first render, a missing or invalid one being
+  its default, and the file is written, through a file beside it,
+  whenever a value changes, since iOS may end the app in the background
+  without notice. An older Mac app kept the text size in `window.json`:
+  at start it is taken out of there (`window_state::take_text_size`) and
+  becomes `text_size` when `settings.json` has none. The text size
+  scales every role through `style::TextSize`; on iOS
+  `style::dynamic_type` multiplies every size it returns by the text
+  scale; either way the controls' and base text size and GPUI Kit's
+  theme follow, and the lists are remeasured on a change. The fonts are
+  `style::ui_font()` and `style::mono_font()`: a chosen family is used
+  only while it is installed (`TextSystem::all_font_names`, listed again
+  each time the sheet opens), else the system's; the choice stays in the
+  file either way. GPUI's iOS text system loads no installed font, so iOS
+  has no fonts to choose.
 - **The store** (`engine::store`): what the engine keeps on disk between
   runs, so an app that iOS ended while it was in the background shows
   the session list at once on the next start and loses no prompt. babysit

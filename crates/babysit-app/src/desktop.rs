@@ -19,7 +19,7 @@ use gpui_kit::*;
 
 use crate::definition::{self, DefinitionStore};
 use crate::window::{self, WindowView};
-use crate::{sigterm, style, update, window_state};
+use crate::{sigterm, update, window_state};
 use babysit_app_core::engine::{self, Connection, Engine, StateFile};
 
 #[derive(Parser)]
@@ -290,10 +290,9 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
             WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(820.)), cx))
         });
         let saved_widths = saved.widths;
-        if let Some(size) = saved.text_size {
-            // Before the window: its theme takes the size.
-            cx.set_global(style::TextSize::clamped(size));
-        }
+        // An older app kept the text size in `window.json`: it moves to
+        // `settings.json` (see `keep_settings`).
+        let legacy_text_size = window_state::take_text_size(&window_path);
         let opening = gpui_kit::open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -319,6 +318,9 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                         },
                     );
                     let mut v = WindowView::new(first, Some(engine), window, cx);
+                    // The settings (text size, fonts), before the first
+                    // render.
+                    v.keep_settings(crate::settings::path(), legacy_text_size, cx);
                     if !first_errors.is_empty() {
                         v.set_ui_errors(first_errors, cx);
                     }

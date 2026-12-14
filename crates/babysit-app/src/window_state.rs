@@ -1,5 +1,7 @@
 //! The main window's position, size and state (`~/.config/babysit-app/window.json`):
-//! its bounds, the widths of `resizable` containers and the text size.
+//! its bounds and the widths of `resizable` containers. (The text size,
+//! kept here before there were Settings, is in `settings.json`:
+//! [`take_text_size`] moves it.)
 //!
 //! The app owns this file; the engine owns `state.json`. Keeping them apart
 //! means the two never overwrite each other's writes.
@@ -30,9 +32,6 @@ struct Saved {
     /// Widths of `resizable` containers by node id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     widths: BTreeMap<String, f32>,
-    /// The body text size in points (⌘+ / ⌘-), when not the default.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text_size: Option<f32>,
 }
 
 /// What the window starts with.
@@ -44,8 +43,6 @@ pub struct Loaded {
     /// Saved widths of `resizable` containers by node id (the view clamps
     /// them to each node's limits).
     pub widths: HashMap<String, f32>,
-    /// The saved text size (the view clamps it to the sizes there are).
-    pub text_size: Option<f32>,
 }
 
 pub fn path() -> PathBuf {
@@ -59,7 +56,6 @@ pub fn path() -> PathBuf {
 struct Parsed {
     bounds: Option<WindowBounds>,
     widths: HashMap<String, f32>,
-    text_size: Option<f32>,
 }
 
 fn parse(text: &str) -> Parsed {
@@ -93,11 +89,25 @@ fn parse(text: &str) -> Parsed {
                 .collect()
         })
         .unwrap_or_default();
-    Parsed {
-        bounds,
-        widths,
-        text_size: field("text_size").filter(|s| *s > 0.),
-    }
+    Parsed { bounds, widths }
+}
+
+/// Takes the text size out of the file at `path`: an older app kept it
+/// here. Returns it (a positive number, else `None`) and writes the file
+/// again without it, so it moves once to `settings.json` and a later
+/// change there is not undone by it.
+pub fn take_text_size(path: &Path) -> Option<f32> {
+    use serde_json::Value;
+    let text = std::fs::read_to_string(path).ok()?;
+    let Ok(Value::Object(mut o)) = serde_json::from_str::<Value>(&text) else {
+        return None;
+    };
+    let size = o.remove("text_size")?;
+    let json = serde_json::to_string_pretty(&o).expect("serializable") + "\n";
+    crate::settings::write_file(path, &json);
+    size.as_f64()
+        .map(|s| s as f32)
+        .filter(|s| s.is_finite() && *s > 0.)
 }
 
 /// The saved state; defaults when the file is missing or unreadable.
@@ -110,20 +120,11 @@ pub fn load(path: &Path, cx: &App) -> Loaded {
                 .any(|d| d.bounds().intersects(&b.get_bounds()))
         }),
         widths: parsed.widths,
-        text_size: parsed.text_size,
     }
 }
 
-/// Saves `bounds`, `widths` and `text_size` (`None`: the default). Written
-/// to a temporary file that then replaces the file, so a crash mid-write
-/// leaves the old file, not a truncated one. Errors are logged: losing the
-/// window position is not worth interrupting the user for.
-pub fn save(
-    path: &Path,
-    bounds: WindowBounds,
-    widths: &HashMap<String, f32>,
-    text_size: Option<f32>,
-) {
+/// Saves `bounds` and `widths` ([`crate::settings::write_file`]).
+pub fn save(path: &Path, bounds: WindowBounds, widths: &HashMap<String, f32>) {
     let (mode, b) = match bounds {
         WindowBounds::Windowed(b) => (Mode::Windowed, b),
         WindowBounds::Maximized(b) => (Mode::Maximized, b),
@@ -136,21 +137,9 @@ pub fn save(
         width: f32::from(b.size.width),
         height: f32::from(b.size.height),
         widths: widths.iter().map(|(k, w)| (k.clone(), *w)).collect(),
-        text_size,
     };
     let json = serde_json::to_string_pretty(&saved).expect("serializable") + "\n";
-    let mut temp = path.as_os_str().to_os_string();
-    temp.push(format!(".tmp-{}", std::process::id()));
-    let temp = PathBuf::from(temp);
-    let result = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&temp, json))
-        .and_then(|()| std::fs::rename(&temp, path));
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&temp);
-        eprintln!("babysit-app: cannot save {}: {e}", path.display());
-    }
+    crate::settings::write_file(path, &json);
 }
 
 #[cfg(test)]
@@ -161,7 +150,7 @@ mod tests {
 
     use gpui_kit::{Bounds, WindowBounds, point, px, size};
 
-    use super::{parse, save};
+    use super::{parse, save, take_text_size};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -184,11 +173,10 @@ mod tests {
         let path = scratch("widths");
         let b = Bounds::new(point(px(10.), px(20.)), size(px(1200.), px(800.)));
         let widths = HashMap::from([("sidebar".to_owned(), 320.)]);
-        save(&path, WindowBounds::Maximized(b), &widths, Some(16.));
+        save(&path, WindowBounds::Maximized(b), &widths);
         let saved = parse(&std::fs::read_to_string(&path).unwrap());
         assert_eq!(saved.bounds, Some(WindowBounds::Maximized(b)));
         assert_eq!(saved.widths, widths);
-        assert_eq!(saved.text_size, Some(16.));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -196,10 +184,9 @@ mod tests {
     fn round_trip_without_widths() {
         let path = scratch("none");
         let b = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(600.)));
-        save(&path, WindowBounds::Windowed(b), &HashMap::new(), None);
+        save(&path, WindowBounds::Windowed(b), &HashMap::new());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("widths"), "{text}");
-        assert!(!text.contains("text_size"), "{text}");
         let saved = parse(&text);
         assert_eq!(saved.bounds, Some(WindowBounds::Windowed(b)));
         assert!(saved.widths.is_empty());
@@ -214,7 +201,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{\"mode\": \"windowed\", \"x\": 1, \"trunc").unwrap();
         let b = Bounds::new(point(px(3.), px(4.)), size(px(700.), px(500.)));
-        save(&path, WindowBounds::Windowed(b), &HashMap::new(), None);
+        save(&path, WindowBounds::Windowed(b), &HashMap::new());
         assert_eq!(
             parse(&std::fs::read_to_string(&path).unwrap()).bounds,
             Some(WindowBounds::Windowed(b))
@@ -234,17 +221,39 @@ mod tests {
             parse(r#"{"mode": "windowed", "x": 5.0, "y": 6.0, "width": 1000.0, "height": 700.0}"#);
         assert_eq!(saved.bounds, windowed(5., 6., 1000., 700.));
         assert!(saved.widths.is_empty());
-        assert_eq!(saved.text_size, None);
     }
 
+    /// An older file's text size is taken out once; the rest stays.
     #[test]
-    fn invalid_text_size_is_dropped() {
-        let saved = parse(
-            r#"{"mode": "windowed", "x": 0, "y": 0, "width": 1000, "height": 700,
-                "text_size": -3}"#,
+    fn the_text_size_is_taken_out() {
+        let path = scratch("take");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"mode": "windowed", "x": 1, "y": 2, "width": 900, "height": 600,
+                "widths": {"sidebar": 300}, "text_size": 16.0}"#,
+        )
+        .unwrap();
+        assert_eq!(take_text_size(&path), Some(16.));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("text_size"), "{text}");
+        let saved = parse(&text);
+        assert_eq!(saved.bounds, windowed(1., 2., 900., 600.));
+        assert_eq!(saved.widths, HashMap::from([("sidebar".to_owned(), 300.)]));
+        assert_eq!(take_text_size(&path), None);
+        // An invalid one is dropped as well.
+        std::fs::write(&path, r#"{"text_size": -3}"#).unwrap();
+        assert_eq!(take_text_size(&path), None);
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("text_size")
         );
-        assert_eq!(saved.text_size, None);
-        assert_eq!(saved.bounds, windowed(0., 0., 1000., 700.));
+        // No file: nothing to take, and none is written.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(take_text_size(&path), None);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -257,23 +266,19 @@ mod tests {
     }
 
     /// One bad field loses only itself: a width written as `null` (how
-    /// serde_json writes a non-finite number), a text size of the wrong
-    /// type, a mode that is not one, bounds with a field missing.
+    /// serde_json writes a non-finite number), a mode that is not one,
+    /// bounds with a field missing.
     #[test]
     fn a_bad_field_keeps_the_others() {
         let saved = parse(
             r#"{"mode": "windowed", "x": 10, "y": 20, "width": 1200, "height": 800,
-                "widths": {"sidebar": 300, "inspector": null}, "text_size": "big"}"#,
+                "widths": {"sidebar": 300, "inspector": null}}"#,
         );
         assert_eq!(saved.bounds, windowed(10., 20., 1200., 800.));
         assert_eq!(saved.widths, HashMap::from([("sidebar".to_owned(), 300.)]));
-        assert_eq!(saved.text_size, None);
-        let saved = parse(
-            r#"{"mode": "sideways", "x": 10, "y": 20, "width": 1200, "height": 800,
-                "text_size": 15}"#,
-        );
+        let saved =
+            parse(r#"{"mode": "sideways", "x": 10, "y": 20, "width": 1200, "height": 800}"#);
         assert_eq!(saved.bounds, windowed(10., 20., 1200., 800.));
-        assert_eq!(saved.text_size, Some(15.));
         let saved = parse(
             r#"{"mode": "windowed", "x": 10, "width": 1200, "height": 800,
                 "widths": {"sidebar": 300}}"#,

@@ -2445,27 +2445,114 @@ fn text_size_steps_and_is_saved(cx: &mut TestAppContext) {
     use crate::style::TextSize;
     let dir = std::env::temp_dir().join(format!("babysit-app-text-size-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let path = dir.join("window.json");
+    let window_path = dir.join("window.json");
+    let path = dir.join("settings.json");
+    // An older app kept the text size in `window.json`: it moves to
+    // `settings.json`.
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        &window_path,
+        r#"{"mode": "windowed", "x": 0, "y": 0, "width": 900, "height": 600, "text_size": 16}"#,
+    )
+    .unwrap();
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     cx.update(|_, cx| super::bind_keys(cx));
-    view.update(cx, |v, _| {
-        v.keep_window_state(path.clone(), Default::default())
+    let legacy = crate::window_state::take_text_size(&window_path);
+    view.update(cx, |v, cx| {
+        v.keep_window_state(window_path.clone(), Default::default());
+        v.keep_settings(path.clone(), legacy, cx);
     });
+    let read = |p: &std::path::Path| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    };
+    let size = |cx: &mut VisualTestContext| cx.update(|_, cx| TextSize::global(cx).0);
+    assert_eq!(size(cx), 16.);
+    assert_eq!(read(&path)["text_size"], 16.);
+    assert!(read(&window_path).get("text_size").is_none());
     live_s1(cx, &view, &fake);
     redraw(cx, &view);
-    let size = |cx: &mut VisualTestContext| cx.update(|_, cx| TextSize::global(cx).0);
-    cx.simulate_keystrokes("cmd-= cmd-=");
-    assert_eq!(size(cx), 15.);
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved["text_size"], 15.);
-    cx.simulate_keystrokes("cmd--");
+    cx.simulate_keystrokes("cmd-- cmd--");
     assert_eq!(size(cx), 14.);
+    assert_eq!(read(&path)["text_size"], 14.);
+    cx.simulate_keystrokes("cmd-=");
+    assert_eq!(size(cx), 15.);
     cx.simulate_keystrokes("cmd-0");
     assert_eq!(size(cx), 13.);
-    // The default is not written.
+    // The default is not written, and the window's file never has it.
+    assert!(read(&path).get("text_size").is_none(), "{}", read(&path));
+    view.update_in(cx, |v, window, _| v.save_window_state(window));
+    assert!(read(&window_path).get("text_size").is_none());
+    // A later start does not take the old size again.
+    view.update(cx, |v, cx| v.keep_settings(path.clone(), None, cx));
+    assert_eq!(size(cx), 13.);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Mac's Settings sheet: ⌘, opens it; its text size is the window's
+/// (points, as ⌘+ / ⌘-); a font that is not installed is the system's,
+/// and the choice is kept.
+#[gpui_kit::test]
+fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
+    use crate::style::TextSize;
+    let dir = std::env::temp_dir().join(format!("babysit-app-mac-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("settings.json");
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    view.update(cx, |v, cx| v.keep_settings(path.clone(), None, cx));
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);
+    cx.simulate_keystrokes("cmd-,");
+    let s = data(cx, &view)["view"]["settings"].clone();
+    assert_eq!(
+        s["text_size"],
+        json!({"text": "13 pt", "smaller": true, "larger": true, "normal": true})
+    );
+    assert_eq!(s["fonts"][0], json!({"family": "", "label": "System Font"}));
+    assert_eq!(
+        (s["ui_font"].clone(), s["mono_font"].clone()),
+        (json!(""), json!(""))
+    );
+
+    // The default definition's buttons step the window's text size.
+    action(cx, &view, json!("make_text_bigger"), None);
+    assert_eq!(cx.update(|_, cx| TextSize::global(cx).0), 14.);
+    let s = data(cx, &view)["view"]["settings"]["text_size"].clone();
+    assert_eq!(
+        (s["text"].clone(), s["normal"].clone()),
+        (json!("14 pt"), json!(false))
+    );
+    action(cx, &view, json!("make_text_normal_size"), None);
+    assert_eq!(cx.update(|_, cx| TextSize::global(cx)), TextSize::default());
+
+    // A family that is not installed: the system's is used; the choice is
+    // saved, for when it is installed again.
+    action(
+        cx,
+        &view,
+        json!({"name": "set_font", "role": "ui", "value": "No Such Font 4711"}),
+        None,
+    );
+    assert_eq!(data(cx, &view)["view"]["settings"]["ui_font"], "");
+    assert_eq!(crate::style::chosen_fonts().ui, None);
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert!(saved.get("text_size").is_none(), "{saved}");
+    assert_eq!(saved["ui_font"], "No Such Font 4711");
+    // Back to the system's: nothing saved.
+    action(
+        cx,
+        &view,
+        json!({"name": "set_font", "role": "ui", "value": ""}),
+        None,
+    );
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved.get("ui_font").is_none(), "{saved}");
+
+    // Done closes it.
+    action(cx, &view, json!("hide_settings"), None);
+    assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2481,7 +2568,7 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     // The saved scale is applied at once.
-    view.update(cx, |v, cx| v.keep_settings(path.clone(), cx));
+    view.update(cx, |v, cx| v.keep_settings(path.clone(), None, cx));
     let scale = |cx: &mut VisualTestContext| cx.update(|_, cx| TextScale::global(cx).0);
     assert_eq!(scale(cx), 120);
     assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);

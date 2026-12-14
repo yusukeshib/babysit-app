@@ -28,7 +28,7 @@ const NAMED: &[&str] = &[
 ];
 
 /// Keys the window keeps for itself, in canonical form: text editing in
-/// text fields (GPUI Kit's and the readline keys), the text size, quitting
+/// text fields (GPUI Kit's and the readline keys), the text size, Settings…, quitting
 /// and the macOS system keys, GPUI Kit's inspector and context menu keys.
 /// A definition cannot bind them. (GPUI Kit's text fields also bind ⌘.,
 /// ⌘F, ⇧⌘F, ⌘[ and ⌘] for code editors; the window's textareas do not
@@ -40,6 +40,8 @@ pub const RESERVED: &[&str] = &[
     "shift-cmd-=",
     "cmd--",
     "cmd-0",
+    // Settings…
+    "cmd-,",
     // Quit, hide, minimize.
     "cmd-q",
     "cmd-h",
@@ -204,7 +206,7 @@ mod tests {
             ("ctrl-alt-enter", "ctrl-alt-enter"),
             ("f5", "f5"),
             ("shift-f12", "shift-f12"),
-            ("cmd-,", "cmd-,"),
+            ("ctrl-,", "ctrl-,"),
             ("cmd-shift--", "shift-cmd--"),
             ("cmd-left", "cmd-left"),
             ("cmd-down", "cmd-down"),

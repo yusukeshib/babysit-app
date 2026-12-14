@@ -5,23 +5,123 @@
 //! (light or dark) and the user's accent color.
 
 use babysit_app_core::tags::TagColor;
-use babysit_app_core::ui::data::{DEFAULT_TEXT_SCALE, is_text_scale};
+use babysit_app_core::ui::data::{
+    DEFAULT_TEXT_SCALE, TextSizeData, is_text_scale, next_text_scale,
+};
 use babysit_app_core::ui::{Surface, TextStyle, Tint};
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 /// The system UI font (SF Pro).
-pub const UI_FONT: &str = ".SystemUIFont";
-/// The family of monospaced text: SF Mono, registered by [`load_fonts`]
+const SYSTEM_UI_FONT: &str = ".SystemUIFont";
+
+/// The family of text: the one chosen in Settings ([`set_fonts`]), else
+/// the system's (SF Pro).
+pub fn ui_font() -> SharedString {
+    chosen_fonts()
+        .ui
+        .unwrap_or_else(|| SharedString::new_static(SYSTEM_UI_FONT))
+}
+
+/// The family of monospaced text: the one chosen in Settings, else the
+/// system's ([`system_mono_font`]).
+pub fn mono_font() -> SharedString {
+    chosen_fonts()
+        .mono
+        .unwrap_or_else(|| SharedString::new_static(system_mono_font()))
+}
+
+/// The system's monospaced family: SF Mono, registered by [`load_fonts`]
 /// (macOS does not list it as a family).
 #[cfg(not(target_os = "ios"))]
-pub fn mono_font() -> &'static str {
+fn system_mono_font() -> &'static str {
     MONO_FAMILY.get().copied().unwrap_or(SYSTEM_MONO_FAMILY)
 }
 /// Monospaced text on iOS: Noto Sans Mono, embedded (see [`load_fonts`]).
 #[cfg(target_os = "ios")]
-pub fn mono_font() -> &'static str {
+fn system_mono_font() -> &'static str {
     "Noto Sans Mono"
+}
+
+/// The families chosen in Settings and in use (`None`: the system's).
+/// The app has one set of fonts, as it has one text size.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fonts {
+    pub ui: Option<SharedString>,
+    pub mono: Option<SharedString>,
+}
+
+static CHOSEN_FONTS: std::sync::RwLock<Fonts> = std::sync::RwLock::new(Fonts {
+    ui: None,
+    mono: None,
+});
+
+/// The families in use ([`set_fonts`]).
+pub fn chosen_fonts() -> Fonts {
+    CHOSEN_FONTS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// The font families that can be chosen, sorted: the installed ones
+/// without the system's hidden ones (`.SF NS`, ...). None on iOS, whose
+/// GPUI text system loads no installed font.
+#[cfg(not(target_os = "ios"))]
+pub fn font_families(cx: &App) -> Option<Vec<String>> {
+    Some(
+        cx.text_system()
+            .all_font_names()
+            .into_iter()
+            .filter(|f| !f.is_empty() && !f.starts_with('.'))
+            .collect(),
+    )
+}
+#[cfg(target_os = "ios")]
+pub fn font_families(_: &App) -> Option<Vec<String>> {
+    None
+}
+
+/// Uses the families `ui` and `mono` (`None`: the system's) for every
+/// text from the next frame on, GPUI Kit's controls included. A family
+/// that is not in `families` (one that is no longer installed; every
+/// family on iOS, where `families` is `None`) is the system's. Returns the
+/// fonts in use.
+pub fn set_fonts(
+    ui: Option<&str>,
+    mono: Option<&str>,
+    families: Option<&[String]>,
+    cx: &mut App,
+) -> Fonts {
+    let fonts = Fonts {
+        ui: installed(ui, families),
+        mono: installed(mono, families),
+    };
+    *CHOSEN_FONTS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = fonts.clone();
+    apply_theme_fonts(cx);
+    fonts
+}
+
+/// `family` when it is one of `families`.
+fn installed(family: Option<&str>, families: Option<&[String]>) -> Option<SharedString> {
+    let family = family?;
+    families?
+        .iter()
+        .any(|known| known == family)
+        .then(|| SharedString::from(family.to_owned()))
+}
+
+/// GPUI Kit's theme takes the fonts in use (text fields, selects, menus).
+fn apply_theme_fonts(cx: &mut App) {
+    if cx.try_global::<Theme>().is_none() {
+        return;
+    }
+    Theme::update(cx, |t| {
+        t.font_family = ui_font();
+        t.mono_font_family = mono_font();
+    });
 }
 
 /// The family [`load_fonts`] registered.
@@ -218,6 +318,26 @@ impl TextScale {
     /// The factor the system's sizes are multiplied by.
     pub fn factor(self) -> f32 {
         f32::from(self.0) / 100.
+    }
+}
+
+/// The text size as the Settings sheet shows it: points of
+/// [`TextSize`] on the Mac, percent of [`TextScale`] on iOS.
+pub fn text_size_data(size: TextSize, scale: TextScale) -> TextSizeData {
+    if cfg!(target_os = "ios") {
+        TextSizeData {
+            text: format!("{}%", scale.0),
+            smaller: next_text_scale(scale.0, false).is_some(),
+            larger: next_text_scale(scale.0, true).is_some(),
+            normal: scale == TextScale::default(),
+        }
+    } else {
+        TextSizeData {
+            text: format!("{} pt", size.0.round()),
+            smaller: size.smaller() != size,
+            larger: size.bigger() != size,
+            normal: size.is_default(),
+        }
     }
 }
 
@@ -801,8 +921,8 @@ pub fn apply_appearance(accent: Accent, window: &mut Window, cx: &mut App) {
     // Overlay scroll bars as System Settings says (shown while scrolling).
     Theme::sync_scrollbar_appearance(cx);
     Theme::update(cx, |t| {
-        t.font_family = UI_FONT.into();
-        t.mono_font_family = mono_font().into();
+        t.font_family = ui_font();
+        t.mono_font_family = mono_font();
         t.radius = px(RADIUS);
         t.primary = p.accent;
         t.primary_hover = p.accent.opacity(0.9);
@@ -822,7 +942,35 @@ pub fn apply_appearance(accent: Accent, window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_TEXT_SIZE, TextScale, TextSize};
+    use super::{DEFAULT_TEXT_SIZE, TextScale, TextSize, installed, text_size_data};
+
+    #[test]
+    fn only_installed_fonts_are_used() {
+        let families = ["Lato".to_owned(), "Menlo".to_owned()];
+        assert_eq!(
+            installed(Some("Lato"), Some(&families)).as_deref(),
+            Some("Lato")
+        );
+        assert_eq!(installed(Some("Gone"), Some(&families)), None);
+        assert_eq!(installed(None, Some(&families)), None);
+        // iOS: none can be chosen.
+        assert_eq!(installed(Some("Lato"), None), None);
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn the_mac_text_size_is_shown_in_points() {
+        let d = text_size_data(TextSize(13.), TextScale(150));
+        assert_eq!(
+            (d.text.as_str(), d.smaller, d.larger, d.normal),
+            ("13 pt", true, true, true)
+        );
+        let d = text_size_data(TextSize(20.), TextScale(100));
+        assert_eq!(
+            (d.text.as_str(), d.smaller, d.larger, d.normal),
+            ("20 pt", true, false, false)
+        );
+    }
 
     #[test]
     fn text_scale_takes_only_its_steps() {

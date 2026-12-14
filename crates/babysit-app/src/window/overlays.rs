@@ -59,13 +59,20 @@ impl WindowView {
         cx.notify();
     }
 
-    /// Opens the Settings sheet (`$.view.settings`).
+    /// Opens the Settings sheet (`$.view.settings`). The installed fonts
+    /// are listed again, so a font installed since is there (and a chosen
+    /// one that was missing is used now).
     pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_session = None;
         self.rename_target = None;
         self.settings_open = true;
+        self.font_families = crate::style::font_families(cx).map(Rc::new);
+        self.apply_fonts(cx);
         self.compose();
+        // Reopened: its selects show the fonts in use again.
+        self.shown_sheets.clear();
         self.focus_shown_sheets(window, cx);
+        window.refresh();
         cx.notify();
     }
 

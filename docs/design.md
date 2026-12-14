@@ -45,6 +45,15 @@ Decide details from these.
   fields included, in steps of a body size of 10, 11, 12, 13, 14, 15, 16,
   18 and 20 pt. Push buttons keep their control size. The size is
   remembered across restarts.
+- SF Pro and SF Mono are the defaults, not a rule: fonts are the user's
+  choice, as in Terminal or Xcode. babysit > Settings… (⌘,) opens the
+  Settings sheet: Text Size (−, the size in points, +, and Reset, the
+  same steps as ⌘- / ⌘+ / ⌘0), Font (every text but code) and
+  Monospaced Font (where the exact characters matter, as above), each a
+  searchable pop-up of System Font and the installed families, applied at
+  once. A chosen family that is no longer installed shows as System Font
+  and is used again once it is. Colors and sizes per role stay the
+  design system's.
 - Translucent sidebar unified with the titlebar; 28 pt rows; the selection
   is a rounded accent highlight.
 - Menus, context menus and a button's (the filter's) alike, look like the
@@ -54,7 +63,7 @@ Decide details from these.
 - Standard keys: ⌘N new session, ⌘F filter, Esc closes a sheet, a menu or the
   image preview, and otherwise, in the composer during a run, interrupts
   it (as ⌘. does), ⌥↑ in the composer takes the queued messages back, ⌘C
-  copies selected text, ⌘+ / ⌘- / ⌘0 text size. ⌘N, ⌘F, ⌘., and the
+  copies selected text, ⌘+ / ⌘- / ⌘0 text size, ⌘, Settings. ⌘N, ⌘F, ⌘., and the
   composer's Esc and ⌥↑ are bound by the default definition (see
   [ui-definition.md](ui-definition.md)); the others are the window's.
 
@@ -73,6 +82,7 @@ them; see [docs/ui-definition.md](docs/ui-definition.md)):
 | ⌘. or Esc | Interrupt the run (Esc in the composer) |
 | ⌥↑ | Put queued messages back in the composer |
 | ⌘+ / ⌘- / ⌘0 | Text size |
+| ⌘, | Settings (the window's, not the definition's) |
 
 In a text field that has text, ⌘←, ⌘→, ⌘↑ and ⌘↓ move the caret as
 usual (line start and end, start and end of the text); in an empty one,
@@ -389,7 +399,9 @@ Sizes come from Dynamic Type (`UIFont.preferredFont(forTextStyle:)`), so
 they follow the user's text size setting; they are read again when the
 app comes back to the foreground. The app's own Text Size setting (the
 Settings sheet) scales them all: 85, 90, 100, 110, 120, 135 or 150 %,
-100 % matching the system. SF Pro and SF Mono as on the Mac.
+100 % matching the system. The system's SF Pro and an embedded Noto Sans
+Mono: fonts cannot be chosen on iOS, whose GPUI text system loads no
+installed font (the Settings sheet has no font rows there).
 
 | Role | Used for | Mac | iOS text style (default size) |
 |---|---|---|---|
@@ -416,8 +428,10 @@ weight and the secondary color, never larger than them.
 scales every role (the sizes above are at 100 %) on top of the system
 setting, which keeps working: `−` and `+` step through 85, 90, 100, 110,
 120, 135 and 150 %, each disabled at its end, and Reset (shown while not
-at 100 %) matches the system again. Touch targets keep their sizes. The
-value is kept in `settings.json` and applied before the first frame.
+at 100 %) matches the system again. It is the Mac's Settings sheet, the
+same definition, with the sizes in percent. Touch targets keep their
+sizes. The value is kept in `settings.json` and applied before the first
+frame.
 
 ### Color
 

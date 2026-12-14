@@ -20,7 +20,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::interpret::Env;
-use crate::style::{Palette, UI_FONT};
+use crate::style::{Palette, ui_font};
 use crate::window::{Download, WindowView};
 
 /// An open context menu.
@@ -280,7 +280,7 @@ pub fn render(
                 inset: false,
             },
         ])
-        .font_family(UI_FONT)
+        .font_family(ui_font())
         .text_size(px(menu_text(m)))
         .line_height(px((menu_text(m) * 1.25).round()))
         .text_color(p.label)

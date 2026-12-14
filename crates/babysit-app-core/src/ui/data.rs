@@ -122,7 +122,8 @@ pub struct ViewData {
     pub new_session: Option<NewSessionData>,
     /// The Rename sheet is open.
     pub rename: Option<RenameData>,
-    /// The Settings sheet is open (`show_settings`; the iOS app's).
+    /// The Settings sheet is open (`show_settings`; babysit > Settings… on
+    /// the Mac).
     pub settings: Option<SettingsData>,
     /// A verified update of babysit.app is ready (only when the app runs
     /// from its app bundle).
@@ -597,11 +598,22 @@ pub fn is_text_scale(scale: u16) -> bool {
     TEXT_SCALES.contains(&scale)
 }
 
-/// `$.view.settings`.
+/// `$.view.settings`: the Settings sheet, on the Mac and on iOS.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct SettingsData {
-    /// The text size, in percent of the system's (Dynamic Type) sizes:
-    /// 85, 90, 100, 110, 120, 135 or 150.
+    /// The text size, in the platform's unit (`make_text_bigger`,
+    /// `make_text_smaller`, `make_text_normal_size`).
+    text_size: TextSizeData,
+    /// The fonts to choose from (`set_font`), the system's first (its
+    /// `family` empty); null where fonts cannot be chosen (iOS).
+    fonts: Option<Vec<FontOption>>,
+    /// The family of text (`role: ui`), empty for the system's.
+    ui_font: String,
+    /// The family of monospaced text (`role: mono`), empty for the
+    /// system's.
+    mono_font: String,
+    /// The iOS app's text scale, in percent of the system's (Dynamic Type)
+    /// sizes: 85, 90, 100, 110, 120, 135 or 150 (for `set_text_scale`).
     text_scale: u16,
     /// `text_scale` as shown, e.g. `120%`.
     text_scale_text: String,
@@ -613,16 +625,77 @@ pub struct SettingsData {
     matches_system: bool,
 }
 
+/// `$.view.settings.text_size`: the text size, whatever its unit (points
+/// on the Mac, percent of the system's sizes on iOS).
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct TextSizeData {
+    /// As shown, e.g. `13 pt` or `120%`.
+    pub text: String,
+    /// There is a smaller size (`make_text_smaller` changes it).
+    pub smaller: bool,
+    /// There is a larger size (`make_text_bigger` changes it).
+    pub larger: bool,
+    /// It is the normal size (`make_text_normal_size` changes nothing).
+    pub normal: bool,
+}
+
+/// A font of `$.view.settings.fonts`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct FontOption {
+    /// The family (`set_font`'s `value`); empty for the system's font.
+    family: String,
+    /// As shown: the family, or `System Font`.
+    label: String,
+}
+
+/// The label of the system font among [`FontOption`]s.
+pub const SYSTEM_FONT_LABEL: &str = "System Font";
+
 impl SettingsData {
-    /// The sheet with the text scale `text_scale` (one of [`TEXT_SCALES`]).
-    pub fn new(text_scale: u16) -> Self {
+    /// The sheet with the text size `text_size` and the iOS text scale
+    /// `text_scale` (one of [`TEXT_SCALES`]). `fonts` are the installed
+    /// families to choose from (`None` where fonts cannot be chosen);
+    /// `ui_font` and `mono_font` the families in use (`None`: the
+    /// system's).
+    pub fn new(
+        text_size: TextSizeData,
+        text_scale: u16,
+        fonts: Option<&[String]>,
+        ui_font: Option<&str>,
+        mono_font: Option<&str>,
+    ) -> Self {
+        let fonts = fonts.map(|families| {
+            std::iter::once(FontOption {
+                family: String::new(),
+                label: SYSTEM_FONT_LABEL.to_owned(),
+            })
+            .chain(families.iter().map(|f| FontOption {
+                family: f.clone(),
+                label: f.clone(),
+            }))
+            .collect()
+        });
         SettingsData {
+            text_size,
+            fonts,
+            ui_font: ui_font.unwrap_or_default().to_owned(),
+            mono_font: mono_font.unwrap_or_default().to_owned(),
             text_scale,
             text_scale_text: format!("{text_scale}%"),
-            smaller: TEXT_SCALES.iter().rev().copied().find(|s| *s < text_scale),
-            larger: TEXT_SCALES.iter().copied().find(|s| *s > text_scale),
+            smaller: next_text_scale(text_scale, false),
+            larger: next_text_scale(text_scale, true),
             matches_system: text_scale == DEFAULT_TEXT_SCALE,
         }
+    }
+}
+
+/// The next text scale of [`TEXT_SCALES`] below (`bigger` false) or above
+/// `scale`, if any.
+pub fn next_text_scale(scale: u16, bigger: bool) -> Option<u16> {
+    if bigger {
+        TEXT_SCALES.iter().copied().find(|s| *s > scale)
+    } else {
+        TEXT_SCALES.iter().rev().copied().find(|s| *s < scale)
     }
 }
 

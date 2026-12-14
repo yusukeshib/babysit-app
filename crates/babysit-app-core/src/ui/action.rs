@@ -42,6 +42,16 @@ impl Text {
     }
 }
 
+/// The text a font setting is for (`set_font`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FontRole {
+    /// All text but code: SF Pro by default.
+    Ui,
+    /// Code, diffs and raw JSON: SF Mono by default.
+    Mono,
+}
+
 impl From<&str> for Text {
     fn from(s: &str) -> Self {
         Text(s.to_owned())
@@ -273,12 +283,30 @@ pub enum ActionSpec {
     ShowSettings {},
     /// Close the Settings sheet.
     HideSettings {},
+    /// One text size step up: on the Mac as ⌘+ (points), on iOS the next
+    /// text scale. Every text role follows; the app keeps it
+    /// (`settings.json`).
+    MakeTextBigger {},
+    /// One text size step down (⌘- on the Mac).
+    MakeTextSmaller {},
+    /// The normal text size (⌘0 on the Mac; 100% of the system's on iOS).
+    MakeTextNormalSize {},
     /// Set the iOS app's text size to `value` percent of the system's
     /// (Dynamic Type) sizes: 85, 90, 100, 110, 120, 135 or 150; 100
     /// matches the system. Every text role follows; the app keeps it
-    /// (`settings.json`). The Mac's text size is ⌘+ / ⌘- and ignores it.
+    /// (`settings.json`). The Mac's text size is in points and ignores it
+    /// (`make_text_bigger` and `make_text_smaller` work on both).
     SetTextScale {
         /// The scale in percent, e.g. `{{ $.view.settings.larger }}`.
+        value: Text,
+    },
+    /// Set the font family of `role` to `value` (an installed family, as
+    /// in `$.view.settings.fonts`; empty: the system's). The app keeps it
+    /// (`settings.json`). iOS keeps the system's fonts and ignores it.
+    SetFont {
+        /// ui (all text but code) or mono (code, diffs, raw JSON).
+        role: FontRole,
+        /// The family, e.g. `{{ $.input.settings-ui-font }}`.
         value: Text,
     },
     /// Set a session's title (`session`/`host`, the template item, or the
@@ -828,7 +856,11 @@ impl ActionSpec {
             ActionSpec::CancelRename { .. } => "cancel_rename",
             ActionSpec::ShowSettings { .. } => "show_settings",
             ActionSpec::HideSettings { .. } => "hide_settings",
+            ActionSpec::MakeTextBigger { .. } => "make_text_bigger",
+            ActionSpec::MakeTextSmaller { .. } => "make_text_smaller",
+            ActionSpec::MakeTextNormalSize { .. } => "make_text_normal_size",
             ActionSpec::SetTextScale { .. } => "set_text_scale",
+            ActionSpec::SetFont { .. } => "set_font",
             ActionSpec::RenameSession { .. } => "rename_session",
             ActionSpec::SendRpc { .. } => "send_rpc",
             ActionSpec::AnswerDialog { .. } => "answer_dialog",
@@ -997,8 +1029,19 @@ pub enum LocalAction {
     ShowSettings,
     /// Close the Settings sheet.
     HideSettings,
+    /// One text size step up.
+    MakeTextBigger,
+    /// One text size step down.
+    MakeTextSmaller,
+    /// The normal text size.
+    MakeTextNormalSize,
     /// Set the text scale (percent, one of `data::TEXT_SCALES`).
     SetTextScale { scale: u16 },
+    /// Set the family of `role` (`None`: the system's).
+    SetFont {
+        role: FontRole,
+        family: Option<String>,
+    },
     /// Install the verified update and restart.
     ApplyUpdate,
     /// Hide the update toast for the offered version.
@@ -1234,6 +1277,13 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::CancelRename {} => Local(LocalAction::CancelRename),
         ActionSpec::ShowSettings {} => Local(LocalAction::ShowSettings),
         ActionSpec::HideSettings {} => Local(LocalAction::HideSettings),
+        ActionSpec::MakeTextBigger {} => Local(LocalAction::MakeTextBigger),
+        ActionSpec::MakeTextSmaller {} => Local(LocalAction::MakeTextSmaller),
+        ActionSpec::MakeTextNormalSize {} => Local(LocalAction::MakeTextNormalSize),
+        ActionSpec::SetFont { role, value } => Local(LocalAction::SetFont {
+            role: *role,
+            family: value.text(scope),
+        }),
         ActionSpec::SetTextScale { value } => {
             let raw = value.raw(scope);
             let scale = raw
@@ -1395,7 +1445,11 @@ mod tests {
                 "cancel_rename",
                 "show_settings",
                 "hide_settings",
+                "make_text_bigger",
+                "make_text_smaller",
+                "make_text_normal_size",
                 "set_text_scale",
+                "set_font",
                 "rename_session",
                 "send_rpc",
                 "answer_dialog",
@@ -1431,6 +1485,22 @@ mod tests {
         );
         assert_eq!(args("go_back"), []);
         assert_eq!(args("go_forward"), []);
+        assert_eq!(args("make_text_bigger"), []);
+        assert_eq!(
+            args("set_font"),
+            [
+                (
+                    "role".into(),
+                    true,
+                    ArgKind::Choice {
+                        what: "font role".into(),
+                        values: ["ui", "mono"].map(String::from).to_vec(),
+                        template: false
+                    }
+                ),
+                ("value".into(), true, ArgKind::Text),
+            ]
+        );
         assert_eq!(
             args("open_adjacent_session"),
             [(
@@ -1915,6 +1985,42 @@ mod tests {
             local(json!("hide_settings"), scope, None),
             LocalAction::HideSettings
         );
+        for (name, action) in [
+            ("make_text_bigger", LocalAction::MakeTextBigger),
+            ("make_text_smaller", LocalAction::MakeTextSmaller),
+            ("make_text_normal_size", LocalAction::MakeTextNormalSize),
+        ] {
+            assert_eq!(local(json!(name), scope, None), action);
+        }
+        // A font: the family as given, empty for the system's.
+        let picked = json!({"input": {"font": " Lato "}, "empty": ""});
+        let p = Scope::new(&picked);
+        assert_eq!(
+            local(
+                json!({"name": "set_font", "role": "ui", "value": "{{ $.input.font }}"}),
+                p,
+                None
+            ),
+            LocalAction::SetFont {
+                role: FontRole::Ui,
+                family: Some("Lato".into())
+            }
+        );
+        assert_eq!(
+            local(
+                json!({"name": "set_font", "role": "mono", "value": "{{ $.empty }}"}),
+                p,
+                None
+            ),
+            LocalAction::SetFont {
+                role: FontRole::Mono,
+                family: None
+            }
+        );
+        assert!(matches!(
+            ActionProp::parse(json!({"name": "set_font", "role": "serif", "value": "x"})),
+            ActionProp::Invalid(_)
+        ));
         let settings = json!({"view": {"settings": {"larger": 110, "smaller": null}}});
         let s = Scope::new(&settings);
         assert_eq!(
