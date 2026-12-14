@@ -701,7 +701,6 @@ pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
         return match s {
             TextStyle::LargeTitle => (t.large_title, FontWeight::BOLD, false),
             TextStyle::Title => (t.headline, FontWeight::SEMIBOLD, false),
-            // A host's section header: the size of the rows it heads.
             TextStyle::Headline => (t.subheadline, FontWeight::SEMIBOLD, false),
             // Content (the transcript, details) one step under Body, as
             // the Mac's is under its controls; Body is the controls'.

@@ -931,7 +931,7 @@
               { "id": "host-connected", "type": "icon", "symbol": "dot", "style": "caption", "tint": "green", "visible": "item.connected" },
               { "id": "host-connecting", "type": "icon", "symbol": "dot", "style": "caption", "tint": "orange", "pulse": true, "visible": "item.connecting" },
               { "id": "host-offline", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red", "visible": "item.offline" },
-              { "id": "host-label", "type": "text", "text": "{{ item.label }}", "style": "headline", "truncate": true, "grow": true },
+              { "id": "host-label", "type": "text", "text": "{{ item.label }}", "truncate": true, "grow": true },
               { "id": "host-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary", "visible": "item.collapsed" },
               {
                 "id": "host-new-slot",
