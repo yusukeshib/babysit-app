@@ -187,7 +187,10 @@ skipped.
   `read` only the header; any other tool shows the first 10 lines of its
   result. A `grep`, unlike in pi (the first 15 lines), shows only the
   header: its result is often that short, and a preview of all of it
-  would leave nothing for collapsing to hide. Lines left out are named in quiet text,
+  would leave nothing for collapsing to hide. A `tool_search` shows only
+  the header (which carries its query) for the same reason: its list of
+  loaded tools is rarely over 10 lines, but each line is a long tool
+  description. Lines left out are named in quiet text,
   `... (N more lines)` below or, for `bash`, `... (N earlier lines)`
   above. So a running tool grows by a few lines at most, and the
   transcript does not jump. A call that states its purpose in a
