@@ -41,9 +41,9 @@ const RUN_RETRY: Duration = if cfg!(test) {
 /// while its answer is lost (the call failed in transport or timed out;
 /// babysit may have started it): up to [`RUN_RETRIES`] times, after pauses
 /// the wake cuts short. A repeat that babysit refuses because the id
-/// exists started it, when that session is in the spec's namespace (ids
-/// are the app's own, so it is the one started before). babysit refusing
-/// anything else fails at once.
+/// exists started it, when that session runs the spec's command without a
+/// parent, as the app starts it (ids are the app's own, so it is the one
+/// started before). babysit refusing anything else fails at once.
 async fn run_once(transport: &SharedTransport, spec: &RunSpec, wake: &Wake) -> Result<SessionRef> {
     let mut delay = RUN_RETRY;
     let mut repeated = false;
@@ -66,7 +66,7 @@ async fn run_once(transport: &SharedTransport, spec: &RunSpec, wake: &Wake) -> R
                 && let Ok(rows) = transport.list(&spec.host, SessionScope::RECENT).await
                 && rows
                     .iter()
-                    .any(|r| r.id == *id && r.namespace.as_deref() == Some(&spec.namespace))
+                    .any(|r| r.id == *id && r.parent.is_none() && r.cmd == spec.command)
             {
                 return Ok(SessionRef::new(spec.host.clone(), id.clone()));
             }
@@ -264,7 +264,7 @@ impl Engine {
                     // or the wait ends. (Not in `open_session_as`, which
                     // also reopens the open session as its row's kind.)
                     e.pending_open = None;
-                    // `pi --mode rpc` in namespace pi-rpc: a deck session.
+                    // `pi --mode rpc` without a parent: a deck session.
                     // Its row comes with the host's next list event.
                     e.open_session_as(s, class);
                     Ok(json!({"session": started}))

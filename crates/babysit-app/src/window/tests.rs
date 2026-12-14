@@ -62,7 +62,7 @@ impl Fake {
         let mut rows = parse_list(ALL_KINDS).unwrap();
         for id in ["s1", "s2"] {
             rows.push(
-                SessionInfo::from_value(json!({"id": id, "host": "local", "namespace": "pi-rpc",
+                SessionInfo::from_value(json!({"id": id, "host": "local",
                     "state": "running", "started_at": "2020-01-01T00:00:00Z",
                     "cmd": ["pi", "--mode", "rpc"]}))
                 .unwrap(),
@@ -871,7 +871,7 @@ fn a_local_link_in_a_remote_transcript_opens_on_that_host(cx: &mut TestAppContex
     let fake = Fake::new();
     for id in ["r1", "r2"] {
         fake.rows.lock().unwrap().push(
-            SessionInfo::from_value(json!({"id": id, "host": "ts://h2", "namespace": "pi-rpc",
+            SessionInfo::from_value(json!({"id": id, "host": "ts://h2",
                 "state": "running", "started_at": "2020-01-01T00:00:00Z",
                 "cmd": ["pi", "--mode", "rpc"]}))
             .unwrap(),
@@ -2088,7 +2088,7 @@ fn files_dropped_for_another_host_are_uploaded_there(cx: &mut TestAppContext) {
 
     let fake = Fake::new();
     fake.rows.lock().unwrap().push(
-        SessionInfo::from_value(json!({"id": "r1", "host": "ts://h1", "namespace": "pi-rpc",
+        SessionInfo::from_value(json!({"id": "r1", "host": "ts://h1",
             "state": "running", "started_at": "2020-01-01T00:00:00Z",
             "cmd": ["pi", "--mode", "rpc"]}))
         .unwrap(),
@@ -2819,7 +2819,7 @@ fn idle(cx: &mut VisualTestContext) {
 fn session_history_and_keys(cx: &mut TestAppContext) {
     let fake = Fake::new();
     fake.rows.lock().unwrap().push(
-        SessionInfo::from_value(json!({"id": "s3", "host": "local", "namespace": "pi-rpc",
+        SessionInfo::from_value(json!({"id": "s3", "host": "local",
             "state": "running", "started_at": "2020-01-01T00:00:00Z",
             "cmd": ["pi", "--mode", "rpc"]}))
         .unwrap(),
@@ -3132,7 +3132,7 @@ fn a_read_only_session_looks_like_a_deck_session(cx: &mut TestAppContext) {
         let mut rows = fake.rows.lock().unwrap();
         rows.push(
             SessionInfo::from_value(json!({"id": "sub1", "host": "local",
-                "namespace": "pi/parent", "title": "Same", "state": "running",
+                "parent": "lead", "title": "Same", "state": "running",
                 "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]}))
             .unwrap(),
         );

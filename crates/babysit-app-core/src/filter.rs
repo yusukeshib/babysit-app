@@ -29,8 +29,6 @@ pub enum FilterField {
     Kinds,
     /// true or false.
     RunningOnly,
-    /// Text (a namespace prefix).
-    Namespace,
 }
 
 impl FilterField {
@@ -40,13 +38,12 @@ impl FilterField {
             FilterField::Hosts => "hosts",
             FilterField::Kinds => "kinds",
             FilterField::RunningOnly => "running_only",
-            FilterField::Namespace => "namespace",
         }
     }
 
     /// A text field, which `toggle_filter` cannot toggle.
     pub fn is_text(self) -> bool {
-        matches!(self, FilterField::Query | FilterField::Namespace)
+        matches!(self, FilterField::Query)
     }
 
     /// A list field, whose `toggle_filter` needs the `value` to toggle.
@@ -63,8 +60,8 @@ pub const ALL_HOSTS: &str = "all";
 #[serde(default)]
 pub struct Filter {
     /// Whitespace-separated terms; each must occur (case-insensitively) in
-    /// the id, the title, the command line, the namespace or the name of
-    /// the session's color tag (`red`, …). Empty: no restriction.
+    /// the id, the title, the command line or the name of the session's
+    /// color tag (`red`, …). Empty: no restriction.
     pub query: String,
     /// Hosts to show (`local`, `ts://<name>`). Empty: every host.
     pub hosts: Vec<String>,
@@ -72,8 +69,6 @@ pub struct Filter {
     pub kinds: Vec<SessionKind>,
     /// Only running sessions.
     pub running_only: bool,
-    /// Namespace prefix. Empty: no restriction.
-    pub namespace: String,
 }
 
 impl Default for Filter {
@@ -85,7 +80,6 @@ impl Default for Filter {
             hosts: Vec::new(),
             kinds: vec![SessionKind::Deck, SessionKind::PiRpc, SessionKind::Claude],
             running_only: true,
-            namespace: String::new(),
         }
     }
 }
@@ -125,11 +119,6 @@ impl Filter {
         if !self.hosts.is_empty() && !self.hosts.contains(&s.host) {
             return false;
         }
-        let namespace = s.namespace.as_deref().unwrap_or("");
-        let prefix = self.namespace.trim();
-        if !prefix.is_empty() && !namespace.starts_with(prefix) {
-            return false;
-        }
         let terms: Vec<String> = self
             .query
             .split_whitespace()
@@ -138,11 +127,10 @@ impl Filter {
         if !terms.is_empty() {
             let color = tags.get(&s.host, &s.id).map_or("", |c| c.as_str());
             let haystack = format!(
-                "{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}",
                 s.id,
                 s.title.as_deref().unwrap_or(""),
                 command_text(&s.cmd),
-                namespace,
                 color,
             )
             .to_lowercase();
@@ -165,13 +153,12 @@ impl Filter {
             .collect()
     }
 
-    /// `set_filter`: `query` and `namespace` take the text; `running_only`
+    /// `set_filter`: `query` takes the text; `running_only`
     /// takes true/false; `hosts` and `kinds` take a comma-separated list
     /// (`hosts`: empty or `all` means every host).
     pub fn set(&mut self, field: FilterField, value: &str) -> Result<(), String> {
         match field {
             FilterField::Query => self.query = value.to_owned(),
-            FilterField::Namespace => self.namespace = value.trim().to_owned(),
             FilterField::RunningOnly => {
                 self.running_only = parse_bool(value)
                     .ok_or_else(|| format!("running_only: `{value}` is not true or false"))?
@@ -223,7 +210,7 @@ impl Filter {
                 let field = field.as_str();
                 return Err(format!("toggle_filter {field}: needs a `value`"));
             }
-            (FilterField::Query | FilterField::Namespace, _) => {
+            (FilterField::Query, _) => {
                 let field = field.as_str();
                 return Err(format!("toggle_filter: `{field}` is text; use set_filter"));
             }
@@ -283,7 +270,6 @@ impl Filter {
             hosts: &self.hosts,
             kinds: &self.kinds,
             running_only: self.running_only,
-            namespace: &self.namespace,
             kind_deck: has(SessionKind::Deck),
             kind_pi_rpc: has(SessionKind::PiRpc),
             kind_claude: has(SessionKind::Claude),
@@ -307,7 +293,7 @@ pub struct FilterData<'a> {
     /// One entry per known host, e.g. for a menu's `for_each`.
     host_items: Vec<HostItemData>,
     /// Whitespace-separated terms, each matched (case-insensitively)
-    /// against the id, title, command line, namespace and color tag name.
+    /// against the id, title, command line and color tag name.
     query: &'a str,
     /// Hosts shown (empty: every host).
     hosts: &'a [String],
@@ -315,8 +301,6 @@ pub struct FilterData<'a> {
     kinds: &'a [SessionKind],
     /// Only running sessions.
     running_only: bool,
-    /// Namespace prefix (empty: any).
-    namespace: &'a str,
     /// One flag per kind in `kinds`.
     kind_deck: bool,
     kind_pi_rpc: bool,
@@ -469,15 +453,22 @@ fn field<T: DeserializeOwned>(
 }
 
 impl Filter {
+    /// Filter fields of earlier versions that this one ignores without a
+    /// word: `namespace` (a namespace prefix; the app no longer uses
+    /// babysit's namespaces).
+    const RETIRED_FIELDS: [&str; 1] = ["namespace"];
+
     /// A state file's `filter`, field by field (see [`SavedState::parse`]):
-    /// a kind this version of the app does not know is left out of `kinds`.
+    /// a kind this version of the app does not know is left out of `kinds`,
+    /// and a retired field ([`Self::RETIRED_FIELDS`]) is ignored.
     fn from_value_lenient(value: &Value, dropped: &mut Vec<String>) -> Self {
         let mut f = Filter::default();
         let Some(fields) = value.as_object() else {
             dropped.push("filter: not an object".to_owned());
             return f;
         };
-        let known = ["query", "hosts", "kinds", "running_only", "namespace"];
+        let mut known = vec!["query", "hosts", "kinds", "running_only"];
+        known.extend(Self::RETIRED_FIELDS);
         dropped.extend(unknown_keys(fields, &known, "filter."));
         if let Some(query) = field(fields, "query", "filter.query", dropped) {
             f.query = query;
@@ -502,9 +493,6 @@ impl Filter {
         if let Some(running_only) = field(fields, "running_only", "filter.running_only", dropped) {
             f.running_only = running_only;
         }
-        if let Some(namespace) = field(fields, "namespace", "filter.namespace", dropped) {
-            f.namespace = namespace;
-        }
         f
     }
 }
@@ -515,9 +503,18 @@ mod tests {
     use crate::transport::parse_list as parse_rows;
     use serde_json::json;
 
-    fn row(host: &str, id: &str, ns: &str, state: &str, cmd: &[&str]) -> SessionInfo {
+    /// A row as babysit lists it: `ns` stays in its `raw` (the app does
+    /// not read namespaces); `parent` is the session it was started from.
+    fn row(
+        host: &str,
+        id: &str,
+        (ns, parent): (&str, Option<&str>),
+        state: &str,
+        cmd: &[&str],
+    ) -> SessionInfo {
         SessionInfo::from_value(json!({
-            "host": host, "id": id, "namespace": ns, "state": state, "cmd": cmd,
+            "host": host, "id": id, "namespace": ns, "parent": parent, "state": state,
+            "cmd": cmd,
         }))
         .unwrap()
     }
@@ -528,32 +525,38 @@ mod tests {
             row(
                 "local",
                 "deck1",
-                "pi-rpc",
+                ("pi-rpc", None),
                 "running",
                 &["pi", "--mode", "rpc"],
             ),
             row(
                 "ts://a",
                 "deck2",
-                "pi-rpc",
+                ("default", None),
                 "killed",
                 &["pi", "--mode", "rpc"],
             ),
             row(
                 "ts://a",
                 "worker-7",
-                "pi/0001",
+                ("pi/0001", Some("deck1")),
                 "running",
                 &["sh", "-c", wrap, "pi", "--mode", "rpc"],
             ),
             row(
                 "ts://b",
                 "build",
-                "pi/0001",
+                ("pi/0001", Some("deck1")),
                 "running",
                 &["cargo", "build", "--release"],
             ),
-            row("local", "sleepy", "tests", "exited", &["sleep", "600"]),
+            row(
+                "local",
+                "sleepy",
+                ("tests", None),
+                "exited",
+                &["sleep", "600"],
+            ),
         ]
     }
 
@@ -579,7 +582,7 @@ mod tests {
             .map(|s| s.id.as_str())
             .collect();
         assert_eq!(shown, ["build"]);
-        f.query = "gray tests".into();
+        f.query = "gray sleep".into();
         let shown: Vec<&str> = f
             .apply(&list, &tags)
             .iter()
@@ -625,28 +628,22 @@ mod tests {
         assert_eq!(ids(&f, &list).len(), 4);
 
         let mut f = all();
-        f.namespace = "pi/".into();
-        assert_eq!(ids(&f, &list), ["worker-7", "build"]);
-        f.namespace = " pi-rpc ".into();
-        assert_eq!(ids(&f, &list), ["deck1", "deck2"]);
-
-        let mut f = all();
-        // id, command (exec wrapper or not) and namespace, case-insensitive;
-        // every term must match.
+        // id and command (exec wrapper or not), case-insensitive; every
+        // term must match.
         f.query = "WORKER".into();
         assert_eq!(ids(&f, &list), ["worker-7"]);
         f.query = "release".into();
         assert_eq!(ids(&f, &list), ["build"]);
-        f.query = "tests".into();
+        f.query = "sleepy 600".into();
         assert_eq!(ids(&f, &list), ["sleepy"]);
         f.query = "pi --mode".into();
         assert_eq!(ids(&f, &list), ["deck1", "deck2", "worker-7"]);
-        f.query = "pi cargo".into();
-        assert_eq!(
-            ids(&f, &list),
-            ["build"],
-            "pi in namespace, cargo in command"
-        );
+        f.query = "build release".into();
+        assert_eq!(ids(&f, &list), ["build"], "id and command");
+        for ns in ["tests", "pi-rpc", "pi/0001"] {
+            f.query = ns.into();
+            assert!(ids(&f, &list).is_empty(), "the namespace is not searched");
+        }
         f.query = "stty".into();
         assert!(
             ids(&f, &list).is_empty(),
@@ -666,12 +663,10 @@ mod tests {
         use FilterField::*;
         let mut f = Filter::default();
         f.set(Query, "abc").unwrap();
-        f.set(Namespace, " pi/ ").unwrap();
         f.set(RunningOnly, "false").unwrap();
         f.set(Hosts, "ts://a, local").unwrap();
         f.set(Kinds, "process,deck,deck").unwrap();
         assert_eq!(f.query, "abc");
-        assert_eq!(f.namespace, "pi/");
         assert!(!f.running_only);
         assert_eq!(f.hosts, ["ts://a", "local"]);
         assert_eq!(f.kinds, [SessionKind::Deck, SessionKind::Process]);
@@ -694,6 +689,7 @@ mod tests {
         assert!(f.toggle(Query, Some("x")).is_err());
         // Unknown fields are not a `FilterField`.
         assert!(serde_json::from_value::<FilterField>(json!("color")).is_err());
+        assert!(serde_json::from_value::<FilterField>(json!("namespace")).is_err());
         assert_eq!(
             serde_json::from_value::<FilterField>(json!("running_only")).unwrap(),
             RunningOnly
@@ -762,6 +758,21 @@ mod tests {
         let old = parse(r#"{"filter": {"kinds": ["deck", "pi_rpc"]}}"#).unwrap();
         assert_eq!(old.filter.kinds, [SessionKind::Deck, SessionKind::PiRpc]);
         assert_ne!(old.filter, Filter::default());
+        // A filter saved with a namespace prefix (earlier versions) loads
+        // the rest as saved; the namespace is ignored without a word, and
+        // is not written again.
+        let old = parse(
+            r#"{"filter": {"query": "q", "kinds": ["deck"], "running_only": false,
+                "namespace": "pi-rpc"}, "collapsed_hosts": ["ts://a"]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.filter.query, "q");
+        assert_eq!(old.filter.kinds, [SessionKind::Deck]);
+        assert!(!old.filter.running_only);
+        assert_eq!(old.collapsed_hosts, ["ts://a"]);
+        assert!(!old.to_json().contains("namespace"));
+        let empty = parse(r#"{"filter": {"namespace": ""}}"#).unwrap();
+        assert_eq!(empty.filter, Filter::default());
         let claude = parse(r#"{"filter": {"kinds": ["claude"]}}"#).unwrap();
         assert_eq!(claude.filter.kinds, [SessionKind::Claude]);
         assert!(SavedState::parse("nope").is_err());

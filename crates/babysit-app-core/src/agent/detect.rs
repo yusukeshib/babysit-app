@@ -196,8 +196,8 @@ mod tests {
     use super::*;
     use crate::agent::Access;
 
-    fn row(namespace: Option<&str>, args: &[&str]) -> SessionInfo {
-        SessionInfo::from_value(serde_json::json!({"id": "s", "namespace": namespace, "cmd": args}))
+    fn row(parent: Option<&str>, args: &[&str]) -> SessionInfo {
+        SessionInfo::from_value(serde_json::json!({"id": "s", "parent": parent, "cmd": args}))
             .unwrap()
     }
 
@@ -205,8 +205,8 @@ mod tests {
         args.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    /// The backends' class of a row: pi run directly in the app's
-    /// namespace is controlled, pi run any other way is read-only, and
+    /// The backends' class of a row: pi run directly without a parent is
+    /// controlled, a child or pi run any other way is read-only, and
     /// anything else is a process.
     #[test]
     fn detect_gives_the_agent_and_who_may_write() {
@@ -215,21 +215,18 @@ mod tests {
             access,
         };
         assert_eq!(
-            detect(&row(Some("pi-rpc"), &["pi", "--mode", "rpc"])),
+            detect(&row(None, &["pi", "--mode", "rpc"])),
             pi(Access::Control)
         );
         assert_eq!(
-            detect(&row(Some("pi-rpc"), &["sh", "-c", "exec pi --mode rpc"])),
+            detect(&row(None, &["sh", "-c", "exec pi --mode rpc"])),
             pi(Access::ReadOnly)
         );
         assert_eq!(
-            detect(&row(None, &["pi", "--mode", "rpc"])),
+            detect(&row(Some("lead"), &["pi", "--mode", "rpc"])),
             pi(Access::ReadOnly)
         );
-        assert_eq!(
-            detect(&row(Some("pi-rpc"), &["sleep", "1"])),
-            SessionClass::Process
-        );
+        assert_eq!(detect(&row(None, &["sleep", "1"])), SessionClass::Process);
     }
 
     /// The shared parsing finds another program the same ways, with its

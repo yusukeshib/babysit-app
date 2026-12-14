@@ -122,16 +122,10 @@ pub(crate) mod args {
     }
 
     /// `babysit run`, detached, with `--id` when the spec names one and
-    /// `--cwd cwd` when given.
+    /// `--cwd cwd` when given. No `--namespace`: the app does not use
+    /// babysit's namespaces (who owns a session is its `parent`).
     pub fn run(spec: &RunSpec, cwd: Option<&str>) -> Vec<String> {
-        let mut a = owned(&[
-            "run",
-            "-d",
-            "--no-tty",
-            "--json",
-            "--namespace",
-            &spec.namespace,
-        ]);
+        let mut a = owned(&["run", "-d", "--no-tty", "--json"]);
         if let Some(id) = &spec.id {
             a.extend(owned(&["--id", id]));
         }
@@ -261,7 +255,8 @@ impl SessionStatus {
 ///
 /// babysit 0.21.0 rows: `id`, `host` (`local` or `ts://<name>`, with
 /// `--all-hosts`), `namespace`, `state`, `status`, `alive`, `exit_code`,
-/// `started_at`, `last_change`, `cmd`, `note`. `status` accounts for a dead
+/// `started_at`, `last_change`, `cmd`, `note`; `parent` since 0.25.0. The
+/// app does not read `namespace` (it stays in `raw`). `status` accounts for a dead
 /// owner (`dead`), while `state` (and `babysit status`) can still say
 /// `running` for such a session. There is no working directory; `cwd` is
 /// read when a later version adds it. `title` (babysit 0.22.0, `run --title` or `babysit
@@ -271,7 +266,6 @@ pub struct SessionInfo {
     /// `local` when the row has no host.
     pub host: String,
     pub id: String,
-    pub namespace: Option<String>,
     /// `running`, `exited`, `killed`, `dead`, ... (`unknown` when absent):
     /// babysit's `status`, else derived from `state` and `alive`. This is
     /// what the app trusts for liveness.
@@ -284,7 +278,10 @@ pub struct SessionInfo {
     /// Human-readable title, when the session has one.
     pub title: Option<String>,
     /// Id of the session this one was started from (babysit 0.25.0:
-    /// the inherited `$BABYSIT_SESSION_ID`, on any host), when there is one.
+    /// the inherited `$BABYSIT_SESSION_ID`, on any host), when there is one
+    /// (`None` for a `null`, empty or absent `parent`). A pi agent without
+    /// one is top-level, the user's: the app controls it (see
+    /// [`crate::pi::detect`]).
     pub parent: Option<String>,
     pub cmd: Vec<String>,
     pub raw: Value,
@@ -309,7 +306,6 @@ impl SessionInfo {
         Ok(Self {
             host: s("host").unwrap_or_else(|| "local".to_owned()),
             id,
-            namespace: s("namespace"),
             state,
             alive,
             exit_code: raw.get("exit_code").and_then(Value::as_i64),
@@ -435,7 +431,6 @@ pub struct RunSpec {
     /// without starting a second session (babysit refuses an id that
     /// exists).
     pub id: Option<String>,
-    pub namespace: String,
     pub command: Vec<String>,
 }
 
@@ -760,7 +755,7 @@ pub trait Transport: Send + Sync + 'static {
         let _ = scope;
         bail!("no session events on {host}")
     }
-    /// The sessions of `host` in `scope`, any namespace (rows have `host`
+    /// The sessions of `host` in `scope`, every one (rows have `host`
     /// set). A babysit that rejects the command line fails with a usage
     /// error ([`ProcessFailed`]).
     fn list(
@@ -1325,13 +1320,11 @@ impl CliTransport {
     }
 
     /// `babysit` as the leader of its own process group, so it can be
-    /// stopped with the processes it starts ([`stop_group`]).
+    /// stopped with the processes it starts ([`stop_group`]), without the
+    /// babysit session variables the app may have inherited
+    /// ([`babysit_command`]).
     fn base_command(&self) -> async_process::Command {
-        #[allow(unused_mut)]
-        let mut c = std::process::Command::new(&self.program);
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut c, 0);
-        async_process::Command::from(c)
+        async_process::Command::from(babysit_command(&self.program))
     }
 
     fn command(&self, host: &str) -> async_process::Command {
@@ -1421,6 +1414,26 @@ impl CliTransport {
         };
         Ok(out)
     }
+}
+
+/// The variables babysit reads to tie what it starts to the session it
+/// runs in: `BABYSIT_SESSION_ID` (the new session's `parent`) and
+/// `BABYSIT_NAMESPACE` (its namespace).
+const INHERITED_SESSION_ENV: [&str; 2] = ["BABYSIT_SESSION_ID", "BABYSIT_NAMESPACE"];
+
+/// `program` (babysit) as the leader of its own process group, without
+/// [`INHERITED_SESSION_ENV`]: the app is not a babysit session, but it may
+/// have been started from one (and inherited its variables). Without them
+/// the sessions it starts have no `parent`, so they are top-level agents
+/// the app controls (see [`crate::pi::detect`]), and no namespace.
+fn babysit_command(program: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    for var in INHERITED_SESSION_ENV {
+        c.env_remove(var);
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    c
 }
 
 /// Spawns `cmd` with an empty signal mask.
@@ -1735,23 +1748,13 @@ mod tests {
         let mut spec = RunSpec {
             host: "ts://h".into(),
             id: Some("0a1b2c3d".into()),
-            namespace: "pi-rpc".into(),
             command: vec!["pi".into()],
         };
         let run = args::run(&spec, None);
         assert_eq!(
             run,
             [
-                "run",
-                "-d",
-                "--no-tty",
-                "--json",
-                "--namespace",
-                "pi-rpc",
-                "--id",
-                "0a1b2c3d",
-                "--",
-                "pi"
+                "run", "-d", "--no-tty", "--json", "--id", "0a1b2c3d", "--", "pi"
             ]
         );
         spec.id = None;
@@ -1945,7 +1948,7 @@ mod tests {
         assert!(rows.iter().any(|r| !r.is_running()));
         for (row, raw) in rows.iter().zip(&raw) {
             assert_eq!(row.id, raw["id"].as_str().unwrap());
-            assert_eq!(row.namespace.as_deref(), Some("pi-rpc"));
+            assert_eq!(row.parent, None);
             assert_eq!(row.cmd, ["pi", "--mode", "rpc"]);
             assert!(row.started_at.is_some());
             assert_eq!(&row.raw, raw);
@@ -1953,6 +1956,52 @@ mod tests {
         let stopped = rows.iter().find(|r| r.state == "killed").unwrap();
         assert_eq!(stopped.alive, Some(false));
         assert!(stopped.exit_code.is_some());
+    }
+
+    /// `parent` from list and events rows alike (one row format): an id,
+    /// or none for `null`, an empty string or no `parent` (older babysit).
+    #[test]
+    fn rows_carry_their_parent() {
+        let parent = |v: Value| SessionInfo::from_value(v).unwrap().parent;
+        use serde_json::json;
+        assert_eq!(
+            parent(json!({"id": "x", "parent": "p1"})).as_deref(),
+            Some("p1")
+        );
+        assert_eq!(parent(json!({"id": "x", "parent": null})), None);
+        assert_eq!(parent(json!({"id": "x", "parent": ""})), None);
+        assert_eq!(parent(json!({"id": "x", "namespace": "pi-rpc"})), None);
+        let rows =
+            parse_host_list(br#"[{"id": "a", "parent": "b"}, {"id": "b"}]"#, "ts://h").unwrap();
+        assert_eq!(rows[0].parent.as_deref(), Some("b"));
+        assert_eq!(rows[1].parent, None);
+        // `babysit events` rows, of a snapshot and of a change.
+        use crate::watch::{HostEvent, parse_event};
+        let snapshot = br#"{"type": "snapshot", "sessions": [{"id": "a", "parent": "b"}]}"#;
+        let Some(HostEvent::Snapshot { rows, .. }) = parse_event("ts://h", snapshot) else {
+            panic!("a snapshot");
+        };
+        assert_eq!(rows[0].parent.as_deref(), Some("b"));
+        let changed = br#"{"type": "changed", "session": {"id": "c", "parent": null}}"#;
+        let Some(HostEvent::Changed(row)) = parse_event("ts://h", changed) else {
+            panic!("a change");
+        };
+        assert_eq!(row.parent, None);
+    }
+
+    /// The babysit the app runs never inherits the session variables of a
+    /// babysit session the app was started from: what it starts has no
+    /// `parent` (and no namespace).
+    #[test]
+    fn babysit_runs_without_inherited_session_variables() {
+        let c = babysit_command("babysit");
+        let removed: Vec<_> = c
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(removed, ["BABYSIT_NAMESPACE", "BABYSIT_SESSION_ID"]);
+        assert!(c.get_envs().all(|(_, v)| v.is_none()), "nothing else set");
     }
 
     #[test]

@@ -180,9 +180,10 @@ pub enum ActionSpec {
     Dequeue {},
     /// Open a session: `session` (and `host`), or the template item's
     /// `host`/`id`. Closes the previously open session's connection (the
-    /// session keeps running). Deck sessions get full control; pi_rpc
-    /// sessions a read-only transcript; processes read-only Log and Screen
-    /// views.
+    /// session keeps running). Deck sessions (top-level pi agents) get
+    /// full control; pi_rpc sessions (children of other sessions, and pi
+    /// behind a wrapper) a read-only transcript; processes read-only Log
+    /// and Screen views.
     OpenSession {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,9 +220,9 @@ pub enum ActionSpec {
     /// session, without waiting for their retry (the iOS app does this
     /// when it comes back to the foreground).
     Reconnect {},
-    /// Start `pi --mode rpc` under babysit on `host` (namespace pi-rpc,
-    /// in the home folder there; there is no choice of folder), then open
-    /// it. Closes the new-session sheet.
+    /// Start `pi --mode rpc` under babysit on `host` (in the home folder
+    /// there; there is no choice of folder) as a top-level agent (no
+    /// parent session), then open it. Closes the new-session sheet.
     NewSession {
         /// babysit host (`local`, `ts://<name>`, ...), e.g.
         /// `{{ $.input.<select id> }}`.
@@ -344,7 +345,7 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Text>,
     },
-    /// Set filter `field` (query, hosts, kinds, running_only, namespace) to
+    /// Set filter `field` (query, hosts, kinds, running_only) to
     /// `value`; lists are comma-separated, hosts `all` means every host.
     /// Persisted.
     SetFilter {
@@ -1470,7 +1471,7 @@ mod tests {
             args("set_text_scale"),
             [("value".into(), true, ArgKind::Text)]
         );
-        let fields = ["query", "hosts", "kinds", "running_only", "namespace"].map(String::from);
+        let fields = ["query", "hosts", "kinds", "running_only"].map(String::from);
         assert_eq!(
             args("set_filter"),
             [

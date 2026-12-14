@@ -1,9 +1,9 @@
 //! Read-only views: the replay of sessions the app does not control, or no
 //! longer controls.
 //!
-//! `pi_rpc` sessions (pi RPC sessions the app did not start) and deck sessions that no
-//! longer run show their transcript, plain processes their log, all read
-//! with `babysit log --raw --since S` ([`crate::transport::Transport::log`]),
+//! `pi_rpc` sessions (pi RPC children of other sessions, or pi behind a
+//! wrapper) and deck sessions that no longer run show their transcript,
+//! plain processes their log, all read with `babysit log --raw --since S` ([`crate::transport::Transport::log`]),
 //! which has no way to write to the session. Reading starts near the end of
 //! the output. A Log view reads from S = max(0, output_bytes -
 //! [`LOG_STEP_BYTES`]), dropping the partial first line when S > 0. A

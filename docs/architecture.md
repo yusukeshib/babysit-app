@@ -210,26 +210,40 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (`agent::detect`) gives a class (an agent's session the app controls
   or only reads, or a process), and the kind is its public name, also
   saved in `state.json`'s filter:
-  - `deck`: `pi --mode rpc` in namespace `pi-rpc`, as the app starts it
-    (`babysit run -d --namespace pi-rpc -- pi --mode rpc`): the program
-    is a `pi` executable itself. Full control while it runs. Anything
-    else in that namespace is not a deck session; pi run by a wrapper or
-    a shell there is `pi_rpc`, since the wrapper's stdin need not be pi's.
-  - `pi_rpc`: any other `pi --mode rpc`, one the app did not start: its
-    command line runs a `pi` executable with `--mode rpc`, directly, as
-    the arguments of a wrapper, or as a command of a shell's `-c` script
-    (the shell possibly started through `env`, `nohup`, `timeout`, `nice`
-    or `exec`; in the script, pi may follow assignments, wrappers and
-    reserved words such as `then` or `!`). A script that only passes `pi
-    --mode rpc` to another program is a process. Read-only, because its stdin belongs to whoever started it:
-    anything the app wrote would be read by pi as if its owner sent it.
-    To instruct it, ask its owner.
+  - `deck`: a top-level agent, `pi --mode rpc` as the app starts it
+    (`babysit run -d --no-tty --json --id ID -- pi --mode rpc`): the
+    program is a `pi` executable itself, and the row has no `parent`
+    (babysit records a session's parent from the `BABYSIT_SESSION_ID` it
+    inherits; `list --json` and `events` rows carry it, `null` when
+    none). A session without a parent is the user's. Full control while
+    it runs, whoever started it (the app, or an agent that started a
+    top-level agent for the user). babysit's namespace does not matter;
+    the app neither reads nor sets it.
+  - `pi_rpc`: any other `pi --mode rpc`: a child of another session (its
+    row has a `parent`, e.g. a pi-babysit subagent; its parent session
+    owns it), or pi run by a wrapper or a shell, since the wrapper's
+    stdin need not be pi's. Its command line runs a `pi` executable with
+    `--mode rpc`, directly, as the arguments of a wrapper, or as a
+    command of a shell's `-c` script (the shell possibly started through
+    `env`, `nohup`, `timeout`, `nice` or `exec`; in the script, pi may
+    follow assignments, wrappers and reserved words such as `then` or
+    `!`). A script that only passes `pi --mode rpc` to another program is
+    a process. Read-only, because its stdin belongs to whoever started
+    it: anything the app wrote would be read by pi as if its owner sent
+    it. To instruct it, ask its owner.
+  - Known limit of the parent rule: a pi that does not run under babysit
+    has no `BABYSIT_SESSION_ID`, so the sessions it starts have no
+    parent, and a `pi --mode rpc` among them shows as a controllable
+    top-level agent (`deck`). The app itself is no babysit session; its
+    babysit calls drop `BABYSIT_SESSION_ID` and `BABYSIT_NAMESPACE` (in
+    case it was started from inside a babysit session), so what it
+    starts is always top-level.
   - `claude`: Claude Code in stream-json mode (the example backend, see
     Agent backends): a `claude` executable with `--output-format
     stream-json`, found the same ways. The app controls it only when
     babysit runs `claude` itself (the session's program, not a wrapper
-    or a shell) with `--input-format stream-json`, in any namespace;
-    anything else is read-only. One kind for both: `read_only` (of the
+    or a shell) with `--input-format stream-json`; anything else is
+    read-only. One kind for both: `read_only` (of the
     row and of `$.session`) tells which.
   - `process`: anything else. Read-only Log and Screen views.
 - **The list** follows one `babysit events --recent 1s --cmd-max 512`
@@ -928,8 +942,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   transport or timed out; babysit may have started it) is repeated with
   the same id up to three times (from 1 s, doubling, sooner on the
   wake); babysit refusing it because the id exists counts as started
-  when that id's row is in `pi-rpc`. So a lost answer never starts two
-  sessions.
+  when that id's row runs the same command (`pi --mode rpc`) without a
+  parent. So a lost answer never starts two sessions.
 - **Stop** runs `babysit kill` only from an explicit action. Every session,
   the app's own too, needs a second, confirming Stop; a confirming Stop less
   than 500 ms after the first is the second click of a double-click and is
@@ -1007,8 +1021,7 @@ Code support.
   shell's `-c` script, as pi's is found. Controlled only when babysit
   runs `claude` itself with `--input-format stream-json` too: then the
   session's stdin is Claude's, which takes one user message per line.
-  The namespace does not matter. pi's detection comes first: a command
-  line that runs pi is pi's.
+  pi's detection comes first: a command line that runs pi is pi's.
 - Control path: `KeyedSend`. Its output is read by the read-only driver,
   leaving out `stream_event` (partial messages) and `rate_limit_event`
   when babysit can (the reducer ignores them otherwise); a prompt is a

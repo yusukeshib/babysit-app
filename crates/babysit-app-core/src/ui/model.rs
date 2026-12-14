@@ -127,10 +127,10 @@ pub enum Edge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Symbol {
-    /// A pi agent session the app started (deck).
+    /// A top-level pi agent session, the app controls it (deck).
     Agent,
-    /// A pi agent the app did not start (a pi_rpc session, e.g. a
-    /// subagent another program drives): two linked nodes, a parent and
+    /// A pi agent the app only reads (a pi_rpc session, e.g. a
+    /// subagent its parent session drives): two linked nodes, a parent and
     /// its child.
     Subagent,
     /// A process (terminal) session.

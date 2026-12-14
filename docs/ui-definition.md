@@ -325,7 +325,7 @@ refused.
   that names no textarea of the sheet.
 - **Stop confirmation**: the first `stop_session` of any session sets
   `$.deck.confirm_stop` (`host`, `host_label`, `id`, `label`, `kind`, and
-  `read_only` for a session the app did not start); a second one kills it, and `cancel_stop` (or any other
+  `read_only` for a session the app only reads); a second one kills it, and `cancel_stop` (or any other
   action but `load_earlier`) drops it. The default definition asks in a
   sheet.
 - **Color tags**: a `tag` node (`{"type": "tag", "value": "item.tag"}`)
@@ -492,7 +492,7 @@ refused.
   `ActionSpec`, and `x-actions`) lists every action, its description and
   its arguments with their types: text arguments interpolate
   `{{ path }}`; `set_filter` / `toggle_filter` take a literal `field`
-  (query, hosts, kinds, running_only, namespace); `open_adjacent_session`'s
+  (query, hosts, kinds, running_only); `open_adjacent_session`'s
   `direction` is `previous` or `next`; `set_view`'s `value` is
   a view (transcript, log, screen) or a `{{ path }}` that gives one;
   `send_rpc`'s `rpc` is an object with a string `type`. `ui check`
@@ -553,7 +553,12 @@ refused.
 - **Data model**: `$.sessions` (the sidebar: a `host` item per host, then
   its filtered `session` rows, with their color `tag`, their
   `session_kind` (`deck`, `pi_rpc`, `claude`, `process`) with a flag per
-  kind, and `read_only`: a `claude` row may be controlled or read-only),
+  kind, and `read_only`: a `claude` row may be controlled or read-only;
+  `deck` is a top-level pi agent, a `pi --mode rpc` run directly with no
+  `parent` session, the app controls it; `pi_rpc` any other pi RPC
+  session, a child of another session in particular, is read-only; see
+  architecture.md, Sessions, for the rule and its known limit; rows have
+  no namespace, the babysit row in `raw` still does),
   `$.session` (the open session and its state, its `tag`, its `kind`,
   `kind_label` (`pi`, `Claude`, `process`), `is_process` and
   `is_claude` (the default definition's read-only note names the right
@@ -606,7 +611,8 @@ refused.
   `$.screen` (process views), `$.filter` (`kinds`, by default `deck`,
   `pi_rpc` and `claude`, with a flag per kind: `kind_deck`,
   `kind_pi_rpc`, `kind_claude`, `kind_process`; a filter saved before
-  Claude sessions keeps its kinds; `total` and `hidden` count the
+  Claude sessions keeps its kinds; a namespace saved by an earlier version
+  is ignored; `total` and `hidden` count the
   rows loaded: ended sessions not read yet are not counted), `$.hosts`, `$.deck` (list errors,
   `list_loaded` once every host reported its running sessions,
   `ended_loading` while the filter shows ended sessions and some host's

@@ -45,7 +45,7 @@ fn has_option(words: &[&str], name: &str, value: &str) -> bool {
 /// reads stream-json input: then the session's stdin is Claude's, and
 /// takes the user messages the app writes. Any other Claude Code session
 /// (a wrapper's or a shell's, or one that reads its prompt from its
-/// arguments) is read-only. The namespace does not matter.
+/// arguments) is read-only.
 pub fn detect(row: &SessionInfo) -> Option<Access> {
     if !is_claude_stream_json(&row.cmd) {
         return None;
@@ -65,13 +65,10 @@ mod tests {
     use super::*;
     use crate::agent::{AgentId, SessionClass};
 
-    fn row(namespace: Option<&str>, args: &[&str]) -> SessionInfo {
-        SessionInfo::from_value(serde_json::json!({"id": "s", "namespace": namespace, "cmd": args}))
-            .unwrap()
-    }
-
     fn class(args: &[&str]) -> SessionClass {
-        crate::agent::detect(&row(None, args))
+        crate::agent::detect(
+            &SessionInfo::from_value(serde_json::json!({"id": "s", "cmd": args})).unwrap(),
+        )
     }
 
     fn claude(access: Access) -> SessionClass {
@@ -82,7 +79,7 @@ mod tests {
     }
 
     /// `claude` run directly with stream-json input and output is
-    /// controlled, in any namespace, with either form of the options.
+    /// controlled, with either form of the options.
     #[test]
     fn claude_run_directly_with_stream_json_input_is_controlled() {
         for args in [
@@ -111,13 +108,6 @@ mod tests {
             ],
         ] {
             assert_eq!(class(args), claude(Access::Control), "{args:?}");
-            for namespace in ["pi-rpc", "other"] {
-                assert_eq!(
-                    crate::agent::detect(&row(Some(namespace), args)),
-                    claude(Access::Control),
-                    "{args:?} in {namespace}"
-                );
-            }
         }
     }
 
@@ -196,10 +186,7 @@ mod tests {
             agent: AgentId::Pi,
             access,
         };
-        assert_eq!(
-            crate::agent::detect(&row(Some("pi-rpc"), &["pi", "--mode", "rpc"])),
-            pi(Access::Control)
-        );
+        assert_eq!(class(&["pi", "--mode", "rpc"]), pi(Access::Control));
         assert_eq!(
             class(&[
                 "sh",
@@ -211,7 +198,7 @@ mod tests {
         // `pi` is not `claude`'s argument, nor the other way round.
         assert_eq!(
             class(&["pi", "--mode", "rpc", "--output-format", "stream-json"]),
-            pi(Access::ReadOnly)
+            pi(Access::Control)
         );
     }
 }
