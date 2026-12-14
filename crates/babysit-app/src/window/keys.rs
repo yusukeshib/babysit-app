@@ -7,9 +7,8 @@ use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Node, NodeKind, s
 use gpui_kit::component::input::{Delete, Enter, MoveToNextWord, MoveToPreviousWord};
 use gpui_kit::*;
 
-use super::WindowView;
 use super::layout::{sheet_dismiss, sheet_shown, shown_nodes, shown_sheets, shown_textareas};
-use crate::style::TextSize;
+use super::{TextStep, WindowView};
 
 actions!(
     babysit_app,
@@ -23,6 +22,8 @@ actions!(
         RestartToUpdate,
         /// babysit > Check for Updates…: checks at once.
         CheckForUpdates,
+        /// babysit > Settings… (⌘,): runs `show_settings`.
+        OpenSettings,
         /// Close the sheet (Esc).
         Dismiss,
         /// One text size step up (⌘+).
@@ -161,7 +162,8 @@ pub(super) fn set_app_menu_state(state: AppMenuState, definition: &Definition, c
 /// check runs or an update installs, and in builds that are not a release
 /// app bundle) and, while an update is offered, Restart to Update
 /// (0.1.N)… (Installing Update…, disabled, while it installs). The
-/// window's [`AppMenuState`] says which. An item is enabled only while
+/// window's [`AppMenuState`] says which. Then Settings… (⌘,), which runs
+/// `show_settings`, and Quit. An item is enabled only while
 /// the window handles its action too (macOS asks GPUI on opening a menu).
 pub fn set_menus(definition: &Definition, cx: &mut App) {
     bind_definition_keys(definition, cx);
@@ -185,6 +187,8 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
         }
     }
     app_items.extend([
+        MenuItem::separator(),
+        MenuItem::action("Settings…", OpenSettings),
         MenuItem::separator(),
         MenuItem::action("Quit babysit", Quit),
     ]);
@@ -256,6 +260,7 @@ pub fn bind_keys(cx: &mut App) {
     let input = Some(INPUT_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("escape", Dismiss, None),
         // While a context menu is open the window holds focus (no text
         // field), so these reach it.
@@ -429,7 +434,7 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_text_size(TextSize::global(cx).bigger(), window, cx);
+        self.step_text_size(TextStep::Bigger, window, cx);
     }
 
     pub(super) fn on_text_smaller(
@@ -438,7 +443,7 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_text_size(TextSize::global(cx).smaller(), window, cx);
+        self.step_text_size(TextStep::Smaller, window, cx);
     }
 
     pub(super) fn on_text_normal(
@@ -447,6 +452,6 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_text_size(TextSize::default(), window, cx);
+        self.step_text_size(TextStep::Normal, window, cx);
     }
 }

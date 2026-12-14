@@ -56,7 +56,9 @@ refused.
   `options`; for options that are objects, `option_value` and
   `option_label` (interpolated with `item`, the option) give each one's
   value (`$.input.<id>`) and label. A select in a sheet starts again from
-  its `default` each time the sheet is shown.
+  its `default` each time the sheet is shown. `"searchable": true` puts a
+  search field in its menu, for long lists (the default Settings sheet's
+  fonts).
 - **Repetition**: a `for_each` (`{"type": "for_each", "items":
   "item.choices", "children": [...]}`) puts its children once per element
   of the list in its parent container, in its place (a `row` with a
@@ -120,9 +122,11 @@ refused.
   not fit on further lines, as inline blocks in text (`gap` spaces them
   both ways). The default dialog template lays out a select's options so.
 - **Fonts**: a text's `style` decides its face: the `code` styles (and
-  `diff`) are SF Mono, the others SF Pro, also inside a `mono` container.
-  Buttons and text fields are always SF Pro. `mono` sets the face of
-  what has no style of its own (Markdown, raw JSON).
+  `diff`) are the monospaced font, the others the UI font, also inside a
+  `mono` container. Buttons and text fields are always the UI font.
+  `mono` sets the face of what has no style of its own (Markdown, raw
+  JSON). The two fonts are SF Pro and SF Mono unless the user chose others
+  in Settings (`set_font`); a definition names no family.
 - **Resizable containers**: a `row` or `column` with a fixed `width` can
   have `"resizable": {"min": 200, "max": 480}`. The user then resizes it
   by dragging its right edge (a 6 px handle inside the edge with the
@@ -475,13 +479,26 @@ refused.
   Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to
   choose from, `{host, label}`. On the Mac there is no sheet: it runs
-  `new_session` at once on that host, else `local`), `show_settings` / `hide_settings` (the Settings sheet:
-  `$.view.settings` while it is open, with `text_scale` (percent),
-  `text_scale_text` (`120%`), `smaller` / `larger` (the next step, null
-  at either end) and `matches_system` (100 %)), `set_text_scale` (`value`:
-  85, 90, 100, 110, 120, 135 or 150, e.g. `{{ $.view.settings.larger }}`;
-  the iOS app's text size as a percentage of the system's, kept in
-  `settings.json`; the Mac ignores it) and `begin_rename` / `cancel_rename` (the Rename sheet,
+  `new_session` at once on that host, else `local`), `show_settings` / `hide_settings` (the Settings sheet;
+  on the Mac babysit > Settings… (⌘,) runs `show_settings`.
+  `$.view.settings` while it is open, with `text_size` (`{text, smaller,
+  larger, normal}`: the size as shown, `13 pt` on the Mac or `120%` on
+  iOS, whether there is a smaller and a larger step, and whether it is the
+  normal size), `fonts` (`{family, label}` per font to choose from, the
+  system's first with an empty `family` and the label `System Font`; null
+  on iOS, where fonts cannot be chosen), `ui_font` / `mono_font` (the
+  families in use, empty for the system's), and the iOS text scale:
+  `text_scale` (percent), `text_scale_text` (`120%`), `smaller` / `larger`
+  (the next step, null at either end) and `matches_system` (100 %)),
+  `make_text_bigger` / `make_text_smaller` / `make_text_normal_size` (one
+  text size step, as ⌘+ / ⌘- / ⌘0: points on the Mac, the text scale on
+  iOS; kept in `settings.json`), `set_font` (`role`: `ui` for all text but
+  code, or `mono` for code, diffs and raw JSON; `value`: a family of
+  `fonts`, empty for the system's; kept in `settings.json`; a family that
+  is not installed is the system's, and iOS ignores it), `set_text_scale`
+  (`value`: 85, 90, 100, 110, 120, 135 or 150, e.g.
+  `{{ $.view.settings.larger }}`; the iOS app's text size as a percentage
+  of the system's, kept in `settings.json`; the Mac ignores it) and `begin_rename` / `cancel_rename` (the Rename sheet,
   `title`: the session's title, by default the item's), `apply_update`
   (install the update in `$.view.update` and restart; see Updates in
   [development.md](development.md)) and `dismiss_update` (close the result of Check for Updates…

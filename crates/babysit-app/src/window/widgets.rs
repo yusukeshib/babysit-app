@@ -325,10 +325,21 @@ impl WindowView {
         let list_ids: HashSet<&str> = lists.iter().map(|(id, ..)| id.as_str()).collect();
         let mut inputs = (*self.inputs).clone();
         inputs.retain(|id, _| textarea_ids.contains(id.as_str()));
+        // A select made searchable or not since its state was made gets a
+        // new state (GPUI Kit sets it only when making one).
+        let searchable: HashSet<String> = selects
+            .iter()
+            .filter(|(_, p)| p.searchable)
+            .map(|(id, _)| id.clone())
+            .collect();
         let mut select_states = (*self.selects).clone();
-        select_states.retain(|id, _| select_ids.contains(id.as_str()));
+        select_states.retain(|id, _| {
+            select_ids.contains(id.as_str())
+                && searchable.contains(id) == self.searchable_selects.contains(id)
+        });
+        self.searchable_selects = searchable;
         self.select_options
-            .retain(|id, _| select_ids.contains(id.as_str()));
+            .retain(|id, _| select_states.contains_key(id));
         self.widget_subscriptions.retain(|id, _| {
             textarea_ids.contains(id.as_str()) && inputs.contains_key(id)
                 || select_ids.contains(id.as_str()) && select_states.contains_key(id)
@@ -363,11 +374,13 @@ impl WindowView {
             inputs.insert(id, state);
         }
         self.inputs = Rc::new(inputs);
-        for (id, _) in selects {
+        for (id, props) in selects {
             if select_states.contains_key(&id) {
                 continue;
             }
-            let state = cx.new(|cx| OptionSelect::new(Vec::new(), None, window, cx));
+            let searchable = props.searchable;
+            let state =
+                cx.new(|cx| OptionSelect::new(Vec::new(), None, window, cx).searchable(searchable));
             let select_id = id.clone();
             let subscription = cx.subscribe_in(
                 &state,

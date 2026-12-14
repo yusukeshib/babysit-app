@@ -27,8 +27,8 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::style::{
-    Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, UI_FONT, control_text_size, mono_font,
-    text_metrics, touch,
+    Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, control_text_size, mono_font, text_metrics,
+    touch, ui_font,
 };
 use crate::syntax;
 use crate::window::{Download, OptionSelect, WindowView};
@@ -327,8 +327,8 @@ fn surface(d: Div, s: Option<Surface>, cx: &App) -> Div {
 }
 
 /// The face of a text role: monospaced or the UI font.
-fn font_of(mono: bool) -> &'static str {
-    if mono { mono_font() } else { UI_FONT }
+fn font_of(mono: bool) -> SharedString {
+    if mono { mono_font() } else { ui_font() }
 }
 
 fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
@@ -1478,7 +1478,7 @@ fn popup_row(
         .px(px(16.))
         .rounded(px(26.))
         .bg(pal.sheet_row)
-        .font_family(UI_FONT)
+        .font_family(ui_font())
         .text_size(px(size))
         .child(
             div()
@@ -2386,7 +2386,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     // iOS: a borderless field on a fill, rounded, in Body
                     // (the kit's large field is 1 rem, smaller than Body).
                     TextareaVariant::Field if env.touch => div()
-                        .font_family(UI_FONT)
+                        .font_family(ui_font())
                         .rounded(px(10.))
                         .bg(pal.control)
                         .px(px(4.))
@@ -2397,7 +2397,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                                 .large()
                                 .text_size(px(control_text_size(env.scale))),
                         ),
-                    TextareaVariant::Field => div().font_family(UI_FONT).child(field.small()),
+                    TextareaVariant::Field => div().font_family(ui_font()).child(field.small()),
                     TextareaVariant::Search => div()
                         .flex()
                         .flex_row()
@@ -2462,7 +2462,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 div().into_any_element()
             } else {
                 // Controls use the UI font, also in a `mono` container.
-                div().font_family(UI_FONT).child(b).into_any_element()
+                div().font_family(ui_font()).child(b).into_any_element()
             }
         }
         NodeKind::MenuButton(p) => menu_button(node, p, env, cx),

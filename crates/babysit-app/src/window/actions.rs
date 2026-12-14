@@ -12,9 +12,9 @@ use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::WindowView;
 use super::history::Step;
 use super::stack::Move;
+use super::{TextStep, WindowView};
 
 /// What to do when the engine answers an action.
 pub(super) enum Then {
@@ -353,9 +353,13 @@ impl WindowView {
                 self.sheet_closed(window, cx);
                 cx.notify();
             }
+            LocalAction::MakeTextBigger => self.step_text_size(TextStep::Bigger, window, cx),
+            LocalAction::MakeTextSmaller => self.step_text_size(TextStep::Smaller, window, cx),
+            LocalAction::MakeTextNormalSize => self.step_text_size(TextStep::Normal, window, cx),
             LocalAction::SetTextScale { scale } => {
                 self.set_text_scale(crate::style::TextScale(scale), window, cx)
             }
+            LocalAction::SetFont { role, family } => self.set_font(role, family, window, cx),
             LocalAction::ApplyUpdate => self.apply_update(cx),
             LocalAction::DismissUpdate => self.dismiss_update(cx),
             LocalAction::DismissToast { key } => self.close_toast(&key, cx),

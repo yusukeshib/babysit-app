@@ -817,12 +817,14 @@
             "type": "row",
             "height": 44,
             "align": "center",
+            "visible": "$.view.touch",
             "children": [
               { "id": "settings-touch-leading", "type": "row", "width": 88 },
               { "id": "settings-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "settings-touch-heading", "type": "text", "text": "Settings", "style": "title", "truncate": true }] },
               { "id": "settings-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "settings-done", "type": "button", "label": "Done", "variant": "tinted", "action": "hide_settings" }] }
             ]
           },
+          { "id": "settings-title", "type": "text", "text": "Settings", "style": "title", "visible": "!$.view.touch" },
           {
             "id": "settings-text-size",
             "type": "row",
@@ -830,13 +832,71 @@
             "align": "center",
             "children": [
               { "id": "settings-text-size-label", "type": "text", "text": "Text Size", "grow": true, "truncate": true },
-              { "id": "settings-text-reset", "type": "button", "label": "Reset", "variant": "tinted", "visible": "!$.view.settings.matches_system", "action": { "name": "set_text_scale", "value": "100" } },
-              { "id": "settings-text-smaller", "type": "button", "icon": "minus", "variant": "tinted", "tooltip": "Smaller Text", "disabled": "!$.view.settings.smaller", "action": { "name": "set_text_scale", "value": "{{ $.view.settings.smaller }}" } },
-              { "id": "settings-text-scale", "type": "text", "text": "{{ $.view.settings.text_scale_text }}", "style": "numeric" },
-              { "id": "settings-text-larger", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "Larger Text", "disabled": "!$.view.settings.larger", "action": { "name": "set_text_scale", "value": "{{ $.view.settings.larger }}" } }
+              { "id": "settings-text-reset", "type": "button", "label": "Reset", "variant": "tinted", "visible": "!$.view.settings.text_size.normal", "action": "make_text_normal_size" },
+              { "id": "settings-text-smaller", "type": "button", "icon": "minus", "variant": "tinted", "tooltip": "Smaller Text", "disabled": "!$.view.settings.text_size.smaller", "action": "make_text_smaller" },
+              { "id": "settings-text-scale", "type": "text", "text": "{{ $.view.settings.text_size.text }}", "style": "numeric" },
+              { "id": "settings-text-larger", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "Larger Text", "disabled": "!$.view.settings.text_size.larger", "action": "make_text_bigger" }
             ]
           },
-          { "id": "settings-text-help", "type": "text", "text": "Scales the system's text size (Settings > Display & Brightness > Text Size). 100% matches it.", "style": "secondary" }
+          { "id": "settings-text-help", "type": "text", "text": "Scales the system's text size (Settings > Display & Brightness > Text Size). 100% matches it.", "style": "secondary", "visible": "$.view.touch" },
+          { "id": "settings-text-keys", "type": "text", "text": "⌘+ and ⌘- change it too; ⌘0 resets it.", "style": "secondary", "visible": "!$.view.touch" },
+          {
+            "id": "settings-fonts",
+            "type": "column",
+            "gap": 8,
+            "visible": "$.view.settings.fonts",
+            "children": [
+              {
+                "id": "settings-ui-font-row",
+                "type": "row",
+                "gap": 8,
+                "align": "center",
+                "children": [
+                  { "id": "settings-ui-font-label-box", "type": "row", "width": 130, "children": [{ "id": "settings-ui-font-label", "type": "text", "text": "Font", "truncate": true }] },
+                  {
+                    "id": "settings-ui-font",
+                    "type": "select",
+                    "options": "$.view.settings.fonts",
+                    "option_value": "{{ item.family }}",
+                    "option_label": "{{ item.label }}",
+                    "default": "{{ $.view.settings.ui_font }}",
+                    "searchable": true,
+                    "grow": true,
+                    "change": { "name": "set_font", "role": "ui", "value": "{{ $.input.settings-ui-font }}" }
+                  }
+                ]
+              },
+              {
+                "id": "settings-mono-font-row",
+                "type": "row",
+                "gap": 8,
+                "align": "center",
+                "children": [
+                  { "id": "settings-mono-font-label-box", "type": "row", "width": 130, "children": [{ "id": "settings-mono-font-label", "type": "text", "text": "Monospaced Font", "truncate": true }] },
+                  {
+                    "id": "settings-mono-font",
+                    "type": "select",
+                    "options": "$.view.settings.fonts",
+                    "option_value": "{{ item.family }}",
+                    "option_label": "{{ item.label }}",
+                    "default": "{{ $.view.settings.mono_font }}",
+                    "searchable": true,
+                    "grow": true,
+                    "change": { "name": "set_font", "role": "mono", "value": "{{ $.input.settings-mono-font }}" }
+                  }
+                ]
+              },
+              { "id": "settings-fonts-help", "type": "text", "text": "The monospaced font sets code, diffs and raw JSON; the font everything else.", "style": "secondary" }
+            ]
+          },
+          {
+            "id": "settings-buttons",
+            "type": "row",
+            "gap": 8,
+            "justify": "end",
+            "visible": "!$.view.touch",
+            "children": [{ "id": "settings-close", "type": "button", "label": "Done", "variant": "default", "action": "hide_settings" }]
+          }
         ]
       }
     ]

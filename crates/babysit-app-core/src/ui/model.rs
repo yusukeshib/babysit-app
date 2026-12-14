@@ -398,6 +398,10 @@ pub struct SelectProps {
     pub placeholder: Option<String>,
     #[serde(default)]
     pub grow: bool,
+    /// The menu has a search field that filters the options (for long
+    /// lists, such as fonts). Ignored on a touch screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub searchable: bool,
     /// Action run when the user picks a value (the new value is
     /// `$.input.<id>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    HistoryData, NewSessionData, RenameData, SettingsData, Shape, UiData, UpdateCheckData,
-    UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
+    HistoryData, NewSessionData, RenameData, SettingsData, Shape, TextSizeData, UiData,
+    UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::{Issue, Severity};
 use common::engine_states;
@@ -71,7 +71,18 @@ fn view_states() -> Vec<ViewData> {
             ],
             new_session: Some(NewSessionData::new(Some("ts://h"), &["ts://h".to_owned()])),
             rename: Some(RenameData::new(&session, Some("Title".into()))),
-            settings: Some(SettingsData::new(100)),
+            settings: Some(SettingsData::new(
+                TextSizeData {
+                    text: "13 pt".into(),
+                    smaller: true,
+                    larger: true,
+                    normal: true,
+                },
+                100,
+                Some(&["Lato".to_owned()]),
+                Some("Lato"),
+                None,
+            )),
             ui: UiData::new(vec![issue]),
             history: HistoryData {
                 can_go_back: true,
@@ -106,10 +117,27 @@ fn view_states() -> Vec<ViewData> {
             ..none.clone()
         });
     }
-    // The iOS app, narrow, on the list page.
+    // The iOS app, narrow, on the list page; and its Settings sheet
+    // (no fonts to choose).
     views.push(ViewData {
         touch: true,
         compact: true,
+        ..none.clone()
+    });
+    views.push(ViewData {
+        touch: true,
+        settings: Some(SettingsData::new(
+            TextSizeData {
+                text: "150%".into(),
+                smaller: true,
+                larger: false,
+                normal: false,
+            },
+            150,
+            None,
+            None,
+            None,
+        )),
         ..none.clone()
     });
     views

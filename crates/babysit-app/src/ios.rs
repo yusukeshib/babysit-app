@@ -72,7 +72,7 @@ pub fn run() {
                 );
                 let mut v = WindowView::new(first, Some(engine), window, cx);
                 // The Text Size setting, before the first render.
-                v.keep_settings(crate::settings::path(), cx);
+                v.keep_settings(crate::settings::path(), None, cx);
                 if !first_errors.is_empty() {
                     v.set_ui_errors(first_errors, cx);
                 }

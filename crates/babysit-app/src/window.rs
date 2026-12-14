@@ -61,9 +61,10 @@ use std::rc::Rc;
 
 use babysit_app_core::engine::{EngineHandle, Event, Op, SessionHeader, patch};
 use babysit_app_core::transport::SessionRef;
+use babysit_app_core::ui::action::FontRole;
 use babysit_app_core::ui::data::{
     HistoryData, NewSessionData, RenameData, SettingsData, UiData, UpdateCheckData,
-    UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice,
+    UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, next_text_scale,
 };
 use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Resizable};
 use futures::StreamExt as _;
@@ -74,13 +75,17 @@ use std::time::Instant;
 
 use crate::interpret::{Env, render_node};
 use crate::menu::{self, ContextMenuState};
-use crate::style::{self, Accent, Palette, TextScale, TextSize, UI_FONT};
+use crate::settings::Settings;
+use crate::style::{self, Accent, Palette, TextScale, TextSize, ui_font};
 use crate::{update, window_state};
 
 use drawer::Drawer;
 use gpui_kit::prelude::FluentBuilder as _;
 use history::{History, Step};
-use keys::{MenuConfirm, MenuDown, MenuUp, NewSessionSheet, RestartToUpdate, bind_definition_keys};
+use keys::{
+    MenuConfirm, MenuDown, MenuUp, NewSessionSheet, OpenSettings, RestartToUpdate,
+    bind_definition_keys,
+};
 use lists::ListEntry;
 use preview::Preview;
 use stack::{Move, Page, Stack};
@@ -91,6 +96,14 @@ pub use downloads::Download;
 pub use keys::{CheckForUpdates, Quit, bind_keys, set_menus};
 use widgets::ItemInput;
 pub use widgets::OptionSelect;
+
+/// A text size step ([`WindowView::step_text_size`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextStep {
+    Bigger,
+    Smaller,
+    Normal,
+}
 
 /// The view that fills the window: renders the definition against `$`.
 pub struct WindowView {
@@ -128,6 +141,8 @@ pub struct WindowView {
     item_inputs: HashMap<String, ItemInput>,
     selects: Rc<HashMap<String, Entity<OptionSelect>>>,
     select_options: HashMap<String, Vec<widgets::SelectOption>>,
+    /// The ids of the `searchable` selects, as their states were made.
+    searchable_selects: std::collections::HashSet<String>,
     /// The subscriptions to the events of `inputs` and `selects`, by node
     /// id: dropped with their state.
     widget_subscriptions: HashMap<String, Subscription>,
@@ -145,8 +160,13 @@ pub struct WindowView {
     rename_target: Option<(SessionRef, Option<String>)>,
     /// The Settings sheet is open (`$.view.settings`).
     settings_open: bool,
-    /// The text scale (the iOS app's Text Size, `$.view.settings`).
-    text_scale: TextScale,
+    /// The font families there are to choose from, listed when the
+    /// Settings sheet opens (`None` on iOS, and before it first opens).
+    font_families: Option<Rc<Vec<String>>>,
+    /// The settings (`$.view.settings`): the text size and scale, which
+    /// the style globals follow, and the chosen fonts, which they use when
+    /// installed. Saved to `settings_file`.
+    settings: Settings,
     /// On a touch screen (the iOS app): `$.view.touch`.
     touch: bool,
     /// Touch and narrower than [`COMPACT_WIDTH`]: the session fills the
@@ -197,8 +217,8 @@ pub struct WindowView {
     /// `window.json`, where the bounds and `widths` are saved (`None` in
     /// `ui render` and tests).
     window_state: Option<PathBuf>,
-    /// `settings.json`, where the text scale is saved (`None` on the Mac,
-    /// in `ui render` and tests).
+    /// `settings.json`, where the settings are saved (`None` in
+    /// `ui render` and tests).
     settings_file: Option<PathBuf>,
     /// Bounds a move or resize gave that are not saved yet, and the timer
     /// that saves them (see [`Self::window_bounds_changed`]).
@@ -280,6 +300,7 @@ impl WindowView {
             item_inputs: HashMap::new(),
             selects: Rc::new(HashMap::new()),
             select_options: HashMap::new(),
+            searchable_selects: Default::default(),
             widget_subscriptions: HashMap::new(),
             lists: HashMap::new(),
             expanded: Rc::new(HashMap::new()),
@@ -288,7 +309,12 @@ impl WindowView {
             new_session: None,
             rename_target: None,
             settings_open: false,
-            text_scale: TextScale::global(cx),
+            font_families: None,
+            settings: Settings {
+                text_size: Some(TextSize::global(cx)),
+                text_scale: TextScale::global(cx),
+                ..Settings::default()
+            },
             touch: cfg!(target_os = "ios"),
             compact: false,
             drawer: Drawer::default(),
@@ -323,8 +349,8 @@ impl WindowView {
         // window closes (which drops the view). Quitting also has the
         // engine write its store now (GPUI waits a moment for it); a
         // closed window drops the engine, which writes it as it stops.
-        cx.on_app_quit(|v: &mut Self, cx| {
-            v.flush_window_state(cx);
+        cx.on_app_quit(|v: &mut Self, _| {
+            v.flush_window_state();
             let engine = v.engine.clone();
             async move {
                 let flush = babysit_app_core::engine::Action::Flush;
@@ -336,7 +362,7 @@ impl WindowView {
             }
         })
         .detach();
-        cx.on_release(|v: &mut Self, cx| v.flush_window_state(cx))
+        cx.on_release(|v: &mut Self, _| v.flush_window_state())
             .detach();
         bind_definition_keys(&view.definition, cx);
         if let Some(engine) = engine {
@@ -617,9 +643,19 @@ impl WindowView {
                 .rename_target
                 .as_ref()
                 .map(|(s, title)| RenameData::new(s, title.clone())),
-            settings: self
-                .settings_open
-                .then(|| SettingsData::new(self.text_scale.0)),
+            settings: self.settings_open.then(|| {
+                let fonts = style::chosen_fonts();
+                SettingsData::new(
+                    style::text_size_data(
+                        self.settings.text_size.unwrap_or_default(),
+                        self.settings.text_scale,
+                    ),
+                    self.settings.text_scale.0,
+                    self.font_families.as_deref().map(Vec::as_slice),
+                    fonts.ui.as_deref(),
+                    fonts.mono.as_deref(),
+                )
+            }),
             update,
             update_check,
             ui: UiData::new(self.ui_errors.clone()),
@@ -798,11 +834,11 @@ impl WindowView {
         self.window_state = Some(path);
     }
 
-    /// Saves the window bounds, container widths and text size now.
-    pub fn save_window_state(&mut self, window: &Window, cx: &App) {
+    /// Saves the window bounds and container widths now.
+    pub fn save_window_state(&mut self, window: &Window) {
         self.bounds_save = None;
         self.unsaved_bounds = None;
-        self.write_window_state(window.window_bounds(), cx);
+        self.write_window_state(window.window_bounds());
     }
 
     /// The window moved or was resized: its bounds are saved once they
@@ -817,23 +853,21 @@ impl WindowView {
         // Replacing the timer cancels the one before.
         self.bounds_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_BOUNDS_AFTER).await;
-            let _ = this.update(cx, |v, cx| v.flush_window_state(cx));
+            let _ = this.update(cx, |v, _| v.flush_window_state());
         }));
     }
 
     /// Writes the bounds a move or resize left unsaved, if any.
-    fn flush_window_state(&mut self, cx: &App) {
+    fn flush_window_state(&mut self) {
         self.bounds_save = None;
         if let Some(bounds) = self.unsaved_bounds.take() {
-            self.write_window_state(bounds, cx);
+            self.write_window_state(bounds);
         }
     }
 
-    fn write_window_state(&self, bounds: WindowBounds, cx: &App) {
+    fn write_window_state(&self, bounds: WindowBounds) {
         if let Some(path) = &self.window_state {
-            let size = TextSize::global(cx);
-            let size = (!size.is_default()).then_some(size.0);
-            window_state::save(path, bounds, &self.widths, size);
+            window_state::save(path, bounds, &self.widths);
         }
     }
 
@@ -874,7 +908,7 @@ impl WindowView {
             return;
         };
         if r.changed {
-            self.save_window_state(window, cx);
+            self.save_window_state(window);
         }
         cx.notify();
     }
@@ -895,16 +929,92 @@ impl WindowView {
         }
     }
 
-    /// Sets the text size of the window, remeasures the lists and saves it.
+    /// Sets the text size of the window (the Mac's), remeasures the lists
+    /// and saves it.
     pub fn set_text_size(&mut self, size: TextSize, window: &mut Window, cx: &mut Context<Self>) {
         if size == TextSize::global(cx) {
             return;
         }
         style::set_text_size(size, cx);
+        self.settings.text_size = Some(size);
         self.remeasure_lists();
-        self.save_window_state(window, cx);
+        self.save_settings();
+        self.compose();
         window.refresh();
         cx.notify();
+    }
+
+    /// One text size step (`make_text_bigger`, `make_text_smaller`,
+    /// `make_text_normal_size`; ⌘+ / ⌘- / ⌘0): the text size on the Mac,
+    /// the text scale on iOS.
+    pub(super) fn step_text_size(
+        &mut self,
+        step: TextStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cfg!(target_os = "ios") {
+            let scale = self.settings.text_scale;
+            let next = match step {
+                TextStep::Bigger => next_text_scale(scale.0, true).map_or(scale, TextScale),
+                TextStep::Smaller => next_text_scale(scale.0, false).map_or(scale, TextScale),
+                TextStep::Normal => TextScale::default(),
+            };
+            self.set_text_scale(next, window, cx);
+        } else {
+            let size = TextSize::global(cx);
+            let next = match step {
+                TextStep::Bigger => size.bigger(),
+                TextStep::Smaller => size.smaller(),
+                TextStep::Normal => TextSize::default(),
+            };
+            self.set_text_size(next, window, cx);
+        }
+    }
+
+    /// Uses `family` (`None`: the system's) for the text of `role` and
+    /// saves it. A family that is not installed is the system's.
+    pub(super) fn set_font(
+        &mut self,
+        role: FontRole,
+        family: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match role {
+            FontRole::Ui => self.settings.ui_font = family,
+            FontRole::Mono => self.settings.mono_font = family,
+        }
+        self.apply_fonts(cx);
+        self.remeasure_lists();
+        self.save_settings();
+        self.compose();
+        window.refresh();
+        cx.notify();
+    }
+
+    /// The style uses the settings' fonts, those installed.
+    fn apply_fonts(&mut self, cx: &mut Context<Self>) {
+        let (ui, mono) = (
+            self.settings.ui_font.as_deref(),
+            self.settings.mono_font.as_deref(),
+        );
+        if (ui.is_some() || mono.is_some()) && self.font_families.is_none() {
+            self.font_families = style::font_families(cx).map(Rc::new);
+        }
+        style::set_fonts(
+            ui,
+            mono,
+            self.font_families.as_deref().map(Vec::as_slice),
+            cx,
+        );
+    }
+
+    /// Writes the settings to `settings_file`, if there is one.
+    fn save_settings(&self) {
+        if let Some(path) = &self.settings_file {
+            crate::settings::save(path, &self.settings);
+        }
     }
 
     /// Every list's rows are measured again (the text size changed).
@@ -917,14 +1027,32 @@ impl WindowView {
         }
     }
 
-    /// Applies the text scale saved in `path` (the iOS app's Text Size;
-    /// before the first render) and saves it there when it changes.
-    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-    pub fn keep_settings(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let scale = crate::settings::load(&path);
+    /// Applies the settings saved in `path` (before the first render) and
+    /// saves them there when they change. `legacy_text_size` is the text
+    /// size an older app kept in `window.json`: it is the text size when
+    /// `path` has none, and is saved there.
+    pub fn keep_settings(
+        &mut self,
+        path: PathBuf,
+        legacy_text_size: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = crate::settings::load(&path);
+        let migrated = settings.text_size.is_none() && legacy_text_size.is_some();
+        if migrated {
+            settings.text_size = legacy_text_size.map(TextSize::clamped);
+        }
         self.settings_file = Some(path);
-        self.text_scale = scale;
-        style::set_text_scale(scale, cx);
+        if let Some(size) = settings.text_size {
+            style::set_text_size(size, cx);
+        }
+        settings.text_size = Some(TextSize::global(cx));
+        style::set_text_scale(settings.text_scale, cx);
+        self.settings = settings;
+        self.apply_fonts(cx);
+        if migrated {
+            self.save_settings();
+        }
         self.remeasure_lists();
         self.compose();
     }
@@ -937,15 +1065,13 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if scale == self.text_scale {
+        if scale == self.settings.text_scale {
             return;
         }
-        self.text_scale = scale;
+        self.settings.text_scale = scale;
         style::set_text_scale(scale, cx);
         self.remeasure_lists();
-        if let Some(path) = &self.settings_file {
-            crate::settings::save(path, scale);
-        }
+        self.save_settings();
         self.compose();
         window.refresh();
         cx.notify();
@@ -1078,6 +1204,15 @@ impl Render for WindowView {
             .when(self.can_check_for_updates(), |d| {
                 d.on_action(cx.listener(|v, _: &CheckForUpdates, _, cx| v.check_for_updates(cx)))
             })
+            .on_action(cx.listener(|v, _: &OpenSettings, window, cx| {
+                // Nothing while another sheet is shown (as a definition's
+                // key).
+                if v.modal_shown(cx) && !v.settings_open {
+                    return;
+                }
+                let action = ActionProp::Valid(ActionSpec::ShowSettings {});
+                v.run_action(&action, None, None, window, cx);
+            }))
             .on_action(cx.listener(Self::on_text_bigger))
             .on_action(cx.listener(Self::on_text_smaller))
             .on_action(cx.listener(Self::on_text_normal))
@@ -1112,7 +1247,7 @@ impl Render for WindowView {
             // the press as `PressEnter`); taken here, so the key is not
             // inserted as text as well.
             .on_action(|_: &Enter, _, _| {})
-            .font_family(UI_FONT)
+            .font_family(ui_font())
             .text_size(px(style::base_text_size(env.scale)))
             .text_color(p.label)
             .child({
