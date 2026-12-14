@@ -180,17 +180,17 @@ skipped.
   with their header's leading label (a message's role, a raw record's
   type, the running children's summary line). The summary is cut before
   the links are.
-  Collapsed, a block shows what pi's terminal interface shows for pi's
-  built-in tools: an `edit` its diff (always), a `write` the first 10
-  lines of the content, a `bash` the last 5 lines of its output (also
-  while it runs), a `find` or `ls` the first 20 lines of the result, a
-  `read` only the header; any other tool shows the first 10 lines of its
-  result. A `grep`, unlike in pi (the first 15 lines), shows only the
-  header: its result is often that short, and a preview of all of it
-  would leave nothing for collapsing to hide. A `tool_search` shows only
-  the header (which carries its query) for the same reason: its list of
-  loaded tools is rarely over 10 lines, but each line is a long tool
-  description. Lines left out are named in quiet text,
+  Collapsed, a block shows its header alone, with three exceptions: an
+  `edit` its diff (always, as in pi), a `write` the first 10 lines of
+  the content, a `bash` the last 5 lines of its output (also while it
+  runs). Any other tool, built in (`read`, `grep`, `find`, `ls`) or not
+  (`tool_search`, an extension's or an MCP server's, such as
+  `get_search_content`), shows no lines of its result, unlike pi, which
+  shows the first lines of most results: those are either the whole of a
+  short result, leaving nothing for collapsing to hide, or the start of a
+  long one (a fetched page), which says nothing without the rest. A
+  failed call shows the first 10 lines of its result (why it failed),
+  whatever the tool. Lines left out are named in quiet text,
   `... (N more lines)` below or, for `bash`, `... (N earlier lines)`
   above. So a running tool grows by a few lines at most, and the
   transcript does not jump. A call that states its purpose in a
