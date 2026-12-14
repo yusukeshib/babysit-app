@@ -153,8 +153,9 @@ check with `ui check` and `ui render`, which renders recorded data or, with
 - **`crates/babysit-app`**: the GPUI app. `main.rs` starts `desktop` (the
   command line, the window on `CliTransport`, the updater, SIGTERM, window
   bounds) or, on iOS, `ios` (one window on `TailnetTransport`, the platform
-  from `gpui_platform`, embedded fonts because GPUI's iOS text system loads
-  no installed font but the system UI font; no command line, updater or
+  from `gpui_platform`, embedded fonts (`style::EMBEDDED_FONTS`) because
+  GPUI's iOS text system loads no installed font but the system UI font;
+  no command line, updater or
   processes; `ios_pinch` adds UIKit's pinch recognizer, whose steps reach
   GPUI as `PinchEvent`s, which its iOS platform does not report). The desktop parts stay compiled on iOS, unused. On iOS the
   window sets `$.view.touch` (and `compact`, `hide_list` for narrow
@@ -814,7 +815,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 - **`settings.json`** (the app's, not the engine's): what the Settings
   sheet changes. `text_size` (the Mac's body size in points, ⌘+ / ⌘-;
   absent at 13), `text_scale` (iOS: a percentage of the Dynamic Type
-  sizes, 85 to 150; absent at 100), `ui_font` and `mono_font` (the Mac's
+  sizes, 85 to 150; absent at 100), `ui_font` and `mono_font` (the
   chosen families; absent for the system's). Each value is read on its
   own before the window's first render, a missing or invalid one being
   its default, and the file is written, through a file beside it,
@@ -827,10 +828,14 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   scale; either way the controls' and base text size and GPUI Kit's
   theme follow, and the lists are remeasured on a change. The fonts are
   `style::ui_font()` and `style::mono_font()`: a chosen family is used
-  only while it is installed (`TextSystem::all_font_names`, listed again
-  each time the sheet opens), else the system's; the choice stays in the
-  file either way. GPUI's iOS text system loads no installed font, so iOS
-  has no fonts to choose.
+  only while it is one of `style::font_families` (listed again each time
+  the sheet opens), else the system's; the choice stays in the file
+  either way. On the Mac those are the installed families
+  (`TextSystem::all_font_names`) and the embedded ones; on iOS, whose
+  GPUI text system loads no installed font, only the embedded ones.
+  `style::load_fonts` registers the embedded fonts
+  (`style::EMBEDDED_FONTS`) at start: Lato (`fonts/lato`) on both
+  platforms, and Noto Sans and Noto Sans Mono (`ios/fonts`) on iOS.
 - **The store** (`engine::store`): what the engine keeps on disk between
   runs, so an app that iOS ended while it was in the background shows
   the session list at once on the next start and loses no prompt. babysit

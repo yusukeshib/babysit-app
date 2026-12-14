@@ -1,7 +1,7 @@
 //! The app's own settings (`settings.json` in the configuration
 //! directory), what the Settings sheet changes: the text size (the Mac's,
 //! in points) or text scale (the iOS app's, in percent), and the font
-//! families (the Mac's).
+//! families.
 //!
 //! The app owns this file; the engine owns `state.json` and the Mac window
 //! `window.json`. It is written as soon as a setting changes: iOS may end

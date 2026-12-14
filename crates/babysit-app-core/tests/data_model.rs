@@ -79,7 +79,7 @@ fn view_states() -> Vec<ViewData> {
                     normal: true,
                 },
                 100,
-                Some(&["Lato".to_owned()]),
+                &["Lato".to_owned()],
                 Some("Lato"),
                 None,
             )),
@@ -118,7 +118,7 @@ fn view_states() -> Vec<ViewData> {
         });
     }
     // The iOS app, narrow, on the list page; and its Settings sheet
-    // (no fonts to choose).
+    // (the embedded fonts to choose from).
     views.push(ViewData {
         touch: true,
         compact: true,
@@ -134,8 +134,12 @@ fn view_states() -> Vec<ViewData> {
                 normal: false,
             },
             150,
-            None,
-            None,
+            &[
+                "Lato".to_owned(),
+                "Noto Sans".to_owned(),
+                "Noto Sans Mono".to_owned(),
+            ],
+            Some("Lato"),
             None,
         )),
         ..none.clone()

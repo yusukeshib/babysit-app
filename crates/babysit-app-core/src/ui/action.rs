@@ -300,9 +300,9 @@ pub enum ActionSpec {
         /// The scale in percent, e.g. `{{ $.view.settings.larger }}`.
         value: Text,
     },
-    /// Set the font family of `role` to `value` (an installed family, as
-    /// in `$.view.settings.fonts`; empty: the system's). The app keeps it
-    /// (`settings.json`). iOS keeps the system's fonts and ignores it.
+    /// Set the font family of `role` to `value` (one of
+    /// `$.view.settings.fonts`; empty: the system's). The app keeps it
+    /// (`settings.json`).
     SetFont {
         /// ui (all text but code) or mono (code, diffs, raw JSON).
         role: FontRole,

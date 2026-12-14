@@ -161,7 +161,7 @@ pub struct WindowView {
     /// The Settings sheet is open (`$.view.settings`).
     settings_open: bool,
     /// The font families there are to choose from, listed when the
-    /// Settings sheet opens (`None` on iOS, and before it first opens).
+    /// Settings sheet opens (`None` before they are first listed).
     font_families: Option<Rc<Vec<String>>>,
     /// The settings (`$.view.settings`): the text size and scale, which
     /// the style globals follow, and the chosen fonts, which they use when
@@ -651,7 +651,7 @@ impl WindowView {
                         self.settings.text_scale,
                     ),
                     self.settings.text_scale.0,
-                    self.font_families.as_deref().map(Vec::as_slice),
+                    self.font_families.as_deref().map_or(&[], Vec::as_slice),
                     fonts.ui.as_deref(),
                     fonts.mono.as_deref(),
                 )
@@ -1000,12 +1000,12 @@ impl WindowView {
             self.settings.mono_font.as_deref(),
         );
         if (ui.is_some() || mono.is_some()) && self.font_families.is_none() {
-            self.font_families = style::font_families(cx).map(Rc::new);
+            self.font_families = Some(Rc::new(style::font_families(cx)));
         }
         style::set_fonts(
             ui,
             mono,
-            self.font_families.as_deref().map(Vec::as_slice),
+            self.font_families.as_deref().map_or(&[], Vec::as_slice),
             cx,
         );
     }

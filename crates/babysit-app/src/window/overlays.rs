@@ -66,7 +66,7 @@ impl WindowView {
         self.new_session = None;
         self.rename_target = None;
         self.settings_open = true;
-        self.font_families = crate::style::font_families(cx).map(Rc::new);
+        self.font_families = Some(Rc::new(crate::style::font_families(cx)));
         self.apply_fonts(cx);
         self.compose();
         // Reopened: its selects show the fonts in use again.

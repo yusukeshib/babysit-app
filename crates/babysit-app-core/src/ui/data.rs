@@ -605,8 +605,8 @@ pub struct SettingsData {
     /// `make_text_smaller`, `make_text_normal_size`).
     text_size: TextSizeData,
     /// The fonts to choose from (`set_font`), the system's first (its
-    /// `family` empty); null where fonts cannot be chosen (iOS).
-    fonts: Option<Vec<FontOption>>,
+    /// `family` empty).
+    fonts: Vec<FontOption>,
     /// The family of text (`role: ui`), empty for the system's.
     ui_font: String,
     /// The family of monospaced text (`role: mono`), empty for the
@@ -653,28 +653,25 @@ pub const SYSTEM_FONT_LABEL: &str = "System Font";
 
 impl SettingsData {
     /// The sheet with the text size `text_size` and the iOS text scale
-    /// `text_scale` (one of [`TEXT_SCALES`]). `fonts` are the installed
-    /// families to choose from (`None` where fonts cannot be chosen);
-    /// `ui_font` and `mono_font` the families in use (`None`: the
+    /// `text_scale` (one of [`TEXT_SCALES`]). `fonts` are the families
+    /// to choose from besides the system's; `ui_font` and `mono_font` the families in use (`None`: the
     /// system's).
     pub fn new(
         text_size: TextSizeData,
         text_scale: u16,
-        fonts: Option<&[String]>,
+        fonts: &[String],
         ui_font: Option<&str>,
         mono_font: Option<&str>,
     ) -> Self {
-        let fonts = fonts.map(|families| {
-            std::iter::once(FontOption {
-                family: String::new(),
-                label: SYSTEM_FONT_LABEL.to_owned(),
-            })
-            .chain(families.iter().map(|f| FontOption {
-                family: f.clone(),
-                label: f.clone(),
-            }))
-            .collect()
-        });
+        let fonts = std::iter::once(FontOption {
+            family: String::new(),
+            label: SYSTEM_FONT_LABEL.to_owned(),
+        })
+        .chain(fonts.iter().map(|f| FontOption {
+            family: f.clone(),
+            label: f.clone(),
+        }))
+        .collect();
         SettingsData {
             text_size,
             fonts,
