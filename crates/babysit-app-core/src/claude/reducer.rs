@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::Line;
-use crate::agent::{AgentSections, AgentState};
+use crate::agent::{AgentSections, AgentState, ModelChoice, ModelSettingsData, ThinkingChoice};
 use crate::driver::NoticeLevel;
 use crate::pi::state::{ExtensionState, FooterData, Queue, SpanData};
 use crate::pi::stats::StatsData;
@@ -46,6 +46,9 @@ pub struct ClaudeState {
     /// The model `system` / `init` named last (else the latest assistant
     /// message's).
     pub model: Option<String>,
+    /// The effort level `system` / `init` named last (null there: the
+    /// model's default, unknown here).
+    pub effort: Option<String>,
     /// The session's cost so far (`total_cost_usd` of the latest
     /// `result`).
     pub cost_usd: Option<f64>,
@@ -106,6 +109,25 @@ impl ClaudeState {
             extension: NO_EXTENSION.data(),
             footer: FooterData::from_spans(spans),
             queue: NO_QUEUE.data(),
+            model_settings: self.model_settings(),
+        }
+    }
+
+    /// `$.current.model_settings`: the model and the effort, without
+    /// options (Claude's are not read, see [`crate::claude::agent`]).
+    pub(crate) fn model_settings(&self) -> ModelSettingsData {
+        ModelSettingsData {
+            model: self.model.as_ref().map(|m| ModelChoice {
+                value: m.clone(),
+                id: m.clone(),
+                label: m.clone(),
+            }),
+            thinking: self.effort.as_ref().map(|e| ThinkingChoice {
+                value: e.clone(),
+                label: e.clone(),
+            }),
+            models: Vec::new(),
+            thinking_levels: Vec::new(),
         }
     }
 }
@@ -334,6 +356,10 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         Some("system") if raw["subtype"] == "init" => {
             if let Some(m) = raw["model"].as_str().filter(|m| !m.is_empty()) {
                 t.claude_mut().model = Some(m.to_owned());
+            }
+            if raw.get("effort").is_some() {
+                let effort = raw["effort"].as_str().filter(|e| !e.is_empty());
+                t.claude_mut().effort = effort.map(str::to_owned);
             }
         }
         Some("assistant") => t.claude_assistant_line(raw),

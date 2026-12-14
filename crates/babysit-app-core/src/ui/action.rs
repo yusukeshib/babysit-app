@@ -331,6 +331,25 @@ pub enum ActionSpec {
         /// bound JSON value. The `id` is assigned by the app.
         rpc: Value,
     },
+    /// Switch the open session's model to `value`, one of
+    /// `$.current.model_settings.models` (while
+    /// `$.session.can_set_model`). Refused unless the session is
+    /// connected and its agent offers that model now.
+    SetModel {
+        /// The model option's `value`. Default: the template item's
+        /// `value` (an element of `$.current.model_settings.models`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Text>,
+    },
+    /// Switch the open session's thinking level to `value`, one of
+    /// `$.current.model_settings.thinking_levels` (while
+    /// `$.session.can_set_thinking`), as `set_model`.
+    SetThinking {
+        /// The level option's `value`. Default: the template item's
+        /// `value` (an element of `$.current.model_settings.thinking_levels`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Text>,
+    },
     /// Answer an extension dialog of the open session with an
     /// `extension_ui_response`: one of `value` (select, input, editor),
     /// `confirmed` (confirm) or `cancelled` (any). Refused unless the
@@ -863,6 +882,8 @@ impl ActionSpec {
             ActionSpec::SetFont { .. } => "set_font",
             ActionSpec::RenameSession { .. } => "rename_session",
             ActionSpec::SendRpc { .. } => "send_rpc",
+            ActionSpec::SetModel { .. } => "set_model",
+            ActionSpec::SetThinking { .. } => "set_thinking",
             ActionSpec::AnswerDialog { .. } => "answer_dialog",
             ActionSpec::CancelOutbox { .. } => "cancel_outbox",
             ActionSpec::RetryOutbox { .. } => "retry_outbox",
@@ -1168,6 +1189,32 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 rpc,
             })
         }
+        ActionSpec::SetModel { value } | ActionSpec::SetThinking { value } => {
+            let value = text(value)
+                .or_else(|| {
+                    let v = scope.item?.get("value")?.as_str()?;
+                    Some(v.to_owned())
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "{}: no value (needs `value` or an option item)",
+                        spec.name()
+                    )
+                })?;
+            let s = open()?;
+            Engine(match spec {
+                ActionSpec::SetModel { .. } => Action::SetModel {
+                    host: s.host,
+                    id: s.id,
+                    value,
+                },
+                _ => Action::SetThinking {
+                    host: s.host,
+                    id: s.id,
+                    value,
+                },
+            })
+        }
         ActionSpec::AnswerDialog {
             request_id,
             value,
@@ -1452,6 +1499,8 @@ mod tests {
                 "set_font",
                 "rename_session",
                 "send_rpc",
+                "set_model",
+                "set_thinking",
                 "answer_dialog",
                 "cancel_outbox",
                 "retry_outbox",
@@ -1479,6 +1528,9 @@ mod tests {
         };
         assert_eq!(args("abort"), []);
         assert_eq!(args("load_earlier"), []);
+        for name in ["set_model", "set_thinking"] {
+            assert_eq!(args(name), [("value".into(), false, ArgKind::Text)]);
+        }
         assert_eq!(
             args("cancel_outbox"),
             [("key".into(), false, ArgKind::Text)]

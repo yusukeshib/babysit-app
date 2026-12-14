@@ -112,6 +112,12 @@ pub struct SessionData {
     /// Connected and an extension dialog waits for the user's answer
     /// (its session row's `needs_attention`).
     needs_attention: bool,
+    /// Connected, and the agent offers models to switch to
+    /// (`$.current.model_settings.models`; `set_model`).
+    can_set_model: bool,
+    /// Connected, and the agent offers more than one thinking level
+    /// (`$.current.model_settings.thinking_levels`; `set_thinking`).
+    can_set_thinking: bool,
     /// deck, pi_rpc, claude or process (empty when none is open).
     kind: &'static str,
     /// A session the app controls (a deck session, or a Claude session
@@ -223,6 +229,8 @@ impl SessionData {
             exited: false,
             can_abort: false,
             needs_attention: false,
+            can_set_model: false,
+            can_set_thinking: false,
             kind: "",
             writable: false,
             read_only: false,
@@ -316,6 +324,8 @@ impl Connection {
             exited,
             can_abort: connected && streaming && caps.abort,
             needs_attention: false,
+            can_set_model: false,
+            can_set_thinking: false,
             kind: self.kind().as_str(),
             writable,
             read_only: !class.controlled(),
@@ -675,6 +685,15 @@ impl Engine {
             session.show_transcript = session.view_transcript;
         }
         session.needs_attention = self.attention().is_some();
+        // Live commands: connected on an attachment (not keyed sends
+        // only), to an option the agent offers now.
+        let live_path = session.connected && open.conn.control && !open.conn.keyed;
+        if live_path {
+            let caps = open.conn.class.capabilities();
+            let settings = open.transcript.model_settings();
+            session.can_set_model = caps.set_model && settings.model_choice();
+            session.can_set_thinking = caps.set_thinking && settings.thinking_choice();
+        }
         session.stale_text = self.session_stale_text();
         session.outbox = self.outbox_data();
         session

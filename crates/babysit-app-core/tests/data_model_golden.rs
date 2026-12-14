@@ -36,7 +36,11 @@
 //! nor in `$.filter`; nothing else changed), and for the recorded list's
 //! subagents getting the `parent` today's babysit records (by hand: only
 //! their `raw` rows gained `"parent": "lead"`), and for
-//! `$.deck.confirm_stop.owned_elsewhere` (by hand, after `read_only`).
+//! `$.deck.confirm_stop.owned_elsewhere` (by hand, after `read_only`), and
+//! for the model settings (`$.current.model_settings`,
+//! `$.session.can_set_model`, `$.session.can_set_thinking`; the pi
+//! session's output gained the answers with the options at its end, so its
+//! window starts later and the keys after it moved).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

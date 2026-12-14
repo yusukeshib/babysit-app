@@ -609,7 +609,55 @@
                     "visible": "!$.view.touch",
                     "children": [
                       { "id": "status-spans", "type": "spans", "value": "$.current.footer.spans", "style": "numeric", "grow": true },
-                      { "id": "status-model", "type": "text", "text": "{{ $.current.stats.model_text }}", "style": "numeric", "truncate": true, "visible": "$.current.stats.available" }
+                      {
+                        "id": "status-model-fixed",
+                        "type": "row",
+                        "visible": "!$.session.can_set_model",
+                        "children": [
+                          { "id": "status-model", "type": "text", "text": "{{ $.current.stats.model_text }}", "style": "numeric", "truncate": true, "visible": "$.current.stats.available" }
+                        ]
+                      },
+                      {
+                        "id": "status-model-settings",
+                        "type": "row",
+                        "align": "center",
+                        "visible": "$.session.can_set_model",
+                        "children": [
+                          {
+                            "id": "status-model-menu",
+                            "type": "menu_button",
+                            "text": "{{ $.current.model_settings.model.id }}",
+                            "style": "numeric",
+                            "tooltip": "Model",
+                            "upward": true,
+                            "searchable": true,
+                            "items": [
+                              { "label": "{{ item.label }}", "for_each": "$.current.model_settings.models", "group": "item.group", "checked": "item.checked", "action": "set_model" }
+                            ]
+                          },
+                          { "id": "status-thinking-separator", "type": "text", "text": "•", "style": "tertiary", "visible": "$.current.model_settings.thinking" },
+                          {
+                            "id": "status-thinking-menu",
+                            "type": "menu_button",
+                            "text": "{{ $.current.model_settings.thinking.label }}",
+                            "style": "numeric",
+                            "tooltip": "Thinking Level",
+                            "upward": true,
+                            "visible": "$.session.can_set_thinking",
+                            "items": [
+                              { "label": "{{ item.label }}", "for_each": "$.current.model_settings.thinking_levels", "checked": "item.checked", "action": "set_thinking" }
+                            ]
+                          },
+                          {
+                            "id": "status-thinking-fixed",
+                            "type": "row",
+                            "visible": "!$.session.can_set_thinking",
+                            "children": [
+                              { "id": "status-thinking", "type": "text", "text": "{{ $.current.model_settings.thinking.label }}", "style": "numeric", "visible": "$.current.model_settings.thinking" }
+                            ]
+                          }
+                        ]
+                      }
                     ]
                   },
                   {
@@ -643,7 +691,28 @@
                       { "id": "status-touch-context-tokens", "type": "text", "text": "{{ $.current.stats.context_text }}", "style": "numeric", "visible": "!$.current.stats.context_percent_text" },
                       { "id": "status-touch-cost", "type": "text", "text": "{{ $.current.stats.cost_text }}", "style": "numeric", "visible": "$.current.stats.cost_text" },
                       { "id": "status-touch-gap", "type": "row", "grow": true },
-                      { "id": "status-touch-model", "type": "text", "text": "{{ $.current.stats.model_text }}", "style": "numeric", "truncate": true, "visible": "$.current.stats.available" }
+                      {
+                        "id": "status-touch-model-fixed",
+                        "type": "row",
+                        "visible": "!$.session.can_set_model",
+                        "children": [
+                          { "id": "status-touch-model", "type": "text", "text": "{{ $.current.stats.model_text }}", "style": "numeric", "truncate": true, "visible": "$.current.stats.available" }
+                        ]
+                      },
+                      {
+                        "id": "status-touch-model-menu",
+                        "type": "menu_button",
+                        "text": "{{ $.current.stats.model_text }}",
+                        "style": "numeric",
+                        "upward": true,
+                        "visible": "$.session.can_set_model",
+                        "items": [
+                          { "header": "Thinking", "visible": "$.session.can_set_thinking" },
+                          { "label": "{{ item.label }}", "for_each": "$.current.model_settings.thinking_levels", "checked": "item.checked", "action": "set_thinking", "visible": "$.session.can_set_thinking" },
+                          { "separator": true },
+                          { "label": "{{ item.label }}", "for_each": "$.current.model_settings.models", "group": "item.group", "checked": "item.checked", "action": "set_model" }
+                        ]
+                      }
                     ]
                   }
                 ]

@@ -1868,6 +1868,46 @@ impl Engine {
         self.send(AgentCommand::Raw(&rpc), reply);
     }
 
+    /// Switches the open session's model (see
+    /// [`super::Action::SetModel`]) on the live path ([`Self::send`]):
+    /// only to a model its agent offers now.
+    pub(super) fn set_model(&mut self, value: &str, reply: Reply) {
+        if let Some(text) = self.unsupported(|c| c.set_model, "model changes") {
+            return self.done(reply, Err(text));
+        }
+        if self.offered().is_some_and(|s| !s.offers_model(value)) {
+            let text = format!("model `{value}` is not offered: not sent");
+            self.notify(NoticeLevel::Warning, text.clone());
+            return self.done(reply, Err(text));
+        }
+        self.send(AgentCommand::SetModel { value }, reply);
+    }
+
+    /// Switches the open session's thinking level (see
+    /// [`super::Action::SetThinking`]), as [`Self::set_model`].
+    pub(super) fn set_thinking(&mut self, value: &str, reply: Reply) {
+        if let Some(text) = self.unsupported(|c| c.set_thinking, "thinking level changes") {
+            return self.done(reply, Err(text));
+        }
+        if self.offered().is_some_and(|s| !s.offers_thinking(value)) {
+            let text = format!("thinking level `{value}` is not offered: not sent");
+            self.notify(NoticeLevel::Warning, text.clone());
+            return self.done(reply, Err(text));
+        }
+        self.send(AgentCommand::SetThinking { value }, reply);
+    }
+
+    /// What the open session's agent offers to switch to, when the live
+    /// path would take a command (otherwise [`Self::submit`] says why it
+    /// does not: read-only, keyed sends only, not connected).
+    fn offered(&self) -> Option<crate::agent::ModelSettingsData> {
+        let open = self
+            .open
+            .as_ref()
+            .filter(|o| o.conn.control && !o.conn.keyed && o.conn.is_live())?;
+        Some(open.transcript.model_settings())
+    }
+
     /// `cmd` in the open session's agent's format, with command id `id`
     /// when given.
     pub(super) fn encode(

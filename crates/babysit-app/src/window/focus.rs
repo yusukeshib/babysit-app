@@ -149,6 +149,29 @@ impl WindowView {
         cx: &mut Context<Self>,
     ) {
         let m = &e.keystroke.modifiers;
+        // A searchable menu takes what is typed as its filter.
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|c| c.filter.is_some())
+            && !(m.control || m.platform || m.function)
+        {
+            let typed = if e.keystroke.key == "backspace" {
+                Some(None)
+            } else {
+                e.keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+                    .map(Some)
+            };
+            if let Some(text) = typed
+                && self.menu_type(text, cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if m.control || m.platform || m.function || !self.focus_is_idle(window, cx) {
             return;
         }
