@@ -152,6 +152,8 @@
                   { "label": "Running Only", "checked": "$.filter.running_only", "action": { "name": "toggle_filter", "field": "running_only" } },
                   { "separator": true },
                   { "header": "Hosts" },
+                  { "label": "Online Only", "checked": "$.filter.online_only", "action": { "name": "toggle_filter", "field": "online_only" } },
+                  { "separator": true },
                   { "label": "All Hosts", "checked": "$.filter.all_hosts", "action": { "name": "set_filter", "field": "hosts", "value": "all" } },
                   { "label": "{{ item.label }}", "for_each": "$.filter.host_items", "checked": "item.checked", "action": { "name": "toggle_filter", "field": "hosts", "value": "{{ item.host }}" } },
                   { "separator": true },

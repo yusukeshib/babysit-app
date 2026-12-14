@@ -556,7 +556,7 @@ impl Engine {
         key: &str,
         shown: &mut Option<Vec<&'a SessionInfo>>,
     ) -> Value {
-        let rows = || self.list.filter.apply(&self.list.sessions, &self.list.tags);
+        let rows = || self.list.shown();
         match key {
             "session" => to_value(self.session_data()),
             "current" => {
