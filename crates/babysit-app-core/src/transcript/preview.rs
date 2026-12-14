@@ -13,6 +13,11 @@
 //!   result is often that short, so its preview was the whole result and
 //!   collapsing the block hid only the arguments. An error shows like the
 //!   fallback.
+//! - `tool_search`: nothing, for the same reason as `grep`: its result
+//!   (one line per tool it loaded, with that tool's description) is
+//!   rarely more than ten lines, but its lines are long, so a preview
+//!   was the whole result. Its header carries the query. An error shows
+//!   like the fallback.
 //! - any other tool: the first 10 lines of the result
 //!   (`FALLBACK_PREVIEW_LINES`).
 //!
@@ -66,7 +71,7 @@ pub fn tool_preview(name: &str, args: &Value, result: &str, is_error: bool) -> P
         return Preview::default();
     }
     let (source, pick): (&str, Pick) = match name {
-        "edit" | "read" | "grep" if !is_error => ("", Pick::None),
+        "edit" | "read" | "grep" | "tool_search" if !is_error => ("", Pick::None),
         "write" if !is_error => (
             args.get("content").and_then(Value::as_str).unwrap_or(""),
             Pick::Head(WRITE_LINES),
@@ -156,8 +161,8 @@ mod tests {
     }
 
     #[test]
-    fn read_edit_and_grep_show_only_the_header_unless_they_fail() {
-        for tool in ["read", "edit", "grep"] {
+    fn read_edit_grep_and_tool_search_show_only_the_header_unless_they_fail() {
+        for tool in ["read", "edit", "grep", "tool_search"] {
             assert_eq!(
                 tool_preview(tool, &json!({}), &numbered(30), false),
                 Preview::default(),
