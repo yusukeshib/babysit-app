@@ -16,7 +16,7 @@ fn reads_hosts_list_events_status_and_log() {
     let t = TailnetTransport::new();
     async_io::block_on(async {
         let hosts = t.hosts(std::slice::from_ref(&host)).await.unwrap();
-        assert!(hosts.contains(&host), "{hosts:?}");
+        assert!(hosts.iter().any(|h| h.host == host), "{hosts:?}");
         eprintln!("hosts: {hosts:?}");
 
         let rows = t.list(&host, SessionScope::ALL).await.unwrap();

@@ -9,7 +9,9 @@
 //! per part:
 //!
 //! - `list.json`: each host's last rows, with when its list was last known
-//!   to be followed, and the last answer of `babysit hosts`;
+//!   to be followed, and the last answer of `babysit hosts` (`hosts`, and
+//!   apart those it reported offline, `offline_hosts`, which are not
+//!   dialed at the next start);
 //! - `outbox.json`: the outbox entries not written to their agent yet
 //!   (queued, being sent, failed; an entry of an agent other than pi says
 //!   which, `agent`) and the sessions whose input may end inside a line
@@ -76,7 +78,7 @@ use super::stale::Seen;
 use super::{Engine, Reply};
 use crate::agent::OpenDialog;
 use crate::driver::NoticeLevel;
-use crate::transport::{SessionInfo, SessionRef};
+use crate::transport::{RemoteHost, SessionInfo, SessionRef};
 
 /// The format of the store's files: a store of another one is dropped.
 pub(super) const FORMAT: &str = "1";
@@ -116,7 +118,7 @@ pub(super) struct Store {
 struct Written {
     version: bool,
     /// The list's revision and `babysit hosts` answer.
-    list: Option<(u64, Option<Vec<String>>)>,
+    list: Option<(u64, Option<Vec<RemoteHost>>)>,
     outbox: Option<Vec<u8>>,
     dialogs: Option<Vec<u8>>,
     mirrors: Option<Vec<u8>>,
@@ -164,7 +166,9 @@ pub(super) struct Loaded {
 
 /// The stored session list.
 struct StoredList {
-    hosts: Option<Vec<String>>,
+    /// The last answer of `babysit hosts`: those of `offline_hosts`
+    /// offline, the others not known to be either.
+    hosts: Option<Vec<RemoteHost>>,
     /// By host: when its list was last known to be followed, and its rows.
     lists: BTreeMap<String, (Option<u64>, Vec<Arc<SessionInfo>>)>,
 }
@@ -303,12 +307,25 @@ fn read_part(dir: &Path, name: &str, problems: &mut Vec<String>) -> Option<Value
     }
 }
 
-/// The stored list; what cannot be read is left out.
+/// The stored list; what cannot be read is left out. Without
+/// `offline_hosts` (written by an earlier version), no host is known to
+/// be offline.
 fn parse_list(v: &Value) -> StoredList {
-    let hosts = v.get("hosts").and_then(Value::as_array).map(|hs| {
-        hs.iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
+    let strings = |key: &str| {
+        v.get(key).and_then(Value::as_array).map(|hs| {
+            hs.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+    };
+    let offline = strings("offline_hosts").unwrap_or_default();
+    let hosts = strings("hosts").map(|hs| {
+        hs.into_iter()
+            .map(|host| RemoteHost {
+                online: offline.contains(&host).then_some(false),
+                host,
+            })
             .collect()
     });
     let mut lists = BTreeMap::new();
@@ -474,7 +491,12 @@ impl Engine {
         }
         list.seen = Seen::stored(list.host_seen.values().copied().max());
         if let Some(hosts) = &stored.hosts {
-            list.hosts = hosts.clone();
+            list.hosts = hosts.iter().map(|h| h.host.clone()).collect();
+            list.offline_hosts = hosts
+                .iter()
+                .filter(|h| h.is_offline())
+                .map(|h| h.host.clone())
+                .collect();
         }
         list.sessions = rows.values().flatten().cloned().collect();
         list.listed = Arc::new(
@@ -567,7 +589,7 @@ impl Engine {
             files.push((VERSION_FILE, format!("{FORMAT}\n").into_bytes()));
         }
         let hosts =
-            (self.list.hosts_read || !self.list.hosts.is_empty()).then(|| self.list.hosts.clone());
+            (self.list.hosts_read || !self.list.hosts.is_empty()).then(|| self.list.remote_hosts());
         let key = (self.list.list_rev, hosts);
         if self.store.written.list.as_ref() != Some(&key) {
             files.push((LIST_FILE, self.list_bytes(key.1.as_deref())));
@@ -605,8 +627,9 @@ impl Engine {
 
     /// `list.json`: every host's rows (in their order) with when its list
     /// was last known to be followed (now, for one followed now), and the
-    /// last answer of `babysit hosts`.
-    fn list_bytes(&self, hosts: Option<&[String]>) -> Vec<u8> {
+    /// last answer of `babysit hosts`: its hosts (`hosts`, as earlier
+    /// versions read it) and those it reported offline (`offline_hosts`).
+    fn list_bytes(&self, hosts: Option<&[RemoteHost]>) -> Vec<u8> {
         let list = &self.list;
         let mut lists: BTreeMap<&str, (Option<u64>, Vec<&Value>)> = BTreeMap::new();
         for h in list.host_seen.keys() {
@@ -627,7 +650,14 @@ impl Engine {
             .into_iter()
             .map(|(h, (seen_at, rows))| (h.to_owned(), json!({"seen_at": seen_at, "rows": rows})))
             .collect();
-        to_bytes(&json!({ "hosts": hosts, "lists": lists }))
+        let offline: Vec<&str> = hosts
+            .into_iter()
+            .flatten()
+            .filter(|h| h.is_offline())
+            .map(|h| h.host.as_str())
+            .collect();
+        let hosts: Option<Vec<&str>> = hosts.map(|hs| hs.iter().map(|h| h.host.as_str()).collect());
+        to_bytes(&json!({ "hosts": hosts, "offline_hosts": offline, "lists": lists }))
     }
 
     /// `dialogs.json`: the dialogs answered (oldest first) and those left
@@ -791,11 +821,32 @@ mod tests {
                 "ts://b": "nonsense",
             },
         }));
-        assert_eq!(stored.hosts, Some(vec!["ts://a".to_owned()]));
+        assert_eq!(stored.hosts, Some(vec![RemoteHost::new("ts://a")]));
         let (seen, rows) = &stored.lists["ts://a"];
         assert_eq!(*seen, Some(7));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].host, "ts://a");
         assert_eq!(stored.lists["ts://b"], (None, Vec::new()));
+    }
+
+    /// The hosts `babysit hosts` last reported offline are offline; a
+    /// list of an earlier version, without them, knows none to be.
+    #[test]
+    fn stored_offline_hosts_are_offline() {
+        let stored = parse_list(&json!({
+            "hosts": ["ts://a", "ts://b"],
+            "offline_hosts": ["ts://b", "ts://gone", 3],
+            "lists": {},
+        }));
+        let offline = RemoteHost {
+            host: "ts://b".into(),
+            online: Some(false),
+        };
+        assert_eq!(stored.hosts, Some(vec![RemoteHost::new("ts://a"), offline]));
+        let earlier = parse_list(&json!({"hosts": ["ts://a", "ts://b"], "lists": {}}));
+        assert_eq!(
+            earlier.hosts,
+            Some(vec![RemoteHost::new("ts://a"), RemoteHost::new("ts://b")])
+        );
     }
 }

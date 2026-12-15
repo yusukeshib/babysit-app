@@ -59,7 +59,8 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     babysit without `--key`) is an error. It cannot list hosts by itself:
     `Transport::hosts` gets the hosts known so far, asks them all at once
     (`babysit hosts --json`) and takes the first answer, learning their
-    addresses; until then a host is dialed by its MagicDNS name
+    addresses and whether Tailscale has them online (a known host the
+    answer does not name is not known to be either); until then a host is dialed by its MagicDNS name
     `babysit-<name>`. The iOS app keeps the learned addresses in
     `tailnet-addresses.json` in its configuration directory
     (`TailnetTransport::with_address_file`), so a start dials them at
@@ -318,7 +319,19 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   while it fails or sooner on the wake, and at once when the fixed hosts change; an answer to a
   call made before that change is dropped). Hosts that
   appear get a watcher; hosts that go take their watcher and rows along;
-  `$.hosts` follows. Each host's first snapshot is shown at once; later
+  `$.hosts` follows. `Transport::hosts` returns each host with its
+  `online` (`RemoteHost`; `true`/`false` from babysit 0.24's `online`,
+  else not known): a host it reports offline (Tailscale's view: a node
+  that was terminated but is still registered is offline) that is not
+  fixed gets no watcher, its watcher goes if it had one, its rows stay
+  (as a failed host's), and it fails at once with the error `offline`
+  (`watch::OFFLINE`), so its header is red, Online Only leaves it out and
+  it counts as reported for `list_loaded`, without waiting for a dial to
+  time out. It stays in the host set (`$.hosts`, links, the store). Once
+  `babysit hosts` reports it online (or no longer says), it is followed
+  again, connecting (`item.connecting`) until its new stream reports.
+  Fixed hosts are followed whatever `babysit hosts` says. babysit
+  without `online` is followed as before. Each host's first snapshot is shown at once; later
   changes are applied every 0.5 s. The list counts as loaded
   (`$.deck.list_loaded`) once every known host has reported its snapshot
   or an error. A host whose babysit rejects the `events` command line
@@ -346,7 +359,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   `item.error`).
   At start, the rows and the `babysit hosts` answer the store kept
   show at once: the stored hosts are followed at once (until `babysit
-  hosts` answers, so on iOS no host waits for that call), and each
+  hosts` answers, so on iOS no host waits for that call), but those it
+  last reported offline, which fail at once as above, and each
   host's stored rows show until its first snapshot of this run replaces
   them (its stored ended rows until its ended rows arrive, when they are
   needed then). The store keeps the rows shown: those of the streams and
@@ -809,8 +823,22 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   a host everywhere (`$.host_items`, host rows, `host_label`s, the
   filter's host items); `sessions::host_name`, the host's own name, is
   what notices and errors use.
-- **`state.json`** (the filter, collapsed hosts, the session opened last)
-  is read value by value: a value the app cannot read (a kind or field
+- **Hidden hosts** (Hide While Offline): `hide_host` adds a host to
+  `hidden_hosts` in `state.json` (beside the filter, not in it: Reset
+  Filter keeps it) and `show_host` takes it out; `local` cannot be
+  hidden. A hidden host is left out while it is not in
+  `connected_hosts` (offline, failed, or still being connected at
+  start), and shows as usual while it is: `SessionList::hides_host`
+  gives `HostState::hidden`, which `Filter::shows_host` checks, so the
+  sidebar's sections and rows, `$.filter`'s counts and
+  `open_adjacent_session` agree; `$.filter.host_items` (except a host
+  the filter names) and `$.host_items` (the New Session hosts) leave it
+  out too. It stays in `$.hosts` and in the host set: hiding changes
+  only what shows, never what is followed. `$.hidden_hosts` lists the
+  hidden hosts (for the Settings sheet) and a host row's `hidden` says
+  it is one. They are the app's own state: no `writes_session` action.
+- **`state.json`** (the filter, collapsed hosts, the session opened
+  last, the hosts added, the hidden hosts) is read value by value: a value the app cannot read (a kind or field
   of a newer version) loses only itself, and a copy of the file is kept
   as `state.json.bad` before it is saved again. The `tags` of earlier
   versions (sessions' color tags) are ignored without a word. A
@@ -848,7 +876,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   again from babysit, except the outbox, whose entries are nowhere else
   until babysit has them. It is the app's `store/` directory (beside
   `state.json`): `list.json` (each host's last rows with when its list was
-  last known to be followed, and the last `babysit hosts` answer),
+  last known to be followed, and the last `babysit hosts` answer:
+  `hosts`, an array of strings as earlier versions read it, and apart
+  `offline_hosts`, those it reported offline, which are not dialed at
+  the next start; a file without it knows no host to be offline),
   `outbox.json` (the entries not written yet, each with its agent as
   `agent` unless it is pi's, so entries kept before there were other
   agents read as pi's; and the sessions whose input may be torn),

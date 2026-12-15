@@ -278,14 +278,20 @@ impl Transport for Fake {
         anyhow::bail!("events instead")
     }
     /// `ts://h1` and the remote hosts of the rows.
-    async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
+    async fn hosts(
+        &self,
+        _known: &[String],
+    ) -> Result<Vec<babysit_app_core::transport::RemoteHost>> {
         let mut hosts = vec!["ts://h1".to_owned()];
         for r in self.rows.lock().unwrap().iter() {
             if r.host != "local" && !hosts.contains(&r.host) {
                 hosts.push(r.host.clone());
             }
         }
-        Ok(hosts)
+        Ok(hosts
+            .into_iter()
+            .map(babysit_app_core::transport::RemoteHost::new)
+            .collect())
     }
     async fn run(&self, spec: &RunSpec) -> Result<SessionRef> {
         let mut log = self.log.lock().unwrap();

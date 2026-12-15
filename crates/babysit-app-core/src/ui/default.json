@@ -1002,6 +1002,35 @@
             ]
           },
           {
+            "id": "settings-hidden-hosts",
+            "type": "column",
+            "gap": 8,
+            "visible": "$.hidden_hosts",
+            "children": [
+              { "id": "settings-hidden-hosts-label", "type": "text", "text": "Hidden Hosts", "truncate": true },
+              {
+                "id": "settings-hidden-host",
+                "type": "for_each",
+                "items": "$.hidden_hosts",
+                "children": [
+                  {
+                    "id": "settings-hidden-host-row",
+                    "type": "row",
+                    "gap": 8,
+                    "align": "center",
+                    "children": [
+                      { "id": "settings-hidden-host-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
+                      { "id": "settings-hidden-host-name", "type": "text", "text": "{{ item.name }}", "style": "tertiary", "truncate": true, "visible": "item.custom_label" },
+                      { "id": "settings-hidden-host-gap", "type": "row", "grow": true },
+                      { "id": "settings-hidden-host-show", "type": "button", "label": "Show", "variant": "tinted", "action": { "name": "show_host", "host": "{{ item.host }}" } }
+                    ]
+                  }
+                ]
+              },
+              { "id": "settings-hidden-hosts-help", "type": "text", "text": "Hidden hosts show only while connected. Hide a host with its section's menu (Hide While Offline).", "style": "secondary" }
+            ]
+          },
+          {
             "id": "settings-buttons",
             "type": "row",
             "gap": 8,
@@ -1031,7 +1060,9 @@
             "padding_x": 4,
             "gap": 6,
             "context_menu": [
-              { "label": "Rename…", "action": "begin_rename_host" }
+              { "label": "Rename…", "action": "begin_rename_host" },
+              { "label": "Hide While Offline", "action": "hide_host", "visible": "item.can_hide" },
+              { "label": "Show While Offline", "action": "show_host", "visible": "item.hidden" }
             ],
             "children": [
               { "id": "host-open", "type": "icon", "symbol": "chevron_down", "style": "tertiary", "visible": "!item.collapsed" },

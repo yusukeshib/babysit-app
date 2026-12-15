@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 
 use super::check::Issue;
 use super::path::Segment;
-use crate::engine::data::{CurrentData, DeckData, ScreenData, SessionData};
+use crate::engine::data::{CurrentData, DeckData, HiddenHostItem, ScreenData, SessionData};
 use crate::filter::FilterData;
 use crate::host_labels::HostItem;
 use crate::sessions::SidebarItem;
@@ -100,8 +100,14 @@ pub struct DataModel {
     hosts: Vec<String>,
     /// The hosts of `hosts`, in its order, with their names: their own,
     /// their label (`babysit host-label`, set with `rename_host`), and the
-    /// one the app shows.
+    /// one the app shows. A hidden host (`$.hidden_hosts`) is left out
+    /// while its list is not followed.
     host_items: Vec<HostItem>,
+    /// The hosts hidden with `hide_host` (Hide While Offline), in the
+    /// order they were hidden: each is left out of `sessions`, `filter`
+    /// and `host_items` while its list is not followed, until `show_host`.
+    /// Saved in `~/.config/babysit-app/state.json`.
+    hidden_hosts: Vec<HiddenHostItem>,
     /// Session list and action status.
     deck: DeckData<'static>,
     /// The window's own state: its sheets, its toasts, the app update,

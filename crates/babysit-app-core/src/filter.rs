@@ -92,6 +92,10 @@ pub struct HostState {
     /// It has a running session of a kind the filter shows (see
     /// [`Filter::active_hosts`]).
     pub active: bool,
+    /// It is hidden (Hide While Offline, [`SavedState::hidden_hosts`])
+    /// and its list is not followed now: left out whatever the filter
+    /// says.
+    pub hidden: bool,
 }
 
 impl Default for Filter {
@@ -136,11 +140,12 @@ impl Filter {
     /// Whether the filter shows `host` (its section and sessions): a host
     /// it names (every host when it names none), with Online Only one
     /// that is not offline (its list failed), and with Active Only one
-    /// that is active.
+    /// that is active; never one that is hidden ([`HostState::hidden`]).
     pub fn shows_host(&self, host: &str, state: HostState) -> bool {
         (self.hosts.is_empty() || self.hosts.iter().any(|h| h == host))
             && !(self.online_only && state.offline)
             && !(self.active_only && !state.active)
+            && !state.hidden
     }
 
     /// The hosts of `list` with a running session of a kind the filter
@@ -186,24 +191,17 @@ impl Filter {
         true
     }
 
-    /// The rows of `list` that pass, in list order; `offline` tells the
-    /// hosts whose list failed, and the hosts active are `list`'s
-    /// ([`Self::active_hosts`]).
+    /// The rows of `list` that pass, in list order; `host` tells each
+    /// host's state (its `active` as [`Self::active_hosts`] tells it of
+    /// `list`).
     pub fn apply<'a, S: Borrow<SessionInfo>>(
         &self,
         list: &'a [S],
-        offline: impl Fn(&str) -> bool,
+        host: impl Fn(&str) -> HostState,
     ) -> Vec<&'a SessionInfo> {
-        let active = self.active_hosts(list);
         list.iter()
             .map(Borrow::borrow)
-            .filter(|s| {
-                let host = HostState {
-                    offline: offline(&s.host),
-                    active: active.contains(s.host.as_str()),
-                };
-                self.matches(s, host)
-            })
+            .filter(|s| self.matches(s, host(&s.host)))
             .collect()
     }
 
@@ -288,26 +286,32 @@ impl Filter {
         list: &[S],
         hosts: &[String],
         labels: &HostLabels,
+        hidden: impl Fn(&str) -> bool,
         shown: usize,
     ) -> Value {
-        serde_json::to_value(self.data(list, hosts, labels, shown)).expect("the filter serializes")
+        serde_json::to_value(self.data(list, hosts, labels, hidden, shown))
+            .expect("the filter serializes")
     }
 
     /// `$.filter`: the criteria, one flag per kind, the host choice for a
     /// host select (`all`, or the one host chosen) and its options (`all`,
     /// `hosts`: the known hosts, `local` first where there is one; then
-    /// hosts seen in the list; named as `labels` says), and the counts.
+    /// hosts seen in the list; named as `labels` says; without the hosts
+    /// `hidden` tells, [`HostState::hidden`], unless the filter names
+    /// them), and the counts.
     pub fn data<S: Borrow<SessionInfo>>(
         &self,
         list: &[S],
         hosts: &[String],
         labels: &HostLabels,
+        hidden: impl Fn(&str) -> bool,
         shown: usize,
     ) -> FilterData<'_> {
         let mut choices = vec![ALL_HOSTS.to_owned()];
         for h in hosts
             .iter()
             .chain(list.iter().map(|s| &s.borrow().host))
+            .filter(|h| !hidden(h.as_str()))
             .chain(&self.hosts)
         {
             if !choices.contains(h) {
@@ -420,6 +424,11 @@ pub struct SavedState {
     /// The view a process opens with: the one chosen last.
     #[serde(skip_serializing_if = "SavedView::is_default")]
     pub process_view: SavedView,
+    /// Hosts left out while their list is not followed (Hide While
+    /// Offline, `hide_host`), in the order they were hidden. Not part of
+    /// the filter: Reset Filter keeps them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_hosts: Vec<String>,
 }
 
 /// A process's view as saved in the state file.
@@ -466,6 +475,7 @@ impl SavedState {
             "last_session",
             "hosts",
             "process_view",
+            "hidden_hosts",
         ];
         known.extend(Self::RETIRED_FIELDS);
         let mut dropped = unknown_keys(&fields, &known, "");
@@ -485,6 +495,8 @@ impl SavedState {
             .flatten(),
             hosts: field(&fields, "hosts", "hosts", &mut dropped).unwrap_or_default(),
             process_view: field(&fields, "process_view", "process_view", &mut dropped)
+                .unwrap_or_default(),
+            hidden_hosts: field(&fields, "hidden_hosts", "hidden_hosts", &mut dropped)
                 .unwrap_or_default(),
         };
         Ok((state, dropped))
@@ -640,11 +652,20 @@ mod tests {
         ]
     }
 
+    /// The rows `f` shows of `list`, `offline` telling the hosts whose
+    /// list failed.
+    fn ids_with(f: &Filter, list: &[SessionInfo], offline: impl Fn(&str) -> bool) -> Vec<String> {
+        let active = f.active_hosts(list);
+        let state = |h: &str| HostState {
+            offline: offline(h),
+            active: active.contains(h),
+            hidden: false,
+        };
+        f.apply(list, state).iter().map(|s| s.id.clone()).collect()
+    }
+
     fn ids(f: &Filter, list: &[SessionInfo]) -> Vec<String> {
-        f.apply(list, |_| false)
-            .iter()
-            .map(|s| s.id.clone())
-            .collect()
+        ids_with(f, list, |_| false)
     }
 
     fn all() -> Filter {
@@ -683,13 +704,7 @@ mod tests {
 
         // Online Only leaves out the hosts whose list failed, together
         // with the hosts the filter names.
-        let offline = |h: &str| h == "ts://a";
-        let online_ids = |f: &Filter| -> Vec<String> {
-            f.apply(&list, offline)
-                .iter()
-                .map(|s| s.id.clone())
-                .collect()
-        };
+        let online_ids = |f: &Filter| ids_with(f, &list, |h| h == "ts://a");
         let mut f = all();
         assert_eq!(online_ids(&f).len(), list.len(), "off: every host");
         f.online_only = true;
@@ -697,10 +712,12 @@ mod tests {
         let offline = HostState {
             offline: true,
             active: true,
+            hidden: false,
         };
         let online = HostState {
             offline: false,
             active: true,
+            hidden: false,
         };
         assert!(!f.shows_host("ts://a", offline));
         assert!(f.shows_host("ts://b", online));
@@ -734,6 +751,23 @@ mod tests {
         f.online_only = true;
         f.kinds = vec![SessionKind::Process];
         assert_eq!(online_ids(&f), ["build"], "both");
+
+        // A hidden host is left out whatever the filter says.
+        let hidden = HostState {
+            hidden: true,
+            ..online
+        };
+        let f = all();
+        assert!(!f.shows_host("ts://a", hidden));
+        let shown: Vec<&str> = f
+            .apply(&list, |h| HostState {
+                hidden: h == "ts://a",
+                ..online
+            })
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(shown, ["deck1", "build", "sleepy"]);
 
         let mut f = all();
         // id and command (exec wrapper or not), case-insensitive; every
@@ -818,15 +852,11 @@ mod tests {
     fn data_model() {
         let list = rows();
         let f = Filter::default();
-        let shown = f.apply(&list, |_| false).len();
+        let shown = ids(&f, &list).len();
         let mut labels = HostLabels::default();
         labels.set("ts://c", Some("Cloud"));
-        let v = f.to_value(
-            &list,
-            &["local".into(), "ts://a".into(), "ts://c".into()],
-            &labels,
-            shown,
-        );
+        let hosts = ["local".into(), "ts://a".into(), "ts://c".into()];
+        let v = f.to_value(&list, &hosts, &labels, |_| false, shown);
         assert_eq!(v["kind_deck"], true);
         assert_eq!(v["kind_pi_rpc"], true);
         assert_eq!(v["kind_claude"], true);
@@ -853,9 +883,21 @@ mod tests {
             (v["shown"].clone(), v["total"].clone(), v["hidden"].clone()),
             (json!(2), json!(5), json!(3))
         );
+        // Hidden hosts are left out of the host choices, unless the
+        // filter names them.
+        let hidden = |h: &str| h == "ts://a" || h == "ts://c";
+        let v = f.to_value(&list, &hosts, &labels, hidden, shown);
+        assert_eq!(v["host_choices"], json!(["all", "local", "ts://b"]));
+        let mut named = f.clone();
+        named.hosts = vec!["ts://c".into()];
+        let v = named.to_value(&list, &hosts, &labels, hidden, 0);
+        assert_eq!(
+            v["host_choices"],
+            json!(["all", "local", "ts://b", "ts://c"])
+        );
         let mut f = f;
         f.hosts = vec!["ts://z".into()];
-        let v = f.to_value(&list, &[], &HostLabels::default(), 0);
+        let v = f.to_value(&list, &[], &HostLabels::default(), |_| false, 0);
         assert_eq!(v["host_choice"], "ts://z");
         assert!(
             v["host_choices"]
@@ -892,6 +934,13 @@ mod tests {
         let active = parse(r#"{"filter": {"active_only": true}}"#).unwrap();
         assert!(active.filter.active_only);
         assert_ne!(active.filter, Filter::default());
+        // Hidden hosts are kept beside the filter, and written only when
+        // there are some.
+        let hidden = parse(r#"{"hidden_hosts": ["ts://gone", "ts://old"]}"#).unwrap();
+        assert_eq!(hidden.hidden_hosts, ["ts://gone", "ts://old"]);
+        assert_eq!(hidden.filter, Filter::default());
+        assert_eq!(parse(&hidden.to_json()).unwrap(), hidden);
+        assert!(!SavedState::default().to_json().contains("hidden_hosts"));
         // A filter saved before Claude sessions keeps its kinds as saved
         // (it no longer equals the default, which shows them).
         let old = parse(r#"{"filter": {"kinds": ["deck", "pi_rpc"]}}"#).unwrap();
@@ -975,7 +1024,7 @@ mod tests {
             "../tests/fixtures/babysit-list-all-kinds.json"
         ))
         .unwrap();
-        let shown = Filter::default().apply(&list, |_| false);
+        let shown = Filter::default().apply(&list, |_| HostState::default());
         assert!(!shown.is_empty());
         assert!(
             shown

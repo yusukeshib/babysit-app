@@ -20,8 +20,8 @@ use babysit_app_core::pi::sync::{Command, run_session};
 use babysit_app_core::screen::Screen;
 use babysit_app_core::transcript::{ItemBody, Transcript};
 use babysit_app_core::transport::{
-    Attachment, CliTransport, KeyedSend, LogFilter, LogStream, RunSpec, SessionInfo, SessionRef,
-    SessionScope, SessionStatus, Transport,
+    Attachment, CliTransport, KeyedSend, LogFilter, LogStream, RemoteHost, RunSpec, SessionInfo,
+    SessionRef, SessionScope, SessionStatus, Transport,
 };
 use babysit_app_core::update::Update;
 use futures::channel::mpsc;
@@ -118,7 +118,7 @@ impl Transport for CuttingTransport {
     async fn list(&self, host: &str, scope: SessionScope) -> Result<Vec<SessionInfo>> {
         self.inner.list(host, scope).await
     }
-    async fn hosts(&self, known: &[String]) -> Result<Vec<String>> {
+    async fn hosts(&self, known: &[String]) -> Result<Vec<RemoteHost>> {
         self.inner.hosts(known).await
     }
     async fn run(&self, spec: &RunSpec) -> Result<SessionRef> {

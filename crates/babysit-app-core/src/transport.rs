@@ -385,11 +385,45 @@ pub fn parse_list(json: &[u8]) -> Result<Vec<SessionInfo>> {
         .collect())
 }
 
-/// Parses `babysit hosts --json` into `--host` values (`ts://<name>`).
+/// A remote host as `babysit hosts` lists it (see [`Transport::hosts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteHost {
+    /// The `--host` value (`ts://<name>`).
+    pub host: String,
+    /// Whether the host is on the tailnet now, as babysit reports it
+    /// (Tailscale's view: a node that was terminated but is still
+    /// registered is offline): `None` when babysit does not say.
+    pub online: Option<bool>,
+}
+
+impl RemoteHost {
+    /// `host`, its online state not known.
+    pub fn new(host: impl Into<String>) -> Self {
+        Self {
+            host: host.into(),
+            online: None,
+        }
+    }
+
+    /// babysit reports the host offline.
+    pub fn is_offline(&self) -> bool {
+        self.online == Some(false)
+    }
+}
+
+/// A `babysit hosts --json` row's `online`: `true` or `false`; `None`
+/// when it is missing, `null` or not a boolean.
+pub(crate) fn row_online(row: &Value) -> Option<bool> {
+    row.get("online").and_then(Value::as_bool)
+}
+
+/// Parses `babysit hosts --json` into `--host` values (`ts://<name>`),
+/// each with its online state (`online`).
 ///
-/// babysit 0.20.0 prints objects with `host` (`ts://<name>`) and `name`;
-/// plain strings are accepted too.
-pub fn parse_hosts(json: &[u8]) -> Result<Vec<String>> {
+/// babysit 0.20.0 prints objects with `host` (`ts://<name>`) and `name`
+/// (0.24 adds `online`); plain strings are accepted too, their online
+/// state not known.
+pub fn parse_hosts(json: &[u8]) -> Result<Vec<RemoteHost>> {
     let v: Value = serde_json::from_slice(json).context("hosts JSON")?;
     let rows = v
         .as_array()
@@ -397,14 +431,19 @@ pub fn parse_hosts(json: &[u8]) -> Result<Vec<String>> {
     Ok(rows
         .iter()
         .filter_map(|h| {
-            h.as_str()
+            let host = h
+                .as_str()
                 .map(str::to_owned)
                 .or_else(|| h.get("host").and_then(Value::as_str).map(str::to_owned))
                 .or_else(|| {
                     h.get("name")
                         .and_then(Value::as_str)
                         .map(|n| format!("ts://{n}"))
-                })
+                })?;
+            Some(RemoteHost {
+                host,
+                online: row_online(h),
+            })
         })
         .collect())
 }
@@ -780,10 +819,11 @@ pub trait Transport: Send + Sync + 'static {
     fn base_hosts(&self) -> Vec<String> {
         vec!["local".to_owned()]
     }
-    /// Remote hosts, as `--host` values (`local` is not included).
-    /// `known` are the hosts known so far, which a transport that cannot
-    /// list hosts on its own asks (and includes).
-    fn hosts(&self, known: &[String]) -> impl Future<Output = Result<Vec<String>>> + Send;
+    /// Remote hosts, as `--host` values (`local` is not included), each
+    /// with whether babysit reports it online. `known` are the hosts
+    /// known so far, which a transport that cannot list hosts on its own
+    /// asks (and includes).
+    fn hosts(&self, known: &[String]) -> impl Future<Output = Result<Vec<RemoteHost>>> + Send;
     /// This machine as other machines name it, `ts://<name>` (the form
     /// [`Self::hosts`] lists), when its `babysit serve` is on the tailnet.
     /// `None` when it has no tailnet identity (or the transport cannot
@@ -889,7 +929,7 @@ trait DynTransport: Send + Sync + 'static {
         scope: SessionScope,
     ) -> BoxFuture<'a, Vec<SessionInfo>>;
     fn dyn_base_hosts(&self) -> Vec<String>;
-    fn dyn_hosts<'a>(&'a self, known: &'a [String]) -> BoxFuture<'a, Vec<String>>;
+    fn dyn_hosts<'a>(&'a self, known: &'a [String]) -> BoxFuture<'a, Vec<RemoteHost>>;
     fn dyn_self_host(&self) -> BoxFuture<'_, Option<String>>;
     fn dyn_run<'a>(&'a self, spec: &'a RunSpec) -> BoxFuture<'a, SessionRef>;
     fn dyn_kill<'a>(&'a self, session: &'a SessionRef) -> BoxFuture<'a, ()>;
@@ -963,7 +1003,7 @@ impl<T: Transport> DynTransport for T {
     ) -> BoxFuture<'a, Vec<SessionInfo>> {
         Box::pin(self.list(host, scope))
     }
-    fn dyn_hosts<'a>(&'a self, known: &'a [String]) -> BoxFuture<'a, Vec<String>> {
+    fn dyn_hosts<'a>(&'a self, known: &'a [String]) -> BoxFuture<'a, Vec<RemoteHost>> {
         Box::pin(self.hosts(known))
     }
     fn dyn_self_host(&self) -> BoxFuture<'_, Option<String>> {
@@ -1063,7 +1103,7 @@ impl Transport for SharedTransport {
     fn base_hosts(&self) -> Vec<String> {
         self.0.dyn_base_hosts()
     }
-    async fn hosts(&self, known: &[String]) -> Result<Vec<String>> {
+    async fn hosts(&self, known: &[String]) -> Result<Vec<RemoteHost>> {
         self.0.dyn_hosts(known).await
     }
     async fn self_host(&self) -> Result<Option<String>> {
@@ -1724,7 +1764,7 @@ impl Transport for CliTransport {
     }
 
     /// `babysit hosts` of this machine, which lists them on its own.
-    async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
+    async fn hosts(&self, _known: &[String]) -> Result<Vec<RemoteHost>> {
         let mut c = self.base_command();
         c.args(args::hosts());
         parse_hosts(&self.output(c).await?)
@@ -2145,10 +2185,35 @@ mod tests {
     fn parses_recorded_hosts() {
         let hosts = parse_hosts(HOSTS_FIXTURE).unwrap();
         assert!(!hosts.is_empty());
-        assert!(hosts.iter().all(|h| h.starts_with("ts://")), "{hosts:?}");
+        assert!(
+            hosts.iter().all(|h| h.host.starts_with("ts://")),
+            "{hosts:?}"
+        );
         assert_eq!(
             parse_hosts(br#"["ts://a", {"name": "b"}]"#).unwrap(),
-            ["ts://a", "ts://b"]
+            [RemoteHost::new("ts://a"), RemoteHost::new("ts://b")]
+        );
+        // `online` as babysit 0.24 reports it; `null`, missing or not a
+        // boolean: not known.
+        let rows = br#"[
+            {"host": "ts://up", "online": true},
+            {"host": "ts://gone", "name": "gone", "online": false},
+            {"name": "null", "online": null},
+            {"name": "odd", "online": "yes"}
+        ]"#;
+        let online: Vec<(String, Option<bool>)> = parse_hosts(rows)
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.host, h.online))
+            .collect();
+        assert_eq!(
+            online,
+            [
+                ("ts://up".to_owned(), Some(true)),
+                ("ts://gone".to_owned(), Some(false)),
+                ("ts://null".to_owned(), None),
+                ("ts://odd".to_owned(), None),
+            ]
         );
     }
 

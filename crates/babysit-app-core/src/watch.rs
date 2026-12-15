@@ -86,6 +86,9 @@ pub const RECONNECT_GRACE: Duration = if cfg!(test) {
 };
 /// What the list says of such a host after [`RECONNECT_GRACE`].
 pub const RECONNECTING: &str = "reconnecting\u{2026}";
+/// What the list says of a host that is not followed because `babysit
+/// hosts` reports it offline (see [`HostSessions::set_offline`]).
+pub const OFFLINE: &str = "offline";
 /// The longest pause before a host's ended rows are read again after a
 /// failure: their list is large (it may be what times out), and the wake
 /// still cuts the pause short.
@@ -376,6 +379,22 @@ impl HostSessions {
     /// it reconnects.
     pub fn is_down(&self, host: &str) -> bool {
         self.errors.contains_key(host) || self.reconnecting.contains(host)
+    }
+
+    /// `host` is not followed because `babysit hosts` reports it offline:
+    /// it fails at once with [`OFFLINE`] (so it counts as reported and
+    /// down); its rows stay, as those of a host whose stream failed.
+    pub fn set_offline(&mut self, host: &str) {
+        self.reconnecting.remove(host);
+        self.errors.insert(host.to_owned(), OFFLINE.to_owned());
+    }
+
+    /// `host`, offline until now (see [`Self::set_offline`]), is followed
+    /// again: no longer failed, it is being connected (down, without an
+    /// error) until its new stream reports.
+    pub fn clear_offline(&mut self, host: &str) {
+        self.errors.remove(host);
+        self.reconnecting.insert(host.to_owned());
     }
 
     /// Forgets `host` (it left the host set); returns whether rows went.
@@ -1365,7 +1384,7 @@ mod tests {
             self.lists.fetch_add(1, Ordering::SeqCst);
             Ok(vec![row("ended", "exited")])
         }
-        async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
+        async fn hosts(&self, _known: &[String]) -> Result<Vec<crate::transport::RemoteHost>> {
             Ok(Vec::new())
         }
         async fn run(&self, _: &RunSpec) -> Result<SessionRef> {

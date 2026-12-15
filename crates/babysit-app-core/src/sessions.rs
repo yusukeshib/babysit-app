@@ -181,9 +181,17 @@ pub struct HostRow<'a> {
     /// count as failed).
     connecting: bool,
     /// The host's list is not followed now (its watch failed: the host
-    /// is asleep, off the tailnet, or its babysit failed), and why.
+    /// is asleep, off the tailnet, or its babysit failed), and why
+    /// (`offline` when `babysit hosts` reports it offline: it is not
+    /// dialed then).
     offline: bool,
     error: Option<&'a str>,
+    /// The host is hidden (`hide_host`, Hide While Offline): its section
+    /// shows only while its list is followed (`show_host` shows it
+    /// again).
+    hidden: bool,
+    /// `hide_host` applies: the host is not `local` and not hidden.
+    can_hide: bool,
 }
 
 /// What each host's section header shows of it: its names and the state
@@ -196,6 +204,8 @@ pub struct HostStates<'a> {
     pub errors: &'a BTreeMap<String, String>,
     /// The hosts whose list is followed now.
     pub connected: &'a std::collections::BTreeSet<String>,
+    /// The hidden hosts (`hide_host`).
+    pub hidden: &'a [String],
 }
 
 /// A session.
@@ -687,6 +697,8 @@ pub fn sidebar_items<'a>(
             connecting: !states.connected.contains(host) && !states.errors.contains_key(host),
             offline: states.errors.contains_key(host),
             error: states.errors.get(host).map(String::as_str),
+            hidden: states.hidden.contains(host),
+            can_hide: host != "local" && !states.hidden.contains(host),
         }));
         if !is_collapsed {
             out.extend(rows.into_iter().map(SidebarItem::Session));
@@ -725,10 +737,12 @@ mod tests {
         let connected = std::collections::BTreeSet::from(["local".to_owned()]);
         let mut labels = HostLabels::default();
         labels.set("ts://b", Some("Build box"));
+        let hidden = ["ts://a".to_owned()];
         let states = HostStates {
             labels: &labels,
             errors: &errors,
             connected: &connected,
+            hidden: &hidden,
         };
         let items = values(sidebar_items(
             &shown,
@@ -769,6 +783,11 @@ mod tests {
         assert_eq!(state(2), [false, true, false]);
         assert_eq!(state(5), [false, false, true]);
         assert_eq!(items[5]["error"], "event stream ended");
+        // A hidden host's header says so (for its menu).
+        let hiding = |i: usize| ["hidden", "can_hide"].map(|k| items[i][k].as_bool().unwrap());
+        assert_eq!(hiding(0), [false, false], "local cannot be hidden");
+        assert_eq!(hiding(2), [true, false]);
+        assert_eq!(hiding(5), [false, true]);
 
         let items = values(sidebar_items(
             &shown,
@@ -935,6 +954,7 @@ mod tests {
                 labels: &HostLabels::default(),
                 errors: &errors,
                 connected: &Default::default(),
+                hidden: &[],
             },
             RowMarks::default(),
             false,

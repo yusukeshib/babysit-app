@@ -122,7 +122,7 @@ mod tests {
         ) -> Result<Vec<SessionInfo>> {
             bail!("none")
         }
-        async fn hosts(&self, _: &[String]) -> Result<Vec<String>> {
+        async fn hosts(&self, _: &[String]) -> Result<Vec<crate::transport::RemoteHost>> {
             bail!("none")
         }
         async fn run(&self, _: &RunSpec) -> Result<SessionRef> {

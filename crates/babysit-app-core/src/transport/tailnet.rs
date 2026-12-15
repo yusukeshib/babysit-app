@@ -48,8 +48,8 @@ use zstd::stream::raw::{Decoder, InBuffer, Operation, OutBuffer};
 
 use super::{
     Attachment, BoxReader, CALL_TIMEOUT, FilterlessHosts, KeyedSend, LogFilter, LogStream,
-    ProcessFailed, RunSpec, SessionInfo, SessionRef, SessionScope, SessionStatus, StreamGuard,
-    Transport, args, parse_host_list, parse_keyed_send, parse_put, parse_status,
+    ProcessFailed, RemoteHost, RunSpec, SessionInfo, SessionRef, SessionScope, SessionStatus,
+    StreamGuard, Transport, args, parse_host_list, parse_keyed_send, parse_put, parse_status,
 };
 use crate::screen::{Screen, parse_screenshot};
 
@@ -377,7 +377,7 @@ impl TailnetTransport {
 
     /// Asks `host` for the babysit hosts it reaches, and learns their
     /// addresses.
-    async fn hosts_via(&self, host: &str) -> Result<Vec<String>> {
+    async fn hosts_via(&self, host: &str) -> Result<Vec<RemoteHost>> {
         let out = self.output(host, args::hosts()).await?;
         let rows = parse_host_rows(&out)?;
         // Every address once some changed, to be kept.
@@ -397,7 +397,13 @@ impl TailnetTransport {
         {
             crate::diag!("cannot save {}: {e}", path.display());
         }
-        Ok(rows.into_iter().map(|r| r.host).collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| RemoteHost {
+                host: r.host,
+                online: r.online,
+            })
+            .collect())
     }
 }
 
@@ -480,10 +486,13 @@ struct HostRow {
     /// `ts://<name>`.
     host: String,
     ipv4: Option<std::net::Ipv4Addr>,
+    /// Whether Tailscale has the node online (`None`: not said).
+    online: Option<bool>,
 }
 
-/// Parses `babysit hosts --json` with the addresses of its rows (babysit
-/// 0.24 prints `host`, `name`, `node`, `ipv4`, `online`, `reachable`).
+/// Parses `babysit hosts --json` with the addresses and online states of
+/// its rows (babysit 0.24 prints `host`, `name`, `node`, `ipv4`,
+/// `online`, `reachable`).
 fn parse_host_rows(json: &[u8]) -> Result<Vec<HostRow>> {
     let v: Value = serde_json::from_slice(json).context("hosts JSON")?;
     let rows = v
@@ -505,7 +514,11 @@ fn parse_host_rows(json: &[u8]) -> Result<Vec<HostRow>> {
                 .get("ipv4")
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse().ok());
-            Some(HostRow { host, ipv4 })
+            Some(HostRow {
+                host,
+                ipv4,
+                online: crate::transport::row_online(r),
+            })
         })
         .collect())
 }
@@ -1002,13 +1015,14 @@ impl Transport for TailnetTransport {
     /// The tailnet hosts of `known` and those the first of them to answer
     /// reports (`babysit hosts --json` there). They are all asked at once,
     /// so a host that is asleep or off the tailnet holds nothing up. No
-    /// `local`.
-    async fn hosts(&self, known: &[String]) -> Result<Vec<String>> {
+    /// `local`. A host of `known` takes the online state the answer
+    /// reports for it; one it does not report is not known to be either.
+    async fn hosts(&self, known: &[String]) -> Result<Vec<RemoteHost>> {
         let seeds: Vec<&String> = known
             .iter()
             .filter(|h| h.starts_with(HOST_SCHEME))
             .collect();
-        let mut out: Vec<String> = seeds.iter().map(|h| (*h).clone()).collect();
+        let mut out: Vec<RemoteHost> = seeds.iter().map(|h| RemoteHost::new(*h)).collect();
         if seeds.is_empty() {
             return Ok(out);
         }
@@ -1016,8 +1030,9 @@ impl Transport for TailnetTransport {
         // The first answer; the others are dropped (their connections end).
         let (found, _) = futures::future::select_ok(asks).await?;
         for h in found {
-            if !out.contains(&h) {
-                out.push(h);
+            match out.iter_mut().find(|o| o.host == h.host) {
+                Some(seed) => seed.online = h.online,
+                None => out.push(h),
             }
         }
         Ok(out)

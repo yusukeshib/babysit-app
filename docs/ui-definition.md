@@ -476,6 +476,13 @@ refused.
   toast), `rename_host` (`host`, by default the item's; `value`: the host's
   label, set on the host with `babysit host-label`, which needs babysit
   0.40.0 there; empty removes it; it closes the host's Rename sheet),
+  `hide_host` / `show_host` (`host`, by default the item's: Hide While
+  Offline. A hidden host is left out of `$.sessions`, `$.filter` (its
+  counts and `host_items`, unless the filter names it) and
+  `$.host_items` while its list is not followed, and shows while it is;
+  it is listed in `$.hidden_hosts` and saved in `state.json` until
+  `show_host`, also when it comes back; Reset Filter keeps it; `local`
+  cannot be hidden),
   `reconnect` (connect again at once, without waiting for the retry),
   `set_view`, `load_earlier`, and
   the window-only `copy_text` (puts `text` on the clipboard; a session
@@ -669,7 +676,12 @@ refused.
   again every 5 minutes; null without one), and `label` the one the app
   shows, `custom_label` else `name`; every `host_label` and host `label`
   of the data model is that `label`, while messages about what failed on
-  a host name it by its own name), `$.deck` (list errors,
+  a host name it by its own name; a hidden host is left out while its
+  list is not followed, so the New Session sheet does not offer it),
+  `$.hidden_hosts` (the hosts hidden with `hide_host`, in the order they
+  were hidden, as `{key, host, name, label, custom_label, connected}`;
+  `connected`: its list is followed, so it shows anyway; the default
+  Settings sheet lists them with a Show button), `$.deck` (list errors,
   `list_loaded` once every host reported its running sessions,
   `ended_loading` while the filter shows ended sessions and some host's
   are still being read, `list_stale_text`: how old the rows are while no host's list is
@@ -677,7 +689,10 @@ refused.
   default layout), empty otherwise; host rows have `label`, `name` and
   `custom_label` (as `$.host_items`), and `connected`,
   `connecting` and `offline`, one at a time (followed; being connected;
-  failed, with `error`);
+  failed, with `error`: `offline` when `babysit hosts` reports the host
+  offline, which is then not dialed), `hidden` (hidden with
+  `hide_host`) and `can_hide` (`hide_host` applies: not `local`, not
+  hidden);
   a host whose list stream worked in this run and ended is not an error
   while it reconnects, only after 15 s down (`<host>: reconnecting…`);
   busy, `notices`: the engine's notices, newest first, at most 3, each

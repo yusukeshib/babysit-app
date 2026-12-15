@@ -57,7 +57,10 @@ Decide details from these.
   searchable pop-up of System Font, the installed families and Lato
   (embedded, so it needs no installing), applied at once. A chosen family that is no longer installed shows as System Font
   and is used again once it is. Colors and sizes per role stay the
-  design system's.
+  design system's. While some host is hidden (Hide While Offline, see
+  Layout), the sheet also lists the Hidden Hosts, each with its name (and
+  its own name in the tertiary color when it has a label) and a Show
+  button that shows it again whether it is connected or not.
 - Translucent sidebar unified with the titlebar; 28 pt rows; the selection
   is a rounded accent highlight.
 - Menus, context menus and a button's (the filter's) alike, look like the
@@ -113,7 +116,17 @@ skipped.
   Control-click) on a host header opens its context menu: Rename… opens
   the host's Rename sheet, as a session's does, where the host's label is set: babysit keeps it on the
   host (`babysit host-label`), so every app and `babysit hosts` show it;
-  empty, it shows the host's own name again. A renamed host's header shows its own name in the tertiary
+  empty, it shows the host's own name again. Hide While Offline (every
+  host but This Mac) hides the host while it is not connected: its
+  section and sessions, its entry in the filter's host list and in the
+  New Session sheet are left out while it is offline, failed or still
+  being connected, and it shows as usual while it is connected (its
+  menu then has Show While Offline instead). The app remembers it, also
+  when the host comes back, until it is shown again (here, or with Show
+  in the Settings sheet); Reset Filter does not change it. This is for
+  hosts that are gone (a terminated machine still registered on the
+  tailnet) or seldom used: the app cannot tell a terminated host from
+  one that is down for a while, so it never hides one by itself. A renamed host's header shows its own name in the tertiary
   color after the connection dot, and every other place the app names
   the host (the session header, the filter's and the New Session sheet's
   host lists, a child's host, the Stop sheet) uses the new name;
@@ -176,7 +189,12 @@ skipped.
   Under Hosts, Online Only (off by default) leaves out the sections of
   hosts whose list failed (a red dot: asleep, off the tailnet, or no
   longer used) until it is read again; a host being connected still
-  shows. Active Only (off by default) leaves out the sections of hosts
+  shows. A host that `babysit hosts` reports offline (Tailscale has the
+  node offline, as a terminated machine still registered on the tailnet
+  is) is not connected to at all: it shows offline (red dot, `offline`)
+  at once, also at start, instead of connecting until a dial times out,
+  and is connected to again once it is reported online. A host the user
+  added is connected to whatever `babysit hosts` says. Active Only (off by default) leaves out the sections of hosts
   with no running session of a kind the filter shows, with their ended
   sessions; the query does not count, so a host stays while something
   runs there.

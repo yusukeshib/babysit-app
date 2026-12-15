@@ -26,7 +26,7 @@ use crate::filter::{Filter, HostState, SavedSession, SavedState};
 use crate::host_labels::HostLabels;
 use crate::sessions::{self, Direction, POLL_INTERVAL};
 use crate::transport::{
-    LabelChange, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
+    LabelChange, RemoteHost, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
 use crate::wake::Wake;
 use crate::watch::{HostEvent, HostSessions, watch_host};
@@ -59,8 +59,10 @@ const LABEL_INTERVAL: Duration = if cfg!(test) {
 /// list (see [`SessionList::seed`]), or what the list showed when it is
 /// started again (see [`SessionList::stored_seed`]).
 pub(super) struct ListSeed {
-    /// The last answer of `babysit hosts`.
-    pub(super) hosts: Option<Vec<String>>,
+    /// The last answer of `babysit hosts`, with the hosts it reported
+    /// offline (those that are not fixed are not followed, see
+    /// [`Watch::follow_only`]).
+    pub(super) hosts: Option<Vec<RemoteHost>>,
     /// The stored rows by host (see [`HostSessions::with_stored`]).
     pub(super) rows: BTreeMap<String, Vec<Arc<SessionInfo>>>,
     /// Ended rows of this run by host, kept until the hosts' ended rows
@@ -109,6 +111,15 @@ pub(super) struct SessionList {
     pub(super) ended_hosts: BTreeSet<String>,
     /// Remote hosts from `babysit hosts`.
     pub(super) hosts: Vec<String>,
+    /// The hosts of `hosts` that `babysit hosts` last reported offline
+    /// (kept in the store, see [`super::store`]). Those that are not fixed
+    /// are not followed while it says so: they fail with
+    /// [`crate::watch::OFFLINE`] at once.
+    pub(super) offline_hosts: BTreeSet<String>,
+    /// Hosts left out while their list is not followed (Hide While
+    /// Offline; persisted), in the order they were hidden (see
+    /// [`Self::hides_host`]).
+    pub(super) hidden_hosts: Vec<String>,
     /// `babysit hosts` has answered once: `hosts` is the host set.
     pub(super) hosts_read: bool,
     /// This machine's tailnet host (`ts://<name>`), once babysit has told
@@ -180,6 +191,8 @@ impl SessionList {
             wanted: BTreeSet::new(),
             ended_hosts: BTreeSet::new(),
             hosts: Vec::new(),
+            offline_hosts: BTreeSet::new(),
+            hidden_hosts: state.hidden_hosts,
             hosts_read: false,
             this_host: None,
             list_error: None,
@@ -274,13 +287,26 @@ impl SessionList {
             .filter(|(h, _)| !self.unconfirmed.contains(*h))
             .map(|(h, at)| (h.clone(), UNIX_EPOCH + Duration::from_secs(*at)))
             .collect();
-        let hosts = (!self.hosts.is_empty()).then(|| self.hosts.clone());
+        let hosts = (!self.hosts.is_empty()).then(|| self.remote_hosts());
         ListSeed {
             hosts,
             rows,
             ended,
             seen,
         }
+    }
+
+    /// The last answer of `babysit hosts`: `hosts`, those of
+    /// `offline_hosts` offline (the online state of the others does not
+    /// matter).
+    pub(super) fn remote_hosts(&self) -> Vec<RemoteHost> {
+        self.hosts
+            .iter()
+            .map(|h| RemoteHost {
+                host: h.clone(),
+                online: self.offline_hosts.contains(h).then_some(false),
+            })
+            .collect()
     }
 
     /// Whether `session`'s row is one kept from an earlier run (see
@@ -346,6 +372,15 @@ impl SessionList {
         out
     }
 
+    /// The hosts of [`Self::host_options`] but those left out because
+    /// they are hidden ([`Self::hides_host`]): the hosts to start a
+    /// session on (`$.host_items`).
+    pub(super) fn shown_host_options(&self) -> Vec<String> {
+        let mut out = self.host_options();
+        out.retain(|h| !self.hides_host(h));
+        out
+    }
+
     /// Hosts in sidebar order: the fixed hosts, `babysit hosts`, then hosts
     /// only seen in the list; those the filter shows (see
     /// [`Filter::shows_host`]).
@@ -357,14 +392,18 @@ impl SessionList {
             }
         }
         let active = self.filter.active_hosts(&self.sessions);
-        out.retain(|h| {
-            let state = HostState {
-                offline: self.host_offline(h),
-                active: active.contains(h.as_str()),
-            };
-            self.filter.shows_host(h, state)
-        });
+        out.retain(|h| self.filter.shows_host(h, self.host_state(h, &active)));
         out
+    }
+
+    /// What the filter needs to know about `host` ([`HostState`]);
+    /// `active`: the hosts [`Filter::active_hosts`] tells.
+    pub(super) fn host_state(&self, host: &str, active: &BTreeSet<&str>) -> HostState {
+        HostState {
+            offline: self.host_offline(host),
+            active: active.contains(host),
+            hidden: self.hides_host(host),
+        }
     }
 
     /// Whether `host`'s list failed: its section header shows it offline,
@@ -373,9 +412,18 @@ impl SessionList {
         self.host_errors.contains_key(host)
     }
 
+    /// Whether `host` is left out because it is hidden: it is in
+    /// [`Self::hidden_hosts`] and its list is not followed now (it is
+    /// offline, failed, or still being connected).
+    pub(super) fn hides_host(&self, host: &str) -> bool {
+        self.hidden_hosts.iter().any(|h| h == host) && !self.connected_hosts.contains(host)
+    }
+
     /// The rows the filter shows, in list order.
     pub(super) fn shown(&self) -> Vec<&SessionInfo> {
-        self.filter.apply(&self.sessions, |h| self.host_offline(h))
+        let active = self.filter.active_hosts(&self.sessions);
+        self.filter
+            .apply(&self.sessions, |h| self.host_state(h, &active))
     }
 
     /// Saves what is persisted, unless it is not (or only read). The error
@@ -397,6 +445,7 @@ impl SessionList {
             }),
             hosts: self.configured_hosts.clone(),
             process_view: self.process_view,
+            hidden_hosts: self.hidden_hosts.clone(),
         };
         // Through a file beside it, renamed over it once complete: a crash
         // or a full disk while writing leaves the old file, never a part.
@@ -687,10 +736,15 @@ impl Engine {
         self.outbox_held_rows_changed(Some(hosts));
     }
 
-    fn set_hosts(&mut self, result: anyhow::Result<Vec<String>>) {
+    fn set_hosts(&mut self, result: anyhow::Result<Vec<RemoteHost>>) {
         match result {
             Ok(hosts) => {
-                self.list.hosts = hosts;
+                self.list.offline_hosts = hosts
+                    .iter()
+                    .filter(|h| h.is_offline())
+                    .map(|h| h.host.clone())
+                    .collect();
+                self.list.hosts = hosts.into_iter().map(|h| h.host).collect();
                 self.list.hosts_read = true;
                 self.list.hosts_error = None;
             }
@@ -786,6 +840,35 @@ impl Engine {
             e.done(reply, result);
         })
         .detach();
+    }
+
+    /// Hides `host` (Hide While Offline): it is left out while its list is
+    /// not followed (see [`SessionList::hides_host`]), until
+    /// [`Self::show_host`]. Saved. `local` cannot be hidden.
+    pub(super) fn hide_host(&mut self, host: String) -> Result<(), String> {
+        let host = host.trim();
+        if host.is_empty() {
+            return self.fail("hide_host: no host");
+        }
+        if host == "local" {
+            return self.fail("hide_host: This Mac cannot be hidden");
+        }
+        if !self.list.hidden_hosts.iter().any(|h| h == host) {
+            self.list.hidden_hosts.push(host.to_owned());
+            self.save_state();
+        }
+        Ok(())
+    }
+
+    /// Shows `host` again whether its list is followed or not (see
+    /// [`Self::hide_host`]). Saved.
+    pub(super) fn show_host(&mut self, host: &str) {
+        let host = host.trim();
+        let before = self.list.hidden_hosts.len();
+        self.list.hidden_hosts.retain(|h| h != host);
+        if self.list.hidden_hosts.len() != before {
+            self.save_state();
+        }
     }
 
     /// Saves the added hosts and tells the list watcher.
@@ -956,7 +1039,7 @@ struct Channels {
 enum WatchMsg {
     /// `babysit hosts` answered, to a call made at the generation of the
     /// fixed hosts ([`Watch::generation`]) given.
-    Hosts(u64, anyhow::Result<Vec<String>>),
+    Hosts(u64, anyhow::Result<Vec<RemoteHost>>),
     /// The fixed hosts changed (see [`SessionList::fixed_hosts`]).
     Fixed(Vec<String>),
     Event(String, HostEvent),
@@ -980,6 +1063,11 @@ struct Watch {
     fixed: Vec<String>,
     /// The last answer of `babysit hosts`.
     reported: Option<Vec<String>>,
+    /// The hosts its last answer reported offline.
+    offline: BTreeSet<String>,
+    /// The known hosts not followed because `babysit hosts` reports them
+    /// offline (see [`Self::follow_only`]).
+    parked: BTreeSet<String>,
     /// The fixed hosts and those of `babysit hosts`, once it has answered
     /// (only the fixed hosts while it has only failed).
     known: Option<Vec<String>>,
@@ -992,7 +1080,7 @@ struct Watch {
     /// Makes the hosts task call `babysit hosts` at once.
     kick: mpsc::UnboundedSender<()>,
     /// A `babysit hosts` result for `$.hosts` not given to the engine yet.
-    hosts: Option<anyhow::Result<Vec<String>>>,
+    hosts: Option<anyhow::Result<Vec<RemoteHost>>>,
     /// The last `babysit hosts` failed.
     hosts_failed: bool,
     /// Ends the watchers' pauses after a failure; notified when a host
@@ -1042,8 +1130,8 @@ impl Watch {
                 if std::mem::replace(&mut self.hosts_failed, false) {
                     self.wake.notify();
                 }
-                self.hosts = Some(Ok(hosts.clone()));
-                self.reported = Some(hosts);
+                self.set_reported(&hosts);
+                self.hosts = Some(Ok(hosts));
                 self.set_known(ex) || recovered
             }
             WatchMsg::Hosts(_, Err(e)) => {
@@ -1108,8 +1196,19 @@ impl Watch {
         }
     }
 
+    /// Takes an answer of `babysit hosts`: its hosts, and those it reports
+    /// offline.
+    fn set_reported(&mut self, hosts: &[RemoteHost]) {
+        self.offline = hosts
+            .iter()
+            .filter(|h| h.is_offline())
+            .map(|h| h.host.clone())
+            .collect();
+        self.reported = Some(hosts.iter().map(|h| h.host.clone()).collect());
+    }
+
     /// Sets the known hosts: the fixed ones and those last reported.
-    /// Returns whether they changed.
+    /// Returns whether they changed (or which of them are followed).
     fn set_known(&mut self, ex: &LocalExecutor<'static>) -> bool {
         let mut known = self.fixed.clone();
         for h in self.reported.iter().flatten() {
@@ -1124,12 +1223,25 @@ impl Watch {
         changed || gone
     }
 
-    /// Follows exactly `hosts`: hosts that left the set take their watcher
-    /// (and its events stream) and rows along. Returns whether any left.
+    /// Follows exactly `hosts`, but those `babysit hosts` reports offline
+    /// that are not fixed: such a host is never dialed (a node that was
+    /// terminated never answers); it has no watcher, keeps its rows (as a
+    /// host whose stream failed does) and fails at once with
+    /// [`crate::watch::OFFLINE`]. Once it is reported online again (or
+    /// not said to be offline), it is followed again: it is being
+    /// connected until its new stream reports. Hosts that left the set
+    /// take their watcher (and its events stream) and rows along. Returns
+    /// whether any left, or which hosts are followed changed.
     fn follow_only(&mut self, ex: &LocalExecutor<'static>, hosts: &[String]) -> bool {
-        let gone: Vec<String> = self
+        let parked: BTreeSet<String> = hosts
+            .iter()
+            .filter(|h| self.offline.contains(*h) && !self.fixed.contains(h))
+            .cloned()
+            .collect();
+        let gone: BTreeSet<String> = self
             .watchers
             .keys()
+            .chain(&self.parked)
             .filter(|h| !hosts.contains(h))
             .cloned()
             .collect();
@@ -1137,10 +1249,23 @@ impl Watch {
             self.watchers.remove(h);
             self.changed |= self.state.remove_host(h);
         }
-        for h in hosts {
-            self.watch(ex, h);
+        for h in &parked {
+            self.watchers.remove(h);
+            self.state.set_offline(h);
         }
-        !gone.is_empty()
+        for h in self.parked.difference(&parked) {
+            if !gone.contains(h) {
+                self.state.clear_offline(h);
+            }
+        }
+        for h in hosts {
+            if !parked.contains(h) {
+                self.watch(ex, h);
+            }
+        }
+        let moved = parked != self.parked;
+        self.parked = parked;
+        !gone.is_empty() || moved
     }
 
     /// Every known host has reported (its snapshot, or an error).
@@ -1164,10 +1289,13 @@ impl Watch {
 /// reported. It notifies `wake` when a host lists again, or `babysit
 /// hosts` answers again, after a failure.
 ///
+/// A host `babysit hosts` reports offline that is not fixed is not
+/// followed while it does (see [`Watch::follow_only`]).
+///
 /// It starts from `seed` (what the store kept): the stored rows show until
 /// each host's snapshot replaces them, and the hosts of the stored
-/// `babysit hosts` answer are followed at once, until `babysit hosts`
-/// answers.
+/// `babysit hosts` answer are followed at once (those it reported offline
+/// fail at once instead), until `babysit hosts` answers.
 async fn watch_sessions(
     weak: Weak<RefCell<Engine>>,
     transport: SharedTransport,
@@ -1187,7 +1315,7 @@ async fn watch_sessions(
         seen: resume,
     } = seed;
     let (tx, rx) = mpsc::unbounded::<(String, HostEvent)>();
-    let (hosts_tx, hosts_rx) = mpsc::unbounded::<(u64, anyhow::Result<Vec<String>>)>();
+    let (hosts_tx, hosts_rx) = mpsc::unbounded::<(u64, anyhow::Result<Vec<RemoteHost>>)>();
     let (kick, mut kicked) = mpsc::unbounded::<()>();
     let seeds = Rc::new(RefCell::new(fixed.clone()));
     let generation = Rc::new(Cell::new(0));
@@ -1200,6 +1328,8 @@ async fn watch_sessions(
         state: HostSessions::with_stored(stored_rows, seed_ended),
         fixed: fixed.clone(),
         reported: None,
+        offline: BTreeSet::new(),
+        parked: BTreeSet::new(),
         known: None,
         seeds: seeds.clone(),
         generation: generation.clone(),
@@ -1221,10 +1351,17 @@ async fn watch_sessions(
     for h in &fixed {
         w.watch(&ex, h);
     }
-    // The hosts `babysit hosts` named last time are followed at once.
+    // The hosts `babysit hosts` named last time are followed at once,
+    // but those it reported offline, which fail at once.
+    let mut loaded = false;
     if let Some(hosts) = stored_hosts {
-        w.reported = Some(hosts);
+        w.set_reported(&hosts);
         w.set_known(&ex);
+        if !w.parked.is_empty()
+            && let Some(e) = weak.upgrade()
+        {
+            publish(&mut w, &mut e.borrow_mut(), &mut loaded);
+        }
     }
     // A slow `hosts` call does not hold up the host events.
     let _hosts = ex.spawn(async move {
@@ -1258,7 +1395,6 @@ async fn watch_sessions(
             futures::stream::select(fixed_rx.map(WatchMsg::Fixed), want_rx.map(WatchMsg::Want)),
         ),
     );
-    let mut loaded = false;
     loop {
         let Some(msg) = msgs.next().await else { return };
         let Some(ex) = weak.upgrade().map(|e| e.borrow().ex.clone()) else {
@@ -1285,66 +1421,72 @@ async fn watch_sessions(
             w.apply(&ex, msg);
         }
         drop(ex);
-        let state = &w.state;
-        let error = (!state.errors.is_empty()).then(|| {
-            state
-                .errors
-                .iter()
-                .map(|(h, e)| format!("{}: {e}", sessions::host_name(h)))
-                .collect::<Vec<_>>()
-                .join("; ")
-        });
         let Some(e) = weak.upgrade() else { return };
-        let mut e = e.borrow_mut();
-        if let Some(r) = w.hosts.take() {
-            e.set_hosts(r);
-        }
-        if error != e.list.list_error || state.errors != e.list.host_errors {
-            e.list.list_error = error;
-            e.list.host_errors = state.errors.clone();
-            e.mark();
-        }
-        // Whether the list is followed now (`$.deck.list_stale_text`).
-        let up = state.any_connected();
-        let now = now_secs();
-        if up {
-            e.list.seen.confirmed(now);
-        }
-        let list = &mut e.list;
-        let connected: BTreeSet<String> = state.connected_hosts().cloned().collect();
-        if connected != list.connected_hosts {
-            // `$.deck.ended_loading` follows them.
-            list.connected_hosts = connected;
-            e.mark();
-        }
-        let list = &mut e.list;
-        for h in &list.connected_hosts {
-            list.host_seen.insert(h.clone(), now);
-        }
-        e.read_host_labels(now);
-        if up != e.list.up {
-            e.list.up = up;
-            e.mark();
-        }
-        e.list.healthy_hosts = w
-            .known
+        publish(&mut w, &mut e.borrow_mut(), &mut loaded);
+    }
+}
+
+/// Gives the engine what the watcher has: the `babysit hosts` answer not
+/// given yet, the hosts' errors and states, and the rows when they
+/// changed (or the list is loaded now; `loaded`: whether it was).
+fn publish(w: &mut Watch, e: &mut Engine, loaded: &mut bool) {
+    let state = &w.state;
+    let error = (!state.errors.is_empty()).then(|| {
+        state
+            .errors
             .iter()
-            .flatten()
-            .filter(|h| state.reported(h) && !state.is_down(h))
-            .cloned()
-            .collect();
-        let now_loaded = w.loaded();
-        if std::mem::take(&mut w.changed) || now_loaded != loaded {
-            let listed = state.listed_hosts().cloned().collect();
-            e.set_sessions(state.rows(), now_loaded, &listed);
-        }
-        loaded = now_loaded;
-        let ended: BTreeSet<String> = state.ended_hosts().cloned().collect();
-        if ended != e.list.ended_hosts {
-            let arrived = ended.difference(&e.list.ended_hosts).cloned().collect();
-            e.list.ended_hosts = ended;
-            e.ended_rows_arrived(&arrived);
-            e.mark();
-        }
+            .map(|(h, e)| format!("{}: {e}", sessions::host_name(h)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
+    if let Some(r) = w.hosts.take() {
+        e.set_hosts(r);
+    }
+    if error != e.list.list_error || state.errors != e.list.host_errors {
+        e.list.list_error = error;
+        e.list.host_errors = state.errors.clone();
+        e.mark();
+    }
+    // Whether the list is followed now (`$.deck.list_stale_text`).
+    let up = state.any_connected();
+    let now = now_secs();
+    if up {
+        e.list.seen.confirmed(now);
+    }
+    let list = &mut e.list;
+    let connected: BTreeSet<String> = state.connected_hosts().cloned().collect();
+    if connected != list.connected_hosts {
+        // `$.deck.ended_loading` follows them.
+        list.connected_hosts = connected;
+        e.mark();
+    }
+    let list = &mut e.list;
+    for h in &list.connected_hosts {
+        list.host_seen.insert(h.clone(), now);
+    }
+    e.read_host_labels(now);
+    if up != e.list.up {
+        e.list.up = up;
+        e.mark();
+    }
+    e.list.healthy_hosts = w
+        .known
+        .iter()
+        .flatten()
+        .filter(|h| state.reported(h) && !state.is_down(h))
+        .cloned()
+        .collect();
+    let now_loaded = w.loaded();
+    if std::mem::take(&mut w.changed) || now_loaded != *loaded {
+        let listed = state.listed_hosts().cloned().collect();
+        e.set_sessions(state.rows(), now_loaded, &listed);
+    }
+    *loaded = now_loaded;
+    let ended: BTreeSet<String> = state.ended_hosts().cloned().collect();
+    if ended != e.list.ended_hosts {
+        let arrived = ended.difference(&e.list.ended_hosts).cloned().collect();
+        e.list.ended_hosts = ended;
+        e.ended_rows_arrived(&arrived);
+        e.mark();
     }
 }
