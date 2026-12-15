@@ -1,18 +1,18 @@
 #!/bin/sh
-# Builds babysit.app for iOS.
+# Builds Babysit.app for iOS.
 #
 #   scripts/ios-bundle.sh sim                        # simulator, ad-hoc signed
 #   scripts/ios-bundle.sh device IDENTITY PROFILE    # an iPhone or iPad
 #   scripts/ios-bundle.sh appstore IDENTITY PROFILE  # an .ipa for TestFlight
 #
 # sim: aarch64-apple-ios-sim; install with
-#   xcrun simctl install booted target/ios/sim/babysit.app
+#   xcrun simctl install booted target/ios/sim/Babysit.app
 #   xcrun simctl launch booted dev.yusukeshib.babysit.ios
 # device: aarch64-apple-ios, signed with IDENTITY (an "Apple Development"
 # certificate in the keychain, see `security find-identity -p codesigning`)
 # and PROFILE (a .mobileprovision for dev.yusukeshib.babysit.ios that lists
 # the device); install with
-#   xcrun devicectl device install app --device <id> target/ios/device/babysit.app
+#   xcrun devicectl device install app --device <id> target/ios/device/Babysit.app
 # appstore: an optimized build signed with an "Apple Distribution"
 # certificate and an App Store profile, packed as target/ios/babysit.ipa;
 # upload it to App Store Connect (TestFlight) with
@@ -54,7 +54,7 @@ cargo build -p babysit-app --target "$target" $flag
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 build=$(echo "$version" | awk -F. '{print $NF}')
 [ "$kind" = appstore ] && build=${BUILD:-$(date -u +%Y%m%d%H%M)}
-app=target/ios/$kind/babysit.app
+app=target/ios/$kind/Babysit.app
 rm -rf "$app"
 mkdir -p "$app"
 cp "target/$target/$build_profile/babysit-app" "$app/babysit-app"

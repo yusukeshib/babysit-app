@@ -278,6 +278,50 @@ fn a_swap_without_the_bundle_changes_nothing() {
     assert_eq!(entries(dir.path()), [".babysit-app-update.app"]);
 }
 
+#[test]
+fn an_installed_babysit_app_becomes_babysit_app_capitalized() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = TempDir::new("rename");
+    let bundle = dir.path().join("babysit.app");
+    write_app(&bundle, "1", "old");
+    let before = std::fs::metadata(&bundle).unwrap().ino();
+    let renamed = rename_legacy(&bundle);
+    assert_eq!(renamed, dir.path().join("Babysit.app"));
+    assert_eq!(entries(dir.path()), ["Babysit.app"]);
+    // The same file: the Dock still refers to it.
+    assert_eq!(std::fs::metadata(&renamed).unwrap().ino(), before);
+    // Already renamed: nothing to do.
+    assert_eq!(rename_legacy(&renamed), renamed);
+    assert_eq!(entries(dir.path()), ["Babysit.app"]);
+}
+
+#[test]
+fn a_bundle_with_another_name_keeps_it() {
+    let dir = TempDir::new("rename-other");
+    let bundle = dir.path().join("babysit-dev.app");
+    write_app(&bundle, "1", "old");
+    assert_eq!(rename_legacy(&bundle), bundle);
+    assert_eq!(entries(dir.path()), ["babysit-dev.app"]);
+}
+
+/// On a case-sensitive volume another `Babysit.app` can be there: neither
+/// is touched.
+#[test]
+fn a_rename_onto_another_bundle_is_skipped() {
+    let dir = TempDir::new("rename-taken");
+    let bundle = dir.path().join("babysit.app");
+    write_app(&bundle, "1", "old");
+    let other = dir.path().join("Babysit.app");
+    if other.exists() {
+        // Case-insensitive volume (macOS): the case cannot arise.
+        return;
+    }
+    write_app(&other, "2", "other");
+    assert_eq!(rename_legacy(&bundle), bundle);
+    assert_eq!(binary(&bundle), "old");
+    assert_eq!(binary(&other), "other");
+}
+
 // ---------------------------------------------------------------------------
 
 /// A bundle with an Info.plist of build `build` and an "executable" with
@@ -830,7 +874,6 @@ fn relaunch_passes_the_environment_and_arguments() {
     assert_eq!(
         got,
         [
-            "-n",
             "--env",
             "HOME=/Users/me",
             "/Applications/babysit.app",
@@ -842,7 +885,40 @@ fn relaunch_passes_the_environment_and_arguments() {
     // No arguments: no --args.
     let cmd = relaunch_command(bundle, |_| None, &[]);
     let got: Vec<_> = cmd.get_args().collect();
-    assert_eq!(got, ["-n", "/Applications/babysit.app"]);
+    assert_eq!(got, ["/Applications/babysit.app"]);
+}
+
+#[test]
+fn the_relaunch_helper_waits_for_the_process_to_end() {
+    let dir = TempDir::new("after-exit");
+    let marker = dir.path().join("opened");
+    let mut app = Command::new("/bin/sleep").arg("1").spawn().unwrap();
+    let mut touch = Command::new("/usr/bin/touch");
+    touch.arg(&marker);
+    let mut helper = after_exit_command(app.id(), Duration::from_secs(30), &touch)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!marker.exists(), "opened while the process still ran");
+    app.wait().unwrap();
+    assert!(helper.wait().unwrap().success());
+    assert!(marker.exists());
+}
+
+#[test]
+fn the_relaunch_helper_gives_up_waiting() {
+    let dir = TempDir::new("after-exit-wait");
+    let marker = dir.path().join("opened");
+    let mut app = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let mut touch = Command::new("/usr/bin/touch");
+    touch.arg(&marker);
+    let status = after_exit_command(app.id(), Duration::from_millis(300), &touch)
+        .status()
+        .unwrap();
+    let _ = app.kill();
+    let _ = app.wait();
+    assert!(status.success());
+    assert!(marker.exists());
 }
 
 #[test]

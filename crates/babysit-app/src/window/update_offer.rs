@@ -218,9 +218,9 @@ impl WindowView {
         self.update_check = None;
         self.update_changed(cx);
         let task = cx.background_spawn(async move {
-            update::install(&bundle, &staged)?;
-            update::relaunch(&bundle, &args)
-                .context("installed; quit and open babysit again")
+            let bundle = update::install(&bundle, &staged)?;
+            update::relaunch_after_exit(&bundle, &args)
+                .context("installed; quit and open Babysit again")
                 .map_err(update::InstallError::Other)
         });
         cx.spawn(async move |this, cx| {
@@ -313,14 +313,14 @@ mod tests {
         update::Staged {
             build,
             version: format!("0.1.{build}"),
-            app: PathBuf::from(format!("/cache/0.1.{build}/babysit.app")),
+            app: PathBuf::from(format!("/cache/0.1.{build}/Babysit.app")),
         }
     }
 
     /// An offer of `build` whose install runs, its toast closed before.
     fn installing(build: u64) -> UpdateOffer {
         UpdateOffer {
-            bundle: PathBuf::from("/Applications/babysit.app"),
+            bundle: PathBuf::from("/Applications/Babysit.app"),
             staged: staged(build),
             state: UpdateState::Installing,
             dismissed: true,
@@ -347,7 +347,7 @@ mod tests {
     fn the_same_build_staged_again_during_an_install_replaces_the_offer() {
         let mut offer = installing(5);
         let mut again = staged(5);
-        again.app = PathBuf::from("/elsewhere/0.1.5/babysit.app");
+        again.app = PathBuf::from("/elsewhere/0.1.5/Babysit.app");
         offer.hold(again.clone());
         assert!(!offer.install_failed("gone".into(), true));
         assert_eq!(offer.staged, again);

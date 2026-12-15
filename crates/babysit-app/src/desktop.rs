@@ -50,7 +50,7 @@ struct Cli {
 enum Command {
     /// Print the JSON Schema of UI definition files.
     Schema,
-    /// Update babysit.app from the latest GitHub release: download, verify
+    /// Update Babysit.app from the latest GitHub release: download, verify
     /// (Developer ID team, notarization, version), replace the bundle and
     /// reopen it when it runs. Exit status with --check: 0 up to date, 1 an
     /// update is available; 2 on errors.
@@ -59,7 +59,7 @@ enum Command {
         #[arg(long)]
         check: bool,
         /// The bundle to update (default: the bundle this executable is in,
-        /// else /Applications/babysit.app, else ~/Applications/babysit.app).
+        /// else /Applications/Babysit.app, else ~/Applications/Babysit.app).
         #[arg(long)]
         app: Option<PathBuf>,
         /// Do not quit and reopen a running app; it uses the update
@@ -296,7 +296,7 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
         let opening = gpui_kit::open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("babysit".into()),
+                    title: Some("Babysit".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(18.), px(18.))),
                 }),
@@ -400,7 +400,7 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                 let fake = |build: u64| update::Staged {
                     build,
                     version: format!("0.1.{build}"),
-                    app: dir.join("staged/babysit.app"),
+                    app: dir.join("staged/Babysit.app"),
                 };
                 let (checker, requests) = update::Checker::channel();
                 let answer = std::env::var("BABYSIT_APP_DRIVER_UPDATE_CHECK").unwrap_or_default();
@@ -425,7 +425,7 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                 if build > 0 {
                     let _ = tx.unbounded_send(update::Report::Ready(fake(build)));
                 }
-                updates = Some((dir.join("babysit.app"), checker));
+                updates = Some((dir.join("Babysit.app"), checker));
             }
             drop(tx);
             if let Some((path, checker)) = updates {
@@ -495,7 +495,7 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
     });
 }
 
-/// Started from Finder or the Dock (babysit.app), the app gets launchd's
+/// Started from Finder or the Dock (Babysit.app), the app gets launchd's
 /// minimal `PATH`, so `babysit` (Homebrew) and the `pi` it starts are not
 /// found. When `babysit` is not on `PATH` and `BABYSIT_APP_BABYSIT` is unset, take
 /// `PATH` from the user's login shell, as a terminal would have it.

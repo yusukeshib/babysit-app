@@ -33,7 +33,7 @@ To open the app like any Mac app (double-click, Dock, Spotlight), build and
 install the bundle:
 
 ```sh
-scripts/bundle.sh --install   # -> ~/Applications/babysit.app
+scripts/bundle.sh --install   # -> ~/Applications/Babysit.app
 ```
 
 Started this way the app gets launchd's minimal `PATH`. When `babysit` is not
@@ -50,14 +50,14 @@ Xcode (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when
 pinned toolchain (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`).
 
 ```sh
-scripts/ios-bundle.sh sim     # -> target/ios/sim/babysit.app
-xcrun simctl install booted target/ios/sim/babysit.app
+scripts/ios-bundle.sh sim     # -> target/ios/sim/Babysit.app
+xcrun simctl install booted target/ios/sim/Babysit.app
 xcrun simctl launch booted dev.yusukeshib.babysit.ios
 
 # A device: an Apple Development identity and a provisioning profile for
 # dev.yusukeshib.babysit.ios that lists the device.
 scripts/ios-bundle.sh device "Apple Development: …" path/to/profile.mobileprovision
-xcrun devicectl device install app --device <id> target/ios/device/babysit.app
+xcrun devicectl device install app --device <id> target/ios/device/Babysit.app
 
 # TestFlight: an Apple Distribution identity and an App Store profile for
 # dev.yusukeshib.babysit.ios; every upload gets a new build number (BUILD,
@@ -190,7 +190,7 @@ installed apps offer every release as an update:
   publishes nothing, so re-runs are safe. The release is built from the
   commit CI checked; when CI runs finish out of order, an older release
   published after a newer one is not marked as the latest.
-- `scripts/release.sh` builds the release, bundles `babysit.app`, signs it
+- `scripts/release.sh` builds the release, bundles `Babysit.app`, signs it
   with the Developer ID Application identity (team `4TZUUASNPN`, hardened
   runtime, no entitlements), packs it into a DMG with an `/Applications`
   link, signs the DMG, notarizes it with `notarytool`, staples the ticket
@@ -243,7 +243,7 @@ check.
 - **Download and verify**: a newer release's `babysit-app-0.1.<N>-arm64.dmg`
   is downloaded in the background into `~/Library/Caches/babysit-app/updates`
   (size and SHA-256 from the API checked), mounted read-only
-  (`hdiutil attach -nobrowse -readonly`), and `babysit.app` is copied out
+  (`hdiutil attach -nobrowse -readonly`), and `Babysit.app` is copied out
   and checked: `codesign --verify --deep --strict`, signing team
   `4TZUUASNPN` and identifier `dev.yusukeshib.babysit` (`codesign -dv`),
   Gatekeeper accepts it as notarized (`spctl -a -t exec`), and its
@@ -282,21 +282,26 @@ check.
   the new one in and puts the old one back when that fails) and removes
   the old one. The `.app` directory itself stays the same file, so the
   Dock's item (which refers to the file, not the path) and Finder aliases
-  keep working; the toast says why a step failed. Then it opens the new
-  bundle with `open -n` (passing on `HOME`, `BABYSIT_APP_BABYSIT` and the
-  `--ui` it was started with) and quits.
+  keep working; the toast says why a step failed. A bundle still named
+  `babysit.app` (installed before the app was `Babysit.app`) is renamed
+  `Babysit.app`, which keeps it the same file too. Then it quits, and a
+  helper process opens the bundle with `open` once the old process has
+  ended (passing on `HOME`, `BABYSIT_APP_BABYSIT` and the `--ui` it was
+  started with). Not `open -n` while the old one still runs: the Dock
+  shows a second instance as an app of its own, next to the kept item.
 
 The same updater runs from the command line:
 
 ```sh
 babysit-app update --check   # installed and latest version; exit 0 up to date, 1 update available
 babysit-app update           # download, verify, replace the bundle; quit and reopen it if it runs
-babysit-app update --app ~/Applications/babysit.app --no-restart --json
+babysit-app update --app ~/Applications/Babysit.app --no-restart --json
 ```
 
 The bundle is `--app`, else the one the `babysit-app` executable runs from,
-else `/Applications/babysit.app`, else `~/Applications/babysit.app`. The
-download, checks and swap are the app's. The bundle's directory must be
+else `Babysit.app` or (installed before the rename) `babysit.app` in
+`/Applications`, else in `~/Applications`. The download, checks, swap
+and rename are the app's. The bundle's directory must be
 writable by the user running it (no password prompt); otherwise it says so
 and changes nothing. When that bundle is running
 (a process whose executable is exactly its `Contents/MacOS/babysit-app`),

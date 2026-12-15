@@ -7,7 +7,7 @@ A Mac and iOS app for watching and steering coding agents: every
 
 - Mac: download `babysit-app-<version>-arm64.dmg` from the
   [latest release](https://github.com/yusukeshib/babysit-app/releases/latest)
-  and drag babysit.app to Applications. It updates itself.
+  and drag Babysit.app to Applications. It updates itself.
 - iOS: TestFlight (invitation only).
 
 ## Build

@@ -1,4 +1,4 @@
-//! Updates of babysit.app from GitHub Releases.
+//! Updates of Babysit.app from GitHub Releases.
 //!
 //! Only when the app runs from an app bundle (`<X>.app/Contents/MacOS/babysit-app`)
 //! with a numeric `CFBundleVersion` (a release build, see
@@ -9,7 +9,7 @@
 //! which reports its result either way (see [`Checker`]). When its build number N (tag `v0.1.<N>`) is greater than
 //! the running bundle's `CFBundleVersion`, it downloads the release's
 //! `babysit-app-0.1.<N>-arm64.dmg` into `~/Library/Caches/babysit-app/updates`,
-//! copies `babysit.app` out of it and verifies the copy: a valid, strict
+//! copies `Babysit.app` out of it and verifies the copy: a valid, strict
 //! code signature, team `4TZUUASNPN`, identifier `dev.yusukeshib.babysit`,
 //! accepted by Gatekeeper as notarized, and `CFBundleVersion` N. Only then
 //! is it offered ([`Staged`]); a build that fails any check is discarded
@@ -21,7 +21,9 @@
 //! again, swapped in ([`swap`]: the bundle's `Contents` is replaced, so
 //! the `.app` stays the same file and the Dock keeps it; one atomic
 //! exchange where the volume supports it, else renames that put the old
-//! `Contents` back when a step fails), and the app reopens itself ([`relaunch`]). When the staged app
+//! `Contents` back when a step fails), a bundle still named `babysit.app`
+//! is renamed `Babysit.app` ([`rename_legacy`]), and the app quits and is
+//! reopened once it has ended ([`relaunch_after_exit`]). When the staged app
 //! is gone by then, the update thread stages it again
 //! ([`Checker::restage`]).
 //!
@@ -55,10 +57,15 @@ use serde::Deserialize;
 const REPO: &str = "yusukeshib/babysit-app";
 /// The Developer ID team every release is signed by.
 pub const TEAM_ID: &str = "4TZUUASNPN";
-/// The bundle identifier (and code signing identifier) of babysit.app.
+/// The bundle identifier (and code signing identifier) of Babysit.app.
 const BUNDLE_ID: &str = "dev.yusukeshib.babysit";
-/// The app inside the release DMG.
-const APP_NAME: &str = "babysit.app";
+/// The app inside the release DMG, and the name an installed bundle gets.
+/// The release DMG is HFS+ (case-insensitive), so builds from before the
+/// rename, which look for `babysit.app` in it, still find it.
+const APP_NAME: &str = "Babysit.app";
+/// The bundle's name before it was `Babysit.app`; [`install`] renames a
+/// bundle with exactly this name to [`APP_NAME`].
+const LEGACY_APP_NAME: &str = "babysit.app";
 
 /// The first check, after launch.
 const FIRST_CHECK: Duration = Duration::from_secs(15);
@@ -83,7 +90,7 @@ const OPEN: &str = "/usr/bin/open";
 /// The running app bundle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bundle {
-    /// `…/babysit.app`.
+    /// `…/Babysit.app`.
     pub path: PathBuf,
     /// Its `CFBundleVersion`: the release's N.
     pub build: u64,
@@ -269,7 +276,7 @@ pub struct Staged {
     pub build: u64,
     /// `0.1.<N>`.
     pub version: String,
-    /// The verified `babysit.app`.
+    /// The verified `Babysit.app`.
     pub app: PathBuf,
 }
 
@@ -806,7 +813,7 @@ fn shasum(file: &Path) -> Result<String> {
         .to_owned())
 }
 
-/// Copies `babysit.app` out of the DMG into `<dir>/<version>/` and
+/// Copies `Babysit.app` out of the DMG into `<dir>/<version>/` and
 /// verifies it. Mounting or copying that fails is retried later; only a
 /// copy that fails verification rejects the build.
 fn stage(lock: &CacheLock, release: &Release, dmg: &Path) -> Result<Staged, Failure> {
@@ -821,7 +828,7 @@ fn stage(lock: &CacheLock, release: &Release, dmg: &Path) -> Result<Staged, Fail
     })
 }
 
-/// Mounts `dmg` (at `<dir>/mount-<pid>`) and copies its `babysit.app` to
+/// Mounts `dmg` (at `<dir>/mount-<pid>`) and copies its `Babysit.app` to
 /// `app` in a fresh `stage` directory.
 fn copy_out(dir: &Path, dmg: &Path, stage: &Path, app: &Path) -> Result<()> {
     if stage.exists() {
@@ -844,7 +851,7 @@ fn copy_out(dir: &Path, dmg: &Path, stage: &Path, app: &Path) -> Result<()> {
     .context("mounting the DMG")?;
     let copied = run(Command::new(DITTO).arg(mount.join(APP_NAME)).arg(app));
     detach(&mount);
-    copied.context("copying babysit.app out of the DMG")?;
+    copied.context("copying Babysit.app out of the DMG")?;
     Ok(())
 }
 
@@ -990,7 +997,7 @@ fn remove_other_versions(lock: &CacheLock, release: &Release) {
     }
 }
 
-/// Checks that `app` is a babysit.app build `build` signed by the release team:
+/// Checks that `app` is a Babysit.app build `build` signed by the release team:
 /// a valid, strict signature of the whole bundle, the team and identifier,
 /// and, with `gatekeeper`, that Gatekeeper accepts it as notarized.
 pub fn verify(app: &Path, build: u64, gatekeeper: bool) -> Result<()> {
@@ -1076,8 +1083,10 @@ impl InstallError {
 /// Replaces the bundle at `bundle` with the staged update: copies it into
 /// the bundle's directory, verifies the copy (signature, team and build;
 /// Gatekeeper accepted the staged app already) and swaps it in
-/// ([`swap`]). The running bundle is unchanged when this fails.
-pub fn install(bundle: &Path, staged: &Staged) -> Result<(), InstallError> {
+/// ([`swap`]). The running bundle is unchanged when this fails. Then a
+/// bundle named `babysit.app` is renamed to `Babysit.app`
+/// ([`rename_legacy`]). Returns where the bundle is now.
+pub fn install(bundle: &Path, staged: &Staged) -> Result<PathBuf, InstallError> {
     let dir = bundle
         .parent()
         .with_context(|| format!("{} has no parent directory", bundle.display()))
@@ -1107,7 +1116,43 @@ pub fn install(bundle: &Path, staged: &Staged) -> Result<(), InstallError> {
     if result.is_err() && incoming.exists() {
         let _ = std::fs::remove_dir_all(&incoming);
     }
-    result
+    result.map(|()| rename_legacy(bundle))
+}
+
+/// Renames a bundle named exactly `babysit.app` to `Babysit.app` in its
+/// directory, so Finder, the Dock and Spotlight show the new name (they
+/// show the file name of an app without localizations). A rename keeps
+/// the `.app` the same file, so the Dock's item still refers to it. Any
+/// other name (a copy the user renamed) stays. Not renamed when another
+/// `Babysit.app` is there (on a case-sensitive volume) or the rename
+/// fails; the update is installed either way. Returns where the bundle
+/// is now.
+pub fn rename_legacy(bundle: &Path) -> PathBuf {
+    use std::os::unix::fs::MetadataExt as _;
+    if bundle.file_name().is_none_or(|n| n != LEGACY_APP_NAME) {
+        return bundle.to_path_buf();
+    }
+    let renamed = bundle.with_file_name(APP_NAME);
+    // On a case-insensitive volume `Babysit.app` is the bundle itself.
+    if let Ok(other) = std::fs::symlink_metadata(&renamed) {
+        let same = std::fs::symlink_metadata(bundle)
+            .is_ok_and(|b| (b.dev(), b.ino()) == (other.dev(), other.ino()));
+        if !same {
+            log(format!(
+                "not renaming {}: {} exists",
+                bundle.display(),
+                renamed.display()
+            ));
+            return bundle.to_path_buf();
+        }
+    }
+    match std::fs::rename(bundle, &renamed) {
+        Ok(()) => renamed,
+        Err(e) => {
+            log(format!("could not rename {}: {e}", bundle.display()));
+            bundle.to_path_buf()
+        }
+    }
 }
 
 /// Copies the staged app into `incoming` under [`CacheLock`], so no other
@@ -1119,7 +1164,7 @@ fn copy_staged(staged: &Staged, incoming: &Path) -> Result<(), InstallError> {
             staged.app.display()
         ))
     };
-    // The cache directory: the app is staged at `<dir>/<version>/babysit.app`
+    // The cache directory: the app is staged at `<dir>/<version>/Babysit.app`
     // (see `stage`).
     let Some(cache) = staged
         .app
@@ -1240,20 +1285,58 @@ fn exchange_unsupported(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::Unsupported || e.raw_os_error() == Some(libc::EINVAL)
 }
 
-/// Opens a new instance of `bundle` (`open -n`) with `args` (see
-/// [`relaunch_args`]).
+/// Opens `bundle` with `args` (see [`relaunch_args`]); for when no
+/// instance of it runs any more.
 pub fn relaunch(bundle: &Path, args: &[OsString]) -> Result<()> {
     run(&mut relaunch_command(
         bundle,
         |var| std::env::var_os(var),
         args,
     ))
-    .context("open -n")?;
+    .context("open")?;
     Ok(())
 }
 
-/// `open -n <bundle> [--args <args>]`. The new instance gets the `HOME`
-/// and `BABYSIT_APP_BABYSIT` this process has (`env`), so a copy started with
+/// The longest [`relaunch_after_exit`] waits for this process to end.
+const RELAUNCH_WAIT: Duration = Duration::from_secs(30);
+
+/// Opens `bundle` with `args` once this process has ended, from a
+/// detached helper; the caller quits right after. Opening it while this
+/// instance still runs would take `open -n`, and the Dock shows a second
+/// instance as an app of its own, beside the item kept in the Dock, which
+/// then no longer stands for the running app.
+pub fn relaunch_after_exit(bundle: &Path, args: &[OsString]) -> Result<()> {
+    let open = relaunch_command(bundle, |var| std::env::var_os(var), args);
+    after_exit_command(std::process::id(), RELAUNCH_WAIT, &open)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("starting the relaunch helper")?;
+    Ok(())
+}
+
+/// `/bin/sh` running `then` once `pid` has ended (or after `wait`), in a
+/// process group of its own, so what stops this app's process group does
+/// not stop it.
+pub fn after_exit_command(pid: u32, wait: Duration, then: &Command) -> Command {
+    use std::os::unix::process::CommandExt as _;
+    const SCRIPT: &str = r#"pid=$1 tries=$2; shift 2
+while [ "$tries" -gt 0 ] && kill -0 "$pid" 2>/dev/null; do
+  sleep 0.1; tries=$((tries - 1))
+done
+exec "$@""#;
+    let tries = wait.as_millis().div_ceil(100);
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", SCRIPT, "sh", &pid.to_string(), &tries.to_string()])
+        .arg(then.get_program())
+        .args(then.get_args())
+        .process_group(0);
+    cmd
+}
+
+/// `open <bundle> [--args <args>]`. The app gets the `HOME` and
+/// `BABYSIT_APP_BABYSIT` this process has (`env`), so a copy started with
 /// its own settings keeps them.
 pub fn relaunch_command(
     bundle: &Path,
@@ -1261,7 +1344,6 @@ pub fn relaunch_command(
     args: &[OsString],
 ) -> Command {
     let mut cmd = Command::new(OPEN);
-    cmd.arg("-n");
     for var in ["HOME", "BABYSIT_APP_BABYSIT"] {
         if let Some(value) = env(var) {
             let mut arg = OsString::from(format!("{var}="));
@@ -1303,7 +1385,7 @@ pub fn relaunch_args(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Ve
 
 /// The bundle `babysit-app update` acts on: `explicit` (`--app`), else the
 /// bundle the running executable is in, else the first of `candidates`
-/// (`/Applications/babysit.app`, `~/Applications/babysit.app`) that exists.
+/// (`/Applications/Babysit.app`, `~/Applications/Babysit.app`) that exists.
 pub fn find_app(
     explicit: Option<&Path>,
     running: Option<PathBuf>,
@@ -1327,17 +1409,24 @@ pub fn find_app(
         .with_context(|| {
             let tried: Vec<_> = candidates.iter().map(|c| c.display().to_string()).collect();
             format!(
-                "no babysit.app found (tried {}); use --app",
+                "no Babysit.app found (tried {}); use --app",
                 tried.join(", ")
             )
         })
 }
 
-/// The default places of babysit.app, in order.
+/// The default places of the app, in order: `Babysit.app`, then
+/// `babysit.app` (its name before an update renames it), in
+/// `/Applications`, then `~/Applications`.
 fn app_candidates() -> Vec<PathBuf> {
-    let mut out = vec![PathBuf::from("/Applications/babysit.app")];
+    let mut out = Vec::new();
+    let mut dirs = vec![PathBuf::from("/Applications")];
     if let Some(home) = std::env::var_os("HOME") {
-        out.push(PathBuf::from(home).join("Applications/babysit.app"));
+        dirs.push(PathBuf::from(home).join("Applications"));
+    }
+    for dir in dirs {
+        out.push(dir.join(APP_NAME));
+        out.push(dir.join(LEGACY_APP_NAME));
     }
     out
 }
@@ -1453,7 +1542,8 @@ fn cli_run(
     let staged = prepare(&latest, &cache_dir(), &progress).map_err(Failure::into_error)?;
     let pids = running_instances(&app)?;
     say(&format!("Installing into {}", app.display()));
-    install(&app, &staged).map_err(InstallError::into_error)?;
+    let app = install(&app, &staged).map_err(InstallError::into_error)?;
+    report["app"] = serde_json::json!(app);
     say(&format!("Installed {}", staged.version));
     report["updated"] = true.into();
     report["stopped"] = serde_json::json!([]);

@@ -1191,7 +1191,7 @@ fn app_menu(cx: &mut VisualTestContext) -> Vec<(String, bool)> {
         let menus = cx.get_menus().expect("menus");
         menus
             .iter()
-            .filter(|m| m.name == "babysit")
+            .filter(|m| m.name == "Babysit")
             .flat_map(|m| &m.items)
             .filter_map(|i| match i {
                 gpui_kit::OwnedMenuItem::Action { name, disabled, .. } => {
@@ -1409,7 +1409,7 @@ fn check_for_updates(cx: &mut TestAppContext) {
         }),
     );
     let t = toast(cx, "update-check");
-    assert_eq!(t["title"], "Downloading babysit 0.1.51…");
+    assert_eq!(t["title"], "Downloading Babysit 0.1.51…");
     assert_eq!(
         (t["has_bar"].clone(), t["fraction"].clone()),
         (json!(true), json!(0.5))
@@ -1437,7 +1437,7 @@ fn check_for_updates(cx: &mut TestAppContext) {
     );
     assert_eq!(
         toast(cx, "update-check")["title"],
-        "Verifying babysit 0.1.51…"
+        "Verifying Babysit 0.1.51…"
     );
     assert_eq!(check_item(cx), Some(true), "still running");
     // Up to date: a toast says so; its ✕ closes it.

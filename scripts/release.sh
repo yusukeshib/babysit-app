@@ -171,9 +171,9 @@ if [ "$mode" = signed ]; then
   setup_identity
 fi
 
-step "Building babysit.app $version ($BABYSIT_APP_BUILD_NUMBER)"
+step "Building Babysit.app $version ($BABYSIT_APP_BUILD_NUMBER)"
 scripts/bundle.sh
-app=target/release/bundle/babysit.app
+app=target/release/bundle/Babysit.app
 grep -qw arm64 <<<"$(lipo -archs "$app/Contents/MacOS/babysit-app")" ||
   die "$app is not an arm64 binary"
 
@@ -181,16 +181,16 @@ if [ "$mode" = signed ]; then
   # Hardened runtime, no entitlements: Metal compiles GPUI's shaders in
   # Apple's own compiler service, and the app needs no JIT, unsigned
   # executable memory, DYLD variables or third-party libraries.
-  step "Signing babysit.app (Developer ID, hardened runtime)"
+  step "Signing Babysit.app (Developer ID, hardened runtime)"
   codesign --force --options runtime --timestamp --sign "$identity" "$app"
   codesign --verify --deep --strict --verbose=2 "$app"
   details=$(codesign --display --verbose=2 "$app" 2>&1)
   grep -q '^Authority=Developer ID Application:' <<<"$details" ||
-    die "babysit.app is not signed with a Developer ID Application identity"
+    die "Babysit.app is not signed with a Developer ID Application identity"
   grep -q "^TeamIdentifier=$team_id\$" <<<"$details" ||
-    die "babysit.app is not signed by team $team_id"
+    die "Babysit.app is not signed by team $team_id"
   grep -q 'flags=.*runtime' <<<"$details" ||
-    die "babysit.app lacks the hardened runtime"
+    die "Babysit.app lacks the hardened runtime"
 fi
 
 # --- DMG ----------------------------------------------------------------------
@@ -207,11 +207,11 @@ rm -f "$dmg"
 step "Creating $dmg"
 stage="$work/dmg"
 mkdir -p "$stage"
-ditto "$app" "$stage/babysit.app"
+ditto "$app" "$stage/Babysit.app"
 ln -s /Applications "$stage/Applications"
 # hdiutil sometimes fails with "Resource busy" on CI machines; retry.
 for attempt in 1 2 3; do
-  if hdiutil create -volname babysit -srcfolder "$stage" -fs HFS+ \
+  if hdiutil create -volname Babysit -srcfolder "$stage" -fs HFS+ \
     -format UDZO -ov "$dmg"; then
     break
   fi
