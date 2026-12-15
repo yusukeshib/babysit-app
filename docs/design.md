@@ -107,9 +107,17 @@ skipped.
   dot). Finished sessions are dimmed. A host header is the collapse
   chevron, the host's name and right after it the connection dot (as a
   session's tag dot), with no host icon; the rows under it are indented
-  so that their kind icons start where its name does. While the pointer
-  is over a host header, a `+` appears that opens the New Session sheet
-  for that host. The New
+  so that their kind icons start where its name does. A right click (or
+  Control-click) on a host header opens its context menu: Rename… opens
+  the host's Rename sheet, as a session's does, where the host's label is set: babysit keeps it on the
+  host (`babysit host-label`), so every app and `babysit hosts` show it;
+  empty, it shows the host's own name again. A renamed host's header shows its own name in the tertiary
+  color after the connection dot, and every other place the app names
+  the host (the session header, the filter's and the New Session sheet's
+  host lists, a child's host, the Stop sheet) uses the new name;
+  messages about what failed on a host keep its own name. While the
+  pointer is over a host header, a `+` appears that opens the New
+  Session sheet for that host. The New
   Session sheet (Mac and iOS) chooses the host in a drop-down: the
   header's host, else the open session's (⌘N), else none (Create is
   disabled until one is chosen). A session

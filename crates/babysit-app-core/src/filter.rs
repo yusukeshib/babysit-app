@@ -12,7 +12,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::sessions::{SessionKind, classify, command_text, host_label};
+use crate::host_labels::HostLabels;
+use crate::sessions::{SessionKind, classify, command_text};
 use crate::tags::Tags;
 use crate::transport::SessionInfo;
 
@@ -247,19 +248,21 @@ impl Filter {
         &self,
         list: &[S],
         hosts: &[String],
+        labels: &HostLabels,
         shown: usize,
     ) -> Value {
-        serde_json::to_value(self.data(list, hosts, shown)).expect("the filter serializes")
+        serde_json::to_value(self.data(list, hosts, labels, shown)).expect("the filter serializes")
     }
 
     /// `$.filter`: the criteria, one flag per kind, the host choice for a
     /// host select (`all`, or the one host chosen) and its options (`all`,
     /// `hosts`: the known hosts, `local` first where there is one; then
-    /// hosts seen in the list), and the counts.
+    /// hosts seen in the list; named as `labels` says), and the counts.
     pub fn data<S: Borrow<SessionInfo>>(
         &self,
         list: &[S],
         hosts: &[String],
+        labels: &HostLabels,
         shown: usize,
     ) -> FilterData<'_> {
         let mut choices = vec![ALL_HOSTS.to_owned()];
@@ -283,7 +286,7 @@ impl Filter {
             .filter(|h| *h != ALL_HOSTS)
             .map(|h| HostItemData {
                 host: h.clone(),
-                label: host_label(h),
+                label: labels.label(h),
                 checked: self.hosts.contains(h),
             })
             .collect();
@@ -352,7 +355,7 @@ pub struct FilterData<'a> {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HostItemData {
     host: String,
-    /// The host as the sidebar names it.
+    /// The host as the app names it (see `$.host_items`).
     label: String,
     /// The filter names this host.
     checked: bool,
@@ -755,9 +758,12 @@ mod tests {
         let list = rows();
         let f = Filter::default();
         let shown = f.apply(&list, &Tags::default(), |_| false).len();
+        let mut labels = HostLabels::default();
+        labels.set("ts://c", Some("Cloud"));
         let v = f.to_value(
             &list,
             &["local".into(), "ts://a".into(), "ts://c".into()],
+            &labels,
             shown,
         );
         assert_eq!(v["kind_deck"], true);
@@ -772,6 +778,14 @@ mod tests {
             v["host_choices"],
             json!(["all", "local", "ts://a", "ts://c", "ts://b"])
         );
+        // The host items are named as the app names the hosts.
+        let names: Vec<&str> = v["host_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["This Mac", "a", "Cloud", "b"]);
         assert_eq!(v["is_default"], true);
         assert_eq!(
             (v["shown"].clone(), v["total"].clone(), v["hidden"].clone()),
@@ -779,7 +793,7 @@ mod tests {
         );
         let mut f = f;
         f.hosts = vec!["ts://z".into()];
-        let v = f.to_value(&list, &[], 0);
+        let v = f.to_value(&list, &[], &HostLabels::default(), 0);
         assert_eq!(v["host_choice"], "ts://z");
         assert!(
             v["host_choices"]

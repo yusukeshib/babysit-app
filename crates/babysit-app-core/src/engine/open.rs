@@ -788,7 +788,7 @@ impl Engine {
                     let text = format!(
                         "cannot look up session {} on {}: {err:#}",
                         session.id,
-                        crate::sessions::host_label(&session.host)
+                        crate::sessions::host_name(&session.host)
                     );
                     // An error, as an action that failed: the open did.
                     e.notify(NoticeLevel::Error, text);
@@ -820,7 +820,7 @@ impl Engine {
             let text = format!(
                 "session {} not found on {}",
                 session.id,
-                crate::sessions::host_label(&session.host)
+                crate::sessions::host_name(&session.host)
             );
             // An error, as an action that failed: the open did.
             return self.notify(NoticeLevel::Error, text);

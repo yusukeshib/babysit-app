@@ -53,6 +53,8 @@ struct Log {
     kills: Vec<SessionRef>,
     /// `set_title` calls.
     titles: Vec<(SessionRef, Option<String>)>,
+    /// The hosts' labels (`babysit host-label`).
+    labels: std::collections::BTreeMap<String, String>,
     lists: usize,
     /// `babysit list` calls for every session (no `--recent`).
     full_lists: usize,
@@ -743,6 +745,23 @@ impl Transport for Fake {
             }
         }
         Ok(())
+    }
+    async fn host_label(
+        &self,
+        host: &str,
+        change: crate::transport::LabelChange,
+    ) -> Result<Option<String>> {
+        let labels = &mut self.log.lock().unwrap().labels;
+        match change {
+            crate::transport::LabelChange::Read => {}
+            crate::transport::LabelChange::Set(l) => {
+                labels.insert(host.to_owned(), l);
+            }
+            crate::transport::LabelChange::Clear => {
+                labels.remove(host);
+            }
+        }
+        Ok(labels.get(host).cloned())
     }
     async fn set_title(&self, session: &SessionRef, title: Option<&str>) -> Result<()> {
         self.log
@@ -2850,6 +2869,115 @@ fn color_tags_are_toggled_persisted_and_searched() {
         .collect();
     assert_eq!(shown, [json!("purple")]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// A host's label is babysit's (`babysit host-label`): read from each
+/// host whose list is followed, set and cleared with `rename_host`, and
+/// shown wherever the app names the host, while host rows keep its own
+/// name.
+#[test]
+fn host_labels_are_read_set_shown_and_cleared() {
+    let fake = Fake::all_kinds();
+    fake.log
+        .lock()
+        .unwrap()
+        .labels
+        .insert("local".into(), "Studio Mac".into());
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    let host_row = |d: &Value, host: &str| {
+        d["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "host" && r["host"] == host)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let item = |d: &Value, host: &str| {
+        d["host_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["host"] == host)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let filter_label = |d: &Value, host: &str| {
+        d["filter"]["host_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["host"] == host)
+            .map(|i| i["label"].clone())
+            .unwrap()
+    };
+    // Read from the host once its list is followed.
+    let d = deck.wait_data("the label of local", |d| {
+        host_row(d, "local")["label"] == "Studio Mac"
+    });
+    assert_eq!(host_row(&d, "local")["name"], "This Mac");
+    assert_eq!(item(&d, "local")["custom_label"], "Studio Mac");
+    let d = deck.wait_data("the remote host", |d| {
+        !item(d, "ts://yusuke-t4").is_null() && !host_row(d, "ts://yusuke-t4").is_null()
+    });
+    assert_eq!(
+        item(&d, "ts://yusuke-t4"),
+        json!({"host": "ts://yusuke-t4", "name": "yusuke-t4", "label": "yusuke-t4",
+               "custom_label": null})
+    );
+
+    // Set on the host, and shown at once.
+    deck.act(json!({"name": "rename_host", "host": "ts://yusuke-t4", "label": " GPU  box "}))
+        .unwrap();
+    assert_eq!(
+        fake.log(|l| l.labels.get("ts://yusuke-t4").cloned()),
+        Some("GPU  box".into())
+    );
+    let d = deck.data();
+    let h = host_row(&d, "ts://yusuke-t4");
+    assert_eq!(h["label"], "GPU box");
+    assert_eq!(h["name"], "yusuke-t4");
+    assert_eq!(h["custom_label"], "GPU box");
+    assert_eq!(item(&d, "ts://yusuke-t4")["label"], "GPU box");
+    assert_eq!(filter_label(&d, "ts://yusuke-t4"), "GPU box");
+
+    // The open session's host and its Stop confirmation name it so.
+    let r = sessions(&d)
+        .into_iter()
+        .find(|r| r["host"] == "ts://yusuke-t4" && r["running"] == true)
+        .unwrap();
+    deck.act(target("open_session", &r)).unwrap();
+    let d = deck.wait_data("the open session", |d| d["session"]["open"] == true);
+    assert_eq!(d["session"]["host_label"], "GPU box");
+    deck.act(target("stop_session", &r)).unwrap();
+    assert_eq!(deck.data()["deck"]["confirm_stop"]["host_label"], "GPU box");
+    deck.act(json!({"name": "cancel_stop"})).unwrap();
+
+    // A label set elsewhere shows once it is read again.
+    fake.log
+        .lock()
+        .unwrap()
+        .labels
+        .insert("ts://yusuke-t4".into(), "Render box".into());
+    deck.wait_data("the label set elsewhere", |d| {
+        host_row(d, "ts://yusuke-t4")["label"] == "Render box"
+    });
+
+    // An empty label clears it on the host.
+    deck.act(json!({"name": "rename_host", "host": "ts://yusuke-t4", "label": " "}))
+        .unwrap();
+    assert_eq!(fake.log(|l| l.labels.get("ts://yusuke-t4").cloned()), None);
+    let d = deck.data();
+    let h = host_row(&d, "ts://yusuke-t4");
+    assert_eq!(h["label"], "yusuke-t4");
+    assert_eq!(h["custom_label"], Value::Null);
+    assert_eq!(filter_label(&d, "ts://yusuke-t4"), "yusuke-t4");
+    // A host is needed.
+    assert!(
+        deck.act(json!({"name": "rename_host", "host": " ", "label": "x"}))
+            .is_err()
+    );
 }
 
 #[test]
@@ -5816,6 +5944,13 @@ fn children_are_the_running_sessions_started_from_the_open_one() {
     assert_eq!(rows[1]["pi_rpc"], true);
     assert_eq!(rows[1]["host_label"], "h1");
     assert!(rows[0]["duration"].as_str().unwrap().ends_with('m'));
+    // The host as the app names it.
+    deck.act(json!({"name": "rename_host", "host": "ts://h1", "label": "Build box"}))
+        .unwrap();
+    assert_eq!(deck.data()["children"][1]["host_label"], "Build box");
+    deck.act(json!({"name": "rename_host", "host": "ts://h1"}))
+        .unwrap();
+    assert_eq!(deck.data()["children"][1]["host_label"], "h1");
 
     deck.open("local", "s2");
     let keys: Vec<Value> = deck.data()["children"]

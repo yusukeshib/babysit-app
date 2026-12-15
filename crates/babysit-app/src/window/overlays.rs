@@ -1,19 +1,19 @@
 //! What opens over the layout: the new-session, rename and Settings
-//! sheets (`$.view.new_session`, `$.view.rename`, `$.view.settings`) and the focus of shown sheets,
+//! sheets (`$.view.new_session`, `$.view.rename`, `$.view.rename_host`,
+//! `$.view.settings`) and the focus of shown sheets,
 //! and the context menu of a row (the image preview is in `preview`).
 
 use std::rc::Rc;
 
-use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::path::{self, Scope};
 use gpui_kit::*;
 use serde_json::Value;
 
 use babysit_app_core::engine::Action;
 
-use super::WindowView;
 use super::actions::Then;
 use super::layout::{collect, sheet_focus, shown_sheets};
+use super::{RenameTarget, WindowView};
 use crate::menu::{self, ContextMenuState, MenuCommand};
 
 impl WindowView {
@@ -41,18 +41,17 @@ impl WindowView {
         cx.notify();
     }
 
-    /// Opens the rename sheet for `session`, whose title is `title`
-    /// (`$.view.rename`).
+    /// Opens the rename sheet for `target`: a session (`$.view.rename`)
+    /// or a host (`$.view.rename_host`).
     pub(super) fn begin_rename(
         &mut self,
-        session: SessionRef,
-        title: Option<String>,
+        target: RenameTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.new_session = None;
         self.settings_open = false;
-        self.rename_target = Some((session, title));
+        self.rename_target = Some(target);
         self.compose();
         self.shown_sheets.clear();
         self.focus_shown_sheets(window, cx);

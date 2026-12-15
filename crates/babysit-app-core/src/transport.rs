@@ -149,6 +149,16 @@ pub(crate) mod args {
     }
 
     /// `babysit title`: sets `title`, or clears it with `None`.
+    pub fn host_label(change: &super::LabelChange) -> Vec<String> {
+        let mut a = owned(&["host-label", "--json"]);
+        match change {
+            super::LabelChange::Read => {}
+            super::LabelChange::Set(t) => a.extend(owned(&["--", t])),
+            super::LabelChange::Clear => a.push("--clear".to_owned()),
+        }
+        a
+    }
+
     pub fn title(s: &SessionRef, title: Option<&str>) -> Vec<String> {
         let mut a = owned(&["title", "-s", &s.id]);
         match title {
@@ -812,6 +822,40 @@ pub trait Transport: Send + Sync + 'static {
         let _ = title;
         async move { bail!("no session titles on {host}") }
     }
+    /// Reads, sets or clears `host`'s label (`babysit host-label --json`,
+    /// babysit 0.40.0): the human-readable name the host keeps for itself.
+    /// Answers the label it has afterwards (`None`: none). Transports
+    /// without labels fail, and so does an older babysit.
+    fn host_label(
+        &self,
+        host: &str,
+        change: LabelChange,
+    ) -> impl Future<Output = Result<Option<String>>> + Send {
+        let host = host.to_owned();
+        let _ = change;
+        async move { bail!("no host labels on {host}") }
+    }
+}
+
+/// What [`Transport::host_label`] does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelChange {
+    /// Only read it.
+    Read,
+    /// Set it.
+    Set(String),
+    /// Remove it.
+    Clear,
+}
+
+/// Parses `babysit host-label --json` (`{"label": …}`).
+pub fn parse_host_label(json: &[u8]) -> Result<Option<String>> {
+    let v: Value = serde_json::from_slice(json).context("host-label JSON")?;
+    Ok(v.get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned))
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
@@ -860,6 +904,11 @@ trait DynTransport: Send + Sync + 'static {
         session: &'a SessionRef,
         title: Option<&'a str>,
     ) -> BoxFuture<'a, ()>;
+    fn dyn_host_label<'a>(
+        &'a self,
+        host: &'a str,
+        change: LabelChange,
+    ) -> BoxFuture<'a, Option<String>>;
 }
 
 impl<T: Transport> DynTransport for T {
@@ -940,6 +989,13 @@ impl<T: Transport> DynTransport for T {
         title: Option<&'a str>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(self.set_title(session, title))
+    }
+    fn dyn_host_label<'a>(
+        &'a self,
+        host: &'a str,
+        change: LabelChange,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(self.host_label(host, change))
     }
 }
 
@@ -1024,6 +1080,9 @@ impl Transport for SharedTransport {
     }
     async fn set_title(&self, session: &SessionRef, title: Option<&str>) -> Result<()> {
         self.0.dyn_set_title(session, title).await
+    }
+    async fn host_label(&self, host: &str, change: LabelChange) -> Result<Option<String>> {
+        self.0.dyn_host_label(host, change).await
     }
 }
 
@@ -1712,6 +1771,12 @@ impl Transport for CliTransport {
         let mut c = self.command(&session.host);
         c.args(args::title(session, title));
         self.output(c).await.map(|_| ())
+    }
+
+    async fn host_label(&self, host: &str, change: LabelChange) -> Result<Option<String>> {
+        let mut c = self.command(host);
+        c.args(args::host_label(&change));
+        parse_host_label(&self.output(c).await?)
     }
 }
 

@@ -815,6 +815,48 @@
         ]
       },
       {
+        "id": "rename-host-sheet",
+        "type": "sheet",
+        "visible": "$.view.rename_host",
+        "dismiss": "cancel_rename",
+        "focus": "rename-host-label",
+        "children": [
+          {
+            "id": "rename-host-touch-bar",
+            "type": "row",
+            "height": 44,
+            "align": "center",
+            "visible": "$.view.touch",
+            "children": [
+              { "id": "rename-host-touch-leading", "type": "row", "width": 88, "children": [{ "id": "rename-host-touch-cancel", "type": "button", "label": "Cancel", "variant": "plain", "action": "cancel_rename" }] },
+              { "id": "rename-host-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "rename-host-touch-heading", "type": "text", "text": "Rename", "style": "title", "truncate": true }] },
+              { "id": "rename-host-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "rename-host-touch-confirm", "type": "button", "label": "Save", "variant": "default", "action": { "name": "rename_host", "host": "{{ $.view.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" } }] }
+            ]
+          },
+          { "id": "rename-host-heading", "type": "text", "text": "Rename {{ $.view.rename_host.label }}", "style": "title", "visible": "!$.view.touch" },
+          { "id": "rename-host-help", "type": "text", "text": "The label is shown instead of the host's own name ({{ $.view.rename_host.name }}). The host keeps it (babysit host-label), so every app and babysit hosts show it. Leave it empty to show {{ $.view.rename_host.name }} again.", "style": "secondary" },
+          {
+            "id": "rename-host-label",
+            "type": "textarea",
+            "placeholder": "Label",
+            "max_rows": 1,
+            "value": "{{ $.view.rename_host.custom_label }}",
+            "submit": { "name": "rename_host", "host": "{{ $.view.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" }
+          },
+          {
+            "id": "rename-host-buttons",
+            "type": "row",
+            "gap": 8,
+            "justify": "end",
+            "visible": "!$.view.touch",
+            "children": [
+              { "id": "rename-host-cancel", "type": "button", "label": "Cancel", "variant": "bordered", "action": "cancel_rename" },
+              { "id": "rename-host-save", "type": "button", "label": "Rename", "variant": "default", "action": { "name": "rename_host", "host": "{{ $.view.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" } }
+            ]
+          }
+        ]
+      },
+      {
         "id": "stop-sheet",
         "type": "sheet",
         "visible": "$.deck.confirm_stop",
@@ -988,6 +1030,9 @@
             "action": "toggle_host",
             "padding_x": 4,
             "gap": 6,
+            "context_menu": [
+              { "label": "Rename…", "action": "begin_rename_host" }
+            ],
             "children": [
               { "id": "host-open", "type": "icon", "symbol": "chevron_down", "style": "tertiary", "visible": "!item.collapsed" },
               { "id": "host-closed", "type": "icon", "symbol": "chevron_right", "style": "tertiary", "visible": "item.collapsed" },
@@ -995,6 +1040,7 @@
               { "id": "host-connected", "type": "icon", "symbol": "dot", "style": "caption", "tint": "green", "visible": "item.connected" },
               { "id": "host-connecting", "type": "icon", "symbol": "dot", "style": "caption", "tint": "orange", "pulse": true, "visible": "item.connecting" },
               { "id": "host-offline", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red", "visible": "item.offline" },
+              { "id": "host-name", "type": "text", "text": "{{ item.name }}", "style": "tertiary", "truncate": true, "visible": "item.custom_label" },
               { "id": "host-gap", "type": "row", "grow": true },
               { "id": "host-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary", "visible": "item.collapsed" },
               {

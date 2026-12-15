@@ -237,6 +237,15 @@ pub enum Action {
     AddHost {
         host: String,
     },
+    /// Set `host`'s label on the host (`babysit host-label`, babysit
+    /// 0.40.0): the human-readable name every app and `babysit hosts` show
+    /// instead of the host's own name. `None` or an empty label removes
+    /// it. The reply comes once babysit answered.
+    RenameHost {
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
     /// Connect again at once: restart every host's list watcher (its
     /// events stream and backoff) and the open session's connection.
     Reconnect,
@@ -296,7 +305,9 @@ impl Action {
             | Action::SetModel { .. }
             | Action::SetThinking { .. }
             | Action::AnswerDialog { .. }
-            | Action::RetryOutbox { .. } => true,
+            | Action::RetryOutbox { .. }
+            // Writes the host's label (`babysit host-label`).
+            | Action::RenameHost { .. } => true,
             // Reading sessions, and the app's own state (the filter,
             // collapsed hosts and color tags are in `state.json`).
             Action::OpenSession { .. }
@@ -636,6 +647,20 @@ mod tests {
                 },
             ),
             (
+                json!({"name": "rename_host", "host": "ts://h", "label": "Work"}),
+                Action::RenameHost {
+                    host: "ts://h".into(),
+                    label: Some("Work".into()),
+                },
+            ),
+            (
+                json!({"name": "rename_host", "host": "ts://h"}),
+                Action::RenameHost {
+                    host: "ts://h".into(),
+                    label: None,
+                },
+            ),
+            (
                 json!({"name": "set_view", "host": "local", "id": "x", "view": "screen"}),
                 Action::SetView {
                     host: "local".into(),
@@ -689,6 +714,7 @@ mod tests {
             "dequeue",
             "send_rpc",
             "answer_dialog",
+            "rename_host",
         ];
         let s = json!({"host": "local", "id": "s1"});
         let with = |name: &str, extra: Value| {
@@ -721,6 +747,7 @@ mod tests {
             action(json!({"name": "toggle_filter", "field": "running_only"})),
             action(json!({"name": "reset_filter"})),
             action(json!({"name": "toggle_host", "host": "local"})),
+            action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
             with("set_tag", json!({"color": "red"})),
             with("set_view", json!({"view": "log"})),
             with("load_earlier", json!({})),

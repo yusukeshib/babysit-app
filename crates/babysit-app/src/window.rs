@@ -60,10 +60,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use babysit_app_core::engine::{EngineHandle, Event, Op, SessionHeader, patch};
+use babysit_app_core::host_labels::HostItem;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::action::FontRole;
 use babysit_app_core::ui::data::{
-    HistoryData, NewSessionData, RenameData, SettingsData, UiData, UpdateCheckData,
+    HistoryData, NewSessionData, RenameData, RenameHostData, SettingsData, UiData, UpdateCheckData,
     UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, next_text_scale,
 };
 use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Resizable};
@@ -103,6 +104,18 @@ pub(super) enum TextStep {
     Bigger,
     Smaller,
     Normal,
+}
+
+/// What the rename sheet renames (one at a time).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum RenameTarget {
+    /// A session, with its title (`$.view.rename`).
+    Session {
+        session: SessionRef,
+        title: Option<String>,
+    },
+    /// A host, with its label (`$.view.rename_host`).
+    Host { host: String, label: Option<String> },
 }
 
 /// The view that fills the window: renders the definition against `$`.
@@ -155,9 +168,8 @@ pub struct WindowView {
     /// While the new-session sheet is open: the host chosen when it opened,
     /// if any.
     new_session: Option<Option<String>>,
-    /// The session the rename sheet renames, and its title, while it is
-    /// open.
-    rename_target: Option<(SessionRef, Option<String>)>,
+    /// What the rename sheet renames, while it is open.
+    rename_target: Option<RenameTarget>,
     /// The Settings sheet is open (`$.view.settings`).
     settings_open: bool,
     /// The font families there are to choose from, listed when the
@@ -635,14 +647,22 @@ impl WindowView {
         let view = ViewData {
             toasts: arranged.shown,
             new_session: self.new_session.as_ref().map(|host| {
-                let hosts: Vec<String> =
-                    serde_json::from_value(self.data["hosts"].clone()).unwrap_or_default();
+                let hosts: Vec<HostItem> =
+                    serde_json::from_value(self.data["host_items"].clone()).unwrap_or_default();
                 NewSessionData::new(host.as_deref(), &hosts)
             }),
-            rename: self
-                .rename_target
-                .as_ref()
-                .map(|(s, title)| RenameData::new(s, title.clone())),
+            rename: match &self.rename_target {
+                Some(RenameTarget::Session { session, title }) => {
+                    Some(RenameData::new(session, title.clone()))
+                }
+                _ => None,
+            },
+            rename_host: match &self.rename_target {
+                Some(RenameTarget::Host { host, label }) => {
+                    Some(RenameHostData::new(host, label.clone()))
+                }
+                _ => None,
+            },
             settings: self.settings_open.then(|| {
                 let fonts = style::chosen_fonts();
                 SettingsData::new(

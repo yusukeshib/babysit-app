@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::data::RowId;
 use super::{Engine, Event, Op, Reply, SessionHeader, patch};
 use crate::filter::Filter;
+use crate::host_labels::HostLabels;
 use crate::transport::SessionRef;
 use crate::ui::DataUses;
 
@@ -73,6 +74,8 @@ struct ListInputs {
     /// `offline` and `error`), which change without the list; Online
     /// Only leaves them out.
     host_errors: std::collections::BTreeMap<String, String>,
+    /// The names the user gave hosts (host rows' and host items' labels).
+    host_labels: HostLabels,
 }
 
 /// What `$.sessions` is built from (with [`DataUses::session_raw`]).
@@ -100,9 +103,9 @@ struct PublishCache {
     rows: Vec<Option<RowId>>,
     sidebar: Option<SidebarInputs>,
     filter: Option<ListInputs>,
-    /// What `$.children` was built from: the list, the open session and
-    /// the clock.
-    children: Option<(u64, Option<SessionRef>, u64)>,
+    /// What `$.children` was built from: the list, the open session, the
+    /// clock and the names of hosts.
+    children: Option<(u64, Option<SessionRef>, u64, HostLabels)>,
     /// The log's revision (`None`: no log), and whether its lines were
     /// left out.
     log: Option<(Option<super::data::LogRevision>, bool)>,
@@ -201,8 +204,8 @@ impl Engine {
     /// `published`: the same ops as [`patch::diff`] of `published` and
     /// [`Self::data`], but built from what changed. The session list and
     /// filter are rebuilt only when the list, the filter, the hosts, the
-    /// collapsed hosts, the open session, the pending Stop or the fields
-    /// in use changed; the log only when it changed; transcript items only
+    /// collapsed hosts, the names of hosts, the open session, the pending
+    /// Stop or the fields in use changed; the log only when it changed; transcript items only
     /// when the reducer changed them (see [`crate::transcript::Item::rev`]).
     /// The other keys are small and are built and compared every time.
     fn changes(&mut self) -> Vec<Op> {
@@ -233,6 +236,7 @@ impl Engine {
             filter: self.list.filter.clone(),
             hosts: self.list.host_options(),
             host_errors: self.list.host_errors.clone(),
+            host_labels: self.list.host_labels.clone(),
         };
         let sidebar = SidebarInputs {
             list: list.clone(),
@@ -243,7 +247,12 @@ impl Engine {
             connected_hosts: self.list.connected_hosts.clone(),
         };
         let log = (self.log_revision(), self.replaying());
-        let children = (self.list.list_rev, self.current_ref(), self.clock);
+        let children = (
+            self.list.list_rev,
+            self.current_ref(),
+            self.clock,
+            self.list.host_labels.clone(),
+        );
         let mut shown = None;
         let mut ops = Vec::new();
         // In the order of `data()`'s keys, as the full diff has them.

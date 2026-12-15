@@ -23,9 +23,12 @@ use super::stale::Seen;
 use super::{Engine, Reply, StateFile, now_secs};
 use crate::driver::NoticeLevel;
 use crate::filter::{Filter, SavedSession, SavedState};
+use crate::host_labels::HostLabels;
 use crate::sessions::{self, Direction, POLL_INTERVAL};
 use crate::tags::{self, TagColor, Tags};
-use crate::transport::{SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _};
+use crate::transport::{
+    LabelChange, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
+};
 use crate::wake::Wake;
 use crate::watch::{HostEvent, HostSessions, watch_host};
 
@@ -43,6 +46,14 @@ const HOSTS_INTERVAL: Duration = if cfg!(test) {
     Duration::from_millis(200)
 } else {
     Duration::from_secs(60)
+};
+
+/// How often the label of a host whose list is followed is read again.
+/// (Short in tests.)
+const LABEL_INTERVAL: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(5 * 60)
 };
 
 /// What a list watcher starts from: what the store kept of the session
@@ -146,6 +157,10 @@ pub(super) struct SessionList {
     /// Hosts whose last list report was not an error: only their
     /// sessions' tags can be pruned (see [`Tags::refresh`]).
     pub(super) healthy_hosts: HashSet<String>,
+    /// The hosts' labels as read from them (see [`crate::host_labels`]).
+    pub(super) host_labels: HostLabels,
+    /// When each host's label was last asked for (Unix seconds).
+    pub(super) labels_read: BTreeMap<String, u64>,
 }
 
 impl SessionList {
@@ -191,6 +206,8 @@ impl SessionList {
             tags: state.tags,
             tags_rev: 0,
             healthy_hosts: HashSet::new(),
+            host_labels: HostLabels::default(),
+            labels_read: BTreeMap::new(),
         };
         (list, error)
     }
@@ -792,6 +809,86 @@ impl Engine {
         Ok(())
     }
 
+    /// Sets `host`'s label on the host (`babysit host-label`); none (or an
+    /// empty one) removes it. The reply comes once babysit answered, with
+    /// the label shown from then on.
+    pub(super) fn rename_host(&mut self, host: String, label: Option<String>, reply: Reply) {
+        if host.trim().is_empty() {
+            return self.fail_reply(reply, "rename_host: no host");
+        }
+        let Some(transport) = self.transport.clone() else {
+            return self.fail_reply(reply, "cannot rename hosts here (no transport)");
+        };
+        let change = match label.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()) {
+            Some(l) => LabelChange::Set(l),
+            None => LabelChange::Clear,
+        };
+        self.spawn_task(|weak| async move {
+            let r = transport.host_label(&host, change).await;
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            let result = match r {
+                Ok(label) => {
+                    e.list.host_labels.set(&host, label.as_deref());
+                    e.list.labels_read.insert(host, now_secs());
+                    Ok(json!({}))
+                }
+                Err(err) => e
+                    .fail(format!(
+                        "renaming {} failed (babysit 0.40.0 or newer is needed there): {err:#}",
+                        sessions::host_name(&host)
+                    ))
+                    .map(|()| json!({})),
+            };
+            e.mark();
+            e.done(reply, result);
+        })
+        .detach();
+    }
+
+    /// Asks each host whose list is followed for its label, once it is
+    /// followed and again every [`LABEL_INTERVAL`] (a label set elsewhere
+    /// shows within that). A host that cannot tell (an older babysit) has
+    /// none; any other failure keeps what was read and is tried again then.
+    pub(super) fn read_host_labels(&mut self, now: u64) {
+        let Some(transport) = self.transport.clone() else {
+            return;
+        };
+        let due: Vec<String> = self
+            .list
+            .connected_hosts
+            .iter()
+            .filter(|h| {
+                self.list
+                    .labels_read
+                    .get(*h)
+                    .is_none_or(|t| now.saturating_sub(*t) >= LABEL_INTERVAL.as_secs())
+            })
+            .cloned()
+            .collect();
+        for host in due {
+            self.list.labels_read.insert(host.clone(), now);
+            let transport = transport.clone();
+            self.spawn_task(|weak| async move {
+                let r = transport.host_label(&host, LabelChange::Read).await;
+                let Some(e) = weak.upgrade() else { return };
+                let mut e = e.borrow_mut();
+                let label = match r {
+                    Ok(label) => label,
+                    Err(err) if crate::transport::is_usage_error(&err) => None,
+                    Err(err) => {
+                        eprintln!("babysit-app: reading the label of {host}: {err:#}");
+                        return;
+                    }
+                };
+                if e.list.host_labels.set(&host, label.as_deref()) {
+                    e.mark();
+                }
+            })
+            .detach();
+        }
+    }
+
     /// Notes which tagged sessions are listed and prunes the tags of
     /// sessions gone for long from hosts whose list is read fine; saves
     /// when that changed anything.
@@ -1224,7 +1321,7 @@ async fn watch_sessions(
             state
                 .errors
                 .iter()
-                .map(|(h, e)| format!("{}: {e}", sessions::host_label(h)))
+                .map(|(h, e)| format!("{}: {e}", sessions::host_name(h)))
                 .collect::<Vec<_>>()
                 .join("; ")
         });
@@ -1255,6 +1352,7 @@ async fn watch_sessions(
         for h in &list.connected_hosts {
             list.host_seen.insert(h.clone(), now);
         }
+        e.read_host_labels(now);
         if up != e.list.up {
             e.list.up = up;
             e.mark();
