@@ -111,8 +111,6 @@ enum RunBy {
     /// A textarea of the layout (its `submit`, `change` or `keys`):
     /// `send_prompt` sends its text by default.
     Textarea,
-    /// A menu's `tag` entry, which sets `value` to the color clicked.
-    TagEntry,
 }
 
 /// Where a node tree lives: the main layout (no `item`) or a template (or
@@ -217,19 +215,14 @@ impl Checker {
         let mut ok = true;
         for (i, e) in items.iter().enumerate() {
             let ep = format!("{ptr}/{i}");
-            let kinds = [
-                e.label.is_some(),
-                e.header.is_some(),
-                e.separator,
-                e.tag.is_some(),
-            ]
-            .iter()
-            .filter(|x| **x)
-            .count();
+            let kinds = [e.label.is_some(), e.header.is_some(), e.separator]
+                .iter()
+                .filter(|x| **x)
+                .count();
             if kinds != 1 {
                 self.error(
                     &ep,
-                    "a menu entry is one of: `label` (an item), `header`, `separator` or `tag`",
+                    "a menu entry is one of: `label` (an item), `header` or `separator`",
                     None,
                 );
             } else if e.separator || e.header.is_some() {
@@ -287,40 +280,8 @@ impl Checker {
                     );
                 }
             }
-            if let Some(t) = &e.tag {
-                self.path(&format!("{ep}/tag"), t, ectx, false);
-                if e.action.is_none() {
-                    self.error(
-                        &ep,
-                        "a `tag` entry needs an `action` (run with the color clicked)",
-                        Some("\"action\": \"set_tag\"".into()),
-                    );
-                }
-            }
             if let Some(a) = &e.action {
-                // The color clicked is the action's `value`.
-                if e.tag.is_some()
-                    && let Some(name) = a.name().filter(|n| action::info(n).is_some())
-                    && !action::takes_value(name)
-                {
-                    let takes: Vec<&str> = action::names()
-                        .into_iter()
-                        .filter(|n| action::takes_value(n))
-                        .collect();
-                    self.error(
-                        &format!("{ep}/action"),
-                        format!(
-                            "`{name}` takes no `value`; a `tag` entry runs its action with the color clicked as `value`"
-                        ),
-                        Some(format!("an action taking `value`: {}", takes.join(", "))),
-                    );
-                }
-                let by = if e.tag.is_some() {
-                    RunBy::TagEntry
-                } else {
-                    RunBy::Node
-                };
-                ok &= self.action(&format!("{ep}/action"), a, ectx, by);
+                ok &= self.action(&format!("{ep}/action"), a, ectx, RunBy::Node);
             }
         }
         ok
@@ -540,16 +501,6 @@ impl Checker {
                 }
                 _ => {}
             }
-        }
-        // A menu's `tag` entry gives the color of the dot clicked.
-        if let ActionSpec::SetTag { value: None, .. } = spec
-            && by != RunBy::TagEntry
-        {
-            self.error(
-                ptr,
-                "set_tag needs a `value` (a color) outside a menu's `tag` entry",
-                Some(crate::tags::TagColor::names()),
-            );
         }
         self.context_defaults(ptr, spec, ctx, by);
         if let ActionSpec::ToggleFilter {
@@ -1130,11 +1081,6 @@ impl Checker {
                 NodeKind::Text(t)
             }
             "icon" => NodeKind::Icon(self.props(p, &ty, &props)?),
-            "tag" => {
-                let t: TagProps = self.props(p, &ty, &props)?;
-                self.path(&format!("{p}/value"), &t.value, ctx, false);
-                NodeKind::Tag(t)
-            }
             "spans" => {
                 let t: SpansProps = self.props(p, &ty, &props)?;
                 self.list_path(&format!("{p}/value"), &t.value, ctx, false);
@@ -2580,81 +2526,7 @@ mod tests {
     }
 
     #[test]
-    fn tags_context_menus_and_set_tag() {
-        let ok = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
-            {"id": "t", "type": "tag", "value": "$.session.tag"},
-            {"id": "b", "type": "button", "label": "Red", "action": {"name": "set_tag", "value": "red"}},
-            {"id": "list", "type": "virtual_list", "items": "$.sessions"}
-        ]}, "templates": [{"name": "s", "match": {"kind": "session"}, "layout": {
-            "id": "row", "type": "pressable", "action": "open_session",
-            "context_menu": [
-                {"label": "Rename…", "action": "begin_rename"},
-                {"label": "Stop", "action": "stop_session", "visible": "item.can_stop"},
-                {"separator": true},
-                {"tag": "item.tag", "action": "set_tag"}
-            ],
-            "children": [
-                {"id": "i", "type": "icon", "symbol": "subagent"},
-                {"id": "rt", "type": "tag", "value": "item.tag"}
-            ]}}]}"#;
-        let c = check(ok);
-        assert!(c.issues.is_empty(), "{:#?}", c.issues);
-
-        let bad = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
-            {"id": "a", "type": "button", "label": "x", "action": "set_tag"},
-            {"id": "b", "type": "button", "label": "x", "action": {"name": "set_tag", "value": "pink"}},
-            {"id": "c", "type": "pressable", "action": "open_session", "context_menu": [
-                {"tag": "$.session.tag"},
-                {"label": "x", "tag": "$.session.tag", "action": "set_tag"}
-            ]},
-            {"id": "d", "type": "pressable", "action": "cancel_stop", "context_menu": [
-                {"label": "x", "action": "teleport"}
-            ]},
-            {"id": "e", "type": "pressable", "action": "open_session", "context_menu": [
-                {"tag": "$.session.tag", "action": "stop_session"},
-                {"tag": "$.session.tag", "action": {"name": "open_session", "session": "s"}},
-                {"tag": "$.session.tag", "action": {"name": "set_tag", "session": "s"}}
-            ]}
-        ]}}"#;
-        let c = check(bad);
-        assert!(!c.ok());
-        let p = pointers(bad);
-        let e = |s: &str| (Severity::Error, s.to_owned());
-        for ptr in [
-            "/layout/children/0/action",
-            "/layout/children/1/action/value",
-            "/layout/children/2/context_menu/0",
-            "/layout/children/2/context_menu/1",
-            // A `tag` entry's action must take the color as `value`.
-            "/layout/children/4/context_menu/0/action",
-            "/layout/children/4/context_menu/1/action",
-        ] {
-            assert!(p.contains(&e(ptr)), "{ptr}: {p:?}");
-        }
-        // An action taking `value` gets it from the dot clicked.
-        assert!(
-            !p.iter()
-                .any(|(_, ptr)| ptr.starts_with("/layout/children/4/context_menu/2")),
-            "{p:?}"
-        );
-        let stop = c
-            .issues
-            .iter()
-            .find(|i| i.pointer == "/layout/children/4/context_menu/0/action")
-            .unwrap();
-        assert_eq!(
-            stop.message,
-            "`stop_session` takes no `value`; a `tag` entry runs its action with the color clicked as `value`"
-        );
-        let expected = stop.expected.as_deref().unwrap();
-        assert!(expected.contains("set_tag") && !expected.contains("stop_session"));
-        // A path the data model does not have is a warning.
-        let typo = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
-            {"id": "t", "type": "tag", "value": "$.session.tagz"}
-        ]}}"#;
-        assert!(
-            pointers(typo).contains(&(Severity::Warning, "/layout/children/0/value".to_owned()))
-        );
+    fn unknown_actions_in_context_menus_make_placeholders() {
         // An unknown action in a context menu makes a placeholder.
         let unknown = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
             {"id": "d", "type": "pressable", "action": "cancel_stop", "context_menu": [

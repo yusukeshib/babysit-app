@@ -23,7 +23,6 @@ use crate::agent::DialogAnswer;
 use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
 use crate::sessions::Direction;
-use crate::tags::TagColor;
 use crate::transport::SessionRef;
 use crate::ui::DataUses;
 
@@ -268,14 +267,6 @@ pub enum Action {
     DismissNotice {
         id: u64,
     },
-    /// Set a session's color tag to `color` (red, orange, yellow, green,
-    /// blue, purple, gray), replacing another; its current color clears it.
-    /// Persisted by the app.
-    SetTag {
-        host: String,
-        id: String,
-        color: TagColor,
-    },
     /// Switch the open session's view: `transcript`, `log` or `screen`.
     SetView {
         host: String,
@@ -309,7 +300,7 @@ impl Action {
             // Writes the host's label (`babysit host-label`).
             | Action::RenameHost { .. } => true,
             // Reading sessions, and the app's own state (the filter,
-            // collapsed hosts and color tags are in `state.json`).
+            // collapsed hosts are in `state.json`).
             Action::OpenSession { .. }
             | Action::OpenLink { .. }
             | Action::OpenAdjacentSession { .. }
@@ -327,7 +318,6 @@ impl Action {
             // The app's own store, not a session.
             | Action::Flush
             | Action::DismissNotice { .. }
-            | Action::SetTag { .. }
             | Action::SetView { .. }
             | Action::LoadEarlier { .. } => false,
         }
@@ -748,7 +738,6 @@ mod tests {
             action(json!({"name": "reset_filter"})),
             action(json!({"name": "toggle_host", "host": "local"})),
             action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
-            with("set_tag", json!({"color": "red"})),
             with("set_view", json!({"view": "log"})),
             with("load_earlier", json!({})),
         ];

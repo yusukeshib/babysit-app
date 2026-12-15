@@ -25,7 +25,6 @@ use crate::driver::NoticeLevel;
 use crate::filter::{Filter, HostState, SavedSession, SavedState};
 use crate::host_labels::HostLabels;
 use crate::sessions::{self, Direction, POLL_INTERVAL};
-use crate::tags::{self, TagColor, Tags};
 use crate::transport::{
     LabelChange, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
@@ -150,12 +149,7 @@ pub(super) struct SessionList {
     pub(super) process_view: crate::filter::SavedView,
     /// The session opened last (persisted).
     pub(super) last_session: Option<SessionRef>,
-    /// Color tags of sessions (persisted).
-    pub(super) tags: Tags,
-    /// Changes whenever `tags` does (rows and the filter depend on them).
-    pub(super) tags_rev: u64,
-    /// Hosts whose last list report was not an error: only their
-    /// sessions' tags can be pruned (see [`Tags::refresh`]).
+    /// Hosts whose last list report was not an error.
     pub(super) healthy_hosts: HashSet<String>,
     /// The hosts' labels as read from them (see [`crate::host_labels`]).
     pub(super) host_labels: HostLabels,
@@ -203,8 +197,6 @@ impl SessionList {
             collapsed_hosts: state.collapsed_hosts,
             process_view: state.process_view,
             last_session: state.last_session.map(|s| SessionRef::new(s.host, s.id)),
-            tags: state.tags,
-            tags_rev: 0,
             healthy_hosts: HashSet::new(),
             host_labels: HostLabels::default(),
             labels_read: BTreeMap::new(),
@@ -383,8 +375,7 @@ impl SessionList {
 
     /// The rows the filter shows, in list order.
     pub(super) fn shown(&self) -> Vec<&SessionInfo> {
-        self.filter
-            .apply(&self.sessions, &self.tags, |h| self.host_offline(h))
+        self.filter.apply(&self.sessions, |h| self.host_offline(h))
     }
 
     /// Saves what is persisted, unless it is not (or only read). The error
@@ -404,7 +395,6 @@ impl SessionList {
                 host: s.host.clone(),
                 id: s.id.clone(),
             }),
-            tags: self.tags.clone(),
             hosts: self.configured_hosts.clone(),
             process_view: self.process_view,
         };
@@ -576,7 +566,6 @@ impl Engine {
             list.list_rev += 1;
         }
         list.list_loaded = loaded;
-        self.refresh_tags();
         self.drop_ended_waiting();
         self.outbox_rows_changed();
         // Entries kept from an earlier run go once their host's list says
@@ -808,14 +797,6 @@ impl Engine {
         self.mark();
     }
 
-    /// Sets a session's color tag (its current color clears it).
-    pub(super) fn set_tag(&mut self, host: &str, id: &str, color: TagColor) -> Result<(), String> {
-        self.list.tags.set(host, id, color, tags::now());
-        self.list.tags_rev += 1;
-        self.save_state();
-        Ok(())
-    }
-
     /// Sets `host`'s label on the host (`babysit host-label`); none (or an
     /// empty one) removes it. The reply comes once babysit answered, with
     /// the label shown from then on.
@@ -893,25 +874,6 @@ impl Engine {
                 }
             })
             .detach();
-        }
-    }
-
-    /// Notes which tagged sessions are listed and prunes the tags of
-    /// sessions gone for long from hosts whose list is read fine; saves
-    /// when that changed anything.
-    fn refresh_tags(&mut self) {
-        let list = &mut self.list;
-        if list.tags.is_empty() {
-            return;
-        }
-        let listed: HashSet<String> = list
-            .sessions
-            .iter()
-            .map(|s| tags::key(&s.host, &s.id))
-            .collect();
-        if list.tags.refresh(&listed, &list.healthy_hosts, tags::now()) {
-            list.tags_rev += 1;
-            self.save_state();
         }
     }
 

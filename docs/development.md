@@ -17,7 +17,7 @@ cargo run --release -p babysit-app -- --host ts://yusuke-t4-3 --session 084946d1
 `--host` takes what babysit takes: `local` (default), an SSH destination, or
 `ts://<name>`. The `babysit` binary comes from `$PATH`, or from
 `BABYSIT_APP_BABYSIT`. Settings live in `~/.config/babysit-app` (`state.json` for the
-filter, collapsed hosts, the sessions' color tags and the session opened last, which reopens at the
+filter, collapsed hosts and the session opened last, which reopens at the
 next start unless `--session` is given; `window.json` for the window's
 position and size and the sidebar's width; `settings.json` for what babysit > Settings… (⌘,) changes: the
 text size (⌘+ / ⌘-) and the fonts; `ui.json` for a custom UI
@@ -76,7 +76,7 @@ hosts. At first the app has no host: enter one in the list, as
 `ts://<name>` or `<name>`; it is kept only if it answers. One host is enough: the others it knows are
 found through it. The app has no other way to add or remove hosts. On an iPhone the list and a session take turns (the list
 button at the top right, or the leading edge swipe, returns to the list). The iOS app is a limited
-edition: it has no Rename, Stop, or color tags; a run is interrupted
+edition: it has no Rename or Stop; a run is interrupted
 with the composer's stop button. Its settings and
 store are in the app's container (`Library/Application Support/babysit-app`);
 going to the background, it writes its store at once, since iOS may end it

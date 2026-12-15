@@ -50,7 +50,7 @@ refused.
 
 - **Nodes**: containers (`row`, `column`, `scroll`, `pressable`,
   `collapsible`, `sheet`, `toast`, `toast_stack`), repetition (`for_each`), content (`text`, `spans`, `markdown`, `icon`,
-  `tag`, `raw_json`, `images`, `progress`, `virtual_list`) and controls (`textarea`, `select`, `button`,
+  `raw_json`, `images`, `progress`, `virtual_list`) and controls (`textarea`, `select`, `button`,
   `menu_button`). Every node needs a stable `id`; any node can have
   `visible: "<condition>"`. A `select`'s options are the array at
   `options`; for options that are objects, `option_value` and
@@ -344,18 +344,9 @@ refused.
   `label` entry with `for_each` can have a `group` (a path, e.g.
   `item.group`): each run of elements of one group gets a header with
   its name.
-- **Color tags**: a `tag` node (`{"type": "tag", "value": "item.tag"}`)
-  draws a session's color tag as a small dot in its system color, and
-  nothing without one. A `pressable` can have a `context_menu` (a right
+- **Context menus**: a `pressable` can have a `context_menu` (a right
   click or Control-click opens it), with the entries of a `menu_button`.
-  Menu entries can have a `visible` condition, and an entry
-  `{"tag": "item.tag", "action": "set_tag"}` is Finder's row of color
-  dots: the color set now is checked, and a click runs the action with
-  the color as its `value`. `set_tag` sets a session's one color, or
-  clears it when it is the current one. `ui check` reports a `tag` entry
-  without an action or with an action that takes no `value` (the schema
-  says which do), `set_tag` without a `value` outside such an entry,
-  and unknown colors.
+  Menu entries can have a `visible` condition.
 - **Double clicks**: a `pressable` runs its `action` on the first click
   of a double click only; the further clicks run nothing (a double click
   on a session row opens it once, and on a host header toggles it once).
@@ -486,7 +477,7 @@ refused.
   label, set on the host with `babysit host-label`, which needs babysit
   0.40.0 there; empty removes it; it closes the host's Rename sheet),
   `reconnect` (connect again at once, without waiting for the retry),
-  `set_tag`, `set_view`, `load_earlier`, and
+  `set_view`, `load_earlier`, and
   the window-only `copy_text` (puts `text` on the clipboard; a session
   row's `info` is the session as another host names it), `go_back` / `go_forward` (the window's history, see
   History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (on a touch screen the New
@@ -537,10 +528,9 @@ refused.
   placeholder; a close name is suggested), and as errors an argument the
   action does not take (with the ones it does), a missing required
   argument, a value that is not one of the allowed ones (e.g. a filter
-  field, a view, a session kind in a `kinds` value, or a tag color;
+  field, a view, or a session kind in a `kinds` value;
   `set_filter` takes a comma-separated list of kinds, `toggle_filter`
-  exactly one), `host` without `session`, toggling a text filter field, `set_tag`
-  without a `value` outside a menu's `tag` entry, an argument left out
+  exactly one), `host` without `session`, toggling a text filter field, an argument left out
   whose default the place cannot give (`send_prompt` without `input`
   outside a textarea of the layout; `open_session`, `answer_dialog` or
   `toggle_host` without `session`, `request_id` or `value` in `layout`,
@@ -593,7 +583,7 @@ refused.
   `stop_session` less than 500 ms after the first is ignored (the second
   click of a double-click); the Stop stays pending.
 - **Data model**: `$.sessions` (the sidebar: a `host` item per host, then
-  its filtered `session` rows, with their color `tag`, their
+  its filtered `session` rows, with their
   `session_kind` (`deck`, `pi_rpc`, `claude`, `process`) with a flag per
   kind, and `read_only`: `deck` is a top-level pi agent (no `parent`
   session), `pi_rpc` a pi agent with a `parent` (a child, e.g. a
@@ -602,7 +592,7 @@ refused.
   read-only; see architecture.md, Sessions, for the rules and their known
   limit; rows have
   no namespace, the babysit row in `raw` still does),
-  `$.session` (the open session and its state, its `tag`, its `kind`,
+  `$.session` (the open session and its state, its `kind`,
   `kind_label` (`pi`, `Claude`, `process`), `is_process` and
   `is_claude` (the default definition's read-only note names the right
   owner with them); a deck session that no longer runs

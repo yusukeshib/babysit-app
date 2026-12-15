@@ -23,7 +23,6 @@ use crate::agent::DialogAnswer;
 use crate::engine::{Action, SessionHeader, View};
 use crate::filter::{FilterField, parse_kind};
 use crate::sessions::{Direction, SessionKind};
-use crate::tags::TagColor;
 use crate::transport::SessionRef;
 
 /// Text with `{{ path }}` interpolation, evaluated when the action runs.
@@ -457,24 +456,6 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
     },
-    /// Set a session's color tag (`session`/`host`, the template item, or
-    /// the open one) to `value` (red, orange, yellow, green, blue, purple,
-    /// gray), replacing another; its current color clears it. One color per
-    /// session. A menu's `tag` entry sets `value` to the dot clicked. Kept
-    /// by the app in state.json.
-    SetTag {
-        /// Host of `session` (default `local`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<Text>,
-        /// The color (red, orange, yellow, green, blue, purple, gray; any
-        /// case, `grey` is gray). Set by a menu's `tag` entry; needed
-        /// elsewhere.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        value: Option<Bound<TagColor>>,
-    },
     /// Switch the open session's view to `value`: transcript, log or screen
     /// (log and screen are for process sessions).
     SetView {
@@ -537,24 +518,6 @@ impl ActionProp {
             ActionProp::Invalid(Value::String(s)) => Some(s),
             ActionProp::Invalid(v) => v.get("name").and_then(Value::as_str),
         }
-    }
-
-    /// The action with its `value` argument set to `value` (e.g. the color
-    /// of the dot clicked in a menu's `tag` entry). An action without a
-    /// `value` argument (or an unknown one) is left as it is.
-    pub fn with_value(&self, value: &str) -> ActionProp {
-        if !self.name().is_some_and(takes_value) {
-            return self.clone();
-        }
-        let mut v = match serde_json::to_value(self) {
-            Ok(Value::String(name)) => json!({ "name": name }),
-            Ok(v) => v,
-            Err(_) => return self.clone(),
-        };
-        if let Some(o) = v.as_object_mut() {
-            o.insert("value".into(), json!(value));
-        }
-        ActionProp::parse(v)
     }
 
     /// Why an invalid prop does not run, for a notice: an unknown action,
@@ -729,12 +692,6 @@ pub fn info(name: &str) -> Option<&'static ActionInfo> {
 /// Every action name.
 pub fn names() -> Vec<&'static str> {
     catalog().iter().map(|a| a.name.as_str()).collect()
-}
-
-/// Whether the action named `name` takes a `value` argument (what a menu's
-/// `tag` entry sets to the color clicked).
-pub fn takes_value(name: &str) -> bool {
-    info(name).is_some_and(|i| i.arg("value").is_some())
 }
 
 fn action_info(variant: &Value, defs: &Map<String, Value>) -> ActionInfo {
@@ -924,7 +881,6 @@ impl ActionSpec {
             ActionSpec::ToggleHost { .. } => "toggle_host",
             ActionSpec::AddHost { .. } => "add_host",
             ActionSpec::RenameHost { .. } => "rename_host",
-            ActionSpec::SetTag { .. } => "set_tag",
             ActionSpec::SetView { .. } => "set_view",
             ActionSpec::ApplyUpdate { .. } => "apply_update",
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
@@ -964,8 +920,7 @@ impl ActionSpec {
         if let ActionSpec::OpenSession { host, session }
         | ActionSpec::StopSession { host, session }
         | ActionSpec::BeginRename { host, session, .. }
-        | ActionSpec::RenameSession { host, session, .. }
-        | ActionSpec::SetTag { host, session, .. } = self
+        | ActionSpec::RenameSession { host, session, .. } = self
             && host.is_some()
             && session.is_none()
         {
@@ -1458,23 +1413,6 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 .ok_or("rename_host: no host (needs `host` or a host item)")?,
             label: text(value),
         }),
-        ActionSpec::SetTag {
-            host,
-            session,
-            value,
-        } => {
-            let color = value
-                .as_ref()
-                .ok_or("set_tag: no `value` (a color)")?
-                .eval(scope)
-                .map_err(|v| format!("set_tag: {v} is not a tag color ({})", TagColor::names()))?;
-            let s = target_or_open(host, session, "no session")?;
-            Engine(Action::SetTag {
-                host: s.host,
-                id: s.id,
-                color,
-            })
-        }
         ActionSpec::LoadEarlier {} => {
             if !cx.header.can_load_earlier {
                 return Ok(Resolved::Nothing);
@@ -1573,7 +1511,6 @@ mod tests {
                 "toggle_host",
                 "add_host",
                 "rename_host",
-                "set_tag",
                 "set_view",
                 "apply_update",
                 "dismiss_update",
@@ -1684,19 +1621,6 @@ mod tests {
         assert_eq!(
             args("toggle_filter")[1],
             ("value".into(), false, ArgKind::Text)
-        );
-        let colors = ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
-        assert_eq!(
-            args("set_tag")[2],
-            (
-                "value".into(),
-                false,
-                ArgKind::Choice {
-                    what: "tag color".into(),
-                    values: colors.map(String::from).to_vec(),
-                    template: true
-                }
-            )
         );
         assert_eq!(
             args("set_view"),
@@ -1978,7 +1902,6 @@ mod tests {
             json!({"name": "open_session", "session": "{{ $.missing }}"}),
             json!({"name": "begin_rename", "session": "{{ $.missing }}"}),
             json!({"name": "rename_session", "session": "{{ $.missing }}", "value": "t"}),
-            json!({"name": "set_tag", "session": "{{ $.missing }}", "value": "red"}),
         ] {
             let err = resolve(&spec(action.clone()), cx(in_item, Some(&current)))
                 .expect_err(&action.to_string());
@@ -2313,73 +2236,6 @@ mod tests {
             resolve(&view("screen"), cx(scope, None)),
             Err("set_view: no session is open".into())
         );
-    }
-
-    #[test]
-    fn set_tag_names_the_item_or_the_open_session() {
-        let data = json!({});
-        let scope = Scope::new(&data);
-        let item = json!({"kind": "session", "host": "ts://h", "id": "s"});
-        let current = SessionRef::new("local", "cur");
-        let red = spec(json!({"name": "set_tag", "value": "red"}));
-        let tag = |host: &str, id: &str| Action::SetTag {
-            host: host.into(),
-            id: id.into(),
-            color: TagColor::Red,
-        };
-        assert_eq!(
-            engine(resolve(&red, cx(scope.with_item(&item), Some(&current)))),
-            tag("ts://h", "s")
-        );
-        assert_eq!(
-            engine(resolve(&red, cx(scope, Some(&current)))),
-            tag("local", "cur")
-        );
-        assert!(resolve(&spec(json!("set_tag")), cx(scope, Some(&current))).is_err());
-        // A menu's `tag` entry sets the color it runs with.
-        let bare = ActionProp::parse(json!("set_tag"));
-        assert_eq!(bare.with_value("red"), ActionProp::Valid(red.clone()));
-        assert_eq!(
-            ActionProp::Valid(red).with_value("blue"),
-            ActionProp::parse(json!({"name": "set_tag", "value": "blue"}))
-        );
-        // An action without a `value` argument is left as it is (it runs,
-        // the color ignored); so is an unknown one.
-        for a in [
-            json!("stop_session"),
-            json!({"name": "open_session", "session": "s"}),
-            json!("teleport"),
-        ] {
-            let prop = ActionProp::parse(a);
-            assert_eq!(prop.with_value("red"), prop);
-        }
-        assert!(
-            ActionProp::parse(json!({"name": "set_view", "value": "log"}))
-                .with_value("red")
-                .spec()
-                .is_none()
-        );
-        assert!(takes_value("set_tag") && takes_value("toggle_filter"));
-        assert!(!takes_value("stop_session") && !takes_value("teleport"));
-        // Colors are read as `TagColor::parse` reads them, when the
-        // definition loads or, bound, when the action runs.
-        let color = |v: &str| ActionProp::parse(json!({"name": "set_tag", "value": v}));
-        assert!(color("Grey").spec().is_some());
-        assert!(color("{{ item.c }}").spec().is_some());
-        assert!(color("pink").spec().is_none());
-        let bound = spec(json!({"name": "set_tag", "value": "{{ item.c }}"}));
-        let grey = json!({"kind": "session", "host": "h", "id": "s", "c": "GREY"});
-        assert_eq!(
-            engine(resolve(&bound, cx(scope.with_item(&grey), None))),
-            Action::SetTag {
-                host: "h".into(),
-                id: "s".into(),
-                color: TagColor::Gray
-            }
-        );
-        let pink = json!({"kind": "session", "host": "h", "id": "s", "c": "pink"});
-        let err = resolve(&bound, cx(scope.with_item(&pink), None)).unwrap_err();
-        assert!(err.contains("`pink` is not a tag color"), "{err}");
     }
 
     #[test]

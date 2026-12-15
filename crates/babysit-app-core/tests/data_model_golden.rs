@@ -45,7 +45,9 @@
 //! host labels (`$.host_items`, and a host row's `name` and
 //! `custom_label`; nothing else changed), and for
 //! `$.filter.active_only`, and for a tool's `result_is_code` and
-//! `result_file` (after `result_text`; nothing else changed).
+//! `result_file` (after `result_text`; nothing else changed), and for the
+//! color tags' removal (no `tag` in `$.session` and the rows of
+//! `$.sessions`; `$.filter` had no color; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

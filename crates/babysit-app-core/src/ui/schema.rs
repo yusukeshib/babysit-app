@@ -107,13 +107,6 @@ enum NodeSchema {
         #[serde(flatten)]
         props: IconProps,
     },
-    /// A color tag as a small colored dot (Finder's tag after a file name).
-    Tag {
-        #[serde(flatten)]
-        common: Common,
-        #[serde(flatten)]
-        props: TagProps,
-    },
     /// One line of runs, some of them links (`{text, url, tint, quiet}`).
     Spans {
         #[serde(flatten)]

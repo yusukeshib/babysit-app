@@ -25,8 +25,8 @@ Decide details from these.
 - **Places have roles.** The sidebar is where to look, the content pane is
   what you look at, and the toolbar, menus and sheets are where you act.
   An action on one sidebar item sits on that item: New Session appears on
-  a host when the pointer is over it; a session's actions (Rename…, Stop,
-  color tags) are in its context menu.
+  a host when the pointer is over it; a session's actions (Rename…, Stop)
+  are in its context menu.
 - **Progressive disclosure.** Frequent things are always visible. Details and
   rare actions appear on demand: on hover, in a menu, in a sheet, or when a
   block is expanded.
@@ -106,11 +106,9 @@ skipped.
   line: the kind icon (a robot for an agent, two linked nodes for a
   subagent, a terminal for a process), the session title (babysit
   `title`, e.g. a description its starter gave or the first prompt), else its
-  id, and right after it the session's color tag as a small dot, as
-  Finder shows tags after a file name (a long title is cut before the
-  dot). Finished sessions are dimmed. A host header is the collapse
-  chevron, the host's name and right after it the connection dot (as a
-  session's tag dot), with no host icon; the rows under it are indented
+  id. Finished sessions are dimmed. A host header is the collapse
+  chevron, the host's name and right after it the connection dot, with no
+  host icon; the rows under it are indented
   so that their kind icons start where its name does. A right click (or
   Control-click) on a host header opens its context menu: Rename… opens
   the host's Rename sheet, as a session's does, where the host's label is set: babysit keeps it on the
@@ -131,12 +129,8 @@ skipped.
   session as one line of JSON, `{"host": …, "id": …, "title": …}`, to
   paste into an agent on another host: `local` becomes this Mac's
   tailnet host `ts://<name>`, and a local session has no such item until
-  babysit has told that name), Stop (while the session runs),
-  a separator and Finder's row of color dots (Red,
-  Orange, Yellow, Green, Blue, Purple, Gray). A session has at most one
-  color: clicking a dot sets it, clicking the checked dot clears it.
-  The app keeps the colors in `state.json`; the filter also matches color
-  names (`red`). Stop always asks first in a sheet, as a Mac app
+  babysit has told that name) and Stop (while the session runs). Stop
+  always asks first in a sheet, as a Mac app
   confirms a destructive action: “Stop “title”?” with Cancel (Esc) and a
   destructive Stop button; for a session the app only reads (another
   session's child, or one it did not start), the sheet adds that its owner may still need it. When a verified update of the app is ready, it
@@ -190,7 +184,7 @@ skipped.
   reported its running sessions; with Running Only off, "Loading ended
   sessions…" while the ended ones of the last six hours are still being
   read (once per host, when first shown).
-- **Header**: the session title with its color dot and one line of
+- **Header**: the session title and one line of
   secondary text (host · kind · status; the id first when the session has
   a title). The status says how the connection is (reconnecting, an
   error, the session ended), then how old the transcript is and what a
@@ -304,7 +298,10 @@ skipped.
   read-only one adds "The session's owner answers this request." A session row
   whose session waits on a dialog has an orange dot at its end.
 - **Composer**: a text field that grows with its text up to 8 lines, then
-  scrolls, with no buttons: the keys send and interrupt. During a run, messages sent steer it; pi queues them, and the
+  scrolls, with no buttons: the keys send and interrupt. Its text not
+  sent yet stays with its session: another session shows its own (empty
+  at first), and going back gives the text back (while the app runs).
+  During a run, messages sent steer it; pi queues them, and the
   composer lists them above it as pi's terminal interface does
   (`Steering: …`, `Follow-up: …`, then `↳ ⌥↑ to edit all queued
   messages`). Messages and dialog answers on their way (the outbox) are
@@ -390,9 +387,8 @@ skipped.
 | Selection, running, links, the user's messages | Accent |
 | Error, failed tool, session that ended with an error, context over 90 % | Red |
 | Needs attention (pending dialog), warning, interrupted, context over 70 % | Orange |
-| A session's color tag (the user's choice) | That system color (red, orange, yellow, green, blue, purple, gray) |
 | Edit diff | As GitHub shows one: the lines only the old text has on a faint red band with a red `-`, the lines only the new text has on green with a green `+`, the words that changed between a removed line and its added partner on a stronger band, lines both have as plain context |
-| Code of a file (an edit's diff, a write's content) | Xcode's default theme for the appearance: keywords, strings, comments, numbers, types and functions |
+| Code of a file (an edit's diff, a write's content, a read's result) and a tool call's arguments (JSON) | Xcode's default theme for the appearance: keywords, strings, comments, numbers, types and functions; in Markdown, headings as keywords, code as strings, quotes as comments and link targets in Xcode's URL color |
 | Everything else | Label colors (primary, secondary, tertiary) |
 
 ## iOS (iPhone and iPad)
@@ -581,8 +577,7 @@ the same on both. The UI definition names the differing ones by role
 
 The iOS app is a limited edition: it watches sessions and talks to
 them. Not on iOS: interrupting a run, a session's actions (Rename,
-Stop) and color tags
-(neither set nor shown), hover, right click, long press menus,
+Stop), hover, right click, long press menus,
 tooltips, ⌘ keys, resizing the sidebar, the app menu and the updater.
 
 ## UI definition vocabulary

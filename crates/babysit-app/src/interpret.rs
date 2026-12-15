@@ -9,7 +9,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use babysit_app_core::tags::TagColor;
 use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, ContainerProps, Direction, Edge, Justify, MenuButtonProps,
@@ -1785,25 +1784,6 @@ fn open_link(url: &str, view: Option<&WeakEntity<WindowView>>, cx: &mut App) {
     }
 }
 
-/// A `tag` node: a small dot in the tag's color (none without a tag).
-fn tag_dots(v: &Value, env: &Env, cx: &App) -> AnyElement {
-    let pal = Palette::global(cx);
-    let Some(c) = v.as_str().and_then(TagColor::parse) else {
-        return div().into_any_element();
-    };
-    let size = (8. * env.scale).round().max(6.);
-    let mut d = div()
-        .flex_none()
-        .size(px(size))
-        .rounded_full()
-        .bg(pal.tag(c));
-    // On a selected row a white hairline sets the dot off the accent color.
-    if env.on_accent {
-        d = d.border_1().border_color(pal.on_accent);
-    }
-    d.into_any_element()
-}
-
 fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
     if env.touch && env.compact {
         return bottom_sheet(node, p, env, cx);
@@ -2528,7 +2508,6 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             }
         }
         NodeKind::MenuButton(p) => menu_button(node, p, env, cx),
-        NodeKind::Tag(p) => tag_dots(path::eval(&p.value, env.scope()), env, cx),
         NodeKind::Spans(p) => spans(node, p, env, cx),
         NodeKind::VirtualList(p) => {
             let Some((state, items)) = env.lists.get(&node.id).cloned() else {

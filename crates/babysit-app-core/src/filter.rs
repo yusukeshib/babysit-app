@@ -15,7 +15,6 @@ use serde_json::{Map, Value};
 
 use crate::host_labels::HostLabels;
 use crate::sessions::{SessionKind, classify, command_text};
-use crate::tags::Tags;
 use crate::transport::SessionInfo;
 
 /// A criterion of the [`Filter`]: the `field` of `set_filter` /
@@ -68,8 +67,7 @@ pub const ALL_HOSTS: &str = "all";
 #[serde(default)]
 pub struct Filter {
     /// Whitespace-separated terms; each must occur (case-insensitively) in
-    /// the id, the title, the command line or the name of the session's
-    /// color tag (`red`, …). Empty: no restriction.
+    /// the id, the title or the command line. Empty: no restriction.
     pub query: String,
     /// Hosts to show (`local`, `ts://<name>`). Empty: every host.
     pub hosts: Vec<String>,
@@ -157,9 +155,8 @@ impl Filter {
             .collect()
     }
 
-    /// Whether `s` (with the color tags in `tags`, its host in `host`
-    /// state) passes every criterion.
-    pub fn matches(&self, s: &SessionInfo, tags: &Tags, host: HostState) -> bool {
+    /// Whether `s` (its host in `host` state) passes every criterion.
+    pub fn matches(&self, s: &SessionInfo, host: HostState) -> bool {
         if self.running_only && !s.is_running() {
             return false;
         }
@@ -175,13 +172,11 @@ impl Filter {
             .map(str::to_lowercase)
             .collect();
         if !terms.is_empty() {
-            let color = tags.get(&s.host, &s.id).map_or("", |c| c.as_str());
             let haystack = format!(
-                "{}\n{}\n{}\n{}",
+                "{}\n{}\n{}",
                 s.id,
                 s.title.as_deref().unwrap_or(""),
                 command_text(&s.cmd),
-                color,
             )
             .to_lowercase();
             if !terms.iter().all(|t| haystack.contains(t.as_str())) {
@@ -197,7 +192,6 @@ impl Filter {
     pub fn apply<'a, S: Borrow<SessionInfo>>(
         &self,
         list: &'a [S],
-        tags: &Tags,
         offline: impl Fn(&str) -> bool,
     ) -> Vec<&'a SessionInfo> {
         let active = self.active_hosts(list);
@@ -208,7 +202,7 @@ impl Filter {
                     offline: offline(&s.host),
                     active: active.contains(s.host.as_str()),
                 };
-                self.matches(s, tags, host)
+                self.matches(s, host)
             })
             .collect()
     }
@@ -367,7 +361,7 @@ pub struct FilterData<'a> {
     /// One entry per known host, e.g. for a menu's `for_each`.
     host_items: Vec<HostItemData>,
     /// Whitespace-separated terms, each matched (case-insensitively)
-    /// against the id, title, command line and color tag name.
+    /// against the id, title and command line.
     query: &'a str,
     /// Hosts shown (empty: every host).
     hosts: &'a [String],
@@ -419,9 +413,6 @@ pub struct SavedState {
     /// The session opened last, reopened at the next start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_session: Option<SavedSession>,
-    /// Color tags (one per session) by `host/id` (see [`crate::tags`]).
-    #[serde(skip_serializing_if = "Tags::is_empty")]
-    pub tags: Tags,
     /// Hosts the user added (`add_host`), followed besides the transport's
     /// own (see [`crate::transport::Transport::base_hosts`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -454,28 +445,30 @@ pub struct SavedSession {
 }
 
 impl SavedState {
+    /// Fields of earlier versions that this one ignores without a word:
+    /// `tags` (sessions' color tags, no longer kept).
+    const RETIRED_FIELDS: [&str; 1] = ["tags"];
+
     /// Parses a state file field by field, so that a value this version of the app
-    /// cannot read (a kind or tag color of a newer one, a value of the
-    /// wrong type) loses only itself, not every tag and setting: it is left
-    /// out, and the second value says why. Missing fields take their
-    /// defaults. An error only when the text is not a JSON object.
+    /// cannot read (a kind of a newer one, a value of the wrong type) loses
+    /// only itself, not every setting: it is left out, and the second
+    /// value says why. Missing fields take their defaults, and a retired
+    /// field ([`Self::RETIRED_FIELDS`]) is ignored. An error only when the
+    /// text is not a JSON object.
     pub fn parse(text: &str) -> Result<(Self, Vec<String>), String> {
         let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let Value::Object(fields) = value else {
             return Err("not a JSON object".to_owned());
         };
-        let mut dropped = unknown_keys(
-            &fields,
-            &[
-                "filter",
-                "collapsed_hosts",
-                "last_session",
-                "tags",
-                "hosts",
-                "process_view",
-            ],
-            "",
-        );
+        let mut known = vec![
+            "filter",
+            "collapsed_hosts",
+            "last_session",
+            "hosts",
+            "process_view",
+        ];
+        known.extend(Self::RETIRED_FIELDS);
+        let mut dropped = unknown_keys(&fields, &known, "");
         let state = Self {
             filter: fields
                 .get("filter")
@@ -490,10 +483,6 @@ impl SavedState {
                 &mut dropped,
             )
             .flatten(),
-            tags: fields
-                .get("tags")
-                .map(|v| Tags::from_value_lenient(v, &mut dropped))
-                .unwrap_or_default(),
             hosts: field(&fields, "hosts", "hosts", &mut dropped).unwrap_or_default(),
             process_view: field(&fields, "process_view", "process_view", &mut dropped)
                 .unwrap_or_default(),
@@ -652,36 +641,10 @@ mod tests {
     }
 
     fn ids(f: &Filter, list: &[SessionInfo]) -> Vec<String> {
-        f.apply(list, &Tags::default(), |_| false)
+        f.apply(list, |_| false)
             .iter()
             .map(|s| s.id.clone())
             .collect()
-    }
-
-    #[test]
-    fn query_matches_color_tags() {
-        use crate::tags::TagColor;
-        let list = rows();
-        let mut tags = Tags::default();
-        tags.set("ts://b", "build", TagColor::Red, 0);
-        tags.set("local", "sleepy", TagColor::Gray, 0);
-        let mut f = all();
-        f.query = "RED".into();
-        let shown: Vec<&str> = f
-            .apply(&list, &tags, |_| false)
-            .iter()
-            .map(|s| s.id.as_str())
-            .collect();
-        assert_eq!(shown, ["build"]);
-        f.query = "gray sleep".into();
-        let shown: Vec<&str> = f
-            .apply(&list, &tags, |_| false)
-            .iter()
-            .map(|s| s.id.as_str())
-            .collect();
-        assert_eq!(shown, ["sleepy"]);
-        f.query = "blue".into();
-        assert!(f.apply(&list, &tags, |_| false).is_empty());
     }
 
     fn all() -> Filter {
@@ -722,7 +685,7 @@ mod tests {
         // with the hosts the filter names.
         let offline = |h: &str| h == "ts://a";
         let online_ids = |f: &Filter| -> Vec<String> {
-            f.apply(&list, &Tags::default(), offline)
+            f.apply(&list, offline)
                 .iter()
                 .map(|s| s.id.clone())
                 .collect()
@@ -855,7 +818,7 @@ mod tests {
     fn data_model() {
         let list = rows();
         let f = Filter::default();
-        let shown = f.apply(&list, &Tags::default(), |_| false).len();
+        let shown = f.apply(&list, |_| false).len();
         let mut labels = HostLabels::default();
         labels.set("ts://c", Some("Cloud"));
         let v = f.to_value(
@@ -953,25 +916,47 @@ mod tests {
         assert_eq!(claude.filter.kinds, [SessionKind::Claude]);
         assert!(SavedState::parse("nope").is_err());
         assert!(SavedState::parse("[]").is_err());
-        // Tags round-trip; files written before tags existed read fine.
-        let mut s = SavedState::default();
-        s.tags.set("local", "a", crate::tags::TagColor::Green, 7);
-        assert_eq!(parse(&s.to_json()).unwrap(), s);
-        assert!(!SavedState::default().to_json().contains("tags"));
+    }
+
+    /// A state file of a version with color tags loads as saved: its
+    /// `tags` are ignored without a word, and not written again.
+    #[test]
+    fn color_tags_of_earlier_versions_are_ignored() {
+        let text = r#"{
+            "filter": {"query": "q", "kinds": ["deck"], "running_only": false},
+            "collapsed_hosts": ["ts://a"],
+            "last_session": {"host": "local", "id": "s1"},
+            "tags": {
+                "local/s1": {"color": "red", "seen": 1},
+                "ts://a/s2": {"color": "teal"}
+            },
+            "hosts": ["ts://b"]
+        }"#;
+        let (s, dropped) = SavedState::parse(text).unwrap();
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(s.filter.query, "q");
+        assert_eq!(s.filter.kinds, [SessionKind::Deck]);
+        assert!(!s.filter.running_only);
+        assert_eq!(s.collapsed_hosts, ["ts://a"]);
+        assert_eq!(
+            s.last_session,
+            Some(SavedSession {
+                host: "local".into(),
+                id: "s1".into()
+            })
+        );
+        assert_eq!(s.hosts, ["ts://b"]);
+        assert!(!s.to_json().contains("tags"));
     }
 
     /// A value this version of the app cannot read (e.g. written by a newer one) loses
-    /// only itself: the other tags, settings and kinds stay.
+    /// only itself: the other settings and kinds stay.
     #[test]
     fn unreadable_values_lose_only_themselves() {
         let text = r#"{
             "filter": {"query": "q", "kinds": ["deck", "robot"], "running_only": "yes"},
             "collapsed_hosts": ["ts://a"],
             "last_session": {"host": "local"},
-            "tags": {
-                "local/a": {"color": "red", "seen": 1},
-                "local/b": {"color": "teal", "seen": 1}
-            },
             "future": 1
         }"#;
         let (s, dropped) = SavedState::parse(text).unwrap();
@@ -980,10 +965,8 @@ mod tests {
         assert!(s.filter.running_only, "the default");
         assert_eq!(s.collapsed_hosts, ["ts://a"]);
         assert_eq!(s.last_session, None);
-        assert_eq!(s.tags.get("local", "a"), Some(crate::tags::TagColor::Red));
-        assert_eq!(s.tags.get("local", "b"), None);
-        // robot, running_only, last_session, local/b and future.
-        assert_eq!(dropped.len(), 5, "{dropped:?}");
+        // robot, running_only, last_session and future.
+        assert_eq!(dropped.len(), 4, "{dropped:?}");
     }
 
     #[test]
@@ -992,7 +975,7 @@ mod tests {
             "../tests/fixtures/babysit-list-all-kinds.json"
         ))
         .unwrap();
-        let shown = Filter::default().apply(&list, &Tags::default(), |_| false);
+        let shown = Filter::default().apply(&list, |_| false);
         assert!(!shown.is_empty());
         assert!(
             shown

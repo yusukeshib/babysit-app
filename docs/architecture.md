@@ -800,11 +800,6 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   pi's ` (sub)` after the cost needs pi's auth
   store, which RPC does not expose; the app adds it only for the
   `kimi-coding` provider, which pi marks without the store.
-- **Color tags** are the app's, not babysit's: one color per session in
-  `state.json` under `tags`, keyed by `host/id`, with when the session
-  was last listed. An entry whose session has not been listed for 7 days
-  is dropped, but only while its host's list is read without an error,
-  so an unreachable host keeps its sessions' colors.
 - **Host labels** are babysit's (`babysit host-label`, 0.40.0): each
   host keeps its own. The engine asks each host whose list is followed
   for it (`Transport::host_label`) when the list is first followed and
@@ -814,10 +809,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   a host everywhere (`$.host_items`, host rows, `host_label`s, the
   filter's host items); `sessions::host_name`, the host's own name, is
   what notices and errors use.
-- **`state.json`** (the filter, collapsed hosts, the session opened last,
-  color tags) is read value by value: a value the app cannot read (a
-  kind, color or field of a newer version) loses only itself, and a copy
-  of the file is kept as `state.json.bad` before it is saved again. A
+- **`state.json`** (the filter, collapsed hosts, the session opened last)
+  is read value by value: a value the app cannot read (a kind or field
+  of a newer version) loses only itself, and a copy of the file is kept
+  as `state.json.bad` before it is saved again. The `tags` of earlier
+  versions (sessions' color tags) are ignored without a word. A
   file that is not JSON is moved to `state.json.bad`; when it cannot be
   read or moved aside, nothing is saved in that run. It is written
   through a file beside it, renamed over it once complete.
