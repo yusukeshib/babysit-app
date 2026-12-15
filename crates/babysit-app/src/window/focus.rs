@@ -65,15 +65,26 @@ impl WindowView {
             return;
         }
         // A sheet without a text field (e.g. one the engine's data shows,
-        // such as the Stop confirmation) takes the keys from the composer.
+        // such as the Stop confirmation) takes the keys from the composer
+        // (and the other text fields of the layout): the window holds
+        // focus. A control of the sheet that took focus keeps it (the
+        // search field of a select's list, in Settings).
         let scope = Scope::new(&self.data);
         let mut sheets = Vec::new();
         shown_sheets(&self.definition.layout, scope, &mut sheets);
         if sheets.first().is_some_and(|s| sheet_focus(s).is_none()) {
-            if !self.focus_handle.is_focused(window) {
+            self.keyless_sheet_shown = true;
+            if window.focused(cx).is_none() || self.focused_input(window, cx).is_some() {
                 window.focus(&self.focus_handle, cx);
             }
             return;
+        }
+        // Closed: a control of it that kept focus is gone from the window
+        // (GPUI keeps focus on it all the same); the window takes focus,
+        // and then the composer as after any sheet.
+        if std::mem::take(&mut self.keyless_sheet_shown) && self.focused_input(window, cx).is_none()
+        {
+            window.focus(&self.focus_handle, cx);
         }
         // A text field the data hides now (e.g. the composer of a session
         // shown before a read-only one) holds no focus: keys would reach

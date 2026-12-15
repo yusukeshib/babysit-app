@@ -458,7 +458,6 @@ impl Engine {
                 Ok(())
             }
             Action::Flush => return self.flush_store(true, Some(reply)),
-            Action::SetTag { host, id, color } => self.set_tag(&host, &id, color),
             Action::SetFilter { field, value } => self.change_filter(|f| f.set(field, &value)),
             Action::ToggleFilter { field, value } => {
                 self.change_filter(|f| f.toggle(field, value.as_deref()))

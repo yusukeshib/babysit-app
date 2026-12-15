@@ -1,7 +1,7 @@
 //! The app's menus, a row's context menu (a `pressable`'s `context_menu`)
 //! and a `menu_button`'s menu, drawn as a macOS menu: menu material, 6 pt corners, a hairline border and a soft shadow,
 //! 13 pt items 22 pt high whose highlight is a rounded accent band with
-//! white text, inset separators, and Finder's row of color dots.
+//! white text and inset separators.
 //!
 //! On iOS the same menu takes iOS's sizes (see [`Metrics`]).
 //!
@@ -12,7 +12,6 @@
 
 use std::rc::Rc;
 
-use babysit_app_core::tags::TagColor;
 use babysit_app_core::ui::path;
 use babysit_app_core::ui::{ActionProp, MenuEntry};
 use gpui_kit::component::{Icon, IconName, Sizable as _};
@@ -73,10 +72,6 @@ pub enum Row {
     },
     Header(String),
     Separator,
-    Tags {
-        set: Option<TagColor>,
-        action: Option<ActionProp>,
-    },
 }
 
 impl ContextMenuState {
@@ -159,14 +154,6 @@ impl ContextMenuState {
             }
             if let Some(h) = &e.header {
                 rows.push(Row::Header(env.text(h)));
-            } else if let Some(t) = &e.tag {
-                let set = path::eval(t, env.scope())
-                    .as_str()
-                    .and_then(TagColor::parse);
-                rows.push(Row::Tags {
-                    set,
-                    action: e.action.clone(),
-                });
             } else if let Some(l) = &e.label {
                 rows.push(Row::Item {
                     label: env.text(l),
@@ -181,7 +168,7 @@ impl ContextMenuState {
 }
 
 /// The items of `rows` whose label has `filter` (any case), each under the
-/// header it was under; separators and tag rows go.
+/// header it was under; separators go.
 fn filtered(rows: Vec<Row>, filter: &str) -> Vec<Row> {
     let filter = filter.to_lowercase();
     let mut out = Vec::new();
@@ -229,8 +216,6 @@ struct Metrics {
     item_inset: f32,
     panel_radius: f32,
     highlight_radius: f32,
-    dot: f32,
-    dot_gap: f32,
     text: f32,
     header_text: f32,
     min_width: f32,
@@ -253,8 +238,6 @@ const METRICS: Metrics = if cfg!(target_os = "ios") {
         item_inset: 13.,
         panel_radius: 24.,
         highlight_radius: 0.,
-        dot: 26.,
-        dot_gap: 12.,
         text: 17.,
         header_text: 13.,
         min_width: 250.,
@@ -272,8 +255,6 @@ const METRICS: Metrics = if cfg!(target_os = "ios") {
         item_inset: 9.,
         panel_radius: 6.,
         highlight_radius: 4.,
-        dot: 12.,
-        dot_gap: 8.,
         text: 13.,
         header_text: 11.,
         min_width: 180.,
@@ -299,7 +280,6 @@ pub fn render(
     let p = *Palette::global(cx);
     let m = &METRICS;
     let rows = state.rows(env);
-    let item = state.item.clone();
     let mut panel = div()
         .id("context-menu")
         .flex()
@@ -482,46 +462,6 @@ pub fn render(
                 }
                 d.test_support().into_any_element()
             }
-            Row::Tags { set, action } => {
-                let dots = TagColor::ALL.into_iter().map(|c| {
-                    let checked = set == Some(c);
-                    let mut dot = div()
-                        .id(SharedString::from(format!("tag-{}", c.as_str())))
-                        .size(px(m.dot))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(p.tag(c))
-                        .border_1()
-                        .border_color(hsla(0., 0., 0., 0.12))
-                        .hover(move |s| s.border_color(p.label.opacity(0.6)));
-                    if checked {
-                        dot = dot.child(
-                            Icon::new(IconName::Check)
-                                .with_size(px(m.dot * 0.75))
-                                .text_color(hsla(0., 0., 1., 1.)),
-                        );
-                    }
-                    if let Some(a) = &action {
-                        let a = a.with_value(c.as_str());
-                        let item = item.clone();
-                        dot = dot.on_click(cx.listener(move |v, _: &ClickEvent, window, cx| {
-                            v.close_context_menu(cx);
-                            v.run_action(&a, None, item.as_deref(), window, cx);
-                        }));
-                    }
-                    dot.test_support().into_any_element()
-                });
-                div()
-                    .h(px(m.item_height + 4.))
-                    .px(px(m.item_inset))
-                    .flex()
-                    .items_center()
-                    .gap(px(m.dot_gap))
-                    .children(dots.collect::<Vec<_>>())
-                    .into_any_element()
-            }
         };
         list = list.child(div().flex_none().child(row_el));
     }
@@ -604,7 +544,6 @@ mod tests {
                 Row::Item { label, .. } => format!("({label})"),
                 Row::Header(h) => format!("# {h}"),
                 Row::Separator => "-".into(),
-                Row::Tags { .. } => "tags".into(),
             })
             .collect()
     }
@@ -643,15 +582,7 @@ mod tests {
 
     #[test]
     fn arrows_skip_separators_and_wrap() {
-        let rows = vec![
-            item("a"),
-            item("b"),
-            Row::Separator,
-            Row::Tags {
-                set: None,
-                action: None,
-            },
-        ];
+        let rows = vec![item("a"), item("b"), Row::Separator];
         assert_eq!(step(&rows, None, true), Some(0));
         assert_eq!(step(&rows, Some(0), true), Some(1));
         assert_eq!(step(&rows, Some(1), true), Some(0));

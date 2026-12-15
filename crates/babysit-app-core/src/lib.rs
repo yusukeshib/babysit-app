@@ -31,7 +31,6 @@
 //! - [`ansi`]: terminal text from extensions, without escape sequences.
 //! - [`filter`]: session list filters and the state the app saves
 //!   (`state.json`).
-//! - [`tags`]: Finder-style color tags of sessions.
 //! - [`host_labels`]: names the user gives hosts.
 //! - [`engine`]: all state and behavior below the views, and its
 //!   in-process API ([`engine::protocol`]).
@@ -52,7 +51,6 @@ pub mod link;
 pub mod pi;
 pub mod screen;
 pub mod sessions;
-pub mod tags;
 pub mod tail;
 pub mod transcript;
 pub mod transport;

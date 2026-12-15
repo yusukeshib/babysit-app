@@ -1,6 +1,6 @@
 use super::*;
 use crate::framing::Framer;
-use crate::transcript::data::{cap_lines, edit_diff, format_duration, tool_kind};
+use crate::transcript::data::{cap_lines, edit_diff, format_duration, result_is_code, tool_kind};
 use crate::transcript::{SUB_BITS, SUB_MASK, one_line};
 use crate::ui::DataUses;
 
@@ -663,6 +663,18 @@ fn described_tool_calls_show_the_description_alone() {
     // A path summary names its file; other summaries name none.
     let files: Vec<&str> = tools.iter().map(|v| v["file"].as_str().unwrap()).collect();
     assert_eq!(files, ["", "", "", "", "a.txt", "a.txt", "a.txt"]);
+    // Only read's result is the content of its file.
+    let result_files: Vec<&str> = tools
+        .iter()
+        .map(|v| v["result_file"].as_str().unwrap())
+        .collect();
+    assert_eq!(result_files, ["", "", "", "", "a.txt", "", ""]);
+    // edit and write say what they did; the other results are output.
+    let result_code: Vec<bool> = tools
+        .iter()
+        .map(|v| v["result_is_code"].as_bool().unwrap())
+        .collect();
+    assert_eq!(result_code, [true, true, true, true, true, false, false]);
     // The described call keeps its arguments and result for the body.
     assert!(tools[0]["args_text"].as_str().unwrap().contains("make all"));
     assert!(
@@ -987,6 +999,12 @@ fn tool_kinds_and_edit_diffs() {
     assert_eq!(tool_kind("my_tool"), "other");
     assert_eq!(tool_kind("run_agent"), "other");
     assert_eq!(tool_kind("web_search"), "other");
+    // edit and write say what they did; every other result is output.
+    assert!(!result_is_code("edit"));
+    assert!(!result_is_code("write"));
+    assert!(result_is_code("bash"));
+    assert!(result_is_code("read"));
+    assert!(result_is_code("my_tool"));
     let args = serde_json::json!({"path": "a", "edits": [
         {"oldText": "x\ny", "newText": "z"},
         {"oldText": "p", "newText": "q"}

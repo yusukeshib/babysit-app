@@ -164,6 +164,14 @@ pub struct WindowView {
     /// session.
     expanded: Rc<HashMap<SharedString, bool>>,
     focus_pending: bool,
+    /// The composer's text not sent yet of each session left for another
+    /// (none: empty), given back when the session is shown again. View
+    /// state: kept while the app runs.
+    drafts: HashMap<SessionRef, String>,
+    /// A sheet without a text field was shown at the last focus check
+    /// (see `keep_composer_focus`): when it closes, focus leaves the
+    /// controls it had.
+    keyless_sheet_shown: bool,
     title: String,
     /// While the new-session sheet is open: the host chosen when it opened,
     /// if any.
@@ -317,6 +325,8 @@ impl WindowView {
             lists: HashMap::new(),
             expanded: Rc::new(HashMap::new()),
             focus_pending: true,
+            drafts: HashMap::new(),
+            keyless_sheet_shown: false,
             title: String::new(),
             new_session: None,
             rename_target: None,
@@ -530,6 +540,33 @@ impl WindowView {
         self.header.session.clone()
     }
 
+    /// Another session is shown: the composer's text stays with the
+    /// session left (`from`), and the one `to` had when it was left comes
+    /// back (empty when none).
+    fn swap_draft(
+        &mut self,
+        from: Option<&SessionRef>,
+        to: Option<&SessionRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(composer) = self.composer_state() else {
+            return;
+        };
+        let text = composer.read(cx).value().to_string();
+        if let Some(from) = from {
+            if text.is_empty() {
+                self.drafts.remove(from);
+            } else {
+                self.drafts.insert(from.clone(), text.clone());
+            }
+        }
+        let draft = to.and_then(|s| self.drafts.remove(s)).unwrap_or_default();
+        if draft != text {
+            composer.update(cx, |s, cx| s.set_value(draft, window, cx));
+        }
+    }
+
     /// Applies engine events to the data and the list states.
     fn apply_events(&mut self, events: Vec<Event>, window: &mut Window, cx: &mut Context<Self>) {
         let session_before = self.current_session();
@@ -584,6 +621,7 @@ impl WindowView {
             }
             self.expanded = Rc::new(HashMap::new());
             self.focus_pending = true;
+            self.swap_draft(session_before.as_ref(), session.as_ref(), window, cx);
             if let Some(s) = &session {
                 self.history.shown(s);
             }

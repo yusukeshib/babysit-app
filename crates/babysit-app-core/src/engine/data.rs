@@ -196,9 +196,6 @@ pub struct SessionData {
     title: Option<String>,
     /// The title, else the id (empty when none is open).
     label: String,
-    /// The open session's color tag (red, orange, yellow, green, blue,
-    /// purple, gray), null without one.
-    tag: Option<&'static str>,
     /// The command line it runs, from its list row, in full on one line
     /// (an exec wrapper left out); empty when unknown.
     command: String,
@@ -261,7 +258,6 @@ impl SessionData {
             error: None,
             title: None,
             label: String::new(),
-            tag: None,
             command: String::new(),
             cwd: None,
         }
@@ -363,7 +359,6 @@ impl Connection {
             },
             title: None,
             label: String::new(),
-            tag: None,
             command: String::new(),
             cwd: None,
         }
@@ -674,11 +669,6 @@ impl Engine {
         session.title = title.map(str::to_owned);
         session.label = title.unwrap_or(&open.session.id).to_owned();
         session.host_label = self.list.host_labels.label(&open.session.host);
-        session.tag = self
-            .list
-            .tags
-            .get(&open.session.host, &open.session.id)
-            .map(|c| c.as_str());
         if let Some(row) = self.list.row(&open.session) {
             session.command = crate::sessions::command_text(&row.cmd);
             session.cwd = row.cwd.clone();
@@ -869,7 +859,6 @@ impl Engine {
                 attention: &self.attention_rows(),
                 this_host: self.list.this_host.as_deref(),
             },
-            &self.list.tags,
             self.uses.session_raw,
         );
         Value::Array(items.into_iter().map(to_value).collect())

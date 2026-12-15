@@ -629,6 +629,40 @@ fn collapsible_state_is_per_session(cx: &mut TestAppContext) {
     view.read_with(cx, |v, _| assert!(v.expanded.is_empty()));
 }
 
+/// Text typed in the composer and not sent stays with its session: another
+/// session starts with its own (empty at first), and going back gives the
+/// first one's text back.
+#[gpui_kit::test]
+fn composer_text_is_per_session(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let open = |cx: &mut VisualTestContext, id: &str| {
+        action(
+            cx,
+            &view,
+            json!({"name": "open_session", "host": "local", "session": id}),
+            None,
+        );
+        settle(cx, &view, id, |v, _| v.data()["session"]["id"] == id);
+    };
+    let composer = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| v.inputs["input"].read(cx).value().to_string())
+    };
+    open(cx, "s1");
+    set_input(cx, &view, "input", "half a thought");
+    open(cx, "s2");
+    assert_eq!(composer(cx), "");
+    set_input(cx, &view, "input", "for s2");
+    open(cx, "s1");
+    assert_eq!(composer(cx), "half a thought");
+    // Emptied, it is no longer kept.
+    set_input(cx, &view, "input", "");
+    open(cx, "s2");
+    assert_eq!(composer(cx), "for s2");
+    open(cx, "s1");
+    assert_eq!(composer(cx), "");
+}
+
 /// An edit block starts open with its diff (as pi shows it); a click on its
 /// chevron collapses it to the header alone, new output keeps it collapsed,
 /// and another click opens it again.
@@ -3115,8 +3149,19 @@ fn session_history_and_keys(cx: &mut TestAppContext) {
         v.data()["session"]["id"] == "s3"
     });
     assert_eq!(can_go(cx, &view), (true, false));
+    // The text stayed with s2 (see `composer_text_is_per_session`); it is
+    // cleared there for the ⌘↑ / ⌘↓ below, which need an empty composer.
+    assert_eq!(input_text(cx, &view, "input"), "");
+    cx.simulate_keystrokes("cmd-[");
+    settle(cx, &view, "back to s2", |v, _| {
+        v.data()["session"]["id"] == "s2"
+    });
     assert_eq!(input_text(cx, &view, "input"), "hello");
     set_input(cx, &view, "input", "");
+    cx.simulate_keystrokes("cmd-]");
+    settle(cx, &view, "forward to s3", |v, _| {
+        v.data()["session"]["id"] == "s3"
+    });
 
     // The buttons' actions do the same.
     action(cx, &view, json!("go_back"), None);
@@ -4460,14 +4505,20 @@ fn a_trailing_edge_swipe_goes_forward(cx: &mut TestAppContext) {
             json!({"name": "open_session", "host": "local", "session": id}),
             None,
         );
+        settle(cx, &view, id, |v, _| v.data()["session"]["id"] == id);
     };
     let shown =
         |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.current_session().map(|s| s.id));
     open(cx, "s1");
     open(cx, "s2");
     action(cx, &view, json!({"name": "go_back"}), None);
+    settle(cx, &view, "back to s1", |v, _| {
+        v.data()["session"]["id"] == "s1"
+    });
     assert_eq!(shown(cx).as_deref(), Some("s1"));
     view.update(cx, |v, cx| v.swipe_forward(cx));
-    redraw(cx, &view);
+    settle(cx, &view, "forward to s2", |v, _| {
+        v.data()["session"]["id"] == "s2"
+    });
     assert_eq!(shown(cx).as_deref(), Some("s2"));
 }

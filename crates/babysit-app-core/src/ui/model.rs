@@ -339,16 +339,6 @@ pub struct PressableProps {
     pub compact: Option<bool>,
 }
 
-/// A color tag as a small filled dot in its color (Finder's tag after a
-/// file name). Takes no room without a tag.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TagProps {
-    /// Path to a color name (`red`, `orange`, `yellow`, `green`, `blue`,
-    /// `purple`, `gray`) or null, e.g. `item.tag` or `$.session.tag`.
-    pub value: String,
-}
-
 /// One line of text made of runs: a list of `{text, url, tint, quiet}`
 /// (e.g. `$.current.footer.spans`, or a tool item's `item.links`). A run
 /// with a `url` is a link in the accent color: a click opens it
@@ -678,12 +668,6 @@ pub struct MenuEntry {
     /// A separator line instead of an item.
     #[serde(default)]
     pub separator: bool,
-    /// A row of color dots instead of an item (Finder's tags in its context
-    /// menu): path to the color set now (e.g. `item.tag`), whose dot shows
-    /// checked. Clicking a dot runs `action` (normally `set_tag`) with that
-    /// color as its `value`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tag: Option<String>,
     /// Condition for the checkmark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<String>,

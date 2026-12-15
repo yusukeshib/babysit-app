@@ -2821,53 +2821,31 @@ fn filter_changes_are_persisted() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A state file of a version with color tags loads without a notice:
+/// the tags are ignored, no copy of the file is kept, and the file is
+/// saved again without them.
 #[test]
-fn color_tags_are_toggled_persisted_and_searched() {
+fn a_state_file_with_color_tags_loads_without_them() {
     let path = scratch_state("tags");
-    let fake = Fake::all_kinds();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = r#"{"filter": {"kinds": ["deck"], "running_only": false},
+        "collapsed_hosts": ["ts://h1"],
+        "tags": {"local/s1": {"color": "red", "seen": 1},
+                 "local/s2": {"color": "teal", "seen": 1}}}"#;
+    std::fs::write(&path, text).unwrap();
+    let fake = Fake::new();
     let deck = Deck::with_state(&fake, Some(path.clone()));
-    deck.show_all();
     let d = deck.data();
-    let first = sessions(&d)[0].clone();
-    let (host, id) = (first["host"].clone(), first["id"].clone());
-    let set =
-        |color: &str| deck.act(json!({"name": "set_tag", "host": host, "id": id, "color": color}));
-    let (h, i) = (host.as_str().unwrap(), id.as_str().unwrap());
-    set("red").unwrap();
-    assert_eq!(row(&deck.data(), h, i)["tag"], "red");
-    // Its own color clears it; another replaces it.
-    set("red").unwrap();
-    assert_eq!(row(&deck.data(), h, i)["tag"], Value::Null);
-    set("red").unwrap();
-    set("purple").unwrap();
-    // An unknown color is not an action.
-    assert!(
-        serde_json::from_value::<Action>(
-            json!({"name": "set_tag", "host": host, "id": id, "color": "pink"})
-        )
-        .is_err()
-    );
-    assert_eq!(row(&deck.data(), h, i)["tag"], "purple");
-    let saved = crate::filter::SavedState::parse(&std::fs::read_to_string(&path).unwrap())
-        .unwrap()
-        .0;
-    assert_eq!(saved.tags.get(h, i), Some(crate::tags::TagColor::Purple));
-    // The filter query matches color names.
-    deck.act(json!({"name": "set_filter", "field": "query", "value": "purple"}))
+    assert_eq!(d["deck"]["notices"][0], Value::Null);
+    assert_eq!(d["filter"]["kinds"], json!(["deck"]));
+    assert_eq!(d["filter"]["running_only"], false);
+    assert!(!path.with_file_name("state.json.bad").exists());
+    deck.act(json!({"name": "toggle_host", "host": "ts://h2"}))
         .unwrap();
-    let shown: Vec<Value> = sessions(&deck.data())
-        .iter()
-        .map(|r| r["id"].clone())
-        .collect();
-    assert_eq!(shown, std::slice::from_ref(&id));
-    // Loaded again at the next start.
-    drop(deck);
-    let deck = Deck::with_state(&fake, Some(path.clone()));
-    let shown: Vec<Value> = sessions(&deck.data())
-        .iter()
-        .map(|r| r["tag"].clone())
-        .collect();
-    assert_eq!(shown, [json!("purple")]);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("tags"), "{saved}");
+    let saved = crate::filter::SavedState::parse(&saved).unwrap().0;
+    assert_eq!(saved.collapsed_hosts, ["ts://h1", "ts://h2"]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -3090,17 +3068,15 @@ fn invalid_state_file_falls_back_to_defaults() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-/// A state file with a value this version of the app cannot read (a newer one's kind
-/// and tag color) keeps everything else, and a copy of it is kept before
-/// it is saved again.
+/// A state file with a value this version of the app cannot read (a newer one's kind)
+/// keeps everything else, and a copy of it is kept before it is saved
+/// again.
 #[test]
 fn a_state_file_with_unknown_values_keeps_the_others() {
     let path = scratch_state("unknown-values");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let text = r#"{"filter": {"kinds": ["deck", "robot"], "running_only": false},
-        "collapsed_hosts": ["ts://h1"],
-        "tags": {"local/s1": {"color": "red", "seen": 1},
-                 "local/s2": {"color": "teal", "seen": 1}}}"#;
+        "collapsed_hosts": ["ts://h1"]}"#;
     std::fs::write(&path, text).unwrap();
     let fake = Fake::new();
     let deck = Deck::with_state(&fake, Some(path.clone()));
@@ -3116,10 +3092,6 @@ fn a_state_file_with_unknown_values_keeps_the_others() {
         .unwrap()
         .0;
     assert_eq!(saved.collapsed_hosts, ["ts://h1", "ts://h2"]);
-    assert_eq!(
-        saved.tags.get("local", "s1"),
-        Some(crate::tags::TagColor::Red)
-    );
     assert_eq!(saved.filter.kinds, [crate::sessions::SessionKind::Deck]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

@@ -9,7 +9,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use babysit_app_core::tags::TagColor;
 use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, ContainerProps, Direction, Edge, Justify, MenuButtonProps,
@@ -20,7 +19,7 @@ use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::select::Select;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::*;
@@ -1785,25 +1784,6 @@ fn open_link(url: &str, view: Option<&WeakEntity<WindowView>>, cx: &mut App) {
     }
 }
 
-/// A `tag` node: a small dot in the tag's color (none without a tag).
-fn tag_dots(v: &Value, env: &Env, cx: &App) -> AnyElement {
-    let pal = Palette::global(cx);
-    let Some(c) = v.as_str().and_then(TagColor::parse) else {
-        return div().into_any_element();
-    };
-    let size = (8. * env.scale).round().max(6.);
-    let mut d = div()
-        .flex_none()
-        .size(px(size))
-        .rounded_full()
-        .bg(pal.tag(c));
-    // On a selected row a white hairline sets the dot off the accent color.
-    if env.on_accent {
-        d = d.border_1().border_color(pal.on_accent);
-    }
-    d.into_any_element()
-}
-
 fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
     if env.touch && env.compact {
         return bottom_sheet(node, p, env, cx);
@@ -2331,11 +2311,27 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             // Replies are text to read: the `body` role, as the user's
             // messages and thinking.
             let (size, _, _) = text_metrics(TextStyle::Body);
+            // A table has no fill of its own: it shows what it is on (GPUI
+            // Kit fills it with the theme's popover color, near black in
+            // dark mode). Its header row is the label color, set apart by
+            // weight (GPUI Kit's defaults are a fill and a dim color).
+            let table = StyleRefinement {
+                background: Some(gpui::transparent_black().into()),
+                ..Default::default()
+            };
+            let table_head = StyleRefinement {
+                background: Some(gpui::transparent_black().into()),
+                ..Default::default()
+            }
+            .text_color(pal.label)
+            .font_weight(FontWeight::SEMIBOLD);
             div()
                 .text_size(env.size(size))
                 .text_color(pal.label)
                 .child(
-                    TextView::markdown(env.element_id(&node.id), text).selectable(env.selectable),
+                    TextView::markdown(env.element_id(&node.id), text)
+                        .style(TextViewStyle::default().table(table).table_head(table_head))
+                        .selectable(env.selectable),
                 )
                 .into_any_element()
         }
@@ -2512,7 +2508,6 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             }
         }
         NodeKind::MenuButton(p) => menu_button(node, p, env, cx),
-        NodeKind::Tag(p) => tag_dots(path::eval(&p.value, env.scope()), env, cx),
         NodeKind::Spans(p) => spans(node, p, env, cx),
         NodeKind::VirtualList(p) => {
             let Some((state, items)) = env.lists.get(&node.id).cloned() else {

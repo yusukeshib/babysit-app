@@ -13,7 +13,6 @@ use serde_json::Value;
 use crate::agent::detect::shell_c;
 use crate::agent::{AgentId, SessionClass};
 use crate::host_labels::HostLabels;
-use crate::tags::Tags;
 use crate::transcript::one_line;
 use crate::transport::{RunSpec, SessionInfo, SessionRef};
 use crate::ui::data::const_str;
@@ -253,9 +252,6 @@ pub struct SessionRow<'a> {
     /// whether a session waits, so a dialog asked in a session the app has
     /// not opened since, or answered by another client, does not show.
     needs_attention: bool,
-    /// Color tag (red, orange, yellow, green, blue, purple, gray), null
-    /// without one; kept by the app in state.json.
-    tag: Option<&'static str>,
     /// The session as another host names it, as one line of JSON to
     /// hand to an agent there: `{"host": …, "id": …, "title": …}`
     /// (`title` only when it has one). `local` is this machine's tailnet
@@ -307,14 +303,12 @@ pub struct RowMarks<'r> {
 /// The `$.sessions` rows: agents (deck) first, then subagents (pi_rpc),
 /// then Claude sessions, then processes, each group newest first. `selected` marks the open
 /// session, `stop_pending` the session whose Stop waits for its
-/// confirmation, `attention` those that `needs_attention`, `tags` gives
-/// each row's color `tag`, and
+/// confirmation, `attention` those that `needs_attention`, and
 /// with `with_raw` each row has `raw` (the babysit row; large, so only
 /// when a definition reads it, see [`crate::ui::DataUses`]).
 pub fn session_rows<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
     marks: RowMarks<'_>,
-    tags: &Tags,
     with_raw: bool,
 ) -> Vec<SessionRow<'a>> {
     let RowMarks {
@@ -359,7 +353,6 @@ pub fn session_rows<'a>(
                 started: s.started_at.as_deref().map(short_time),
                 selected: is_selected,
                 needs_attention: s.is_running() && attention.iter().any(|a| is(Some(a))),
-                tag: tags.get(&s.host, &s.id).map(|c| c.as_str()),
                 info: session_info(s, this_host),
                 raw: with_raw.then_some(&s.raw),
             }
@@ -667,7 +660,6 @@ pub fn sidebar_items<'a>(
     collapsed: &[String],
     states: HostStates<'a>,
     marks: RowMarks<'_>,
-    tags: &Tags,
     with_raw: bool,
 ) -> Vec<SidebarItem<'a>> {
     let mut out = Vec::new();
@@ -675,7 +667,6 @@ pub fn sidebar_items<'a>(
         let rows = session_rows(
             shown.iter().copied().filter(|s| &s.host == host),
             marks,
-            tags,
             with_raw,
         );
         let is_collapsed = collapsed.contains(host);
@@ -745,7 +736,6 @@ mod tests {
             &[],
             states,
             RowMarks::default(),
-            &Tags::default(),
             true,
         ));
         let keys: Vec<&str> = items.iter().map(|i| i["key"].as_str().unwrap()).collect();
@@ -786,7 +776,6 @@ mod tests {
             &["ts://a".to_owned()],
             states,
             RowMarks::default(),
-            &Tags::default(),
             true,
         ));
         let keys: Vec<&str> = items.iter().map(|i| i["key"].as_str().unwrap()).collect();
@@ -861,8 +850,6 @@ mod tests {
         .unwrap();
         let sel = SessionRef::new("ts://a", "old");
         let pending = SessionRef::new("local", "new");
-        let mut tags = Tags::default();
-        tags.set("local", "new", crate::tags::TagColor::Purple, 0);
         let rows = values(session_rows(
             &list,
             RowMarks {
@@ -871,10 +858,8 @@ mod tests {
                 attention: &[sel.clone(), pending.clone()],
                 this_host: Some("ts://mac"),
             },
-            &tags,
             true,
         ));
-        assert_eq!(rows[0]["tag"], "purple");
         // `info` names the session for another host: `local` as this
         // machine's tailnet host, a title only when it has one.
         let info = |id: &str| {
@@ -887,16 +872,15 @@ mod tests {
         );
         assert_eq!(info("old"), r#"{"host":"ts://a","id":"old"}"#);
         // Without the tailnet host, a local session has none.
-        let unnamed = values(session_rows(&list, RowMarks::default(), &tags, false));
+        let unnamed = values(session_rows(&list, RowMarks::default(), false));
         let local = unnamed.iter().find(|r| r["id"] == "new").unwrap();
         assert_eq!(local["info"], Value::Null);
         // Only a running session needs attention.
         assert_eq!(rows[0]["needs_attention"], true);
         assert_eq!(rows[1]["needs_attention"], false);
         assert_eq!(rows[2]["needs_attention"], false);
-        assert_eq!(rows[1]["tag"], Value::Null);
         assert!(
-            values(session_rows(&list, RowMarks::default(), &tags, false))[0]
+            values(session_rows(&list, RowMarks::default(), false))[0]
                 .get("raw")
                 .is_none()
         );
@@ -953,7 +937,6 @@ mod tests {
                 connected: &Default::default(),
             },
             RowMarks::default(),
-            &Tags::default(),
             false,
         ));
         let ids: Vec<&str> = items[1..]
@@ -1181,12 +1164,7 @@ mod tests {
             row("r", &["claude", "-p", "hi", "--output-format=stream-json"]),
             row("d", &["pi", "--mode", "rpc"]),
         ];
-        let rows = values(session_rows(
-            &list,
-            RowMarks::default(),
-            &Tags::default(),
-            false,
-        ));
+        let rows = values(session_rows(&list, RowMarks::default(), false));
         let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["d", "c", "r", "p"]);
         for (id, read_only) in [("c", false), ("r", true)] {
@@ -1209,12 +1187,7 @@ mod tests {
     #[test]
     fn recorded_list_has_every_kind() {
         let list = parse_list(ALL_KINDS).unwrap();
-        let rows = values(session_rows(
-            &list,
-            RowMarks::default(),
-            &Tags::default(),
-            true,
-        ));
+        let rows = values(session_rows(&list, RowMarks::default(), true));
         let kind_of =
             |id: &str| rows.iter().find(|r| r["id"] == id).unwrap()["session_kind"].clone();
         assert_eq!(kind_of("d632eb0a"), "deck");
