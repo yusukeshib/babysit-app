@@ -125,7 +125,10 @@ impl Transport for Fake {
             .cloned()
             .collect())
     }
-    async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
+    async fn hosts(
+        &self,
+        _known: &[String],
+    ) -> Result<Vec<babysit_app_core::transport::RemoteHost>> {
         let mut hosts: Vec<String> = self
             .rows
             .iter()
@@ -134,7 +137,10 @@ impl Transport for Fake {
             .collect();
         hosts.sort();
         hosts.dedup();
-        Ok(hosts)
+        Ok(hosts
+            .into_iter()
+            .map(babysit_app_core::transport::RemoteHost::new)
+            .collect())
     }
     async fn run(&self, _: &RunSpec) -> Result<SessionRef> {
         bail!("no new sessions here")

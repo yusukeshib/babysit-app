@@ -531,8 +531,8 @@ fn hosts_asks_the_known_hosts_and_learns_addresses() {
         assert_eq!(c.args(), ["hosts", "--json"]);
         let rows = json!([
             {"host": "ts://a", "name": "a", "node": "babysit-a", "ipv4": "100.64.0.1", "online": true},
-            {"name": "b", "node": "babysit-b", "ipv4": "100.64.0.2"},
-            {"host": "ts://h", "name": "h", "ipv4": null}
+            {"name": "b", "node": "babysit-b", "ipv4": "100.64.0.2", "online": false},
+            {"host": "ts://h", "name": "h", "ipv4": null, "online": true}
         ]);
         c.send(STDOUT, rows.to_string().as_bytes());
         c.exit(0);
@@ -541,7 +541,19 @@ fn hosts_asks_the_known_hosts_and_learns_addresses() {
     // `ts://down` is asked too and cannot be reached (refused).
     t.set_address("ts://down", SocketAddr::from(([127, 0, 0, 1], 1)));
     let hosts = async_io::block_on(t.hosts(&known)).unwrap();
-    assert_eq!(hosts, ["ts://down", "ts://h", "ts://a", "ts://b"]);
+    // A known host takes the online state the answer reports for it; one
+    // it does not report is not known to be either.
+    let online: Vec<(&str, Option<bool>)> =
+        hosts.iter().map(|h| (h.host.as_str(), h.online)).collect();
+    assert_eq!(
+        online,
+        [
+            ("ts://down", None),
+            ("ts://h", Some(true)),
+            ("ts://a", Some(true)),
+            ("ts://b", Some(false)),
+        ]
+    );
     assert_eq!(
         t.address("ts://a"),
         Some(SocketAddr::from(([100, 64, 0, 1], PORT)))
@@ -583,7 +595,8 @@ fn hosts_are_asked_at_once_so_a_silent_one_holds_nothing_up() {
     let known = ["ts://silent".to_owned(), HOST.to_owned()];
     let started = std::time::Instant::now();
     let hosts = async_io::block_on(t.hosts(&known)).unwrap();
-    assert_eq!(hosts, ["ts://silent", "ts://h", "ts://a"]);
+    let names: Vec<&str> = hosts.iter().map(|h| h.host.as_str()).collect();
+    assert_eq!(names, ["ts://silent", "ts://h", "ts://a"]);
     // Asked one after the other, the silent host would hold the answer
     // up until its keepalive gave up.
     assert!(

@@ -1765,7 +1765,7 @@ mod tests {
         ) -> Result<Vec<SessionInfo>> {
             Ok(Vec::new())
         }
-        async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
+        async fn hosts(&self, _known: &[String]) -> Result<Vec<crate::transport::RemoteHost>> {
             Ok(Vec::new())
         }
         async fn run(&self, _: &RunSpec) -> Result<SessionRef> {
@@ -2125,7 +2125,7 @@ mod tests {
         ) -> Result<Vec<SessionInfo>> {
             Ok(Vec::new())
         }
-        async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
+        async fn hosts(&self, _known: &[String]) -> Result<Vec<crate::transport::RemoteHost>> {
             Ok(Vec::new())
         }
         async fn run(&self, _: &RunSpec) -> Result<SessionRef> {

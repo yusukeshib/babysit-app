@@ -73,6 +73,12 @@ struct ListInputs {
     host_errors: std::collections::BTreeMap<String, String>,
     /// The names the user gave hosts (host rows' and host items' labels).
     host_labels: HostLabels,
+    /// The hidden hosts (host rows' `hidden`); with `connected_hosts`,
+    /// which of them are left out.
+    hidden_hosts: Vec<String>,
+    /// The hosts whose list is followed (their host rows' `connected`
+    /// and `connecting`; a hidden host shows while its list is).
+    connected_hosts: std::collections::BTreeSet<String>,
 }
 
 /// What `$.sessions` is built from (with [`DataUses::session_raw`]).
@@ -85,9 +91,6 @@ struct SidebarInputs {
     stop_pending: Option<SessionRef>,
     /// The sessions that need attention (a dialog waits).
     attention: Vec<SessionRef>,
-    /// The hosts whose list is followed (their host rows' `connected`
-    /// and `connecting`).
-    connected_hosts: std::collections::BTreeSet<String>,
 }
 
 /// What the published data model was built from (see [`Engine::changes`]).
@@ -233,6 +236,8 @@ impl Engine {
             hosts: self.list.host_options(),
             host_errors: self.list.host_errors.clone(),
             host_labels: self.list.host_labels.clone(),
+            hidden_hosts: self.list.hidden_hosts.clone(),
+            connected_hosts: self.list.connected_hosts.clone(),
         };
         let sidebar = SidebarInputs {
             list: list.clone(),
@@ -240,7 +245,6 @@ impl Engine {
             selected: self.current_ref(),
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),
-            connected_hosts: self.list.connected_hosts.clone(),
         };
         let log = (self.log_revision(), self.replaying());
         let children = (

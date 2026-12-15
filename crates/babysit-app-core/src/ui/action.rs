@@ -456,6 +456,25 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
     },
+    /// Hide a host (`host`, else the template item's `host`) while its
+    /// list is not followed (Hide While Offline): its section and rows,
+    /// its entries in `$.filter.host_items` and `$.host_items` are left
+    /// out while it is offline, failed or still being connected; it shows
+    /// while its list is followed. Listed in `$.hidden_hosts` until
+    /// `show_host`. Persisted. `local` cannot be hidden.
+    HideHost {
+        /// The host (`ts://<name>`, ...). Default: the template item's
+        /// `host`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<Text>,
+    },
+    /// Show a hidden host (`host`, else the template item's `host`) again
+    /// whether its list is followed or not (see `hide_host`). Persisted.
+    ShowHost {
+        /// The host. Default: the template item's `host`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<Text>,
+    },
     /// Switch the open session's view to `value`: transcript, log or screen
     /// (log and screen are for process sessions).
     SetView {
@@ -881,6 +900,8 @@ impl ActionSpec {
             ActionSpec::ToggleHost { .. } => "toggle_host",
             ActionSpec::AddHost { .. } => "add_host",
             ActionSpec::RenameHost { .. } => "rename_host",
+            ActionSpec::HideHost { .. } => "hide_host",
+            ActionSpec::ShowHost { .. } => "show_host",
             ActionSpec::SetView { .. } => "set_view",
             ActionSpec::ApplyUpdate { .. } => "apply_update",
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
@@ -1413,6 +1434,16 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 .ok_or("rename_host: no host (needs `host` or a host item)")?,
             label: text(value),
         }),
+        ActionSpec::HideHost { host } => Engine(Action::HideHost {
+            host: text(host)
+                .or_else(|| item_host(scope))
+                .ok_or("hide_host: no host (needs `host` or a host item)")?,
+        }),
+        ActionSpec::ShowHost { host } => Engine(Action::ShowHost {
+            host: text(host)
+                .or_else(|| item_host(scope))
+                .ok_or("show_host: no host (needs `host` or a host item)")?,
+        }),
         ActionSpec::LoadEarlier {} => {
             if !cx.header.can_load_earlier {
                 return Ok(Resolved::Nothing);
@@ -1511,6 +1542,8 @@ mod tests {
                 "toggle_host",
                 "add_host",
                 "rename_host",
+                "hide_host",
+                "show_host",
                 "set_view",
                 "apply_update",
                 "dismiss_update",
@@ -2172,6 +2205,40 @@ mod tests {
         );
         let err = resolve(&spec(json!("rename_host")), cx(scope, None)).unwrap_err();
         assert!(err.contains("no host"), "{err}");
+    }
+
+    /// `hide_host` and `show_host` name the item's host, or the one given.
+    #[test]
+    fn hide_and_show_host_name_the_item_or_the_given_host() {
+        let data = json!({});
+        let scope = Scope::new(&data);
+        let item = json!({"kind": "host", "host": "ts://h1"});
+        let act = |v: Value, scope| engine(resolve(&spec(v), cx(scope, None)));
+        assert_eq!(
+            act(json!("hide_host"), scope.with_item(&item)),
+            Action::HideHost {
+                host: "ts://h1".into()
+            }
+        );
+        assert_eq!(
+            act(
+                json!({"name": "show_host", "host": "{{ item.host }}"}),
+                scope.with_item(&item)
+            ),
+            Action::ShowHost {
+                host: "ts://h1".into()
+            }
+        );
+        assert_eq!(
+            act(json!({"name": "show_host", "host": "ts://h2"}), scope),
+            Action::ShowHost {
+                host: "ts://h2".into()
+            }
+        );
+        for name in ["hide_host", "show_host"] {
+            let err = resolve(&spec(json!(name)), cx(scope, None)).unwrap_err();
+            assert!(err.contains("no host"), "{err}");
+        }
     }
 
     #[test]

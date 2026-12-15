@@ -245,6 +245,19 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
+    /// Hide `host` while its list is not followed (Hide While Offline):
+    /// its section, its rows, its entries in `$.filter.host_items` and
+    /// `$.host_items` are left out until its list is followed again.
+    /// Saved in the state file (`hidden_hosts`) until [`Action::ShowHost`].
+    /// `local` cannot be hidden (an error).
+    HideHost {
+        host: String,
+    },
+    /// Show `host` again whether its list is followed or not (see
+    /// [`Action::HideHost`]). Saved; a host not hidden is left as it is.
+    ShowHost {
+        host: String,
+    },
     /// Connect again at once: restart every host's list watcher (its
     /// events stream and backoff) and the open session's connection.
     Reconnect,
@@ -312,6 +325,8 @@ impl Action {
             | Action::ToggleFilter { .. }
             | Action::ResetFilter
             | Action::ToggleHost { .. }
+            | Action::HideHost { .. }
+            | Action::ShowHost { .. }
             | Action::AddHost { .. }
             | Action::Reconnect
             | Action::NetworkChanged
@@ -651,6 +666,18 @@ mod tests {
                 },
             ),
             (
+                json!({"name": "hide_host", "host": "ts://h"}),
+                Action::HideHost {
+                    host: "ts://h".into(),
+                },
+            ),
+            (
+                json!({"name": "show_host", "host": "ts://h"}),
+                Action::ShowHost {
+                    host: "ts://h".into(),
+                },
+            ),
+            (
                 json!({"name": "set_view", "host": "local", "id": "x", "view": "screen"}),
                 Action::SetView {
                     host: "local".into(),
@@ -738,6 +765,8 @@ mod tests {
             action(json!({"name": "reset_filter"})),
             action(json!({"name": "toggle_host", "host": "local"})),
             action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
+            action(json!({"name": "hide_host", "host": "ts://h"})),
+            action(json!({"name": "show_host", "host": "ts://h"})),
             with("set_view", json!({"view": "log"})),
             with("load_earlier", json!({})),
         ];

@@ -24,8 +24,8 @@ use crate::driver::{ConnState, NoticeLevel};
 use crate::pi::rpc::Line;
 use crate::screen::{Screen, parse_screenshot};
 use crate::transport::{
-    Attachment, LogStream, RunSpec, SessionInfo, SessionRef, SessionState, SessionStatus,
-    SharedTransport, Transport, parse_list,
+    Attachment, LogStream, RemoteHost, RunSpec, SessionInfo, SessionRef, SessionState,
+    SessionStatus, SharedTransport, Transport, parse_list,
 };
 use crate::ui::action::{self as ui_action, Resolved};
 use crate::ui::path::{self, Scope};
@@ -83,6 +83,9 @@ struct Fake {
     outputs: Arc<Mutex<std::collections::HashMap<SessionRef, Vec<u8>>>>,
     /// Remote hosts (`babysit hosts`).
     hosts: Arc<Mutex<Vec<String>>>,
+    /// The hosts of `hosts` that `babysit hosts` reports offline (the
+    /// others online).
+    offline: Arc<Mutex<Vec<String>>>,
     /// Writes of commands of this `type` fail (as all do while
     /// `fail_writes` is set).
     fail_type: Arc<Mutex<Option<String>>>,
@@ -209,6 +212,7 @@ impl Fake {
             old_rows: Arc::default(),
             outputs: Arc::default(),
             hosts: Arc::new(Mutex::new(hosts)),
+            offline: Arc::default(),
             fail_type: Arc::default(),
             this_host: Arc::default(),
             fail_writes: Arc::default(),
@@ -611,8 +615,8 @@ impl Transport for Fake {
             .filter(|r| r.host == host)
             .collect())
     }
-    async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
-        Ok(self.hosts.lock().unwrap().clone())
+    async fn hosts(&self, _known: &[String]) -> Result<Vec<RemoteHost>> {
+        Ok(reported(&self.hosts.lock().unwrap(), &self.offline))
     }
     async fn self_host(&self) -> Result<Option<String>> {
         Ok(self.this_host.lock().unwrap().clone())
@@ -776,6 +780,19 @@ impl Transport for Fake {
         }
         Ok(())
     }
+}
+
+/// `hosts` as `babysit hosts` reports them: those of `offline` offline,
+/// the others online.
+fn reported(hosts: &[String], offline: &Mutex<Vec<String>>) -> Vec<RemoteHost> {
+    let offline = offline.lock().unwrap();
+    hosts
+        .iter()
+        .map(|h| RemoteHost {
+            host: h.clone(),
+            online: Some(!offline.contains(h)),
+        })
+        .collect()
 }
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -3591,6 +3608,8 @@ struct Events {
         Mutex<std::collections::HashMap<String, futures::channel::mpsc::UnboundedSender<Vec<u8>>>>,
     >,
     hosts_released: Arc<std::sync::atomic::AtomicBool>,
+    /// The hosts `babysit hosts` reports offline (the others online).
+    offline: Arc<Mutex<Vec<String>>>,
     /// `list` calls (none while each stream starts with `hello`, unless
     /// ended rows are needed).
     lists: Arc<AtomicUsize>,
@@ -3659,11 +3678,14 @@ impl Transport for Events {
             })
             .collect())
     }
-    async fn hosts(&self, _known: &[String]) -> Result<Vec<String>> {
+    async fn hosts(&self, _known: &[String]) -> Result<Vec<RemoteHost>> {
         while !self.hosts_released.load(Ordering::SeqCst) {
             async_io::Timer::after(Duration::from_millis(5)).await;
         }
-        Ok(vec!["ts://h1".into(), "ts://h2".into()])
+        Ok(reported(
+            &["ts://h1".into(), "ts://h2".into()],
+            &self.offline,
+        ))
     }
     async fn run(&self, _: &RunSpec) -> Result<SessionRef> {
         anyhow::bail!("not here")
@@ -3888,6 +3910,176 @@ fn stored_hosts_are_followed_before_babysit_hosts_answers() {
         let streams = t.streams.lock().unwrap();
         streams.contains_key("ts://h1") && streams.contains_key("ts://h2")
     });
+    assert!(!t.hosts_released.load(Ordering::SeqCst));
+    drop(h);
+    clean(&dir);
+}
+
+/// The host item of `host` in the sidebar, if it shows.
+fn host_item(d: &Value, host: &str) -> Option<Value> {
+    d["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "host" && i["host"] == host)
+        .cloned()
+}
+
+/// A host item's state: connected, connecting, offline.
+fn host_state(item: &Value) -> [bool; 3] {
+    ["connected", "connecting", "offline"].map(|k| item[k].as_bool().unwrap())
+}
+
+/// A host `babysit hosts` reports offline (a node that was terminated but
+/// is still registered) is not dialed: it fails at once, `offline`, and
+/// counts as reported for the list to be loaded. Reported online again,
+/// it is followed (connecting, then connected); reported offline again,
+/// its watcher goes and its rows stay.
+#[test]
+fn hosts_reported_offline_are_not_dialed() {
+    let t = Events::default();
+    t.offline.lock().unwrap().push("ts://h2".into());
+    t.hosts_released.store(true, Ordering::SeqCst);
+    let h = Engine::spawn(SharedTransport::new(t.clone()), None);
+    let data = || futures::executor::block_on(h.call(Method::State)).unwrap();
+    let wait = |what: &str, f: &dyn Fn(&Value) -> bool| {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            let d = data();
+            if f(&d) {
+                return d;
+            }
+            assert!(Instant::now() < end, "timed out waiting for {what}: {d:#}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let row = |id: &str| {
+        json!({"id": id, "state": "running",
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]})
+    };
+    for host in ["local", "ts://h1"] {
+        t.send(host, json!({"type": "hello", "protocol": 1}));
+        t.send(host, json!({"type": "snapshot", "sessions": []}));
+    }
+    let d = wait("every host", &|d| d["deck"]["list_loaded"] == true);
+    let h2 = host_item(&d, "ts://h2").expect("an offline host shows");
+    assert_eq!(host_state(&h2), [false, false, true]);
+    assert_eq!(h2["error"], crate::watch::OFFLINE);
+    assert_eq!(d["hosts"], json!(["local", "ts://h1", "ts://h2"]));
+    assert!(!t.streams.lock().unwrap().contains_key("ts://h2"));
+
+    // Online again: followed.
+    t.offline.lock().unwrap().clear();
+    wait_for("h2's stream", || {
+        t.streams.lock().unwrap().contains_key("ts://h2")
+    });
+    let d = wait("h2 connecting", &|d| {
+        host_item(d, "ts://h2").is_some_and(|i| i["offline"] == false)
+    });
+    assert_eq!(
+        host_state(&host_item(&d, "ts://h2").unwrap()),
+        [false, true, false]
+    );
+    t.send("ts://h2", json!({"type": "hello", "protocol": 1}));
+    t.send(
+        "ts://h2",
+        json!({"type": "snapshot", "sessions": [row("x")]}),
+    );
+    let d = wait("h2 connected", &|d| {
+        host_item(d, "ts://h2").is_some_and(|i| i["connected"] == true)
+            && sessions(d).iter().any(|r| r["id"] == "x")
+    });
+    assert_eq!(
+        host_state(&host_item(&d, "ts://h2").unwrap()),
+        [true, false, false]
+    );
+
+    // Offline again: not followed, its rows kept.
+    t.offline.lock().unwrap().push("ts://h2".into());
+    let d = wait("h2 offline", &|d| {
+        host_item(d, "ts://h2").is_some_and(|i| i["offline"] == true)
+    });
+    assert_eq!(host_item(&d, "ts://h2").unwrap()["error"], "offline");
+    assert!(sessions(&d).iter().any(|r| r["id"] == "x"), "rows stay");
+    // Its stream was dropped: what it says now is not taken.
+    t.send(
+        "ts://h2",
+        json!({"type": "changed", "session": row("late")}),
+    );
+    std::thread::sleep(super::list::LIST_COALESCE / 4);
+    assert!(!sessions(&data()).iter().any(|r| r["id"] == "late"));
+}
+
+/// A fixed host (one the user added) is followed whatever `babysit hosts`
+/// says of it; a host it found is not while reported offline.
+#[test]
+fn fixed_hosts_are_followed_even_when_reported_offline() {
+    let t = NoLocal::default();
+    t.offline
+        .lock()
+        .unwrap()
+        .extend(["ts://a".to_owned(), "ts://b".to_owned()]);
+    let deck = Deck {
+        fake: Fake::new(),
+        h: Engine::spawn(SharedTransport::new(t.clone()), None),
+    };
+    deck.act(json!({"name": "add_host", "host": "a"})).unwrap();
+    let d = deck.wait_data("b offline", |d| {
+        host_item(d, "ts://b").is_some_and(|i| i["error"] == "offline")
+    });
+    deck.wait_data("a's list", |d| session_ids(d) == ["a-s"]);
+    assert_eq!(host_item(&d, "ts://a").unwrap()["offline"], false);
+}
+
+/// The hosts `babysit hosts` last reported offline are kept in the store
+/// (`offline_hosts`, beside `hosts`): at the next start they fail at once
+/// and are not dialed, before `babysit hosts` answers.
+#[test]
+fn stored_offline_hosts_are_not_dialed_at_start() {
+    let dir = scratch_store("offline-hosts");
+    let spawn = |t: &Events| {
+        Engine::spawn_with(
+            SharedTransport::new(t.clone()),
+            super::Options {
+                state: Some(StateFile::read_write(dir.with_extension("json"))),
+                store: Some(dir.clone()),
+                observe_only: false,
+            },
+        )
+    };
+    let t = Events::default();
+    t.offline.lock().unwrap().push("ts://h2".into());
+    t.hosts_released.store(true, Ordering::SeqCst);
+    let h = spawn(&t);
+    for host in ["local", "ts://h1"] {
+        t.send(host, json!({"type": "hello", "protocol": 1}));
+        t.send(host, json!({"type": "snapshot", "sessions": []}));
+    }
+    wait_for("every host", || {
+        let d = futures::executor::block_on(h.call(Method::State)).unwrap();
+        d["deck"]["list_loaded"] == true
+    });
+    futures::executor::block_on(h.call(Method::Action(Action::Flush))).unwrap();
+    drop(h);
+    wait_for("the store's lock", || {
+        std::fs::File::open(dir.join("lock")).is_ok_and(|f| f.try_lock().is_ok())
+    });
+    let list = read_json(&dir.join("list.json"));
+    assert_eq!(list["hosts"], json!(["ts://h1", "ts://h2"]));
+    assert_eq!(list["offline_hosts"], json!(["ts://h2"]));
+
+    // `babysit hosts` does not answer: h1's stream starts, h2 fails at
+    // once.
+    let t = Events::default();
+    let h = spawn(&t);
+    wait_for("h2 offline", || {
+        let d = futures::executor::block_on(h.call(Method::State)).unwrap();
+        host_item(&d, "ts://h2").is_some_and(|i| i["error"] == "offline")
+    });
+    wait_for("h1's stream", || {
+        t.streams.lock().unwrap().contains_key("ts://h1")
+    });
+    assert!(!t.streams.lock().unwrap().contains_key("ts://h2"));
     assert!(!t.hosts_released.load(Ordering::SeqCst));
     drop(h);
     clean(&dir);
@@ -5536,13 +5728,15 @@ fn read_only_stats_come_from_the_latest_answer_read() {
 struct NoLocal {
     /// The hosts each `babysit hosts` call was given.
     asked: Arc<Mutex<Vec<Vec<String>>>>,
+    /// The hosts `babysit hosts` reports offline (the others online).
+    offline: Arc<Mutex<Vec<String>>>,
 }
 
 impl Transport for NoLocal {
     fn base_hosts(&self) -> Vec<String> {
         Vec::new()
     }
-    async fn hosts(&self, known: &[String]) -> Result<Vec<String>> {
+    async fn hosts(&self, known: &[String]) -> Result<Vec<RemoteHost>> {
         self.asked.lock().unwrap().push(known.to_vec());
         let mut out: Vec<String> = known
             .iter()
@@ -5552,7 +5746,7 @@ impl Transport for NoLocal {
         if out.iter().any(|h| h == "ts://a") && !out.iter().any(|h| h == "ts://b") {
             out.push("ts://b".into());
         }
-        Ok(out)
+        Ok(reported(&out, &self.offline))
     }
     async fn list(
         &self,
@@ -7847,6 +8041,102 @@ fn active_only_leaves_out_idle_hosts() {
         .unwrap();
     let d = deck.data();
     assert!(host_item(&d, "ts://h1").is_some() && host_item(&d, "ts://h2").is_some());
+}
+
+/// Hide While Offline: a hidden host shows only while its list is
+/// followed; otherwise its section and rows (in the counts and for
+/// `open_adjacent_session` too), its filter menu entry and its New Session
+/// entry are left out. It stays hidden when it comes back, through Reset
+/// Filter and a restart, until `show_host`. `local` cannot be hidden.
+#[test]
+fn hidden_hosts_show_only_while_followed() {
+    let path = scratch_state("hidden-hosts");
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "x1", "host": "ts://h1", "parent": "lead",
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
+    fake.events_live.store(true, Ordering::SeqCst);
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    let has_h1_row = |d: &Value| row_refs(d).iter().any(|r| r.host == "ts://h1");
+    let in_items = |items: &Value| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["host"] == "ts://h1")
+    };
+    let d = deck.wait_data("h1's row", has_h1_row);
+    assert_eq!(host_item(&d, "ts://h1").unwrap()["hidden"], false);
+    assert_eq!(d["hidden_hosts"], json!([]));
+    let shown_before = d["filter"]["shown"].as_u64().unwrap();
+
+    // Followed: it shows, marked hidden.
+    deck.act(json!({"name": "hide_host", "host": "ts://h1"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(host_item(&d, "ts://h1").unwrap()["hidden"], true);
+    assert!(has_h1_row(&d));
+    assert_eq!(
+        d["hidden_hosts"],
+        json!([{"key": "hidden:ts://h1", "host": "ts://h1", "name": "h1", "label": "h1",
+                "custom_label": null, "connected": true}])
+    );
+    assert!(in_items(&d["host_items"]) && in_items(&d["filter"]["host_items"]));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["hidden_hosts"], json!(["ts://h1"]));
+
+    // Its list fails: left out everywhere.
+    fake.fail_events.lock().unwrap().push("ts://h1".to_owned());
+    deck.act(json!({"name": "reconnect"})).unwrap();
+    let d = deck.wait_data("h1 left out", |d| host_item(d, "ts://h1").is_none());
+    assert!(!has_h1_row(&d));
+    assert!(host_item(&d, "local").is_some(), "other hosts stay");
+    assert_eq!(d["filter"]["shown"].as_u64().unwrap(), shown_before - 1);
+    assert!(!in_items(&d["host_items"]), "no New Session entry");
+    assert!(!in_items(&d["filter"]["host_items"]), "no filter entry");
+    assert_eq!(d["hosts"], json!(fake.host_options()), "still known");
+    assert_eq!(d["hidden_hosts"][0]["connected"], false);
+    assert!(walk(&deck, "next").iter().all(|r| r.host != "ts://h1"));
+    // Reset Filter keeps it hidden.
+    deck.act(json!({"name": "reset_filter"})).unwrap();
+    assert!(host_item(&deck.data(), "ts://h1").is_none());
+
+    // Back: it shows again, still hidden.
+    fake.fail_events.lock().unwrap().clear();
+    let d = deck.wait_data("h1 back", |d| {
+        host_item(d, "ts://h1").is_some() && has_h1_row(d)
+    });
+    assert_eq!(host_item(&d, "ts://h1").unwrap()["hidden"], true);
+
+    // `local` cannot be hidden; hiding a host twice keeps it once.
+    let e = deck
+        .act(json!({"name": "hide_host", "host": "local"}))
+        .unwrap_err();
+    assert!(e.contains("cannot be hidden"), "{e}");
+    deck.act(json!({"name": "hide_host", "host": "ts://h1"}))
+        .unwrap();
+    assert_eq!(deck.data()["hidden_hosts"].as_array().unwrap().len(), 1);
+
+    // A restart keeps it hidden: not followed yet, it is left out.
+    fake.fail_events.lock().unwrap().push("ts://h1".to_owned());
+    drop(deck);
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    let d = deck.data();
+    assert_eq!(d["hidden_hosts"][0]["host"], "ts://h1");
+    assert!(host_item(&d, "ts://h1").is_none());
+
+    // Shown: back with its failure.
+    deck.act(json!({"name": "show_host", "host": "ts://h1"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["hidden_hosts"], json!([]));
+    let h1 = host_item(&d, "ts://h1").expect("h1 shows");
+    assert_eq!(
+        (h1["hidden"].clone(), h1["offline"].clone()),
+        (json!(false), json!(true))
+    );
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved.get("hidden_hosts").is_none(), "{saved}");
 }
 
 /// A mirror whose last record was cut off (the app ended while it was

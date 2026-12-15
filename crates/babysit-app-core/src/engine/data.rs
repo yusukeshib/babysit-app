@@ -31,7 +31,7 @@ use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
 /// The top-level keys of the data model, in order (see [`Engine::key_value`]).
-pub(super) const DATA_KEYS: [&str; 11] = [
+pub(super) const DATA_KEYS: [&str; 12] = [
     "session",
     "current",
     "children",
@@ -42,6 +42,7 @@ pub(super) const DATA_KEYS: [&str; 11] = [
     "screen",
     "hosts",
     "host_items",
+    "hidden_hosts",
     "deck",
 ];
 
@@ -498,6 +499,25 @@ impl<'a> NoticeData<'a> {
     }
 }
 
+/// An element of `$.hidden_hosts`: a host hidden with `hide_host` (Hide
+/// While Offline), left out of the sidebar, the filter's hosts and the
+/// hosts to start a session on while its list is not followed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HiddenHostItem {
+    /// `hidden:<host>`.
+    key: String,
+    /// The host as babysit names it (`ts://<name>`, ...).
+    host: String,
+    /// The host's own name (see `$.host_items`).
+    name: String,
+    /// How the app names it: `custom_label`, else `name`.
+    label: String,
+    /// The host's label (`babysit host-label`), null without one.
+    custom_label: Option<String>,
+    /// Its list is followed now: it shows anyway.
+    connected: bool,
+}
+
 /// `$.deck.confirm_stop`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ConfirmStopData<'a> {
@@ -576,6 +596,7 @@ impl Engine {
             "screen" => self.screen_value(),
             "hosts" => to_value(self.list.host_options()),
             "host_items" => to_value(self.host_items()),
+            "hidden_hosts" => to_value(self.hidden_host_items()),
             "deck" => self.deck_value(),
             other => unreachable!("`{other}` is not in DATA_KEYS"),
         }
@@ -852,6 +873,7 @@ impl Engine {
                 labels: &self.list.host_labels,
                 errors: &self.list.host_errors,
                 connected: &self.list.connected_hosts,
+                hidden: &self.list.hidden_hosts,
             },
             sessions::RowMarks {
                 selected: self.current_ref().as_ref(),
@@ -864,12 +886,37 @@ impl Engine {
         Value::Array(items.into_iter().map(to_value).collect())
     }
 
-    /// `$.host_items`: the hosts of `$.hosts` with their names.
+    /// `$.host_items`: the hosts of `$.hosts` with their names, without
+    /// those left out because they are hidden.
     pub(super) fn host_items(&self) -> Vec<crate::host_labels::HostItem> {
         self.list
-            .host_options()
+            .shown_host_options()
             .iter()
             .map(|h| self.list.host_labels.item(h))
+            .collect()
+    }
+
+    /// `$.hidden_hosts`: the hidden hosts, in the order they were hidden.
+    pub(super) fn hidden_host_items(&self) -> Vec<HiddenHostItem> {
+        self.list
+            .hidden_hosts
+            .iter()
+            .map(|h| {
+                let crate::host_labels::HostItem {
+                    host,
+                    name,
+                    label,
+                    custom_label,
+                } = self.list.host_labels.item(h);
+                HiddenHostItem {
+                    key: format!("hidden:{host}"),
+                    host,
+                    name,
+                    label,
+                    custom_label,
+                    connected: self.list.connected_hosts.contains(h),
+                }
+            })
             .collect()
     }
 
@@ -879,6 +926,7 @@ impl Engine {
             &self.list.sessions,
             &self.list.host_options(),
             &self.list.host_labels,
+            |h| self.list.hides_host(h),
             shown.len(),
         ))
     }
