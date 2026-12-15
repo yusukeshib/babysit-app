@@ -7806,6 +7806,77 @@ fn online_only_leaves_out_failed_hosts() {
     });
 }
 
+/// Active Only leaves out the section of a host without a running session
+/// of a kind shown, with its ended rows (in the counts and for
+/// `open_adjacent_session` too), and leaves it out once its last session
+/// ends.
+#[test]
+fn active_only_leaves_out_idle_hosts() {
+    let fake = Fake::new();
+    fake.put_row(json!({"id": "x1", "host": "ts://h1", "parent": "lead",
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
+    fake.put_row(json!({"id": "y1", "host": "ts://h2", "parent": "lead",
+        "state": "exited", "exit_code": 0, "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
+    fake.events_live.store(true, Ordering::SeqCst);
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    let host_item = |d: &Value, host: &str| {
+        d["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "host" && i["host"] == host)
+            .cloned()
+    };
+    let has_row = |d: &Value, host: &str| row_refs(d).iter().any(|r| r.host == host);
+    let d = deck.wait_data("h1's and h2's rows", |d| {
+        has_row(d, "ts://h1") && has_row(d, "ts://h2")
+    });
+    let shown_before = d["filter"]["shown"].as_u64().unwrap();
+
+    deck.act(json!({"name": "toggle_filter", "field": "active_only"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["filter"]["active_only"], true);
+    assert_eq!(d["filter"]["is_default"], false);
+    assert!(
+        host_item(&d, "ts://h2").is_none(),
+        "an idle host is left out"
+    );
+    assert!(!has_row(&d, "ts://h2"), "with its ended rows");
+    assert!(host_item(&d, "ts://h1").is_some() && has_row(&d, "ts://h1"));
+    assert!(host_item(&d, "local").is_some(), "local runs s1 and s2");
+    // Every row shown is on a host that runs one of them (the recorded
+    // list's idle hosts are left out too).
+    let rows = sessions(&d);
+    for r in &rows {
+        assert!(
+            rows.iter()
+                .any(|o| o["host"] == r["host"] && o["running"] == true),
+            "{r}"
+        );
+    }
+    assert!(d["filter"]["shown"].as_u64().unwrap() < shown_before);
+    assert!(walk(&deck, "next").iter().all(|r| r.host != "ts://h2"));
+
+    // Its last session ended, h1 is left out too.
+    fake.put_row(json!({"id": "x1", "host": "ts://h1", "parent": "lead",
+        "state": "exited", "exit_code": 0, "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["sh", "-c", "exec pi --mode rpc"]}));
+    deck.act(json!({"name": "reconnect"})).unwrap();
+    deck.wait_data("h1 left out", |d| {
+        host_item(d, "ts://h1").is_none() && !has_row(d, "ts://h1")
+    });
+
+    // Off, every host shows again.
+    deck.act(json!({"name": "toggle_filter", "field": "active_only"}))
+        .unwrap();
+    let d = deck.data();
+    assert!(host_item(&d, "ts://h1").is_some() && host_item(&d, "ts://h2").is_some());
+}
+
 /// A mirror whose last record was cut off (the app ended while it was
 /// appended) is read up to the offset before it: the lines after that are
 /// read again, not taken as covered.

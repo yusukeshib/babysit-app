@@ -178,7 +178,10 @@ skipped.
   Under Hosts, Online Only (off by default) leaves out the sections of
   hosts whose list failed (a red dot: asleep, off the tailnet, or no
   longer used) until it is read again; a host being connected still
-  shows.
+  shows. Active Only (off by default) leaves out the sections of hosts
+  with no running session of a kind the filter shows, with their ended
+  sessions; the query does not count, so a host stays while something
+  runs there.
   The list shows "Loading sessions…" (tertiary) until every host has
   reported its running sessions; with Running Only off, "Loading ended
   sessions…" while the ended ones of the last six hours are still being

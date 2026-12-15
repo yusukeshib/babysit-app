@@ -528,7 +528,7 @@ refused.
   `ActionSpec`, and `x-actions`) lists every action, its description and
   its arguments with their types: text arguments interpolate
   `{{ path }}`; `set_filter` / `toggle_filter` take a literal `field`
-  (query, hosts, kinds, running_only, online_only);
+  (query, hosts, kinds, running_only, online_only, active_only);
   `open_adjacent_session`'s
   `direction` is `previous` or `next`; `set_view`'s `value` is
   a view (transcript, log, screen) or a `{{ path }}` that gives one;
@@ -729,5 +729,5 @@ refused.
   entry (and `for_each` on a separator), `wrap` on a `column` or
   `scroll` (only rows wrap), a collapsible's `preview` that takes every
   child after the header (opened, it would show nothing), and a `value`
-  on `toggle_filter` of `running_only` or `online_only` (which are
-  flipped).
+  on `toggle_filter` of `running_only`, `online_only` or `active_only`
+  (which are flipped).

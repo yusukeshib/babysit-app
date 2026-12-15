@@ -6,6 +6,7 @@
 //! [`SavedState`] in `~/.config/babysit-app/state.json`.
 
 use std::borrow::Borrow;
+use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -32,6 +33,8 @@ pub enum FilterField {
     RunningOnly,
     /// true or false.
     OnlineOnly,
+    /// true or false.
+    ActiveOnly,
 }
 
 impl FilterField {
@@ -42,6 +45,7 @@ impl FilterField {
             FilterField::Kinds => "kinds",
             FilterField::RunningOnly => "running_only",
             FilterField::OnlineOnly => "online_only",
+            FilterField::ActiveOnly => "active_only",
         }
     }
 
@@ -77,6 +81,19 @@ pub struct Filter {
     /// being connected still shows), e.g. to leave out hosts no longer
     /// used.
     pub online_only: bool,
+    /// Only hosts with a running session of a kind the filter shows (see
+    /// [`Filter::active_hosts`]), e.g. to leave out idle hosts.
+    pub active_only: bool,
+}
+
+/// What the filter needs to know about a host besides its name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HostState {
+    /// Its list failed (its section header shows it offline).
+    pub offline: bool,
+    /// It has a running session of a kind the filter shows (see
+    /// [`Filter::active_hosts`]).
+    pub active: bool,
 }
 
 impl Default for Filter {
@@ -89,6 +106,7 @@ impl Default for Filter {
             kinds: vec![SessionKind::Deck, SessionKind::PiRpc, SessionKind::Claude],
             running_only: true,
             online_only: false,
+            active_only: false,
         }
     }
 }
@@ -118,23 +136,37 @@ pub fn parse_kind(s: &str) -> Result<SessionKind, String> {
 
 impl Filter {
     /// Whether the filter shows `host` (its section and sessions): a host
-    /// it names (every host when it names none), and with Online Only one
-    /// that is not `offline` (its list failed).
-    pub fn shows_host(&self, host: &str, offline: bool) -> bool {
+    /// it names (every host when it names none), with Online Only one
+    /// that is not offline (its list failed), and with Active Only one
+    /// that is active.
+    pub fn shows_host(&self, host: &str, state: HostState) -> bool {
         (self.hosts.is_empty() || self.hosts.iter().any(|h| h == host))
-            && !(self.online_only && offline)
+            && !(self.online_only && state.offline)
+            && !(self.active_only && !state.active)
     }
 
-    /// Whether `s` (with the color tags in `tags`, its host `offline` or
-    /// not) passes every criterion.
-    pub fn matches(&self, s: &SessionInfo, tags: &Tags, offline: bool) -> bool {
+    /// The hosts of `list` with a running session of a kind the filter
+    /// shows: those Active Only shows. The query and Running Only do not
+    /// count: a host stays while something runs there, whatever is typed,
+    /// and with Running Only off it shows its ended sessions too.
+    pub fn active_hosts<'a, S: Borrow<SessionInfo>>(&self, list: &'a [S]) -> BTreeSet<&'a str> {
+        list.iter()
+            .map(Borrow::borrow)
+            .filter(|s| s.is_running() && self.kinds.contains(&classify(s)))
+            .map(|s| s.host.as_str())
+            .collect()
+    }
+
+    /// Whether `s` (with the color tags in `tags`, its host in `host`
+    /// state) passes every criterion.
+    pub fn matches(&self, s: &SessionInfo, tags: &Tags, host: HostState) -> bool {
         if self.running_only && !s.is_running() {
             return false;
         }
         if !self.kinds.contains(&classify(s)) {
             return false;
         }
-        if !self.shows_host(&s.host, offline) {
+        if !self.shows_host(&s.host, host) {
             return false;
         }
         let terms: Vec<String> = self
@@ -160,21 +192,29 @@ impl Filter {
     }
 
     /// The rows of `list` that pass, in list order; `offline` tells the
-    /// hosts whose list failed.
+    /// hosts whose list failed, and the hosts active are `list`'s
+    /// ([`Self::active_hosts`]).
     pub fn apply<'a, S: Borrow<SessionInfo>>(
         &self,
         list: &'a [S],
         tags: &Tags,
         offline: impl Fn(&str) -> bool,
     ) -> Vec<&'a SessionInfo> {
+        let active = self.active_hosts(list);
         list.iter()
             .map(Borrow::borrow)
-            .filter(|s| self.matches(s, tags, offline(&s.host)))
+            .filter(|s| {
+                let host = HostState {
+                    offline: offline(&s.host),
+                    active: active.contains(s.host.as_str()),
+                };
+                self.matches(s, tags, host)
+            })
             .collect()
     }
 
-    /// `set_filter`: `query` takes the text; `running_only` and
-    /// `online_only` take true/false; `hosts` and `kinds` take a
+    /// `set_filter`: `query` takes the text; `running_only`,
+    /// `online_only` and `active_only` take true/false; `hosts` and `kinds` take a
     /// comma-separated list (`hosts`: empty or `all` means every host).
     pub fn set(&mut self, field: FilterField, value: &str) -> Result<(), String> {
         match field {
@@ -186,6 +226,10 @@ impl Filter {
             FilterField::OnlineOnly => {
                 self.online_only = parse_bool(value)
                     .ok_or_else(|| format!("online_only: `{value}` is not true or false"))?
+            }
+            FilterField::ActiveOnly => {
+                self.active_only = parse_bool(value)
+                    .ok_or_else(|| format!("active_only: `{value}` is not true or false"))?
             }
             FilterField::Hosts => {
                 let hosts = parse_list(value);
@@ -208,13 +252,14 @@ impl Filter {
         Ok(())
     }
 
-    /// `toggle_filter`: flips `running_only` or `online_only`, or adds /
-    /// removes `value` in `kinds` or `hosts`.
+    /// `toggle_filter`: flips `running_only`, `online_only` or
+    /// `active_only`, or adds / removes `value` in `kinds` or `hosts`.
     pub fn toggle(&mut self, field: FilterField, value: Option<&str>) -> Result<(), String> {
         let value = value.map(str::trim).filter(|v| !v.is_empty());
         match (field, value) {
             (FilterField::RunningOnly, _) => self.running_only = !self.running_only,
             (FilterField::OnlineOnly, _) => self.online_only = !self.online_only,
+            (FilterField::ActiveOnly, _) => self.active_only = !self.active_only,
             (FilterField::Kinds, Some(v)) => {
                 let k = parse_kind(v)?;
                 if let Some(i) = self.kinds.iter().position(|x| *x == k) {
@@ -298,6 +343,7 @@ impl Filter {
             kinds: &self.kinds,
             running_only: self.running_only,
             online_only: self.online_only,
+            active_only: self.active_only,
             kind_deck: has(SessionKind::Deck),
             kind_pi_rpc: has(SessionKind::PiRpc),
             kind_claude: has(SessionKind::Claude),
@@ -331,6 +377,8 @@ pub struct FilterData<'a> {
     running_only: bool,
     /// Only hosts whose list has not failed.
     online_only: bool,
+    /// Only hosts with a running session of a kind shown.
+    active_only: bool,
     /// One flag per kind in `kinds`.
     kind_deck: bool,
     kind_pi_rpc: bool,
@@ -497,7 +545,14 @@ impl Filter {
             dropped.push("filter: not an object".to_owned());
             return f;
         };
-        let mut known = vec!["query", "hosts", "kinds", "running_only", "online_only"];
+        let mut known = vec![
+            "query",
+            "hosts",
+            "kinds",
+            "running_only",
+            "online_only",
+            "active_only",
+        ];
         known.extend(Self::RETIRED_FIELDS);
         dropped.extend(unknown_keys(fields, &known, "filter."));
         if let Some(query) = field(fields, "query", "filter.query", dropped) {
@@ -525,6 +580,9 @@ impl Filter {
         }
         if let Some(online_only) = field(fields, "online_only", "filter.online_only", dropped) {
             f.online_only = online_only;
+        }
+        if let Some(active_only) = field(fields, "active_only", "filter.active_only", dropped) {
+            f.active_only = active_only;
         }
         f
     }
@@ -673,11 +731,46 @@ mod tests {
         assert_eq!(online_ids(&f).len(), list.len(), "off: every host");
         f.online_only = true;
         assert_eq!(online_ids(&f), ["deck1", "build", "sleepy"]);
-        assert!(!f.shows_host("ts://a", true));
-        assert!(f.shows_host("ts://b", false));
+        let offline = HostState {
+            offline: true,
+            active: true,
+        };
+        let online = HostState {
+            offline: false,
+            active: true,
+        };
+        assert!(!f.shows_host("ts://a", offline));
+        assert!(f.shows_host("ts://b", online));
         f.hosts = vec!["ts://a".into(), "local".into()];
         assert_eq!(online_ids(&f), ["deck1", "sleepy"]);
-        assert!(!f.shows_host("ts://b", false), "not a named host");
+        assert!(!f.shows_host("ts://b", online), "not a named host");
+
+        // Active Only leaves out the hosts without a running session of
+        // a kind shown, ended rows included; the query does not count.
+        let mut f = all();
+        f.active_only = true;
+        assert_eq!(
+            f.active_hosts(&list),
+            BTreeSet::from(["local", "ts://a", "ts://b"])
+        );
+        assert_eq!(
+            ids(&f, &list).len(),
+            list.len(),
+            "ended rows of active hosts"
+        );
+        f.query = "sleepy".into();
+        assert_eq!(ids(&f, &list), ["sleepy"], "the query does not count");
+        f.query.clear();
+        f.kinds = vec![SessionKind::Process];
+        assert_eq!(f.active_hosts(&list), BTreeSet::from(["ts://b"]));
+        assert_eq!(ids(&f, &list), ["build"], "local runs no process");
+        assert!(!f.shows_host("local", HostState::default()));
+        assert!(f.shows_host("local", online));
+        let mut f = all();
+        f.active_only = true;
+        f.online_only = true;
+        f.kinds = vec![SessionKind::Process];
+        assert_eq!(online_ids(&f), ["build"], "both");
 
         let mut f = all();
         // id and command (exec wrapper or not), case-insensitive; every
@@ -734,6 +827,11 @@ mod tests {
         f.toggle(OnlineOnly, None).unwrap();
         assert!(!f.online_only);
         assert!(f.set(OnlineOnly, "maybe").is_err());
+        f.set(ActiveOnly, "yes").unwrap();
+        assert!(f.active_only);
+        f.toggle(ActiveOnly, None).unwrap();
+        assert!(!f.active_only);
+        assert!(f.set(ActiveOnly, "maybe").is_err());
         f.toggle(Kinds, Some("deck")).unwrap();
         assert_eq!(f.kinds, [SessionKind::Process]);
         f.toggle(Kinds, Some("pi_rpc")).unwrap();
@@ -773,6 +871,7 @@ mod tests {
         assert_eq!(v["kinds"], json!(["deck", "pi_rpc", "claude"]));
         assert_eq!(v["running_only"], true);
         assert_eq!(v["online_only"], false);
+        assert_eq!(v["active_only"], false);
         assert_eq!(v["host_choice"], "all");
         assert_eq!(
             v["host_choices"],
@@ -822,10 +921,14 @@ mod tests {
         assert_eq!(partial.filter.kinds, Filter::default().kinds);
         assert!(partial.filter.running_only);
         assert!(!partial.filter.online_only);
+        assert!(!partial.filter.active_only);
         assert_eq!(parse("{}").unwrap(), SavedState::default());
         let online = parse(r#"{"filter": {"online_only": true}}"#).unwrap();
         assert!(online.filter.online_only);
         assert_ne!(online.filter, Filter::default());
+        let active = parse(r#"{"filter": {"active_only": true}}"#).unwrap();
+        assert!(active.filter.active_only);
+        assert_ne!(active.filter, Filter::default());
         // A filter saved before Claude sessions keeps its kinds as saved
         // (it no longer equals the default, which shows them).
         let old = parse(r#"{"filter": {"kinds": ["deck", "pi_rpc"]}}"#).unwrap();

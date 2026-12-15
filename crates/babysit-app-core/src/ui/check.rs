@@ -555,7 +555,8 @@ impl Checker {
         if let ActionSpec::ToggleFilter {
             field:
                 field @ (crate::filter::FilterField::RunningOnly
-                | crate::filter::FilterField::OnlineOnly),
+                | crate::filter::FilterField::OnlineOnly
+                | crate::filter::FilterField::ActiveOnly),
             value: Some(_),
         } = spec
         {
@@ -2730,7 +2731,7 @@ mod tests {
             &at(4, "/field"),
             e,
             "unknown filter field `color`",
-            "query, hosts, kinds, running_only, online_only",
+            "query, hosts, kinds, running_only, online_only, active_only",
         );
         has(
             &at(5, "/value"),
