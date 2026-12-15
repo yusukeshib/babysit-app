@@ -22,7 +22,7 @@ use serde_json::json;
 use super::stale::Seen;
 use super::{Engine, Reply, StateFile, now_secs};
 use crate::driver::NoticeLevel;
-use crate::filter::{Filter, SavedSession, SavedState};
+use crate::filter::{Filter, HostState, SavedSession, SavedState};
 use crate::host_labels::HostLabels;
 use crate::sessions::{self, Direction, POLL_INTERVAL};
 use crate::tags::{self, TagColor, Tags};
@@ -364,7 +364,14 @@ impl SessionList {
                 out.push(s.host.clone());
             }
         }
-        out.retain(|h| self.filter.shows_host(h, self.host_offline(h)));
+        let active = self.filter.active_hosts(&self.sessions);
+        out.retain(|h| {
+            let state = HostState {
+                offline: self.host_offline(h),
+                active: active.contains(h.as_str()),
+            };
+            self.filter.shows_host(h, state)
+        });
         out
     }
 

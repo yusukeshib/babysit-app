@@ -43,7 +43,8 @@
 //! window starts later and the keys after it moved), for a host row's
 //! `first` (after `local`), and for `$.filter.online_only`, and for the
 //! host labels (`$.host_items`, and a host row's `name` and
-//! `custom_label`; nothing else changed).
+//! `custom_label`; nothing else changed), and for
+//! `$.filter.active_only`.
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 
