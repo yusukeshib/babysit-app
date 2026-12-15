@@ -138,7 +138,7 @@ pub struct ViewData {
     /// The Settings sheet is open (`show_settings`; babysit > Settings… on
     /// the Mac).
     pub settings: Option<SettingsData>,
-    /// A verified update of babysit.app is ready (only when the app runs
+    /// A verified update of Babysit.app is ready (only when the app runs
     /// from its app bundle).
     pub update: Option<UpdateData>,
     /// A check the user asked for with Check for Updates… (app menu) and
@@ -405,18 +405,18 @@ impl UpdateData {
             "ready" => ToastData::new(
                 "update",
                 ToastLevel::Success,
-                format!("babysit {v} is ready"),
+                format!("Babysit {v} is ready"),
             )
             .with_restart(),
             "installing" => ToastData::new(
                 "update",
                 ToastLevel::Progress,
-                format!("Installing babysit {v}…"),
+                format!("Installing Babysit {v}…"),
             ),
             _ => ToastData::new(
                 "update",
                 ToastLevel::Error,
-                format!("babysit {v} could not be installed"),
+                format!("Babysit {v} could not be installed"),
             )
             .with_detail(self.error.clone().unwrap_or_default())
             .with_restart(),
@@ -517,18 +517,18 @@ impl UpdateCheckData {
             "downloading" => ToastData::new(
                 key,
                 ToastLevel::Progress,
-                format!("Downloading babysit {version}…"),
+                format!("Downloading Babysit {version}…"),
             )
             .with_bar(self.fraction),
             "verifying" => ToastData::new(
                 key,
                 ToastLevel::Progress,
-                format!("Verifying babysit {version}…"),
+                format!("Verifying Babysit {version}…"),
             ),
             "up_to_date" => ToastData::new(
                 key,
                 ToastLevel::Success,
-                format!("babysit {version} is up to date"),
+                format!("Babysit {version} is up to date"),
             ),
             _ => ToastData::new(key, ToastLevel::Error, "Could not check for updates")
                 .with_detail(self.error.clone().unwrap_or_default()),

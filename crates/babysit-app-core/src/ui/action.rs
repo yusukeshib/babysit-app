@@ -482,7 +482,7 @@ pub enum ActionSpec {
         value: Bound<View>,
     },
     /// Install the verified update in `$.view.update` (replaces
-    /// babysit.app) and restart the app. Only from a click: the app never
+    /// Babysit.app) and restart the app. Only from a click: the app never
     /// restarts on its own.
     ApplyUpdate {},
     /// Close the result of Check for Updates… when

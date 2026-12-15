@@ -1,9 +1,9 @@
 #!/bin/sh
-# Builds babysit.app (release) so the app opens from Finder, the Dock and
+# Builds Babysit.app (release) so the app opens from Finder, the Dock and
 # Spotlight like any Mac app.
 #
-#   scripts/bundle.sh             # -> target/release/bundle/babysit.app
-#   scripts/bundle.sh --install   # ... and replace ~/Applications/babysit.app
+#   scripts/bundle.sh             # -> target/release/bundle/Babysit.app
+#   scripts/bundle.sh --install   # ... and replace ~/Applications/Babysit.app
 #
 # BABYSIT_APP_VERSION sets CFBundleShortVersionString and BABYSIT_APP_BUILD_NUMBER
 # sets CFBundleVersion (both default to the workspace version in Cargo.toml).
@@ -35,7 +35,7 @@ cargo build --release --locked -p babysit-app
 
 version=${BABYSIT_APP_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)}
 build_number=${BABYSIT_APP_BUILD_NUMBER:-$version}
-app=target/release/bundle/babysit.app
+app=target/release/bundle/Babysit.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/babysit-app "$app/Contents/MacOS/babysit-app"
@@ -44,8 +44,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>babysit</string>
-  <key>CFBundleDisplayName</key><string>babysit</string>
+  <key>CFBundleName</key><string>Babysit</string>
+  <key>CFBundleDisplayName</key><string>Babysit</string>
   <key>CFBundleIdentifier</key><string>dev.yusukeshib.babysit</string>
   <key>CFBundleExecutable</key><string>babysit-app</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -83,7 +83,7 @@ echo "built $app ($version)"
 
 if $install; then
   mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/babysit.app"
-  cp -R "$app" "$HOME/Applications/babysit.app"
-  echo "installed $HOME/Applications/babysit.app"
+  rm -rf "$HOME/Applications/Babysit.app"
+  cp -R "$app" "$HOME/Applications/Babysit.app"
+  echo "installed $HOME/Applications/Babysit.app"
 fi

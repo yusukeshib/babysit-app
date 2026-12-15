@@ -190,11 +190,11 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
         MenuItem::separator(),
         MenuItem::action("Settings…", OpenSettings),
         MenuItem::separator(),
-        MenuItem::action("Quit babysit", Quit),
+        MenuItem::action("Quit Babysit", Quit),
     ]);
     cx.set_menus(vec![
         Menu {
-            name: "babysit".into(),
+            name: "Babysit".into(),
             items: app_items,
             disabled: false,
         },

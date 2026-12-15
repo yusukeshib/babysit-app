@@ -476,7 +476,7 @@ impl WindowView {
         if !std::mem::replace(&mut self.engine_stopped, true) {
             self.toasts.push(ViewNotice::error_with(
                 "The engine stopped",
-                "Nothing here updates any more. Restart babysit.",
+                "Nothing here updates any more. Restart Babysit.",
             ));
         }
         self.compose();
@@ -1180,8 +1180,8 @@ impl Render for WindowView {
         self.focus_shown_sheets(window, cx);
         self.keep_composer_focus(window, cx);
         let title = match self.current_session() {
-            Some(s) => format!("babysit — {} on {}", s.id, s.host),
-            None => "babysit".to_owned(),
+            Some(s) => format!("Babysit — {} on {}", s.id, s.host),
+            None => "Babysit".to_owned(),
         };
         if title != self.title {
             window.set_window_title(&title);
