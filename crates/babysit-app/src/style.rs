@@ -484,6 +484,8 @@ impl Palette {
             (Role::Type, true) => 0x5DD8FF,
             (Role::Function, false) => 0x326D74,
             (Role::Function, true) => 0x67B7A4,
+            (Role::Link, false) => 0x0E0EFF,
+            (Role::Link, true) => 0x5482FF,
         })
     }
 
@@ -968,6 +970,13 @@ pub fn apply_appearance(accent: Accent, window: &mut Window, cx: &mut App) {
         t.input = p.control_border;
         t.background = p.content;
         t.link = p.accent;
+        // GPUI Kit's pop-ups (a select's list, tooltips) are menus: the
+        // menu material, as the app's own menus.
+        t.popover = p.menu;
+        t.popover_foreground = p.label;
+        // A Markdown table's rows are read, not clicked: no hover
+        // highlight (GPUI Kit gives every table one from this color).
+        t.table_hover = gpui::transparent_black();
     });
     apply_theme_text_size(TextSize::global(cx), cx);
 }

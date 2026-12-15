@@ -183,6 +183,16 @@ pub struct ToolItemData<'a> {
     result: Option<ToolResultData<'a>>,
     /// Text of the result (or partial result), at most 200 lines.
     result_text: String,
+    /// The result is output (a command's, a file's lines, matches, ...),
+    /// not a sentence to read: every tool's but pi's `edit` and `write`,
+    /// whose result says what they did (`Successfully replaced 2
+    /// block(s) in …`) or why they failed. The default definition shows
+    /// it monospaced, and the others in the UI font.
+    result_is_code: bool,
+    /// The file `result_text` is the content of (pi's `read`, without an
+    /// error), whose language highlights it (a `text` node's `language`);
+    /// empty for other results.
+    result_file: &'a str,
     /// First line of the result text.
     result_preview: String,
     /// The result is an error.
@@ -596,6 +606,12 @@ impl ToolItem {
             partial: uses.partial.then(|| self.partial.as_ref().unwrap_or(&NULL)),
             result,
             result_text: cap_lines(&result_text, 200, 20_000),
+            result_is_code: result_is_code(&self.tool_name),
+            result_file: if self.tool_name == "read" && !self.is_error {
+                file
+            } else {
+                ""
+            },
             result_preview: one_line(&result_text, 120),
             is_error: self.is_error,
             duration_ms: self.duration_ms,
@@ -791,6 +807,11 @@ pub fn tool_kind(name: &str) -> &'static str {
         "read" | "edit" | "write" | "grep" | "find" | "ls" => "file",
         _ => "other",
     }
+}
+
+/// See `ToolItemData::result_is_code`.
+pub fn result_is_code(name: &str) -> bool {
+    !matches!(name, "edit" | "write")
 }
 
 /// An edit call's changes as a diff of lines: `- ` a line only the old

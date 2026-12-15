@@ -1218,19 +1218,35 @@
                 "padding_y": 8,
                 "visible": "!item.has_diff",
                 "children": [
-                  { "id": "tool-args-text", "type": "text", "text": "{{ item.args_text }}", "style": "code_secondary" }
+                  { "id": "tool-args-text", "type": "text", "text": "{{ item.args_text }}", "style": "code_secondary", "language": "args.json" }
                 ]
               },
               {
-                "id": "tool-result",
+                "id": "tool-result-slot",
                 "type": "column",
-                "surface": "code",
-                "padding_x": 10,
-                "padding_y": 8,
                 "visible": "item.result_text",
                 "children": [
-                  { "id": "tool-result-text", "type": "text", "text": "{{ item.result_text }}", "style": "code", "visible": "!item.is_error" },
-                  { "id": "tool-error-text", "type": "text", "text": "{{ item.result_text }}", "style": "code_error", "visible": "item.is_error" }
+                  {
+                    "id": "tool-result",
+                    "type": "column",
+                    "surface": "code",
+                    "padding_x": 10,
+                    "padding_y": 8,
+                    "visible": "item.result_is_code",
+                    "children": [
+                      { "id": "tool-result-text", "type": "text", "text": "{{ item.result_text }}", "style": "code", "language": "{{ item.result_file }}", "visible": "!item.is_error" },
+                      { "id": "tool-error-text", "type": "text", "text": "{{ item.result_text }}", "style": "code_error", "visible": "item.is_error" }
+                    ]
+                  },
+                  {
+                    "id": "tool-result-prose",
+                    "type": "column",
+                    "visible": "!item.result_is_code",
+                    "children": [
+                      { "id": "tool-result-prose-text", "type": "text", "text": "{{ item.result_text }}", "style": "secondary", "visible": "!item.is_error" },
+                      { "id": "tool-error-prose-text", "type": "text", "text": "{{ item.result_text }}", "style": "error", "visible": "item.is_error" }
+                    ]
+                  }
                 ]
               }
             ]
@@ -1384,7 +1400,7 @@
     {
       "name": "system-message",
       "match": { "kind": "message", "type": "system" },
-      "layout": { "id": "system", "type": "text", "text": "system prompt", "style": "code_tertiary" }
+      "layout": { "id": "system", "type": "text", "text": "system prompt", "style": "tertiary" }
     },
     {
       "name": "message",

@@ -10,7 +10,7 @@ use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{TextareaProps, select_template};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::searchable_list::SearchableListItem;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -19,8 +19,10 @@ use super::layout::{collect, shown_textareas};
 use super::lists::ListEntry;
 use crate::interpret::item_key;
 
-/// State of a `select` node.
-pub type OptionSelect = SelectState<Vec<SelectOption>>;
+/// State of a `select` node. A `SearchableVec`, not a `Vec`: a
+/// searchable select filters its options by what is typed in its search
+/// field (GPUI Kit's `Vec` ignores the search).
+pub type OptionSelect = SelectState<SearchableVec<SelectOption>>;
 
 /// An option of a `select` node: its value (`$.input.<id>`) and its label.
 #[derive(Clone, Debug, PartialEq)]
@@ -379,13 +381,15 @@ impl WindowView {
                 continue;
             }
             let searchable = props.searchable;
-            let state =
-                cx.new(|cx| OptionSelect::new(Vec::new(), None, window, cx).searchable(searchable));
+            let state = cx.new(|cx| {
+                OptionSelect::new(SearchableVec::new(Vec::new()), None, window, cx)
+                    .searchable(searchable)
+            });
             let select_id = id.clone();
             let subscription = cx.subscribe_in(
                 &state,
                 window,
-                move |view, _, event: &SelectEvent<Vec<SelectOption>>, window, cx| {
+                move |view, _, event: &SelectEvent<SearchableVec<SelectOption>>, window, cx| {
                     let SelectEvent::Confirm(_) = event;
                     view.select_changed(&select_id, window, cx);
                     cx.notify();
@@ -446,7 +450,7 @@ impl WindowView {
                 .unwrap_or_default();
             if self.select_options.get(&id) != Some(&options) {
                 self.select_options.insert(id.clone(), options.clone());
-                let items = options.clone();
+                let items = SearchableVec::new(options.clone());
                 state.update(cx, |s, cx| s.set_items(items, window, cx));
             }
             let default = props

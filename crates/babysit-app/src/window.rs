@@ -164,6 +164,10 @@ pub struct WindowView {
     /// session.
     expanded: Rc<HashMap<SharedString, bool>>,
     focus_pending: bool,
+    /// A sheet without a text field was shown at the last focus check
+    /// (see `keep_composer_focus`): when it closes, focus leaves the
+    /// controls it had.
+    keyless_sheet_shown: bool,
     title: String,
     /// While the new-session sheet is open: the host chosen when it opened,
     /// if any.
@@ -317,6 +321,7 @@ impl WindowView {
             lists: HashMap::new(),
             expanded: Rc::new(HashMap::new()),
             focus_pending: true,
+            keyless_sheet_shown: false,
             title: String::new(),
             new_session: None,
             rename_target: None,

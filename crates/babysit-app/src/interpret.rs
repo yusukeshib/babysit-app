@@ -20,7 +20,7 @@ use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::select::Select;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::*;
@@ -2331,11 +2331,27 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             // Replies are text to read: the `body` role, as the user's
             // messages and thinking.
             let (size, _, _) = text_metrics(TextStyle::Body);
+            // A table has no fill of its own: it shows what it is on (GPUI
+            // Kit fills it with the theme's popover color, near black in
+            // dark mode). Its header row is the label color, set apart by
+            // weight (GPUI Kit's defaults are a fill and a dim color).
+            let table = StyleRefinement {
+                background: Some(gpui::transparent_black().into()),
+                ..Default::default()
+            };
+            let table_head = StyleRefinement {
+                background: Some(gpui::transparent_black().into()),
+                ..Default::default()
+            }
+            .text_color(pal.label)
+            .font_weight(FontWeight::SEMIBOLD);
             div()
                 .text_size(env.size(size))
                 .text_color(pal.label)
                 .child(
-                    TextView::markdown(env.element_id(&node.id), text).selectable(env.selectable),
+                    TextView::markdown(env.element_id(&node.id), text)
+                        .style(TextViewStyle::default().table(table).table_head(table_head))
+                        .selectable(env.selectable),
                 )
                 .into_any_element()
         }

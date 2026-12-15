@@ -16,6 +16,10 @@ Three uses carry equal weight:
 
 Decide details from these.
 
+- **Transparency above all.** Everything the agent and its tools send is
+  shown: nothing is dropped or hidden because it looks redundant, for any
+  tool. Presentation (font, color, collapsing) may change how it reads,
+  never whether it can be seen. This principle wins over the others.
 - **Content first.** The agents' activity is the content; the window chrome
   stays quiet.
 - **Places have roles.** The sidebar is where to look, the content pane is

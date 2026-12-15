@@ -32,6 +32,8 @@ pub enum Role {
     Type,
     /// Function and method names.
     Function,
+    /// URLs (a Markdown link's target).
+    Link,
 }
 
 /// The roles of one line's runs: byte ranges of the line, in order.
@@ -75,6 +77,12 @@ fn role(stack: &ScopeStack) -> Option<Role> {
             ("storage.type", Role::Keyword),
             ("storage.modifier", Role::Keyword),
             ("keyword", Role::Keyword),
+            // Markdown: headings as keywords, code as strings, quotes as
+            // comments, link targets as URLs.
+            ("markup.heading", Role::Keyword),
+            ("markup.raw", Role::String),
+            ("markup.quote", Role::Comment),
+            ("markup.underline.link", Role::Link),
         ]
         .into_iter()
         .filter_map(|(s, r)| Scope::new(s).ok().map(|s| (s, r)))
@@ -354,6 +362,31 @@ mod tests {
         assert!(
             got.iter()
                 .any(|(t, r)| t.contains("note") && *r == Role::Comment),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn markdown_lines_get_heading_code_and_link_roles() {
+        let mut h = Highlighter::for_file("docs/design.md").expect("markdown");
+        let line = "## Uses";
+        let got = roles_of(line, &h.line(line));
+        assert!(
+            got.iter()
+                .any(|(t, r)| t.contains("Uses") && *r == Role::Keyword),
+            "{got:?}"
+        );
+        h.line("");
+        let line = "Run `cargo test`, see [docs](https://example.com).";
+        let got = roles_of(line, &h.line(line));
+        assert!(
+            got.iter()
+                .any(|(t, r)| t.contains("cargo test") && *r == Role::String),
+            "{got:?}"
+        );
+        assert!(
+            got.iter()
+                .any(|(t, r)| t.contains("example.com") && *r == Role::Link),
             "{got:?}"
         );
     }
