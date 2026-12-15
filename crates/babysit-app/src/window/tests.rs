@@ -4505,14 +4505,20 @@ fn a_trailing_edge_swipe_goes_forward(cx: &mut TestAppContext) {
             json!({"name": "open_session", "host": "local", "session": id}),
             None,
         );
+        settle(cx, &view, id, |v, _| v.data()["session"]["id"] == id);
     };
     let shown =
         |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.current_session().map(|s| s.id));
     open(cx, "s1");
     open(cx, "s2");
     action(cx, &view, json!({"name": "go_back"}), None);
+    settle(cx, &view, "back to s1", |v, _| {
+        v.data()["session"]["id"] == "s1"
+    });
     assert_eq!(shown(cx).as_deref(), Some("s1"));
     view.update(cx, |v, cx| v.swipe_forward(cx));
-    redraw(cx, &view);
+    settle(cx, &view, "forward to s2", |v, _| {
+        v.data()["session"]["id"] == "s2"
+    });
     assert_eq!(shown(cx).as_deref(), Some("s2"));
 }
