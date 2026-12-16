@@ -1829,15 +1829,20 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
         .items_center()
         // A narrow window keeps the sheet inside it.
         .px(px(12.));
-    backdrop = backdrop.pt(env.safe_area.top);
+    // A sheet taller than the window scrolls inside it (many hidden
+    // hosts in Settings, say) instead of running off its bottom.
+    backdrop = backdrop
+        .pt(env.safe_area.top)
+        .pb(env.safe_area.bottom + px(12.));
     let card = div()
         .id(env.element_id(&format!("{}-card", node.id)))
         .mt(px(TITLEBAR_HEIGHT))
         .w(px(p.width.unwrap_or(440.)))
         .max_w(relative(1.))
+        .flex_shrink_1()
+        .min_h_0()
         .flex()
-        .flex_col()
-        .gap(px(p.gap.unwrap_or(12.)));
+        .flex_col();
     // iOS (an iPad's form sheet): the sheet's own bar (Cancel, title,
     // action) is its top edge; an elevated grouped background, as the
     // system's sheets have.
@@ -1856,7 +1861,7 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
         .shadow_lg()
         // Clicks inside the sheet do not dismiss it.
         .on_click(|_, _, cx| cx.stop_propagation())
-        .children(children(node, env, cx));
+        .child(sheet_content(node, p, env, cx));
     // Over the session list drawer (priority 0), under menus (2).
     deferred(keep_mouse_down(backdrop.child(card)))
         .with_priority(1)
@@ -1909,6 +1914,35 @@ struct SheetDrag(Option<(Pixels, Pixels)>);
 
 impl gpui::Global for SheetDrag {}
 
+/// The scroll position of the sheet shown (one shows at once): a swipe
+/// down dismisses an iPhone sheet only from the top of its content, as
+/// iOS's does; elsewhere it scrolls back.
+pub(crate) fn sheet_scroll() -> ScrollHandle {
+    thread_local! {
+        static SCROLL: ScrollHandle = ScrollHandle::new();
+    }
+    SCROLL.with(Clone::clone)
+}
+
+/// A sheet's children, one under the other, scrolling when they are
+/// taller than the room the sheet has.
+fn sheet_content(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
+    let d = div()
+        .id(env.element_id(&format!("{}-content", node.id)))
+        .flex()
+        .flex_col()
+        .flex_shrink_1()
+        .min_h_0()
+        .gap(px(p.gap.unwrap_or(12.)))
+        .overflow_y_scroll()
+        .track_scroll(&sheet_scroll())
+        .children(children(node, env, cx));
+    // Window tests find it to check that it fits the window.
+    #[cfg(test)]
+    let d = d.test_support();
+    d.into_any_element()
+}
+
 fn sheet_drag_offset(cx: &App) -> Pixels {
     cx.try_global::<SheetDrag>()
         .and_then(|d| d.0)
@@ -1931,6 +1965,9 @@ fn bottom_sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement 
     let dismiss = dismiss.map(Rc::new);
     let mut backdrop = sheet_backdrop(node, p, env, cx)
         .justify_end()
+        // Taller than the screen, it stops under the status bar and its
+        // content scrolls.
+        .pt(s.top + inset)
         .pl(s.left.max(inset))
         .pr(s.right.max(inset))
         .pb(lift + inset)
@@ -1978,9 +2015,9 @@ fn bottom_sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement 
         .relative()
         .w_full()
         .min_h(relative(bottom::MIN_HEIGHT))
+        .flex_shrink_1()
         .flex()
         .flex_col()
-        .gap(px(p.gap.unwrap_or(12.)))
         .pt(px(13.))
         .px(px(16.))
         .pb(px(24.))
@@ -1990,12 +2027,16 @@ fn bottom_sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement 
         .shadow_lg()
         .top(sheet_drag_offset(cx))
         .on_mouse_down(MouseButton::Left, |e, _, cx| {
+            // Scrolled down, a swipe down scrolls back instead.
+            if sheet_scroll().offset().y < px(-0.5) {
+                return;
+            }
             cx.set_global(SheetDrag(Some((e.position.y, px(0.)))));
         })
         // Clicks inside the sheet do not dismiss it.
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(grabber)
-        .children(children(node, env, cx));
+        .child(sheet_content(node, p, env, cx));
     let card = if cx.reduce_motion() {
         card.into_any_element()
     } else {
