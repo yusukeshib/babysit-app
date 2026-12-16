@@ -4705,7 +4705,8 @@ fn a_busy_row_steps_its_dots_by_a_timer(cx: &mut TestAppContext) {
         drawn(cx, "sessions-local/s1-session-icon"),
         "the kind icon stays"
     );
-    // The dots follow the label, at the row's trailing edge.
+    // The dots are not in the icon's place: they follow it, at the row's
+    // trailing edge.
     let x = |cx: &mut VisualTestContext, id: &str| {
         cx.update(|window, _| {
             find(window, &[], &id.to_owned().into())
@@ -4716,8 +4717,8 @@ fn a_busy_row_steps_its_dots_by_a_timer(cx: &mut TestAppContext) {
     };
     assert!(
         x(cx, &format!("sessions-local/s1-session-busy-{}", first[0]))
-            > x(cx, "sessions-local/s1-session-label"),
-        "dots after the label"
+            > x(cx, "sessions-local/s1-session-icon") + gpui_kit::px(40.),
+        "dots at the trailing edge"
     );
     assert!(
         drawn(cx, "sessions-local/s2-session-icon"),
