@@ -345,7 +345,8 @@ refused.
   `item.group`): each run of elements of one group gets a header with
   its name.
 - **Context menus**: a `pressable` can have a `context_menu` (a right
-  click or Control-click opens it), with the entries of a `menu_button`.
+  click or Control-click opens it; on a touch screen, a long press, which
+  then does not run the row's `action`), with the entries of a `menu_button`.
   Menu entries can have a `visible` condition.
 - **Double clicks**: a `pressable` runs its `action` on the first click
   of a double click only; the further clicks run nothing (a double click
