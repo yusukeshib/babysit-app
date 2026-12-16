@@ -168,9 +168,9 @@ pub struct SessionData {
     link_ended: bool,
     /// How old what the session shows is while its connection does not
     /// work (reconnecting, connecting again, error) after it worked:
-    /// `updated just now`, `updated 3 min ago`, `updated 2 h ago`, from
-    /// when it was last known to work (or, for a transcript kept since it
-    /// was switched away from, when that was). Empty while it works, before
+    /// `updated 3 min ago`, `updated 2 h ago`, from when it was last known
+    /// to work (or, for a transcript kept since it was switched away from,
+    /// when that was). Empty while it works, under a minute after, before
     /// it ever worked and once the session exited.
     stale_text: String,
     /// How the connection is doing while it does not work yet, e.g.

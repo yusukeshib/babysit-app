@@ -5984,7 +5984,8 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     assert_eq!(stale(&deck.data()), "");
     deck.inject(vec![Update::State(ConnState::Reconnecting { offset: 0 })]);
     let d = deck.data();
-    assert_eq!(stale(&d), "updated just now");
+    // Under a minute old: current enough to say nothing.
+    assert_eq!(stale(&d), "");
     assert!(shown(&d, "header-link-waiting"));
     // The clock publishes it again only when it reads differently.
     let (texts, patches) = deck.h.with(|e| {
@@ -6014,8 +6015,8 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     assert_eq!(
         texts,
         [
-            "updated just now",
-            "updated just now",
+            "",
+            "",
             "updated 1 min ago",
             "updated 1 min ago",
             "updated 2 min ago"
@@ -6029,7 +6030,11 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     assert_eq!(stale(&deck.data()), "");
     // Not once the session exited.
     deck.inject(vec![Update::State(ConnState::Reconnecting { offset: 0 })]);
-    assert_eq!(stale(&deck.data()), "updated just now");
+    deck.h.with(|e| {
+        let at = e.clock - 120;
+        e.open.as_mut().unwrap().seen.set_at(at);
+    });
+    assert_eq!(stale(&deck.data()), "updated 2 min ago");
     deck.inject(vec![Update::State(ConnState::Exited(SessionStatus {
         state: SessionState::Stopped("exited".into()),
         output_bytes: 0,
@@ -6080,19 +6085,23 @@ fn the_list_says_how_old_it_is_while_offline() {
     let deck = Deck::new(&fake);
     assert_eq!(deck.data()["deck"]["list_stale_text"], "");
     fake.fail_lists.store(true, Ordering::SeqCst);
-    let d = deck.wait_data("the list offline", |d| {
-        d["deck"]["list_stale_text"] == "list updated just now"
-    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while deck.h.with(|e| e.list.up) {
+        assert!(std::time::Instant::now() < deadline, "the list offline");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Under a minute old: current enough to say nothing.
+    let d = deck.data();
     assert!(!sessions(&d).is_empty(), "the rows stay");
-    assert!(shown(&d, "list-stale"));
+    assert_eq!(d["deck"]["list_stale_text"], "");
+    assert!(!shown(&d, "list-stale"));
     deck.h.with(|e| {
         let at = e.clock - 3 * 60;
         e.list.seen.set_at(at);
     });
-    assert_eq!(
-        deck.data()["deck"]["list_stale_text"],
-        "list updated 3 min ago"
-    );
+    let d = deck.data();
+    assert_eq!(d["deck"]["list_stale_text"], "list updated 3 min ago");
+    assert!(shown(&d, "list-stale"));
     fake.fail_lists.store(false, Ordering::SeqCst);
     let d = deck.wait_data("the list back", |d| d["deck"]["list_stale_text"] == "");
     assert!(!shown(&d, "list-stale"));
@@ -7481,7 +7490,7 @@ fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset(
     let d = deck.data();
     assert_eq!(d["current"], live["current"]);
     assert_eq!(d["session"]["reconnecting"], true);
-    assert_eq!(d["session"]["stale_text"], "updated just now");
+    assert_eq!(d["session"]["stale_text"], "", "under a minute old");
     deck.wait("the attach", |f| f.log(|l| l.attaches.len()) > attaches);
     assert_eq!(fake.log(|l| *l.attach_since.last().unwrap()), 500);
     deck.wait("the resume commands", |f| {

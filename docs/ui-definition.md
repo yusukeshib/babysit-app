@@ -631,7 +631,7 @@ refused.
   them above the composer, with Retry and Cancel;
   `$.session.stale_text` says how old its transcript is while
   its connection does not work after it worked, e.g. `updated 3 min ago`,
-  empty otherwise; `$.session.status_text` says how the connection is
+  empty otherwise and under a minute old; `$.session.status_text` says how the connection is
   (`reconnecting…`, an error, `session exited …`) and
   `$.session.connection_note` what a reconnect is doing (`status failed,
   retrying: …`), empty once live: the connection's state is the header's,
@@ -697,7 +697,7 @@ refused.
   `ended_loading` while the filter shows ended sessions and some host's
   are still being read, `list_stale_text`: how old the rows are while no host's list is
   followed, e.g. `list updated 3 min ago` (after a red dot in the
-  default layout), empty otherwise; host rows have `label`, `name` and
+  default layout), empty otherwise and under a minute old; host rows have `label`, `name` and
   `custom_label` (as `$.host_items`), and `connected`,
   `connecting` and `offline`, one at a time (followed; being connected;
   failed, with `error`: `offline` when `babysit hosts` reports the host

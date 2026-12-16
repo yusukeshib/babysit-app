@@ -2546,7 +2546,12 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                                 .large()
                                 .text_size(px(control_text_size(env.scale))),
                         ),
-                    TextareaVariant::Field => div().font_family(ui_font()).child(field.small()),
+                    // Mac: the kit's small field is 0.875 rem, smaller
+                    // than the transcript's Body; fields take the
+                    // controls' size as the other controls do.
+                    TextareaVariant::Field => div()
+                        .font_family(ui_font())
+                        .child(field.small().text_size(px(control_text_size(env.scale)))),
                     TextareaVariant::Search => div()
                         .flex()
                         .flex_row()
