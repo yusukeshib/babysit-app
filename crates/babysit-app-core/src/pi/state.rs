@@ -336,6 +336,7 @@ impl PiState {
             model: current.map(|m| ModelChoice {
                 value: m.value(),
                 label: m.name.clone().unwrap_or_else(|| m.id.clone()),
+                qualified_id: format!("{}/{}", m.provider, m.id),
                 id: m.id,
             }),
             thinking,

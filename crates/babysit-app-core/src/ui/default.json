@@ -628,7 +628,7 @@
                           {
                             "id": "status-model-menu",
                             "type": "menu_button",
-                            "text": "{{ $.current.model_settings.model.id }}",
+                            "text": "{{ $.current.model_settings.model.qualified_id }}",
                             "style": "numeric",
                             "tooltip": "Model",
                             "upward": true,

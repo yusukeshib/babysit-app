@@ -622,6 +622,11 @@ pub struct ModelChoice {
     pub id: String,
     /// Its display name (`Claude Opus 5.5`), else its id.
     pub label: String,
+    /// The id qualified by its provider when the agent names one
+    /// (`anthropic-personal/claude-opus-5-5`), else the id: which account
+    /// a session bills when one service has several providers, as
+    /// `$.current.stats.model_text` shows it.
+    pub qualified_id: String,
 }
 
 /// A model the session can switch to.
