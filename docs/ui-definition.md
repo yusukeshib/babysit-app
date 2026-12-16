@@ -445,8 +445,9 @@ refused.
   `ui check` resolves every path (bindings, conditions, interpolations,
   action arguments, list sources and template `when`) against the data
   model in `x-data-model`. An `item` path resolves against the items of the
-  template's `match.kind` (any kind for `*`), or the elements of a
-  `for_each` node's or a menu entry's `for_each` list. A path that does not resolve evaluates to `null`
+  template's `match.kind` (any kind for `*`), the elements of a
+  `for_each` node's or a menu entry's `for_each` list, or (in a
+  `select`'s `option_value` and `option_label`) its options. A path that does not resolve evaluates to `null`
   (an empty text, a false condition), so it is a warning naming the nearest
   key (`$.session.can_stopp`: did you mean `can_stop`?). So is a template
   whose `kind` no list has, and a list source (`virtual_list` and
@@ -546,19 +547,30 @@ refused.
   `set_filter` takes a comma-separated list of kinds, `toggle_filter`
   exactly one), `host` without `session`, toggling a text filter field, an argument left out
   whose default the place cannot give (`send_prompt` without `input`
-  outside a textarea of the layout; `open_session`, `answer_dialog` or
-  `toggle_host` without `session`, `request_id` or `value` in `layout`,
-  or in a template whose items have no `id`, `request_id` or `host`),
+  outside a textarea of the layout; an argument that defaults to a key
+  of the template item, in `layout` or in a template whose items have
+  no such key: `open_session`'s `session` (the item's `id`),
+  `answer_dialog`'s `request_id`, `set_model` / `set_thinking`'s
+  `value`, `cancel_outbox` / `retry_outbox` / `dismiss_toast`'s `key`,
+  `toggle_host`'s `value` (the item's `host`), and the `host` of
+  `rename_host`, `begin_rename_host`, `hide_host` and `show_host`; the
+  same table, `ActionSpec::item_default`, is what the window reads them
+  with. `stop_session`, `begin_rename` and `rename_session` take the open
+  session without an item's `id`),
   and an `input` or `$.input.<id>` naming no textarea or select, in any
   action (menu entries and the strings of `send_rpc`'s `rpc` included).
+  It warns about a `session` given without `host` in a template whose
+  items have a `host`: that session is taken on `local`, not on the
+  item's host (give `"host": "{{ item.host }}"` too, or neither).
   The window resolves the
   bindings in the arguments and sends the result to the engine (see
   [architecture.md](architecture.md)); an action that still does not
   parse runs nothing, and an error toast says why (an unknown action, or
-  the arguments a known one rejects). A `session` or `host` that is given
-  but interpolates to nothing is such a rejection: the action never falls
-  back to the item or the open session then (a confirmed Stop whose
-  pending session is gone stops nothing). `send_prompt`, `abort`, `dequeue`,
+  the arguments a known one rejects). An argument with a default (the
+  item's or the open session's: `session`, `host`, `key`, `request_id`,
+  `set_model`'s `value`, ...) that is given but interpolates to nothing
+  is such a rejection: the action never falls back to the default then
+  (a confirmed Stop whose pending session is gone stops nothing). `send_prompt`, `abort`, `dequeue`,
   `send_rpc`, `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`, `retry_outbox`,
   `set_view` and `load_earlier` act on the session the window
   shows open (from the engine's session header): the window adds it, and

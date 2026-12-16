@@ -843,7 +843,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   last, the hosts added, the hidden hosts) is read value by value: a value the app cannot read (a kind or field
   of a newer version) loses only itself, and a copy of the file is kept
   as `state.json.bad` before it is saved again. The `tags` of earlier
-  versions (sessions' color tags) are ignored without a word. A
+  versions (sessions' color tags) are ignored without a word. The
+  filter read is put in the form `set_filter` and `toggle_filter` leave
+  it in (`Filter::normalize`): no host or kind twice, kinds sorted, and
+  `all` among the hosts meaning every host. A
   file that is not JSON is moved to `state.json.bad`; when it cannot be
   read or moved aside, nothing is saved in that run. It is written
   through a file beside it, renamed over it once complete.
