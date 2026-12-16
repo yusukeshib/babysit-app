@@ -800,10 +800,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   is answered, so catching up on a backlog asks once, not once per
   message. The reducer keeps the last
   stats and state and what the transcript tells (`pi::stats::Observed`:
-  the latest assistant `usage`, the context tokens of the latest one that
-  counts, unknown after a compaction, and its model), and `pi::stats`
-  formats them as pi 1.9.0's footer does (`↑945k ↓2.6M R645M W7.6M
-  CH98.8% $246.322 54.6%/1.0M`, model • thinking), for every kind of
+  the context tokens of the latest assistant message that counts,
+  unknown after a compaction, and its model), and `pi::stats` formats
+  them as pi 1.9.0's footer does, without its token totals and cache hit
+  rate (`$246.322 54.6%/1.0M`, model • thinking), for every kind of
   session alike. A read-only session's replay applies every response its
   output holds (its parent asks for the stats and state after each
   assistant message), so the line shows the latest answer in what was

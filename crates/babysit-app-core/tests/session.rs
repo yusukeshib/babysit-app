@@ -858,7 +858,7 @@ fn open_live_and_resume_by_offset() {
             // The status line from the stats asked for after the run.
             assert_eq!(
                 second.transcript.to_value()["stats"]["text"],
-                "↑4.0k ↓400 $0.004 2.2%/200k (auto)"
+                "$0.004 2.2%/200k (auto)"
             );
 
             // The final offset accounts for every byte of the session output.

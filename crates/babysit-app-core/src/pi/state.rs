@@ -32,9 +32,9 @@ pub struct PiState {
     /// current model's, so `None` again once the model changes, until the
     /// next answer.
     pub thinking_levels: Option<Vec<String>>,
-    /// What the transcript tells about the status line: the latest
-    /// assistant message's `usage` (its cache hit rate is pi's `CH`), the
-    /// context it used and its model (see [`crate::pi::stats`]).
+    /// What the transcript tells about the status line: the context the
+    /// latest assistant message used and its model (see
+    /// [`crate::pi::stats`]).
     pub observed: crate::pi::stats::Observed,
     /// Extension `setStatus` / `setWidget` / `setTitle` state.
     pub extension: ExtensionState,
@@ -448,8 +448,8 @@ impl PiState {
             tint: None,
             quiet: false,
         };
-        if !stats.usage_text.is_empty() {
-            spans.push(plain(format!("{} ", stats.usage_text)));
+        if !stats.cost_text.is_empty() {
+            spans.push(plain(format!("{} ", stats.cost_text)));
         }
         if !stats.context_text.is_empty() {
             spans.push(SpanData {
