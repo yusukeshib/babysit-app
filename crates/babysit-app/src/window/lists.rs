@@ -26,8 +26,12 @@ pub(super) struct ListEntry {
     pub(super) items_path: String,
     pub(super) items: Rc<Vec<Value>>,
     /// Its `on_reach_start` action went to the engine, which has not
-    /// answered yet.
+    /// answered yet, or answered with a revision this view has not
+    /// applied yet (see [`ListEntry::reach_answered`]).
     pub(super) reach_pending: bool,
+    /// The revision the engine's answer to `on_reach_start` showed its
+    /// result in, while the view has not applied it.
+    reach_until: Option<u64>,
 }
 
 impl ListEntry {
@@ -48,7 +52,35 @@ impl ListEntry {
             items_path,
             items: Rc::new(Vec::new()),
             reach_pending: false,
+            reach_until: None,
         }
+    }
+
+    /// The engine answered `on_reach_start`, its result shown in revision
+    /// `rev` (`None`: failed, nothing to wait for), and the view is at
+    /// `applied`. The answer comes apart from the events, often before the
+    /// patch with the earlier items: the action may run again only once
+    /// the list shows them (and was moved to keep its place), or the first
+    /// item, still drawn, runs it again at once, and again, until all the
+    /// output is loaded.
+    pub(super) fn reach_answered(&mut self, rev: Option<u64>, applied: u64) {
+        match rev {
+            Some(r) if r > applied => self.reach_until = Some(r),
+            _ => self.reach_done(),
+        }
+    }
+
+    /// The view applied revision `applied`: the answer waiting for it
+    /// lets the action run again.
+    fn reach_applied(&mut self, applied: u64) {
+        if self.reach_until.is_some_and(|r| applied >= r) {
+            self.reach_done();
+        }
+    }
+
+    fn reach_done(&mut self) {
+        self.reach_pending = false;
+        self.reach_until = None;
     }
 
     /// A copy of the list as it is shown now, in its own state at the same
@@ -242,6 +274,7 @@ impl WindowView {
                     entry.state.scroll_to(shown);
                 }
             }
+            entry.reach_applied(self.rev);
         }
     }
 

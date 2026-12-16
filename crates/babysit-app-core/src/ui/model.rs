@@ -531,7 +531,7 @@ pub struct VirtualListProps {
     /// Action run when the list's first item is drawn (scrolled into
     /// view), e.g. `load_earlier` on the transcript. It runs again while
     /// the first item is in view, but never while the engine has not
-    /// answered the one before.
+    /// answered the one before and the view does not show its result yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_reach_start: Option<ActionProp>,
 }

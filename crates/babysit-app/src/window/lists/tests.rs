@@ -159,3 +159,25 @@ fn consecutive_indices_make_ranges() {
     assert_eq!(ranges([1, 2, 3, 7, 9, 10]), [1..4, 7..8, 9..11]);
     assert!(ranges([]).is_empty());
 }
+
+/// The answer to `on_reach_start` lets it run again only once the view
+/// applied the revision showing its result: an answer that comes before
+/// the patch does not have the first item, still drawn, run it again.
+#[test]
+fn reach_start_waits_for_the_answers_revision() {
+    let mut entry = ListEntry::new(true, "$.current.items".into());
+    entry.reach_pending = true;
+    entry.reach_answered(Some(5), 4);
+    assert!(entry.reach_pending, "revision 5 is not shown yet");
+    entry.reach_applied(4);
+    assert!(entry.reach_pending);
+    entry.reach_applied(5);
+    assert!(!entry.reach_pending);
+    // Shown already, or failed: at once.
+    entry.reach_pending = true;
+    entry.reach_answered(Some(5), 5);
+    assert!(!entry.reach_pending);
+    entry.reach_pending = true;
+    entry.reach_answered(None, 0);
+    assert!(!entry.reach_pending);
+}
