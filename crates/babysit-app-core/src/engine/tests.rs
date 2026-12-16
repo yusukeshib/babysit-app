@@ -6572,6 +6572,44 @@ fn outbox_entries_keep_their_order() {
     assert_ne!(keys[4], keys[0]);
 }
 
+/// The driver forgets the ids it was given when it starts over at the end
+/// of the output (their answers may be in what it skips); the outbox gives
+/// it those of its prompts still on their way again, so their answers are
+/// still taken as the session's own.
+#[test]
+fn outbox_prompts_are_expected_again_when_the_driver_starts_over() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Unwritten; 50]);
+    deck.act(json!({"name": "send_prompt", "text": "queued"}))
+        .unwrap();
+    let d = deck.wait_data("the entry", |d| !outbox(d).is_empty());
+    let key = outbox(&d)[0]["key"].as_str().unwrap().to_owned();
+    let answer = json!({"id": key, "type": "response", "command": "prompt",
+        "success": true})
+    .to_string();
+    let (forgot, expected) = deck.h.with(move |e| {
+        let Some(Body::Deck { controller, .. }) = e.open.as_ref().map(|o| &o.body) else {
+            panic!("a deck session")
+        };
+        let crate::agent::Controller::Pi(sync) = controller.clone();
+        // What the driver does when it starts over, then reports.
+        sync.borrow_mut().resync();
+        let mut forgetful = sync.borrow().clone();
+        let forgot = forgetful.on_line(Line::parse(answer.as_bytes())).is_none();
+        e.apply_updates(vec![Update::State(ConnState::Connecting)]);
+        let expected = sync
+            .borrow_mut()
+            .on_line(Line::parse(answer.as_bytes()))
+            .is_some();
+        (forgot, expected)
+    });
+    assert!(forgot, "forgotten on starting over");
+    assert!(expected, "expected again");
+    fake.keyed.lock().unwrap().script.clear();
+}
+
 /// Cancel: a queued entry at once, its text back for the composer; one
 /// being sent only when that send writes nothing (and it is not tried
 /// again), otherwise it is sent and the cancel says it could not be.

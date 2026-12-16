@@ -3,7 +3,10 @@
 //! `babysit://open?host=<host>&session=<id>` names one babysit session; both
 //! values are percent-encoded (`ts://` hosts contain `://`). `host` is
 //! `local`, an SSH destination or `ts://<name>`, and defaults to `local`.
-//! Other query parameters are ignored.
+//! Other query parameters are ignored. A link comes from any session's
+//! output, and its host becomes an argument of `babysit` (and of `ssh`),
+//! so a host that is empty, starts with `-` (an option) or holds
+//! whitespace or control characters is refused ([`check_host`]).
 //!
 //! `local` is relative: it is the machine that made the link. A pi session
 //! on another host names the sessions it starts there `local`, so a link
@@ -36,6 +39,8 @@ pub enum LinkError {
     MissingSession,
     Empty(&'static str),
     Repeated(&'static str),
+    /// The host is not one babysit could be given (see [`check_host`]).
+    BadHost(String),
 }
 
 impl fmt::Display for LinkError {
@@ -47,6 +52,7 @@ impl fmt::Display for LinkError {
             Self::MissingSession => write!(f, "no session parameter"),
             Self::Empty(p) => write!(f, "empty {p} parameter"),
             Self::Repeated(p) => write!(f, "repeated {p} parameter"),
+            Self::BadHost(h) => write!(f, "not a host: {h:?}"),
         }
     }
 }
@@ -94,7 +100,23 @@ pub fn parse(url: &str) -> Result<Link, LinkError> {
     }
     let session = session.ok_or(LinkError::MissingSession)?;
     let host = host.unwrap_or_else(|| "local".to_owned());
+    check_host(&host)?;
     Ok(Link::Open(SessionRef::new(host, session)))
+}
+
+/// Refuses a link's host that is empty (a `ts://` without a name too),
+/// starts with `-` (`ssh` and `babysit` would read it as an option) or
+/// holds whitespace or control characters: none names a host, and a
+/// link's text comes from any session's output.
+pub fn check_host(host: &str) -> Result<(), LinkError> {
+    let name = host.strip_prefix("ts://").unwrap_or(host);
+    let bad = name.is_empty()
+        || name.starts_with('-')
+        || host.chars().any(|c| c.is_whitespace() || c.is_control());
+    if bad {
+        return Err(LinkError::BadHost(host.to_owned()));
+    }
+    Ok(())
 }
 
 /// The `babysit://open` URL naming `session` (the inverse of [`parse`]).
@@ -207,6 +229,44 @@ mod tests {
         assert_eq!(
             parse("babysit://open?session=a&session=b"),
             Err(LinkError::Repeated("session"))
+        );
+    }
+
+    /// A host that could be read as an option, or is no name at all, is
+    /// refused.
+    #[test]
+    fn bad_hosts() {
+        for host in [
+            "-oProxyCommand=touch%20x",
+            "ts%3A%2F%2F-x",
+            "ts%3A%2F%2F",
+            "a%20b",
+            "a%09b",
+            "box%0A",
+            "box%00",
+            "box%7F",
+            "%E2%80%83box",
+        ] {
+            let url = format!("babysit://open?host={host}&session=s");
+            assert!(
+                matches!(parse(&url), Err(LinkError::BadHost(_))),
+                "{url}: {:?}",
+                parse(&url)
+            );
+        }
+        // Spaces as `+` (form encoding) too.
+        assert!(matches!(
+            parse("babysit://open?host=a+b&session=s"),
+            Err(LinkError::BadHost(_))
+        ));
+        // A dash inside a name is fine.
+        assert_eq!(
+            parse("babysit://open?host=ts%3A%2F%2Fyusuke-t4&session=s"),
+            open("ts://yusuke-t4", "s")
+        );
+        assert_eq!(
+            parse("babysit://open?host=me%40a-b.example&session=s"),
+            open("me@a-b.example", "s")
         );
     }
 

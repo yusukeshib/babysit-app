@@ -1953,3 +1953,235 @@ fn option_answers_are_skipped_by_the_history_and_kept_by_rebuilds() {
     assert_eq!(changed.model_settings().models.len(), 1);
     assert!(changed.model_settings().thinking_levels.is_empty());
 }
+
+/// A `message_update` whose `contentIndex` is far past the message's
+/// blocks is shown as a record that could not be parsed, and makes no
+/// blocks; one a few blocks ahead (a stream joined mid-message) fills the
+/// blocks before it.
+#[test]
+fn a_content_index_far_past_the_blocks_is_malformed() {
+    let update = |ci: u64| {
+        line(json!({"type": "message_update", "assistantMessageEvent":
+            {"type": "text_delta", "contentIndex": ci, "delta": "x"}}))
+    };
+    let mut t = Transcript::new();
+    apply(&mut t, &update(u64::MAX));
+    apply(&mut t, &update(65));
+    assert_eq!(kinds(&t), ["raw", "raw"]);
+    assert!(
+        t.items[0].to_value()["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("could not parse: contentIndex")
+    );
+    let mut t = Transcript::new();
+    apply(&mut t, &update(64));
+    let ItemBody::Assistant { blocks, .. } = &t.items[0].body else {
+        panic!("{:?}", t.items)
+    };
+    assert_eq!(blocks.len(), 65);
+    // Up to as far again past the 65 blocks it has (130 then), and no
+    // further.
+    apply(&mut t, &update(129));
+    apply(&mut t, &update(195));
+    assert_eq!(kinds(&t), ["assistant", "raw"]);
+    let ItemBody::Assistant { blocks, .. } = &t.items[0].body else {
+        panic!("{:?}", t.items)
+    };
+    assert_eq!(blocks.len(), 130);
+}
+
+/// After a compaction the line shows the context as unknown, as pi does,
+/// until pi tells it again: the stats answered before it do not count.
+#[test]
+fn a_compaction_makes_the_context_unknown() {
+    let stats = |percent: Value| {
+        line(
+            json!({"type": "response", "command": "get_session_stats", "success": true,
+            "data": {"cost": 1.5, "contextUsage": {"tokens": 546000, "contextWindow": 1000000,
+                     "percent": percent}}}),
+        )
+    };
+    let text = |t: &Transcript| t.to_value()["stats"]["text"].as_str().unwrap().to_owned();
+    for compaction in [
+        json!({"type": "compaction_end", "reason": "threshold", "aborted": false,
+            "result": {"summary": "s", "tokensBefore": 546000}}),
+        json!({"type": "message_end", "message": {"role": "compactionSummary",
+            "summary": "s", "tokensBefore": 546000}}),
+    ] {
+        let mut t = Transcript::new();
+        apply(&mut t, &stats(json!(54.6)));
+        assert_eq!(text(&t), "$1.500 54.6%/1.0M (auto)");
+        apply(&mut t, &line(compaction.clone()));
+        assert_eq!(text(&t), "$1.500 ?/1.0M (auto)", "{compaction}");
+        apply(&mut t, &stats(json!(3.2)));
+        assert_eq!(text(&t), "$1.500 3.2%/1.0M (auto)");
+    }
+    // Stats without a context usage: unknown too.
+    let mut t = Transcript::new();
+    apply(
+        &mut t,
+        &line(
+            json!({"type": "response", "command": "get_session_stats", "success": true,
+            "data": {"cost": 0.5}}),
+        ),
+    );
+    apply(
+        &mut t,
+        &line(json!({"type": "compaction_end", "aborted": false, "result": {}})),
+    );
+    assert_eq!(text(&t), "$0.500 ?/0 (auto)");
+    // An aborted compaction changes nothing.
+    let mut t = Transcript::new();
+    apply(&mut t, &stats(json!(54.6)));
+    apply(
+        &mut t,
+        &line(json!({"type": "compaction_end", "aborted": true, "result": null})),
+    );
+    assert_eq!(text(&t), "$1.500 54.6%/1.0M (auto)");
+}
+
+/// pi's state saying a run no longer streams settles it, as an
+/// `agent_settled` the transcript did not read would: unfinished tools are
+/// interrupted, the message stops streaming, and the run's dialogs close
+/// (not one asked outside a run).
+#[test]
+fn a_state_that_no_longer_streams_settles_the_run() {
+    let state = |streaming: bool| {
+        line(
+            json!({"type": "response", "command": "get_state", "success": true,
+            "data": {"isStreaming": streaming}}),
+        )
+    };
+    let request = |id: &str| {
+        line(
+            json!({"type": "extension_ui_request", "id": id, "method": "confirm",
+            "title": "?"}),
+        )
+    };
+    let mut t = Transcript::new();
+    apply(&mut t, &request("outside"));
+    apply(&mut t, &line(json!({"type": "agent_start"})));
+    apply(&mut t, &request("inside"));
+    apply(
+        &mut t,
+        &line(json!({"type": "message_update", "assistantMessageEvent":
+            {"type": "toolcall_start", "contentIndex": 0, "id": "c1", "toolName": "bash"}})),
+    );
+    apply(&mut t, &state(true));
+    assert!(t.streaming);
+    assert_eq!(t.dialog("inside"), Some(("confirm", true)));
+    apply(&mut t, &state(false));
+    assert!(!t.streaming);
+    assert_eq!(t.dialog("inside"), Some(("confirm", false)));
+    assert_eq!(t.dialog("outside"), Some(("confirm", true)));
+    assert_eq!(tools(&t)[0]["status"], "interrupted");
+    assert!(t.items.iter().all(|i| !matches!(
+        i.body,
+        ItemBody::Assistant {
+            streaming: true,
+            ..
+        }
+    )));
+    assert_eq!(t.pi().open_assistant, None);
+    // Not streaming before: nothing to settle.
+    let mut t = Transcript::new();
+    apply(&mut t, &request("outside"));
+    apply(&mut t, &state(false));
+    assert_eq!(t.dialog("outside"), Some(("confirm", true)));
+}
+
+/// Our answer marks only a dialog that still waits: one that ended
+/// (closed, timed out, answered) keeps how it ended.
+#[test]
+fn an_answer_marks_only_a_pending_dialog() {
+    let mut t = Transcript::new();
+    apply(&mut t, &line(json!({"type": "agent_start"})));
+    apply(
+        &mut t,
+        &line(
+            json!({"type": "extension_ui_request", "id": "d1", "method": "confirm",
+            "title": "?"}),
+        ),
+    );
+    apply(
+        &mut t,
+        &line(json!({"type": "agent_settled", "aborted": false})),
+    );
+    assert!(!t.extension_ui_responded("d1", &json!({"confirmed": true})));
+    assert_eq!(t.items[0].to_value()["response"], "closed");
+    apply(
+        &mut t,
+        &line(
+            json!({"type": "extension_ui_request", "id": "d2", "method": "confirm",
+            "title": "?"}),
+        ),
+    );
+    assert!(t.extension_ui_responded("d2", &json!({"confirmed": true})));
+    assert!(!t.extension_ui_responded("d2", &json!({"cancelled": true})));
+    let d2 = t.items.iter().rev().find_map(|i| match &i.body {
+        ItemBody::ExtensionDialog { response, .. } => response.clone(),
+        _ => None,
+    });
+    assert_eq!(d2.as_deref(), Some("confirmed: true"));
+}
+
+/// What a tool item's data derives from its arguments (the pretty
+/// arguments, an edit's diff) is made once per arguments: kept while
+/// other parts of the item change, made again when they change.
+#[test]
+fn tool_arguments_are_derived_once_per_arguments() {
+    let edit = |new: &str| json!({"path": "a.rs", "oldText": "a\nb", "newText": new});
+    let mut tool = ToolItem::new(
+        "c1".into(),
+        "edit".into(),
+        None,
+        edit("a\nc"),
+        ToolPhase::Running,
+    );
+    let first: *const _ = tool.derived();
+    assert_eq!(tool.derived().diff_text, "  a\n- b\n+ c");
+    // Another part changes; the same arguments again.
+    tool.partial = Some(json!({"content": [{"type": "text", "text": "…"}]}));
+    tool.set_args(edit("a\nc"));
+    assert!(std::ptr::eq(first, tool.derived()), "kept");
+    tool.set_args(edit("a\nd"));
+    assert_eq!(tool.derived().diff_text, "  a\n- b\n+ d");
+    let data = Item {
+        key: 1,
+        body: ItemBody::Tool(Box::new(tool)),
+        rev: 1,
+    }
+    .to_value();
+    assert_eq!(data["diff_text"], "  a\n- b\n+ d");
+    assert_eq!(data["has_diff"], true);
+    assert!(
+        data["args_text"]
+            .as_str()
+            .unwrap()
+            .contains("\"newText\": \"a\\nd\"")
+    );
+}
+
+/// An edit too large to compare in [`EDIT_DIFF_TIMEOUT`] still shows
+/// every line, without holding the view up for long.
+#[test]
+fn a_huge_edit_diff_is_bounded_in_time() {
+    use crate::transcript::data::EDIT_DIFF_TIMEOUT;
+    let lines = |tag: &str| {
+        (0..20_000)
+            .map(|i| format!("{tag} {}", (i * 7919) % 20_000))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let args = json!({"oldText": lines("old"), "newText": lines("new")});
+    let start = std::time::Instant::now();
+    let diff = edit_diff(&args);
+    assert!(
+        start.elapsed() < EDIT_DIFF_TIMEOUT * 30,
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(diff.lines().filter(|l| l.starts_with("- ")).count(), 20_000);
+    assert_eq!(diff.lines().filter(|l| l.starts_with("+ ")).count(), 20_000);
+}

@@ -614,15 +614,21 @@ impl Engine {
         let Some(session) = self.current_ref() else {
             return;
         };
+        self.expect_prompt_responses(&session);
+        self.pump_outbox(&session);
+    }
+
+    /// The open session's driver takes the responses to `session`'s
+    /// entries' prompts as its own.
+    fn expect_prompt_responses(&mut self, session: &SessionRef) {
         let keys: Vec<String> = self
             .outbox
             .entries
             .iter()
-            .filter(|e| e.session == session && e.kind == EntryKind::Prompt)
+            .filter(|e| e.session == *session && e.kind == EntryKind::Prompt)
             .map(|e| e.key.clone())
             .collect();
-        self.expect_responses(&session, &keys);
-        self.pump_outbox(&session);
+        self.expect_responses(session, &keys);
     }
 
     /// `session` is no longer open: its written prompts leave the outbox,
@@ -635,9 +641,13 @@ impl Engine {
 
     /// The open session starts over from a window at the end of its
     /// output, which may start after the responses to its written prompts:
-    /// they leave the outbox (the window shows what pi took).
+    /// they leave the outbox (the window shows what pi took). Its driver
+    /// forgot the ids it was given (their responses may be in what it
+    /// skips), so it is given those of the prompts still on their way
+    /// again.
     pub(super) fn outbox_resync(&mut self, session: &SessionRef) {
         self.outbox_left(session);
+        self.expect_prompt_responses(session);
     }
 
     /// The rows changed (or `session`'s driver says it exited): entries of

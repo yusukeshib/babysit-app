@@ -85,11 +85,14 @@ fn num(v: Option<&Value>) -> u64 {
 }
 
 /// pi's context tokens of an assistant message's `usage`
-/// (`calculateContextTokens`): its `totalTokens`, else the sum of its parts.
+/// (`calculateContextTokens`): its `totalTokens`, else the sum of its parts
+/// (at most `u64::MAX`: the numbers come from the output).
 fn context_tokens(usage: &Value) -> u64 {
     let get = |k: &str| num(usage.get(k));
     match get("totalTokens") {
-        0 => get("input") + get("output") + get("cacheRead") + get("cacheWrite"),
+        0 => ["input", "output", "cacheRead", "cacheWrite"]
+            .into_iter()
+            .fold(0u64, |sum, k| sum.saturating_add(get(k))),
         total => total,
     }
 }
@@ -375,6 +378,16 @@ mod tests {
             data(Some(&stats()), None, &o).model_text,
             "anthropic-personal/claude-opus-5-5"
         );
+    }
+
+    /// Token counts too large to add up saturate instead of overflowing.
+    #[test]
+    fn huge_usage_saturates() {
+        let mut o = Observed::default();
+        o.assistant(&json!({"role": "assistant", "model": "m",
+            "usage": {"input": 1e30, "output": u64::MAX, "cacheRead": 1, "cacheWrite": 1}}));
+        assert_eq!(o.context_tokens, Some(Some(u64::MAX)));
+        assert!(data(None, None, &o).available);
     }
 
     #[test]

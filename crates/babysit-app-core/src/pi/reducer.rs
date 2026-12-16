@@ -24,12 +24,17 @@ use serde_json::{Value, json};
 use crate::driver::NoticeLevel;
 use crate::pi::rpc::{
     AssistantEvent, Content, ContentBlock, ExtensionUiRequest, Kind, Line, Message, QueueUpdate,
-    Record, ToolExecution, block_value,
+    Record, ToolExecution, block_value, is_compaction,
 };
 use crate::pi::state::{PiModel, Queue, Widget};
 use crate::transcript::{
     Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, next_rev,
 };
+
+/// How far past an assistant message's blocks a `message_update`'s
+/// `contentIndex` may be (pi streams blocks in order, so it is at most the
+/// next one; a transcript that joined mid-message may lack a few).
+const MAX_CONTENT_INDEX_AHEAD: usize = 64;
 
 /// A streamed change to a tool-call block, applied to its tool item.
 struct ToolBlockChange {
@@ -67,8 +72,15 @@ impl Transcript {
         });
     }
 
+    /// pi's state (a `get_state` answer). pi turns `isStreaming` off just
+    /// before it settles a run, so a state that is not streaming while the
+    /// transcript is settles the run here as its `agent_settled` would
+    /// (one the transcript did not read, e.g. in output it skipped).
     pub fn set_state(&mut self, state: Value) {
         if let Some(s) = state.get("isStreaming").and_then(Value::as_bool) {
+            if self.streaming && !s {
+                self.run_settled();
+            }
             self.streaming = s;
         }
         let pi = self.pi_mut();
@@ -94,6 +106,41 @@ impl Transcript {
     fn set_thinking_level(&mut self, level: &str) {
         if let Some(Value::Object(state)) = self.pi_mut().state.as_mut() {
             state.insert("thinkingLevel".to_owned(), Value::String(level.to_owned()));
+        }
+    }
+
+    /// The run settled (`agent_settled`, or pi's state says it no longer
+    /// streams): nothing of it streams or runs any more, and its dialogs
+    /// close. pi settles a run once nothing of it waits, its extensions'
+    /// dialogs included: a dialog of this run still pending here was
+    /// answered elsewhere, timed out or was aborted. Dialogs asked outside
+    /// it (an extension command's) may still wait. The first boundary of a
+    /// transcript that started inside the output was a run's end: every
+    /// dialog before it was that run's.
+    fn run_settled(&mut self) {
+        let all = std::mem::take(&mut self.pi_mut().run_unknown);
+        self.settle();
+        self.close_dialogs(|in_run| in_run || all);
+    }
+
+    /// The session was compacted: the context the status line shows is
+    /// unknown until pi tells it again (the stats it is asked for after
+    /// a compaction, or the next assistant message), as pi shows it; the
+    /// stats answered before it no longer tell it.
+    fn compacted(&mut self) {
+        let pi = self.pi_mut();
+        pi.observed.compacted();
+        if let Some(Value::Object(stats)) = pi.session_stats.as_mut() {
+            let usage = stats
+                .entry("contextUsage")
+                .or_insert_with(|| Value::Object(Default::default()));
+            if !usage.is_object() {
+                *usage = Value::Object(Default::default());
+            }
+            if let Value::Object(usage) = usage {
+                usage.insert("tokens".to_owned(), Value::Null);
+                usage.insert("percent".to_owned(), Value::Null);
+            }
         }
     }
 
@@ -307,7 +354,8 @@ impl Transcript {
     }
 
     /// Records that we answered an extension dialog. Returns false when no
-    /// such dialog is shown.
+    /// such dialog waits: one that already ended (answered, closed or timed
+    /// out) keeps how it ended.
     pub fn extension_ui_responded(&mut self, request_id: &str, response: &Value) -> bool {
         let how = if response.get("cancelled").and_then(Value::as_bool) == Some(true) {
             "cancelled".to_owned()
@@ -324,7 +372,7 @@ impl Transcript {
         for item in self.items.iter_mut().rev() {
             if let ItemBody::ExtensionDialog {
                 request_id: id,
-                response,
+                response: response @ None,
                 ..
             } = &mut item.body
                 && id == request_id
@@ -377,7 +425,7 @@ impl Transcript {
         match msg.role.as_str() {
             "assistant" => self.pi_mut().observed.assistant(raw),
             // The first message after a compaction.
-            "compactionSummary" => self.pi_mut().observed.compacted(),
+            "compactionSummary" => self.compacted(),
             _ => {}
         }
         if msg.role == "toolResult"
@@ -435,7 +483,7 @@ impl Transcript {
                     t.tool_call_id = id.clone();
                     t.tool_name = name.clone();
                     t.block = Some((akey, ci));
-                    t.args = arguments.clone();
+                    t.set_args(arguments.clone());
                     if t.phase == ToolPhase::Streaming {
                         t.phase = ToolPhase::Pending;
                     }
@@ -461,7 +509,23 @@ impl Transcript {
         idx
     }
 
-    fn message_update(&mut self, ev: &AssistantEvent) {
+    /// Applies a streamed change to the assistant message. Refused (the
+    /// record is shown as one that could not be parsed) when its
+    /// `contentIndex` is more than [`MAX_CONTENT_INDEX_AHEAD`] past the
+    /// message's blocks: the blocks before it are made empty, and an index
+    /// from the output must not decide how many.
+    fn message_update(&mut self, ev: &AssistantEvent) -> Result<(), String> {
+        if let Some(ci) = ev.content_index {
+            let blocks = match self.pi().open_assistant.map(|i| &self.items[i].body) {
+                Some(ItemBody::Assistant { blocks, .. }) => blocks.len(),
+                _ => 0,
+            };
+            if ci > blocks.saturating_add(MAX_CONTENT_INDEX_AHEAD) {
+                return Err(format!(
+                    "contentIndex {ci} is past the message's {blocks} blocks"
+                ));
+            }
+        }
         let idx = self.streaming_assistant();
         self.touch(idx);
         let akey = self.items[idx].key;
@@ -469,7 +533,7 @@ impl Transcript {
             unreachable!()
         };
         let Some(ci) = ev.content_index else {
-            return; // start / done / error carry no block data
+            return Ok(()); // start / done / error carry no block data
         };
         let delta = ev.delta.as_deref().unwrap_or("");
         let content = ev.content.as_ref().and_then(Value::as_str);
@@ -566,7 +630,7 @@ impl Transcript {
             }
             match c.final_args {
                 Some(args) => {
-                    t.args = args;
+                    t.set_args(args);
                     if t.phase == ToolPhase::Streaming {
                         t.phase = ToolPhase::Pending;
                     }
@@ -574,6 +638,7 @@ impl Transcript {
                 None => t.args_stream.push_str(&c.delta),
             }
         }
+        Ok(())
     }
 
     /// The tool item for `id` (or for the tool-call `block`), created when
@@ -592,19 +657,13 @@ impl Transcript {
         });
         let idx = match found {
             Some(i) => i,
-            None => self.push(ItemBody::Tool(Box::new(ToolItem {
-                tool_call_id: id.to_owned(),
-                tool_name: tool_name.to_owned(),
+            None => self.push(ItemBody::Tool(Box::new(ToolItem::new(
+                id.to_owned(),
+                tool_name.to_owned(),
                 block,
-                args_stream: String::new(),
-                args: Value::Null,
-                phase: ToolPhase::Streaming,
-                partial: None,
-                result: None,
-                is_error: false,
-                duration_ms: None,
-                links: Vec::new(),
-            }))),
+                Value::Null,
+                ToolPhase::Streaming,
+            )))),
         };
         // Callers change what they get.
         self.touch(idx);
@@ -624,7 +683,7 @@ impl Transcript {
         if let Some(a) = &x.args
             && !a.is_null()
         {
-            t.args = a.clone();
+            t.set_args(a.clone());
         }
         let result = match phase {
             ExecPhase::Start => {
@@ -860,15 +919,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             t.pi_mut().run_unknown = false;
         }
         Kind::AgentSettled { aborted } => {
-            // pi settles a run once nothing of it waits, its extensions'
-            // dialogs included: a dialog of this run still pending here was
-            // answered elsewhere, timed out or was aborted. Dialogs asked
-            // outside it (an extension command's) may still wait. The first
-            // boundary of a transcript that started inside the output was
-            // a run's end: every dialog before it was that run's.
-            let all = std::mem::take(&mut t.pi_mut().run_unknown);
-            t.settle();
-            t.close_dialogs(|in_run| in_run || all);
+            t.run_settled();
             if *aborted {
                 t.push_notice(NoticeLevel::Info, "aborted");
             }
@@ -891,7 +942,11 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             }
             t.message_start(m, &record.raw["message"]);
         }
-        Kind::MessageUpdate(ev) => t.message_update(ev),
+        Kind::MessageUpdate(ev) => {
+            if let Err(e) = t.message_update(ev) {
+                t.push_raw(record.raw.clone(), format!("could not parse: {e}"));
+            }
+        }
         Kind::MessageEnd(m) => t.message_end(m, &record.raw["message"]),
         Kind::ToolExecutionStart(x) => t.tool_event(x, ExecPhase::Start),
         Kind::ToolExecutionUpdate(x) => t.tool_event(x, ExecPhase::Update),
@@ -900,7 +955,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         Kind::QueueUpdate(q) => t.queue_update(q),
         Kind::Unknown => {
             if is_compaction(&record.raw) {
-                t.pi_mut().observed.compacted();
+                t.compacted();
             }
             t.push_unknown(record.raw.clone())
         }
@@ -1043,14 +1098,6 @@ pub fn scan_dialogs<'a>(lines: impl IntoIterator<Item = &'a Line>, streaming: bo
     }
     scan.open = t.pending_dialogs();
     scan
-}
-
-/// A `compaction_end` event of a compaction that happened (not aborted,
-/// with a result).
-fn is_compaction(raw: &Value) -> bool {
-    raw.get("type").and_then(Value::as_str) == Some("compaction_end")
-        && raw.get("aborted").and_then(Value::as_bool) != Some(true)
-        && raw.get("result").is_some_and(Value::is_object)
 }
 
 /// The links a tool result (partial or final) carries: its

@@ -17,7 +17,8 @@
 //!    was read, and while the lines kept hold less than that step):
 //!    the window, which starts the transcript
 //!    ([`Update::Window`]), read up to E (the gap after it once E is known,
-//!    see [`Opening`]). The lines the attach reads before the window was
+//!    see [`Opening`]). A window or gap read that has not finished within
+//!    [`WINDOW_READ_TIMEOUT`] fails as one that could not be read. The lines the attach reads before the window was
 //!    sent are held and sent right after it, in order; the window ends
 //!    where the attach's first line starts, so nothing is lost or
 //!    duplicated. Every later line is sent as it comes
@@ -88,10 +89,11 @@
 //! [`Transport`].
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::rc::Rc;
 use std::task::Poll;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver, UnboundedSender};
@@ -110,7 +112,7 @@ use crate::driver::{
 };
 use crate::framing::{Frame, Framer};
 use crate::pi::reducer::{dialog_mark, scan_dialogs};
-use crate::pi::rpc::{Kind, Line, command};
+use crate::pi::rpc::{Kind, Line, command, id_text, is_compaction, read_response, response_head};
 use crate::pi::{DECK_SKIP, DIALOG_SCAN_SKIP};
 use crate::tail::{Earlier, TRANSCRIPT_STEP_BYTES, read_earlier, read_window};
 use crate::transport::{LogFilter, SessionRef, SessionStatus, Transport};
@@ -153,8 +155,10 @@ pub struct SyncState {
     /// The next generated id is `<prefix>-<next_id>`; every one below it
     /// was ours (see [`SyncState::is_ours`]).
     next_id: u64,
-    /// Ids our callers gave their commands, until answered.
-    given: HashSet<String>,
+    /// Ids our callers gave their commands, until answered, the stream
+    /// starts over past where their answers may be ([`Self::resync`]) or
+    /// more came after them ([`GivenIds`]).
+    given: GivenIds,
     /// The transcript holds its window and every line read since (the
     /// window was sent, or a kept transcript resumes): lines are sent as
     /// they come, not held.
@@ -190,6 +194,59 @@ pub struct SyncState {
     streaming: Option<bool>,
     /// The open dialogs were reported.
     dialogs_done: bool,
+}
+
+/// The ids callers gave their commands ([`SyncState::expect_response`]):
+/// at most [`MAX_GIVEN_IDS`], the oldest forgotten first. An answer that
+/// never comes (pi lost the command, or the answer is in output the
+/// transcript did not read) would otherwise keep its id forever.
+#[derive(Debug, Clone, Default)]
+struct GivenIds {
+    /// Oldest first.
+    order: VecDeque<String>,
+    set: HashSet<String>,
+}
+
+/// The most ids callers gave that [`GivenIds`] keeps.
+const MAX_GIVEN_IDS: usize = 1024;
+
+impl GivenIds {
+    fn insert(&mut self, id: String) {
+        if !self.set.insert(id.clone()) {
+            return;
+        }
+        self.order.push_back(id);
+        while self.order.len() > MAX_GIVEN_IDS {
+            if let Some(old) = self.order.pop_front() {
+                self.set.remove(&old);
+            }
+        }
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.set.contains(id)
+    }
+
+    fn remove(&mut self, id: &str) {
+        if self.set.remove(id) {
+            self.order.retain(|i| i != id);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.set.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
 }
 
 /// One kind of status line refresh (see [`SyncState::take_refresh`]).
@@ -228,7 +285,7 @@ impl SyncState {
         Self {
             prefix: prefix.into(),
             next_id: 1,
-            given: HashSet::new(),
+            given: GivenIds::default(),
             synced: false,
             unanswered: HashSet::new(),
             answered: false,
@@ -297,8 +354,13 @@ impl SyncState {
 
     /// The stream position moved where the transcript does not continue:
     /// start over with a window at the new position, and find the dialogs
-    /// still open from the output before it (step 4).
+    /// still open from the output before it (step 4). The answers to the
+    /// ids callers gave may be in the output skipped, or in the window,
+    /// which leaves out responses: those ids are forgotten (the engine's
+    /// outbox gives those of its entries still on their way again once
+    /// the driver reports that it starts over, `ConnState::Connecting`).
     pub fn resync(&mut self) {
+        self.given.clear();
         self.synced = false;
         self.before = None;
         self.window = None;
@@ -346,21 +408,37 @@ impl SyncState {
 
     /// A command with id `id` reaches the session another way (the
     /// engine's outbox sends it with `babysit send --key`): its response is
-    /// ours, and applied as such, until it comes.
+    /// ours, and applied as such, until it comes (or the id is forgotten,
+    /// see [`GivenIds`] and [`Self::resync`]).
     pub fn expect_response(&mut self, id: &str) {
         self.given.insert(id.to_owned());
     }
 
     /// Assigns an id unless the command has one, records it as ours and
-    /// returns the JSONL bytes to write.
-    pub fn prepare(&mut self, cmd: Value) -> Vec<u8> {
-        self.prepare_with_id(cmd).1
+    /// returns the JSONL bytes to write. A command that is not a JSON
+    /// object is refused: pi reads only objects, and it has nowhere to put
+    /// an id.
+    pub fn prepare(&mut self, cmd: Value) -> Result<Vec<u8>, String> {
+        Ok(self.prepare_with_id(cmd)?.1)
     }
 
-    /// [`SyncState::prepare`], and the command's id.
-    fn prepare_with_id(&mut self, mut cmd: Value) -> (String, Vec<u8>) {
-        let ty = cmd.get("type").and_then(Value::as_str).map(str::to_owned);
-        let given = cmd.get("id").and_then(Value::as_str).map(str::to_owned);
+    /// One of the driver's own commands, an object: see [`Self::prepare`].
+    fn prepare_own(&mut self, cmd: Value) -> (String, Vec<u8>) {
+        self.prepare_with_id(cmd)
+            .expect("the driver's commands are objects")
+    }
+
+    /// [`SyncState::prepare`], and the command's id (as [`id_text`] writes
+    /// it: a caller may give any JSON id).
+    fn prepare_with_id(&mut self, mut cmd: Value) -> Result<(String, Vec<u8>), String> {
+        let Some(obj) = cmd.as_object_mut() else {
+            return Err(format!(
+                "a pi command is a JSON object, not `{}`: not sent",
+                crate::transcript::one_line(&cmd.to_string(), 60)
+            ));
+        };
+        let ty = obj.get("type").and_then(Value::as_str).map(str::to_owned);
+        let given = obj.get("id").and_then(id_text);
         let id = if ty.as_deref() == Some("extension_ui_response") {
             // Its id is the request's (pi's), and pi does not answer it:
             // there is nothing of ours to recognise later.
@@ -378,20 +456,20 @@ impl SyncState {
                 None => {
                     let id = format!("{}-{}", self.prefix, self.next_id);
                     self.next_id += 1;
-                    cmd["id"] = Value::String(id.clone());
+                    obj.insert("id".to_owned(), Value::String(id.clone()));
                     id
                 }
             }
         };
         let mut bytes = serde_json::to_vec(&cmd).expect("serializable");
         bytes.push(b'\n');
-        (id, bytes)
+        Ok((id, bytes))
     }
 
     /// `cmd` prepared as one of the commands that start an attachment,
     /// which the watchdog waits for an answer to.
     fn prepare_probe(&mut self, cmd: Value) -> Vec<u8> {
-        let (id, bytes) = self.prepare_with_id(cmd);
+        let (id, bytes) = self.prepare_own(cmd);
         if !self.answered {
             self.unanswered.insert(id);
         }
@@ -416,7 +494,8 @@ impl SyncState {
 
     /// Notes what `line` makes the status line need (see
     /// [`crate::pi::stats`]): the session stats after each assistant
-    /// message, and the state too (model, thinking level) once a run
+    /// message and each compaction (its `compaction_end` and the
+    /// `compactionSummary` message after it), and the state too (model, thinking level) once a run
     /// settles or the model or thinking level was changed (our successful
     /// `set_model`, `cycle_model`, `set_thinking_level` or
     /// `cycle_thinking_level`); and the thinking levels after each of our
@@ -427,7 +506,13 @@ impl SyncState {
             return;
         };
         match &r.kind {
-            Kind::MessageEnd(m) if m.role == "assistant" => self.stats_refresh.wanted = true,
+            // A compaction changes the context the line shows: pi tells
+            // the new one in its stats (first unknown, then the next
+            // assistant message's).
+            Kind::MessageEnd(m) if matches!(m.role.as_str(), "assistant" | "compactionSummary") => {
+                self.stats_refresh.wanted = true
+            }
+            Kind::Unknown if is_compaction(&r.raw) => self.stats_refresh.wanted = true,
             Kind::AgentSettled { .. } => {
                 self.state_refresh.wanted = true;
                 self.stats_refresh.wanted = true;
@@ -450,22 +535,22 @@ impl SyncState {
     pub fn take_refresh(&mut self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         if self.state_refresh.due() {
-            let (id, bytes) = self.prepare_with_id(command::get_state());
+            let (id, bytes) = self.prepare_own(command::get_state());
             self.state_refresh.sent(id);
             out.push(bytes);
         }
         if self.stats_refresh.due() {
-            let (id, bytes) = self.prepare_with_id(command::get_session_stats());
+            let (id, bytes) = self.prepare_own(command::get_session_stats());
             self.stats_refresh.sent(id);
             out.push(bytes);
         }
         if self.models_refresh.due() {
-            let (id, bytes) = self.prepare_with_id(command::get_available_models());
+            let (id, bytes) = self.prepare_own(command::get_available_models());
             self.models_refresh.sent(id);
             out.push(bytes);
         }
         if self.levels_refresh.due() {
-            let (id, bytes) = self.prepare_with_id(command::get_available_thinking_levels());
+            let (id, bytes) = self.prepare_own(command::get_available_thinking_levels());
             self.levels_refresh.sent(id);
             out.push(bytes);
         }
@@ -477,7 +562,11 @@ impl SyncState {
     /// client's response (a response another window asked for can be
     /// megabytes) is skipped from its first keys, without parsing it.
     pub fn on_frame(&mut self, bytes: &[u8]) -> Option<Line> {
-        if bytes.len() >= BIG_LINE && response_id(bytes).is_some_and(|id| !self.is_ours(id)) {
+        if bytes.len() >= BIG_LINE
+            && response_head(bytes)
+                .flatten()
+                .is_some_and(|id| !self.is_ours(id))
+        {
             self.skipped += 1;
             return None;
         }
@@ -587,18 +676,13 @@ pub async fn scan_before<T: Transport>(
         let mut marks = Vec::new();
         for f in &earlier.frames {
             let len = f.end - f.start;
-            // A response is told from its first keys, without parsing it.
-            if response_id(&f.bytes).is_some() {
+            let framed = read_response(&f.bytes);
+            if framed.is_response() {
                 counted += len.min(DIALOG_SCAN_SKIPPED_COUNT);
                 continue;
             }
-            let line = Line::parse(&f.bytes);
-            if matches!(&line, Line::Json(r) if matches!(r.kind, Kind::Response(_))) {
-                counted += len.min(DIALOG_SCAN_SKIPPED_COUNT);
-            } else {
-                counted += len;
-            }
-            marks.extend(dialog_mark(&line));
+            counted += len;
+            marks.extend(framed.into_line().as_ref().and_then(dialog_mark));
         }
         chunks.push(marks);
         // A chunk inside one long line has no line of its own: the next
@@ -614,92 +698,13 @@ pub async fn scan_before<T: Transport>(
 pub fn without_responses(frames: Vec<Frame>) -> Vec<Frame> {
     frames
         .into_iter()
-        .filter(|f| {
-            response_id(&f.bytes).is_none()
-                && !matches!(Line::parse(&f.bytes), Line::Json(r) if matches!(r.kind, Kind::Response(_)))
-        })
+        .filter(|f| !read_response(&f.bytes).is_response())
         .collect()
 }
 
 /// Lines at least this long are checked for another client's response
 /// before they are parsed (see [`SyncState::on_frame`]).
 const BIG_LINE: usize = 64 * 1024;
-
-/// The `id` of a line that starts as a pi response (`{"id":"...",
-/// "type":"response",...`), read from the keys with plain values before
-/// its first nested value (pi writes `id` and `type` first). `None` when
-/// those keys do not say so, or an escape would need decoding: the line is
-/// then parsed.
-fn response_id(bytes: &[u8]) -> Option<&str> {
-    /// How far into the line the keys are looked for.
-    const HEAD: usize = 1024;
-    fn ws(head: &[u8], i: &mut usize) {
-        while head.get(*i).is_some_and(u8::is_ascii_whitespace) {
-            *i += 1;
-        }
-    }
-    /// A JSON string without escapes, after its opening quote.
-    fn string<'a>(head: &'a [u8], i: &mut usize) -> Option<&'a [u8]> {
-        let start = *i;
-        loop {
-            match head.get(*i)? {
-                b'"' => break,
-                b'\\' => return None,
-                _ => *i += 1,
-            }
-        }
-        let s = &head[start..*i];
-        *i += 1;
-        Some(s)
-    }
-    let head = &bytes[..bytes.len().min(HEAD)];
-    let mut i = 0;
-    let (mut id, mut response) = (None, false);
-    ws(head, &mut i);
-    (head.get(i) == Some(&b'{')).then_some(())?;
-    i += 1;
-    loop {
-        ws(head, &mut i);
-        (head.get(i) == Some(&b'"')).then_some(())?;
-        i += 1;
-        let key = string(head, &mut i)?;
-        ws(head, &mut i);
-        (head.get(i) == Some(&b':')).then_some(())?;
-        i += 1;
-        ws(head, &mut i);
-        match head.get(i)? {
-            b'"' => {
-                i += 1;
-                let value = string(head, &mut i)?;
-                match key {
-                    b"id" => id = Some(value),
-                    b"type" => response = value == b"response",
-                    _ => {}
-                }
-            }
-            // A nested value: the keys of interest come before it.
-            b'{' | b'[' => break,
-            // A number, true, false or null.
-            _ => {
-                while !matches!(head.get(i)?, b',' | b'}') {
-                    i += 1;
-                }
-            }
-        }
-        if response && id.is_some() {
-            break;
-        }
-        ws(head, &mut i);
-        match head.get(i)? {
-            b',' => i += 1,
-            _ => break,
-        }
-    }
-    if !response {
-        return None;
-    }
-    std::str::from_utf8(id?).ok()
-}
 
 /// How [`run_session_from`] starts.
 #[derive(Debug, Clone, Default)]
@@ -815,6 +820,8 @@ struct Opening<'a, T> {
     transport: &'a T,
     session: SessionRef,
     at: u64,
+    /// Times the window and gap reads ([`WINDOW_READ_TIMEOUT`]).
+    timing: Timing,
     /// Reads the window.
     window: Option<LocalBoxFuture<'a, Result<Earlier>>>,
     /// The window, read and not sent yet.
@@ -835,20 +842,24 @@ struct Opening<'a, T> {
 
 impl<'a, T: Transport> Opening<'a, T> {
     /// Starts reading the window before `at`: about
-    /// [`TRANSCRIPT_STEP_BYTES`] of the lines it shows ([`read_window`]).
-    fn new(transport: &'a T, session: &SessionRef, at: u64) -> Self {
+    /// [`TRANSCRIPT_STEP_BYTES`] of the lines it shows ([`read_window`]),
+    /// within [`WINDOW_READ_TIMEOUT`].
+    fn new(transport: &'a T, session: &SessionRef, at: u64, timing: &Timing) -> Self {
         let s = session.clone();
+        let timer = timing.sleep(WINDOW_READ_TIMEOUT);
         let window = async move {
             if at == 0 {
                 return Ok(Earlier::default());
             }
-            read_window(transport, &s, at, TRANSCRIPT_STEP_BYTES, DECK_SKIP).await
+            let read = read_window(transport, &s, at, TRANSCRIPT_STEP_BYTES, DECK_SKIP);
+            within(read, timer).await
         }
         .boxed_local();
         Self {
             transport,
             session: session.clone(),
             at,
+            timing: timing.clone(),
             window: Some(window),
             read: None,
             gap: None,
@@ -981,9 +992,11 @@ impl<'a, T: Transport> Opening<'a, T> {
             && w.end < first
         {
             let (t, s, from) = (self.transport, self.session.clone(), w.end);
+            let timer = self.timing.sleep(WINDOW_READ_TIMEOUT);
             self.gap_until = first;
             self.gap = Some(
-                async move { read_earlier(t, &s, from, first, DECK_SKIP).await }.boxed_local(),
+                async move { within(read_earlier(t, &s, from, first, DECK_SKIP), timer).await }
+                    .boxed_local(),
             );
             return false;
         }
@@ -1016,6 +1029,31 @@ impl<'a, T: Transport> Opening<'a, T> {
             };
             self.on_event(ev, lines, sync, send, false);
         }
+    }
+}
+
+/// How long reading a deck transcript's window, or the gap from its end to
+/// the attach's first line, may take: a read that has not finished by then
+/// (a `babysit log` that hangs) fails as one that could not be read. The
+/// transcript then starts at the attach, with a notice (scrolling up reads
+/// the output before it again), or the window shows with a notice that
+/// says which lines are missing.
+pub const WINDOW_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `read`, failing when it has not finished once `timer` fires (after
+/// [`WINDOW_READ_TIMEOUT`]). Failing drops the read, which ends its
+/// `babysit log`.
+async fn within<R>(
+    read: impl Future<Output = Result<R>>,
+    timer: LocalBoxFuture<'static, ()>,
+) -> Result<R> {
+    pin_mut!(read);
+    match futures::future::select(read, timer).await {
+        futures::future::Either::Left((r, _)) => r,
+        futures::future::Either::Right(((), _)) => Err(anyhow::anyhow!(
+            "no answer within {} s",
+            WINDOW_READ_TIMEOUT.as_secs()
+        )),
     }
 }
 
@@ -1259,7 +1297,12 @@ async fn drive<T: Transport>(
                 return Ok(());
             }
             // The window and the dialogs before it, read alongside.
-            opening = Some(Opening::new(transport, &session, status.output_bytes));
+            opening = Some(Opening::new(
+                transport,
+                &session,
+                status.output_bytes,
+                timing,
+            ));
             Lines::at_end(status.output_bytes)
         }
     };
@@ -1447,14 +1490,20 @@ async fn drive<T: Transport>(
                     }
                 }
                 Event::Command(Some(cmd)) => {
-                    let bytes = sync.borrow_mut().prepare(cmd.rpc.clone());
-                    if write_lines(&mut att.writer, &[bytes]).await {
-                        cmd.answer(Ok(()));
-                    } else {
-                        // The attachment broke: attach again.
-                        cmd.answer(Err("connection lost: not sent".into()));
-                        torn = true;
-                        attached = false;
+                    let prepared = sync.borrow_mut().prepare(cmd.rpc.clone());
+                    match prepared {
+                        // Not a command pi reads: nothing is written.
+                        Err(why) => cmd.answer(Err(why)),
+                        Ok(bytes) => {
+                            if write_lines(&mut att.writer, &[bytes]).await {
+                                cmd.answer(Ok(()));
+                            } else {
+                                // The attachment broke: attach again.
+                                cmd.answer(Err("connection lost: not sent".into()));
+                                torn = true;
+                                attached = false;
+                            }
+                        }
                     }
                 }
                 Event::Command(None) => return Ok(()), // the UI closed the session
@@ -1544,7 +1593,7 @@ async fn drive<T: Transport>(
         if let Some((at, why)) = resync {
             sync.borrow_mut().resync();
             lines = Lines::at_end(at);
-            opening = Some(Opening::new(transport, &session, at));
+            opening = Some(Opening::new(transport, &session, at, timing));
             resuming = false;
             worked = false;
             link.set_connecting();
@@ -1671,7 +1720,9 @@ mod tests {
         assert!(s.take_refresh().is_empty(), "once");
 
         // Our accepted change: the state, then the levels of its model.
-        let set = s.prepare(json!({"type": "set_model", "provider": "p", "modelId": "m"}));
+        let set = s
+            .prepare(json!({"type": "set_model", "provider": "p", "modelId": "m"}))
+            .unwrap();
         let l = s
             .on_line(line(response(&id_of(&set), "set_model", json!({}))))
             .unwrap();
@@ -1688,7 +1739,9 @@ mod tests {
         );
 
         // A refused change asks for nothing.
-        let set = s.prepare(json!({"type": "set_thinking_level", "level": "x"}));
+        let set = s
+            .prepare(json!({"type": "set_thinking_level", "level": "x"}))
+            .unwrap();
         let refused = json!({"id": id_of(&set), "type": "response",
             "command": "set_thinking_level", "success": false, "error": "no"});
         let l = s.on_line(line(refused)).unwrap();
@@ -1740,7 +1793,7 @@ mod tests {
         let mut s = SyncState::with_prefix("c");
         s.resume();
         for _ in 0..10_000 {
-            s.prepare(command::get_state());
+            s.prepare(command::get_state()).unwrap();
         }
         assert!(s.given.is_empty());
         let answer = |id: &str| line(response(id, "get_state", json!({})));
@@ -1753,7 +1806,7 @@ mod tests {
         // An id a caller gave is ours until answered.
         let mut cmd = command::clear_queue();
         cmd["id"] = json!("mine-clear-queue-1");
-        s.prepare(cmd);
+        s.prepare(cmd).unwrap();
         assert!(s.on_line(answer("mine-clear-queue-1")).is_some());
         assert!(s.given.is_empty());
         assert_eq!(s.on_line(answer("mine-clear-queue-1")), None);
@@ -1768,6 +1821,86 @@ mod tests {
             s.on_line(line(response("out-1", "prompt", json!({})))),
             None
         );
+    }
+
+    /// A caller's id may be any JSON value: a number is recognised by its
+    /// text in the response, which is applied as ours (not dropped as
+    /// another client's, nor shown as a line that could not be parsed).
+    #[test]
+    fn numeric_command_ids_are_recognised() {
+        let mut s = SyncState::with_prefix("c");
+        s.resume();
+        let mut cmd = command::get_state();
+        cmd["id"] = json!(42);
+        let bytes = s.prepare(cmd).unwrap();
+        let written: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(written["id"], 42, "kept as given");
+        let answer = json!({"id": 42, "type": "response", "command": "get_state",
+            "success": true, "data": {}});
+        let Some(Line::Json(r)) = s.on_line(line(answer.clone())) else {
+            panic!("applied as ours")
+        };
+        assert!(matches!(&r.kind, Kind::Response(resp) if resp.id.as_deref() == Some("42")));
+        // Answered: another response with that id is another client's.
+        assert_eq!(s.on_line(line(answer)), None);
+        let other = json!({"id": 7, "type": "response", "command": "get_state",
+            "success": true});
+        assert_eq!(s.on_line(line(other)), None);
+    }
+
+    /// A command that is not a JSON object is refused, not written (and
+    /// does not panic).
+    #[test]
+    fn commands_that_are_not_objects_are_refused() {
+        let mut s = SyncState::with_prefix("c");
+        for cmd in [json!("get_state"), json!([1]), json!(null), json!(3)] {
+            let err = s.prepare(cmd.clone()).unwrap_err();
+            assert!(err.contains("JSON object"), "{cmd}: {err}");
+        }
+        assert_eq!(s.next_id, 1, "no id was used");
+    }
+
+    /// The ids callers gave are forgotten when the stream starts over
+    /// (their answers may be in what it skips), and at most
+    /// [`MAX_GIVEN_IDS`] are kept, the oldest forgotten first.
+    #[test]
+    fn given_ids_are_dropped_on_resync_and_bounded() {
+        let mut s = SyncState::with_prefix("c");
+        s.resume();
+        s.expect_response("out-1");
+        s.resync();
+        assert!(s.given.is_empty());
+        let answer = |id: &str| line(response(id, "prompt", json!({})));
+        assert_eq!(s.on_line(answer("out-1")), None);
+        for i in 0..MAX_GIVEN_IDS + 10 {
+            s.expect_response(&format!("k-{i}"));
+        }
+        // Given twice counts once.
+        s.expect_response(&format!("k-{}", MAX_GIVEN_IDS + 9));
+        assert_eq!(s.given.len(), MAX_GIVEN_IDS);
+        assert_eq!(s.on_line(answer("k-9")), None, "forgotten");
+        assert!(s.on_line(answer("k-10")).is_some());
+        assert_eq!(s.given.len(), MAX_GIVEN_IDS - 1);
+    }
+
+    /// A compaction asks for the stats again: its `compaction_end` and the
+    /// `compactionSummary` message after it (an aborted compaction does
+    /// not).
+    #[test]
+    fn stats_are_asked_for_after_a_compaction() {
+        let compaction = |aborted: bool| {
+            line(json!({"type": "compaction_end", "reason": "threshold",
+                "aborted": aborted, "result": {"summary": "s"}}))
+        };
+        let mut s = SyncState::with_prefix("c");
+        s.refresh_after(&compaction(true));
+        assert!(s.take_refresh().is_empty());
+        s.refresh_after(&compaction(false));
+        assert_eq!(types_of(&s.take_refresh()), ["get_session_stats"]);
+        let mut s = SyncState::with_prefix("c");
+        s.refresh_after(&line(json!({"type": "message_end",
+            "message": {"role": "compactionSummary", "summary": "s"}})));
+        assert_eq!(types_of(&s.take_refresh()), ["get_session_stats"]);
     }
 
     #[test]
@@ -1887,7 +2020,7 @@ mod tests {
     #[test]
     fn extension_ui_response_keeps_request_id() {
         let mut s = SyncState::new();
-        let b = s.prepare(command::extension_ui_cancel("uuid-1"));
+        let b = s.prepare(command::extension_ui_cancel("uuid-1")).unwrap();
         let v: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["id"], "uuid-1");
         assert_eq!(*b.last().unwrap(), b'\n');
@@ -1901,7 +2034,7 @@ mod tests {
     fn extension_ui_response_without_id_is_a_bug() {
         let mut cmd = command::extension_ui_cancel("uuid-1");
         cmd.as_object_mut().unwrap().remove("id");
-        SyncState::new().prepare(cmd);
+        let _ = SyncState::new().prepare(cmd);
     }
 
     // -- The driver, on a fake transport and a fake clock -----------------
@@ -1912,8 +2045,6 @@ mod tests {
     use futures::executor::LocalPool;
     use futures::task::LocalSpawnExt as _;
     use futures::{AsyncWrite, TryStreamExt as _};
-
-    use std::time::Duration;
 
     use crate::driver::testing::Clock;
     use crate::driver::{APP_SYNC_TIMEOUT, REATTACH_TIMEOUT};
@@ -2567,7 +2698,7 @@ mod tests {
     fn a_resumed_transcript_applies_the_lines_from_its_offset() {
         let mut sync = SyncState::with_prefix("old");
         // A command sent before switching away, answered after the offset.
-        let stats = sync.prepare(command::get_session_stats());
+        let stats = sync.prepare(command::get_session_stats()).unwrap();
         let stats: Value = serde_json::from_slice(&stats).unwrap();
         let start = Start {
             sync: Rc::new(RefCell::new(sync)),
@@ -2951,11 +3082,11 @@ mod tests {
         let other = format!(
             r#"{{"id":"other-1","type":"response","command":"get_messages","success":true,"data":{{"messages":["{big}"#
         );
-        assert_eq!(response_id(other.as_bytes()), Some("other-1"));
+        assert_eq!(response_head(other.as_bytes()), Some(Some("other-1")));
         assert_eq!(s.on_frame(other.as_bytes()), None);
         assert_eq!(s.skipped, 1);
         // Ours is parsed.
-        let mine = s.prepare(command::get_state());
+        let mine = s.prepare(command::get_state()).unwrap();
         let id = serde_json::from_slice::<Value>(&mine).unwrap()["id"]
             .as_str()
             .unwrap()
@@ -2969,33 +3100,6 @@ mod tests {
         let long = json!({"type": "message_update", "text": big}).to_string();
         assert!(s.on_frame(long.as_bytes()).is_some());
         assert_eq!(s.skipped, 1);
-    }
-
-    #[test]
-    fn response_ids_are_read_from_the_first_keys() {
-        let id = |s: &str| response_id(s.as_bytes()).map(str::to_owned);
-        assert_eq!(
-            id(r#"{"id":"a-1","type":"response","data":{}}"#),
-            Some("a-1".into())
-        );
-        assert_eq!(
-            id(r#"{ "type" : "response", "id" : "a-2" }"#),
-            Some("a-2".into())
-        );
-        assert_eq!(
-            id(r#"{"success":true,"type":"response","id":"a-3"}"#),
-            Some("a-3".into())
-        );
-        // Not before the first nested value, not a response, escaped, or
-        // not JSON: parsed instead.
-        assert_eq!(
-            id(r#"{"type":"response","data":{"id":"x"},"id":"a-4"}"#),
-            None
-        );
-        assert_eq!(id(r#"{"id":"a-5","type":"message_update"}"#), None);
-        assert_eq!(id(r#"{"id":"a\"6","type":"response"}"#), None);
-        assert_eq!(id("fake-pi: ready"), None);
-        assert_eq!(id(r#"{"id":"a-7","#), None);
     }
 
     // -- Filtered output (babysit 0.30.0) ---------------------------------
@@ -3194,6 +3298,90 @@ mod tests {
         assert!(
             matches!(&h.seen[window + 1], Update::Notice { text, .. }
                 if text.contains(&format!("from offset {c_start} to {e}"))),
+            "{:?}",
+            h.seen
+        );
+        let after: Vec<u64> = h.seen[window..]
+            .iter()
+            .filter_map(|u| match u {
+                Update::Frame { start, .. } => Some(*start),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(after, [e]);
+    }
+
+    /// A window read that does not finish within [`WINDOW_READ_TIMEOUT`]
+    /// fails as one that could not be read: the transcript starts at the
+    /// attach, with a notice.
+    #[test]
+    fn a_window_read_that_hangs_times_out() {
+        let pipe = Pipe::default();
+        pipe.hold_logs.store(true, Ordering::SeqCst);
+        let mut h = Harness::start_on(pipe, 500, Start::default());
+        h.advance(WINDOW_READ_TIMEOUT - Duration::from_millis(1));
+        assert_eq!(h.count(|u| matches!(u, Update::Window { .. })), 0);
+        h.advance(Duration::from_millis(1));
+        assert!(
+            h.seen.contains(&Update::Window {
+                frames: Vec::new(),
+                from: 500
+            }),
+            "{:?}",
+            h.seen
+        );
+        assert!(
+            h.notices()
+                .iter()
+                .any(|n| n.contains("before offset 500 could not be read")
+                    && n.contains("no answer within 30 s")),
+            "{:?}",
+            h.notices()
+        );
+    }
+
+    /// A gap read that does not finish within [`WINDOW_READ_TIMEOUT`]
+    /// fails as one that could not be read: the window shows, with a
+    /// notice that says which lines are missing, then the lines read since.
+    #[test]
+    fn a_gap_read_that_hangs_times_out() {
+        let user =
+            |t: &str| json!({"type": "message_end", "message": {"role": "user", "content": t}});
+        let (a, c, d) = (user("a"), user("c"), user("d"));
+        let mut output = jsonl(std::slice::from_ref(&a));
+        let c_start = output.len() as u64;
+        let c_text = c.to_string();
+        let split = 12;
+        output.extend(&c_text.as_bytes()[..split]);
+        let o = output.len() as u64;
+        let pipe = Pipe::default();
+        *pipe.output.lock().unwrap() = Some(output.clone());
+        pipe.filters.store(true, Ordering::SeqCst);
+        let mut h = Harness::start_on(pipe, o, Start::default());
+        // Line c completes, but reading it hangs; then d comes.
+        h.pipe.hold_logs.store(true, Ordering::SeqCst);
+        let mut rest = c_text.as_bytes()[split..].to_vec();
+        rest.push(b'\n');
+        let e = c_start + rest.len() as u64 + split as u64;
+        h.pipe.attaches.lock().unwrap()[0]
+            .out
+            .as_ref()
+            .unwrap()
+            .unbounded_send(rest)
+            .unwrap();
+        h.run();
+        h.output(0, d.clone());
+        assert_eq!(h.count(|u| matches!(u, Update::Window { .. })), 0);
+        h.advance(WINDOW_READ_TIMEOUT);
+        let window = h
+            .seen
+            .iter()
+            .position(|u| matches!(u, Update::Window { .. }))
+            .unwrap_or_else(|| panic!("a window: {:?}", h.seen));
+        assert!(
+            matches!(&h.seen[window + 1], Update::Notice { text, .. }
+                if text.contains(&format!("from offset {c_start} to {e}"))
+                    && text.contains("no answer within")),
             "{:?}",
             h.seen
         );
