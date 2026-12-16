@@ -7,7 +7,12 @@
 //! appearance (see `Palette::syntax`), so code looks as it does in Xcode.
 //!
 //! Highlighting runs as the transcript draws, so results are kept per text
-//! (a bounded cache): a transcript drawn again does not parse again.
+//! (a bounded cache): a transcript drawn again does not parse again. Text
+//! too large to parse while a frame waits ([`too_large`]: over
+//! [`MAX_TEXT`] in all, or a line over [`MAX_LINE`], as minified code
+//! has) is not highlighted, nor are its changed words compared: it shows
+//! plain. The syntax set loads on a thread of its own at startup
+//! ([`preload`]), not on the main thread at the first highlight.
 
 use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
@@ -16,9 +21,39 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
-/// Deserializing the syntax set takes tens of milliseconds: once, on the
-/// first highlight.
+/// Deserializing the syntax set takes tens of milliseconds: once, by
+/// [`preload`] (or by the first highlight, which waits for a load under
+/// way).
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+/// Loads the syntax set on a thread of its own, so the first transcript
+/// with code does not wait for it on the main thread. Called once at
+/// startup.
+pub fn preload() {
+    let spawned = std::thread::Builder::new()
+        .name("syntaxes".into())
+        .spawn(|| {
+            LazyLock::force(&SYNTAXES);
+        });
+    if let Err(e) = spawned {
+        eprintln!("babysit-app: syntaxes load at the first highlight: {e}");
+    }
+}
+
+/// Text longer than this (bytes) is not highlighted: syntect parses on
+/// the main thread as the transcript draws.
+const MAX_TEXT: usize = 256 * 1024;
+
+/// Text with a line longer than this (bytes) is not highlighted: a long
+/// line (minified code, a data blob) is where syntect's regexes are
+/// slowest.
+const MAX_LINE: usize = 4096;
+
+/// Whether `text` is too large to highlight (see [`MAX_TEXT`] and
+/// [`MAX_LINE`]).
+fn too_large(text: &str) -> bool {
+    text.len() > MAX_TEXT || text.split('\n').any(|l| l.len() > MAX_LINE)
+}
 
 /// What a run of code is, for its color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,8 +194,12 @@ fn key(parts: &[&str]) -> u64 {
 
 /// The roles of each line of `code` (the content of the file named
 /// `path`, or a part of it), or `None` for a language syntect does not
-/// know. Kept, so the same text is parsed once.
+/// know or text [`too_large`] to highlight. Kept, so the same text is
+/// parsed once.
 pub fn code(path: &str, code: &str) -> Option<Arc<Vec<LineRoles>>> {
+    if too_large(code) {
+        return None;
+    }
     find(path)?;
     cached(key(&["code", path, code]), || {
         let mut h = Highlighter::for_file(path)?;
@@ -171,10 +210,13 @@ pub fn code(path: &str, code: &str) -> Option<Arc<Vec<LineRoles>>> {
 /// The roles of each line of `diff` (lines `- old` / `+ new` / `  both`,
 /// edits apart by a blank line, see `edit_diff`), for the code after each
 /// line's two-character marker, or `None` for a language syntect does not
-/// know. The old text (removed and context lines) and the new one (added
-/// and context lines) of an edit are each one piece of code; a blank line
-/// starts both again.
+/// know or text [`too_large`] to highlight. The old text (removed and
+/// context lines) and the new one (added and context lines) of an edit
+/// are each one piece of code; a blank line starts both again.
 pub fn diff(path: &str, diff: &str) -> Option<Arc<Vec<LineRoles>>> {
+    if too_large(diff) {
+        return None;
+    }
     find(path)?;
     cached(key(&["diff", path, diff]), || {
         let mut old = Highlighter::for_file(path)?;
@@ -225,8 +267,12 @@ fn cached(key: u64, make: impl FnOnce() -> Option<Vec<LineRoles>>) -> Option<Arc
 /// ones, the n-th removed line and the n-th added line are compared word
 /// by word; what only one of them has is changed. Lines with little in
 /// common (or without a partner) have none: the whole line is the change.
+/// A diff [`too_large`] to highlight has none either.
 pub fn word_changes(diff: &str) -> Arc<LineRanges> {
     static WORDS: LazyLock<Mutex<HashMap<u64, Arc<LineRanges>>>> = LazyLock::new(Mutex::default);
+    if too_large(diff) {
+        return Arc::default();
+    }
     let key = key(&["words", diff]);
     if let Some(hit) = WORDS.lock().ok().and_then(|c| c.get(&key).cloned()) {
         return hit;
@@ -439,5 +485,22 @@ mod tests {
         assert!(lines[2].is_empty(), "the gap between edits");
         // Kept: the same text is the same result.
         assert!(Arc::ptr_eq(&lines, &diff("lib.rs", d).unwrap()));
+    }
+
+    #[test]
+    fn large_text_is_not_highlighted() {
+        // At the limits: highlighted.
+        let line = "x".repeat(MAX_LINE);
+        assert!(code("a.rs", &line).is_some());
+        let lines = format!("{line}\n").repeat(MAX_TEXT / (MAX_LINE + 1));
+        assert!(!too_large(&lines) && lines.len() + MAX_LINE > MAX_TEXT);
+        // A line over the limit, or the text over it: plain.
+        let long = format!("let a = 1;\n{line}x");
+        assert!(code("a.rs", &long).is_none());
+        let many = format!("{lines}{line}");
+        assert!(code("a.rs", &many).is_none());
+        let d = format!("- let a = 1;\n+ {line}x");
+        assert!(diff("a.rs", &d).is_none());
+        assert!(word_changes(&d).is_empty());
     }
 }

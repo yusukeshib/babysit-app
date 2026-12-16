@@ -226,6 +226,7 @@ fn ui_check(file: &Path, as_json: bool) -> Result<ExitCode> {
 }
 
 fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
+    crate::syntax::preload();
     adopt_login_shell_path();
     let store = DefinitionStore::load(
         ui_path.unwrap_or_else(definition::default_definition_path),

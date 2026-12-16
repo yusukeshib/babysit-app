@@ -1143,6 +1143,8 @@ fn text_with(
         // green `+`, the words that changed between a removed line and
         // the added one paired with it on a stronger band; context lines
         // plain. The code takes Xcode's colors in a language syntect knows.
+        // A diff too large to highlight (see `crate::syntax`) has neither
+        // colors nor changed words: its lines keep only their bands.
         let p = Palette::global(cx);
         let roles = language.as_deref().and_then(|l| syntax::diff(l, &text));
         let words = syntax::word_changes(&text);
@@ -1221,7 +1223,8 @@ fn text_with(
     if grow {
         d = d.flex_1().min_w_0();
     }
-    // Code of a file: in Xcode's colors when syntect knows its language.
+    // Code of a file: in Xcode's colors when syntect knows its language
+    // and the text is not too large to highlight (see `crate::syntax`).
     let roles = language
         .as_deref()
         .filter(|_| mono)

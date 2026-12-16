@@ -1,8 +1,12 @@
 //! Downloads on the Mac: an image of the transcript, or a file a tool
 //! names (a `text` node's `file`), saved to ~/Downloads from the item's
 //! context menu, or dragged out of the window (see `crate::drag_out`).
+//! Every downloaded file is marked as downloaded from the internet (see
+//! `babysit_app_core::download`); a click on a file a tool names opens
+//! it only when it is a document or media, and shows anything else in
+//! the Finder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use babysit_app_core::download;
@@ -62,17 +66,53 @@ pub struct PendingDrag {
     download: Download,
 }
 
-/// Opens `path` with its default app (`open`, as a double click in the
-/// Finder does).
-fn open_file(path: &std::path::Path) -> anyhow::Result<()> {
+/// How a download ended up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    /// Saved, not to be opened.
+    Saved,
+    /// Opened with its default app.
+    Opened,
+    /// Shown in the Finder: not a kind of file a click opens.
+    Revealed,
+}
+
+/// Opens the downloaded file `path` with its default app (`open`, as a
+/// double click in the Finder does) when it is a document or media
+/// ([`download::opens_with_default_app`]), else shows it selected in a
+/// Finder window (`open -R`). Waits for `open`: not on the main thread.
+fn open_file(path: &Path) -> anyhow::Result<Done> {
     if cfg!(not(target_os = "macos")) {
         anyhow::bail!("opening files is not supported here");
     }
+    let (args, done): (&[&str], _) = if download::opens_with_default_app(path) {
+        (&[], Done::Opened)
+    } else {
+        (&["-R"], Done::Revealed)
+    };
     let status = std::process::Command::new("/usr/bin/open")
+        .args(args)
         .arg(path)
         .status()?;
     anyhow::ensure!(status.success(), "open exited with {status}");
-    Ok(())
+    Ok(done)
+}
+
+/// What a toast says about download `saved` that ended as `done`; `None`
+/// when the app that opened it says enough.
+fn done_notice(saved: &str, done: Done) -> Option<ViewNotice> {
+    match done {
+        Done::Saved => Some(ViewNotice::success(format!(
+            "Downloaded {saved} to Downloads"
+        ))),
+        Done::Opened => None,
+        Done::Revealed => Some(ViewNotice {
+            detail: "Babysit opens only documents, images, audio and video. \
+                     Open it from the Finder if you trust it."
+                .into(),
+            ..ViewNotice::info(format!("Showing {saved} in the Finder"))
+        }),
+    }
 }
 
 /// ~/Downloads.
@@ -104,8 +144,9 @@ impl WindowView {
     }
 
     /// Saves `d` to ~/Downloads as [`Self::download`] does, then opens it
-    /// with its default app (a click on a file a tool names). The app
-    /// opening says it worked; only a failure is told.
+    /// with its default app when it is a document or media, else shows it
+    /// in the Finder and says so in a toast (a click on a file a tool
+    /// names). The app opening says it worked; only a failure is told.
     pub fn open_download(&mut self, d: Download, cx: &mut Context<Self>) {
         // Tests neither write to ~/Downloads nor open apps.
         #[cfg(test)]
@@ -135,36 +176,15 @@ impl WindowView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or(name.clone());
-        // What tells how it went once saved: opened, the app says it.
-        let finish = move |dest: &std::path::Path| -> Option<ViewNotice> {
-            if !open {
-                return Some(ViewNotice::success(format!(
-                    "Downloaded {saved} to Downloads"
-                )));
-            }
-            match open_file(dest) {
-                Ok(()) => None,
-                Err(e) => Some(ViewNotice::error_with(
-                    format!("Couldn't open {saved}"),
-                    format!("{e:#}"),
-                )),
-            }
-        };
-        match d {
+        // Writing (and fetching) the file and `open` run off the main
+        // thread; a file from a host shows its progress meanwhile.
+        let (write, shown): (futures::future::BoxFuture<'static, anyhow::Result<()>>, _) = match d {
             Download::Image(image) => {
-                let done = match download::write_bytes(&image.bytes, &dest) {
-                    Ok(()) => finish(&dest),
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&dest);
-                        Some(ViewNotice::error_with(
-                            format!("Couldn't download {name}"),
-                            format!("{e:#}"),
-                        ))
-                    }
-                };
-                if let Some(done) = done {
-                    self.show_local_notice(done, cx);
-                }
+                let dest = dest.clone();
+                (
+                    Box::pin(async move { download::write_bytes(&image.bytes, &dest) }),
+                    None,
+                )
             }
             Download::File { session, path } => {
                 let Some(engine) = &self.engine else {
@@ -172,41 +192,59 @@ impl WindowView {
                     return self.set_local_notice("no engine: nothing downloads here", cx);
                 };
                 let transport = engine.transport().clone();
+                let dest = dest.clone();
                 let shown = self
                     .show_local_notice(ViewNotice::progress(format!("Downloading {name}…")), cx);
-                cx.spawn(async move |this, cx| {
-                    let result = cx
-                        .background_spawn({
-                            let dest = dest.clone();
-                            async move { download::fetch(&transport, &session, &path, &dest).await }
-                        })
-                        .await;
-                    let _ = this.update(cx, |v, cx| {
-                        let done = match result {
-                            Ok(_) => finish(&dest),
-                            Err(e) => {
-                                let _ = std::fs::remove_file(&dest);
-                                Some(ViewNotice::error_with(
-                                    format!("Couldn't download {name}"),
-                                    format!("{e:#}"),
-                                ))
-                            }
-                        };
-                        match done {
-                            Some(done) => {
-                                v.replace_local_notice(shown, done, cx);
-                            }
-                            None => {
-                                v.toasts.remove_local(shown);
-                                v.compose();
-                                cx.notify();
-                            }
-                        }
-                    });
-                })
-                .detach();
+                (
+                    Box::pin(async move {
+                        download::fetch(&transport, &session, &path, &dest)
+                            .await
+                            .map(|_| ())
+                    }),
+                    Some(shown),
+                )
             }
-        }
+        };
+        cx.spawn(async move |this, cx| {
+            let notice = cx
+                .background_spawn(async move {
+                    if let Err(e) = write.await {
+                        let _ = std::fs::remove_file(&dest);
+                        return Some(ViewNotice::error_with(
+                            format!("Couldn't download {name}"),
+                            format!("{e:#}"),
+                        ));
+                    }
+                    let done = if open {
+                        open_file(&dest)
+                    } else {
+                        Ok(Done::Saved)
+                    };
+                    match done {
+                        Ok(done) => done_notice(&saved, done),
+                        Err(e) => Some(ViewNotice::error_with(
+                            format!("Couldn't open {saved}"),
+                            format!("{e:#}"),
+                        )),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| match (shown, notice) {
+                (Some(shown), Some(notice)) => {
+                    v.replace_local_notice(shown, notice, cx);
+                }
+                (Some(shown), None) => {
+                    v.toasts.remove_local(shown);
+                    v.compose();
+                    cx.notify();
+                }
+                (None, Some(notice)) => {
+                    v.show_local_notice(notice, cx);
+                }
+                (None, None) => {}
+            });
+        })
+        .detach();
     }
 
     /// The left button went down on downloadable `d` at `at`.
@@ -242,12 +280,13 @@ impl WindowView {
         let name = d.name();
         let item = match d {
             Download::Image(image) => {
-                // A file to drag: written once per image.
+                // A file to drag, written as a download is (marked as
+                // downloaded from the internet).
                 let path = std::env::temp_dir().join("babysit-app-drag").join(&name);
-                let written = path.exists()
-                    || std::fs::create_dir_all(path.parent().expect("a parent"))
-                        .and_then(|()| std::fs::write(&path, &image.bytes))
-                        .is_ok();
+                let written = std::fs::create_dir_all(path.parent().expect("a parent"))
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| download::write_bytes(&image.bytes, &path))
+                    .is_ok();
                 if !written {
                     return;
                 }
@@ -282,7 +321,7 @@ impl WindowView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Download, extension};
+    use super::{Done, Download, done_notice, extension};
     use babysit_app_core::transport::SessionRef;
     use gpui_kit::{Image, ImageFormat};
     use std::sync::Arc;
@@ -304,5 +343,16 @@ mod tests {
         let again = Arc::new(Image::from_bytes(ImageFormat::Jpeg, vec![1, 2, 3]));
         assert_eq!(Download::Image(again).name(), name);
         assert_eq!(extension(ImageFormat::Png), "png");
+    }
+
+    #[test]
+    fn a_file_shown_in_the_finder_says_why() {
+        assert_eq!(done_notice("a.txt", Done::Opened), None);
+        let saved = done_notice("a.txt", Done::Saved).unwrap();
+        assert_eq!(saved.text(), "Downloaded a.txt to Downloads");
+        let shown = done_notice("run.sh", Done::Revealed).unwrap();
+        assert_eq!(shown.text(), "Showing run.sh in the Finder");
+        assert!(!shown.is_error());
+        assert!(shown.detail.contains("only documents"), "{}", shown.detail);
     }
 }

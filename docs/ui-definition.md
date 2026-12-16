@@ -285,7 +285,8 @@ refused.
   changed lines on a faint band of their color and, between a removed
   line and the added line paired with it, the changed words on a
   stronger one, with or without a `language`. Empty or unknown: no
-  highlighting. A tool item's `item.preview_file` is the file its
+  highlighting. Text over 256 KiB, or with a line over 4096 bytes, is
+  shown plain: no highlighting and no changed words. A tool item's `item.preview_file` is the file its
   preview is the content of (a `write`'s), empty when the preview is a
   result.
 - **File text** (Mac): a `text` node with a `file` (`{{ path }}`
@@ -299,7 +300,14 @@ refused.
   babysit 0.26.0 (`babysit cat`). The text is not selectable; it is
   underlined with the pointing hand under the pointer, and a click
   downloads the file to ~/Downloads as Download does and opens it with
-  its default app (only a failure is told in a toast). The click is the
+  its default app when it is a document or media (`txt`, `md`, `json`,
+  `yaml`, `yml`, `toml`, `csv`, `tsv`, `log`, `diff`, `patch`, `pdf`,
+  `png`, `jpg`, `jpeg`, `gif`, `webp`, `heic`, `tif`, `tiff`, `bmp`,
+  `mp3`, `wav`, `m4a`, `aac`, `mp4`, `mov`, `m4v`; only a failure is
+  told in a toast); anything else is shown in the Finder, and a toast
+  says so. Every downloaded file is marked as downloaded from the
+  internet (`com.apple.quarantine`), as a browser marks what it saves,
+  so Gatekeeper checks it when it is opened. The click is the
   file's alone (a collapsible's toggle target under it does not toggle).
   With `grow` only the text is the file. On iOS it is plain text. A tool item's
   `item.file` is the `path` or `file_path` argument its summary shows, in
