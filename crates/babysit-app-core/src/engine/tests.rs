@@ -122,6 +122,11 @@ struct Fake {
     keyed: Arc<Mutex<Keyed>>,
     /// The answers of this many next `babysit run` calls are lost.
     lose_runs: Arc<AtomicUsize>,
+    /// `babysit host-label` reads answer, while set, only once it is
+    /// cleared, with the label they read when they were called.
+    hold_label_reads: Arc<AtomicBool>,
+    /// How many `babysit host-label` reads were called.
+    label_reads: Arc<AtomicUsize>,
 }
 
 /// A stream held by [`Fake::hold_events`]: where it reads, and what it
@@ -228,6 +233,8 @@ impl Fake {
             held_events: Arc::default(),
             keyed: Arc::default(),
             lose_runs: Arc::default(),
+            hold_label_reads: Arc::default(),
+            label_reads: Arc::default(),
         }
     }
     /// Adds (or replaces) a row.
@@ -755,6 +762,14 @@ impl Transport for Fake {
         host: &str,
         change: crate::transport::LabelChange,
     ) -> Result<Option<String>> {
+        if let crate::transport::LabelChange::Read = change {
+            let label = self.log.lock().unwrap().labels.get(host).cloned();
+            self.label_reads.fetch_add(1, Ordering::SeqCst);
+            while self.hold_label_reads.load(Ordering::SeqCst) {
+                async_io::Timer::after(Duration::from_millis(2)).await;
+            }
+            return Ok(label);
+        }
         let labels = &mut self.log.lock().unwrap().labels;
         match change {
             crate::transport::LabelChange::Read => {}
@@ -2973,6 +2988,45 @@ fn host_labels_are_read_set_shown_and_cleared() {
         deck.act(json!({"name": "rename_host", "host": " ", "label": "x"}))
             .is_err()
     );
+}
+
+/// A label read that was out when a rename started (babysit answered it
+/// with the old label) does not undo the rename when it answers after it.
+#[test]
+fn a_label_read_older_than_a_rename_does_not_undo_it() {
+    let fake = Fake::new();
+    fake.log
+        .lock()
+        .unwrap()
+        .labels
+        .insert("local".into(), "Old".into());
+    fake.hold_label_reads.store(true, Ordering::SeqCst);
+    let deck = Deck::new(&fake);
+    wait_for("a label read", || {
+        fake.label_reads.load(Ordering::SeqCst) > 0
+    });
+    let label = |deck: &Deck| {
+        deck.h
+            .with(|e| e.list.host_labels.get("local").map(str::to_owned))
+    };
+    deck.act(json!({"name": "rename_host", "host": "local", "label": "New"}))
+        .unwrap();
+    assert_eq!(label(&deck).as_deref(), Some("New"));
+    // The read answers now, with what it read before the rename.
+    fake.hold_label_reads.store(false, Ordering::SeqCst);
+    let reads = fake.label_reads.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(label(&deck).as_deref(), Some("New"));
+    // Reads started after the rename are taken.
+    fake.log
+        .lock()
+        .unwrap()
+        .labels
+        .insert("local".into(), "Elsewhere".into());
+    wait_for("the next read", || {
+        fake.label_reads.load(Ordering::SeqCst) > reads
+            && label(&deck).as_deref() == Some("Elsewhere")
+    });
 }
 
 #[test]
@@ -6660,6 +6714,155 @@ fn outbox_entries_are_cancelled() {
     assert!(e.contains("can no longer be cancelled"), "{e}");
 }
 
+/// A cancel never takes back an entry that may have been written: a try
+/// whose answer was lost, a try without an answer, a partial write, and a
+/// queued entry whose earlier try had no answer. The entry is not sent
+/// again; it stays, failed, saying it may have been sent, with its text,
+/// which the composer does not get back. Cancelled again, it is
+/// dismissed (its text with it).
+#[test]
+fn a_cancel_never_takes_back_what_may_have_been_sent() {
+    for how in [SendHow::LoseAnswer, SendHow::NoAnswer, SendHow::Maybe] {
+        let fake = Fake::new();
+        let deck = Deck::new(&fake);
+        deck.open("local", "s1");
+        // The cancel waits for the call that is out.
+        fake.hold_sends(true);
+        fake.script(&[how]);
+        deck.act(json!({"name": "send_prompt", "text": "maybe"}))
+            .unwrap();
+        let d = deck.wait_data("sending", |d| {
+            outbox(d).first().is_some_and(|e| e["sending"] == true)
+        });
+        let key = outbox(&d)[0]["key"].clone();
+        let reply = {
+            let action: Action = serde_json::from_value(json!({"name": "cancel_outbox",
+                "host": d["session"]["host"], "id": d["session"]["id"], "key": key}))
+            .unwrap();
+            deck.h.action(action)
+        };
+        deck.wait_data("the cancel request", |d| {
+            outbox(d).first().is_some_and(|e| e["can_cancel"] == false)
+        });
+        fake.hold_sends(false);
+        let e = futures::executor::block_on(reply).unwrap_err();
+        assert!(
+            e.starts_with("not cancelled: it may have been sent"),
+            "{how:?}: {e}"
+        );
+        let d = deck.data();
+        let entry = &outbox(&d)[0];
+        assert_eq!(entry["failed"], true, "{how:?}: {entry}");
+        assert_eq!(entry["text"], "maybe");
+        assert!(
+            entry["state_text"]
+                .as_str()
+                .unwrap()
+                .starts_with("may have been"),
+            "{how:?}: {entry}"
+        );
+        assert_eq!(entry["can_cancel"], true);
+        // Not sent again.
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(fake.keyed_calls().len(), 1, "{how:?}");
+        // Cancelled again: dismissed, without its text for the composer.
+        let r = deck.act_on_entry("cancel_outbox", &key).unwrap();
+        assert_eq!(r["text"], Value::Null, "{how:?}");
+        assert_eq!(outbox(&deck.data()), Vec::<Value>::new());
+    }
+
+    // Queued after a try without an answer.
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let mut script = vec![SendHow::NoAnswer];
+    script.extend([SendHow::Unwritten; 50]);
+    fake.script(&script);
+    deck.act(json!({"name": "send_prompt", "text": "queued"}))
+        .unwrap();
+    let d = deck.wait_data("a retry", |d| {
+        outbox(d)
+            .first()
+            .is_some_and(|e| e["queued"] == true && fake.keyed_calls().len() >= 2)
+    });
+    let key = outbox(&d)[0]["key"].clone();
+    let e = deck.act_on_entry("cancel_outbox", &key).unwrap_err();
+    assert!(e.starts_with("not cancelled"), "{e}");
+    let d = deck.data();
+    assert_eq!(outbox(&d)[0]["failed"], true);
+    assert_eq!(outbox(&d)[0]["text"], "queued");
+    fake.keyed.lock().unwrap().script.clear();
+    let calls = fake.keyed_calls().len();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(fake.keyed_calls().len(), calls, "sent after its cancel");
+    // Retried, it goes with a new key.
+    deck.act_on_entry("retry_outbox", &key).unwrap();
+    deck.wait("the retry", |f| prompt_texts(f) == ["queued"]);
+}
+
+/// What the engine keeps of a session to send to it (its input may be
+/// torn, the app titled it) goes once the session ended.
+#[test]
+fn what_is_kept_of_a_session_goes_when_it_ends() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Maybe]);
+    deck.act(json!({"name": "send_prompt", "text": "torn"}))
+        .unwrap();
+    deck.wait_data("the failed entry", |d| {
+        outbox(d).first().is_some_and(|e| e["failed"] == true)
+    });
+    let s1 = SessionRef::new("local", "s1");
+    let torn = |deck: &Deck| {
+        deck.h
+            .with(|e| e.outbox.saved()["torn"].as_array().unwrap().len())
+    };
+    assert_eq!(torn(&deck), 1);
+    {
+        let s1 = s1.clone();
+        deck.h.with(move |e| e.titled.insert(s1));
+    }
+    fake.put_row(row_json("s1", None, PI, "exited", "exited"));
+    wait_for("s1's state to go", || {
+        let s1 = s1.clone();
+        torn(&deck) == 0 && deck.h.with(move |e| !e.titled.contains(&s1))
+    });
+}
+
+/// An entry whose session its host's complete list (the sessions that
+/// run, and those that ended) no longer has fails as not found, its text
+/// kept, instead of being tried again for good.
+#[test]
+fn entries_of_a_session_the_list_no_longer_has_fail() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    deck.open("local", "s1");
+    fake.script(&[SendHow::Unwritten; 1000]);
+    deck.act(json!({"name": "send_prompt", "text": "nobody there"}))
+        .unwrap();
+    deck.wait_data("queued", |d| !outbox(d).is_empty());
+    fake.rows
+        .lock()
+        .unwrap()
+        .retain(|r| !(r.host == "local" && r.id == "s1"));
+    let d = deck.wait_data("not found", |d| {
+        outbox(d).first().is_some_and(|e| e["failed"] == true)
+    });
+    let e = &outbox(&d)[0];
+    assert_eq!(e["state_text"], "not sent: session not found");
+    assert_eq!(e["text"], "nobody there");
+    assert_eq!(e["can_retry"], false);
+    let calls = fake.keyed_calls().len();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(fake.keyed_calls().len(), calls, "not tried again");
+    // Certainly not written: cancelled, its text back.
+    let r = deck.act_on_entry("cancel_outbox", &e["key"]).unwrap();
+    assert_eq!(r["text"], "nobody there");
+}
+
 /// A send that may have been partly written fails and holds the entries
 /// after it; retried, a lone newline ends the line first (a key of its
 /// own), then it goes with a new key and command id. pi's response to the
@@ -7234,7 +7437,57 @@ fn unreadable_parts_of_the_store_are_left_out() {
     clean(&dir);
 }
 
-/// A store of another format is emptied, with a notice, and written anew.
+/// Entries of a host the app no longer follows (`babysit hosts` and the
+/// fixed hosts do not name it) fail, saying so, instead of waiting for a
+/// list that never comes; the host is no longer unconfirmed, and what was
+/// kept of it (when it was last followed, a torn session) goes.
+#[test]
+fn entries_of_a_host_no_longer_followed_fail() {
+    let dir = scratch_store("untracked");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("version"), "1\n").unwrap();
+    std::fs::write(
+        dir.join("list.json"),
+        json!({"hosts": ["ts://gone"], "lists": {"ts://gone": {"seen_at": 1, "rows": []}}})
+            .to_string(),
+    )
+    .unwrap();
+    let kept = json!({"key": "old-out-1", "host": "ts://gone", "id": "x1",
+        "started_at": "2020-01-01T00:00:00Z", "request_id": null,
+        "rpc": {"type": "prompt", "id": "old-out-1", "message": "kept",
+            "streamingBehavior": "steer"},
+        "text": "kept", "state": "queued", "error": null, "maybe": false,
+        "uncertain": false, "cancel": false});
+    std::fs::write(
+        dir.join("outbox.json"),
+        json!({"entries": [kept], "torn": [{"host": "ts://gone", "id": "x1"}]}).to_string(),
+    )
+    .unwrap();
+    let fake = Fake::new();
+    let deck = with_store(&fake, &dir);
+    assert!(deck.h.with(|e| e.list.unconfirmed.contains("ts://gone")));
+    wait_for("the entry failed", || {
+        deck.h.with(|e| {
+            matches!(
+                &e.outbox.entries[0].state,
+                super::outbox::EntryState::Failed { error, .. }
+                    if error == "not sent: gone is no longer among the hosts"
+            )
+        })
+    });
+    deck.h.with(|e| {
+        assert!(!e.list.unconfirmed.contains("ts://gone"));
+        assert!(!e.list.host_seen.contains_key("ts://gone"));
+        assert!(e.outbox.saved()["torn"].as_array().unwrap().is_empty());
+    });
+    assert!(fake.keyed_calls().is_empty(), "never sent");
+    drop(deck);
+    clean(&dir);
+}
+
+/// A store of another format is emptied, with a notice, and written anew;
+/// its outbox (prompts nowhere else) is kept beside it, named for its
+/// format.
 #[test]
 fn a_store_of_another_version_is_dropped() {
     let dir = scratch_store("version");
@@ -7255,11 +7508,34 @@ fn a_store_of_another_version_is_dropped() {
         text.contains("another version of the app: dropped"),
         "{text}"
     );
+    assert!(
+        text.contains("its unsent messages are kept in outbox.json.v0.bad"),
+        "{text}"
+    );
     assert!(deck.h.with(|e| e.outbox.entries.is_empty()));
     assert!(!dir.join("sessions").exists());
     stop(deck, &dir);
     assert_eq!(std::fs::read_to_string(dir.join("version")).unwrap(), "1\n");
     assert_eq!(read_json(&dir.join("outbox.json"))["entries"], json!([]));
+    let kept = read_json(&dir.join("outbox.json.v0.bad"));
+    assert_eq!(kept["entries"][0]["text"], "t");
+
+    // Again (a store without a version file, of an unknown format): kept
+    // beside the first.
+    std::fs::remove_file(dir.join("version")).unwrap();
+    std::fs::write(dir.join("outbox.json"), r#"{"entries": ["second"]}"#).unwrap();
+    let deck = with_store(&fake, &dir);
+    let text = notice_text(&deck.data());
+    assert!(text.contains("outbox.json.vunknown.bad"), "{text}");
+    stop(deck, &dir);
+    assert_eq!(
+        read_json(&dir.join("outbox.json.v0.bad"))["entries"][0]["text"],
+        "t"
+    );
+    assert_eq!(
+        read_json(&dir.join("outbox.json.vunknown.bad"))["entries"][0],
+        "second"
+    );
     clean(&dir);
 }
 

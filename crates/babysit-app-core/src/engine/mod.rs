@@ -92,6 +92,7 @@ pub mod patch;
 pub mod protocol;
 
 mod actions;
+mod atomic;
 mod cache;
 pub(crate) mod data;
 mod handle;

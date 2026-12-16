@@ -59,6 +59,11 @@ async fn run_once(transport: &SharedTransport, spec: &RunSpec, wake: &Wake) -> R
             .downcast_ref::<ProcessFailed>()
             .is_some_and(|f| f.code.is_some_and(|c| c != 255));
         if decided {
+            // By its text: babysit (0.52.0) says that the id exists with
+            // neither an exit status of its own (it exits 1, as for any
+            // failure) nor a JSON outcome. The list check below makes a
+            // wrong match harmless: only the session the app started is
+            // taken.
             let exists = format!("{error:#}").contains("already exists");
             if repeated
                 && exists

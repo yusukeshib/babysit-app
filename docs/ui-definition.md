@@ -585,7 +585,12 @@ refused.
   after it stays, and text edited otherwise is left as it is; a refused
   prompt's text stays. `cancel_outbox` puts a cancelled prompt's text
   back in the composer, before its text (an answer has none); one that
-  came too late (the entry was sent) is shown in a toast. `abort` interrupts
+  came too late (the entry was sent) is shown in a toast, and so is one
+  of an entry that may have been sent already (a try had no answer, or
+  part of it may have been written): such an entry is not cancelled but
+  stays, failed, saying that it may have been sent, and is not sent
+  again; its text does not go back to the composer (Copy and Retry take
+  it from the entry), and `cancel_outbox` on it then removes it. `abort` interrupts
   as pi's Esc does (`clear_queue`, then `abort`) and `dequeue` only
   takes the queue (`clear_queue`); the texts taken go back to the textarea that ran the action (one of whose `keys`
   it is), else to the composer (the first `autofocus` textarea), before
@@ -628,7 +633,8 @@ refused.
   failed), `can_cancel` and `can_retry`; one leaves when pi accepts it,
   and pi's own user message replaces it (a Claude session's once it is
   written: Claude answers no message by an id). The default definition lists
-  them above the composer, with Retry and Cancel;
+  them above the composer, with Retry, Copy (a failed entry's text,
+  `copy_text`) and Cancel;
   `$.session.stale_text` says how old its transcript is while
   its connection does not work after it worked, e.g. `updated 3 min ago`,
   empty otherwise and under a minute old; `$.session.status_text` says how the connection is

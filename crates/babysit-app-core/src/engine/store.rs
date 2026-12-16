@@ -22,7 +22,8 @@
 //!   sessions opened last, one file each, and their index (see
 //!   [`super::mirror`]);
 //! - `version`: the format of the files ([`FORMAT`]): a store of another
-//!   format is emptied and written anew;
+//!   format is emptied and written anew, but for its `outbox.json`, kept
+//!   beside it (see [`keep_outbox`]);
 //! - `lock`: held while an engine uses the store; another process finds it
 //!   taken and keeps nothing (two outboxes would overwrite each other, and
 //!   a prompt cancelled in one would be sent by the other).
@@ -48,8 +49,8 @@
 //! background, the Mac app when it quits), and so does an engine that
 //! stops; the list then also keeps until when its hosts were followed. The
 //! engine thread only serializes; a thread of the store's writes each file
-//! to a file beside it, flushed to disk, then renamed over it, so a write
-//! cut off (the app ended, the disk full) leaves the last complete file
+//! whole or not at all ([`atomic::write_file`]), so a write cut off (the
+//! app ended, the disk full, the power lost) leaves the last complete file
 //! (mirrors are also appended to: see [`super::mirror`] for why a cut
 //! append is never misread). Mirror files are written before the parts, so
 //! the index never names a mirror that was not written. A write that fails
@@ -62,7 +63,6 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
@@ -72,6 +72,7 @@ use async_io::Timer;
 use futures::channel::oneshot;
 use serde_json::{Value, json};
 
+use super::atomic;
 use super::list::ListSeed;
 use super::mirror;
 use super::stale::Seen;
@@ -207,7 +208,9 @@ impl Store {
                 loaded.mirrors = read_part(&dir, mirror::INDEX_FILE, &mut Vec::new());
             }
             // A new store, or one written by another version of the app,
-            // which this one cannot read: started anew.
+            // which this one cannot read: started anew, but for its
+            // outbox, the only part babysit has no copy of, which is kept
+            // beside it for the user (see `keep_outbox`).
             other => {
                 let stale = match &other {
                     Ok(_) => true,
@@ -215,10 +218,27 @@ impl Store {
                     Err(_) => true,
                 };
                 if stale {
-                    loaded.problems.push(match clear(&dir) {
+                    let format = other.as_deref().ok().map(str::trim);
+                    // An outbox that cannot be kept is not dropped either:
+                    // nothing is kept in this run instead.
+                    let kept = match keep_outbox(&dir, format) {
+                        Ok(kept) => kept,
+                        Err(e) => {
+                            let text = format!(
+                                "kept by another version of the app, and its {OUTBOX_FILE} \
+                                 cannot be kept beside it ({e}): nothing is kept"
+                            );
+                            return (Self::default(), Loaded::problem(text));
+                        }
+                    };
+                    let mut text = match clear(&dir) {
                         Ok(()) => "kept by another version of the app: dropped".to_owned(),
                         Err(e) => format!("kept by another version of the app; cannot drop: {e}"),
-                    });
+                    };
+                    if let Some(name) = kept {
+                        text.push_str(&format!(" (its unsent messages are kept in {name})"));
+                    }
+                    loaded.problems.push(text);
                 }
             }
         }
@@ -259,24 +279,70 @@ fn take_lock(dir: &Path) -> std::io::Result<Option<File>> {
     }
 }
 
-/// Whether `dir` holds anything besides the lock and files cut off while
-/// they were written (a first run that ended before its first write
-/// completed).
+/// Whether `dir` holds anything besides the lock, outboxes kept from
+/// another format (see [`keep_outbox`]) and files cut off while they were
+/// written (a first run that ended before its first write completed).
 fn has_parts(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|entries| {
         entries.flatten().any(|e| {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            name != LOCK_FILE && !name.ends_with(".tmp")
+            name != LOCK_FILE && !name.ends_with(".tmp") && !is_kept_outbox(&name)
         })
     })
 }
 
-/// Removes everything in `dir` but the lock.
+/// Whether `name` is an outbox kept from another format (see
+/// [`keep_outbox`]).
+fn is_kept_outbox(name: &str) -> bool {
+    name.starts_with(&format!("{OUTBOX_FILE}.v")) && name.ends_with(".bad")
+}
+
+/// Keeps the `outbox.json` of a store of another format (`format`, the
+/// `version` file's content; `None` when there is none) beside the new
+/// store, as `outbox.json.v<format>.bad` (`.v<format>.<n>.bad` when that
+/// is taken): this version cannot read it, but its entries are prompts
+/// nowhere else, which the user can still copy from it. Returns the name
+/// it is kept as, `None` when there is no outbox.
+fn keep_outbox(dir: &Path, format: Option<&str>) -> std::io::Result<Option<String>> {
+    let from = dir.join(OUTBOX_FILE);
+    if !from.exists() {
+        return Ok(None);
+    }
+    // A file name, whatever the version file holds.
+    let format: String = format
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(32)
+        .collect();
+    let format = if format.is_empty() {
+        "unknown".to_owned()
+    } else {
+        format
+    };
+    for n in 1..100 {
+        let name = match n {
+            1 => format!("{OUTBOX_FILE}.v{format}.bad"),
+            n => format!("{OUTBOX_FILE}.v{format}.{n}.bad"),
+        };
+        let to = dir.join(&name);
+        if to.exists() {
+            continue;
+        }
+        std::fs::rename(&from, &to)?;
+        return Ok(Some(name));
+    }
+    Err(std::io::Error::other("too many outboxes kept already"))
+}
+
+/// Removes everything in `dir` but the lock and the outboxes kept from
+/// other formats (see [`keep_outbox`]).
 fn clear(dir: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        if entry.file_name() == std::ffi::OsStr::new(LOCK_FILE) {
+        let name = entry.file_name();
+        if name == std::ffi::OsStr::new(LOCK_FILE) || is_kept_outbox(&name.to_string_lossy()) {
             continue;
         }
         if entry.file_type()?.is_dir() {
@@ -378,23 +444,14 @@ pub(super) fn parse_dialog(v: &Value) -> Option<OpenDialog> {
     (!d.id().is_empty()).then_some(d)
 }
 
-/// Writes `files` into `dir`, each through a file beside it, flushed to
-/// disk and renamed over it once complete.
+/// Writes `files` into `dir`, each whole or not at all (see
+/// [`atomic::write_file`]).
 fn write_files(dir: &Path, files: &[(&'static str, Vec<u8>)]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     for (name, bytes) in files {
         let path = dir.join(name);
-        let tmp = dir.join(format!("{name}.tmp"));
-        let write = || -> std::io::Result<()> {
-            let mut f = File::create(&tmp)?;
-            f.write_all(bytes)?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, &path)
-        };
-        write().map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("cannot write {}: {e}", path.display())
-        })?;
+        atomic::write_file(&path, bytes)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     Ok(())
 }

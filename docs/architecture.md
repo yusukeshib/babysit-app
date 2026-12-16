@@ -503,7 +503,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   the session is connected (`$.session.can_send`; the composer and the
   dialogs' controls are enabled by it, and the note above the composer
   says that messages are sent once connected). Each entry has a key of
-  this client's own (its random prefix and a counter), which is also the
+  this client's own (its random prefix of 64 bits and a counter), which is also the
   prompt's command id (an answer's id is pi's request id), and is sent
   with `babysit send --key` (babysit's idempotent send, see its
   `docs/concepts.md`): one short call, without an attachment, so the
@@ -515,11 +515,27 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   time, in order; delivery runs on whichever session is open. A send
   that babysit says wrote nothing (`written: "none"`), or whose answer
   was lost, is sent again with the same key, for as long as it takes
-  (from 1 s, doubling up to 5 s, sooner on the wake): babysit writes a
-  key once, so a command is never written twice. Rechecked when it is
-  sent, an entry whose session's row ended (or started again) fails, and
-  so does an answer whose dialog is known not to wait; entries never
-  expire and are sent however old they are. An entry is `queued`,
+  (from 1 s, doubling up to 60 s; the wake ends the pause at once and
+  starts the backoff over): babysit writes a key once, so a command is
+  never written twice. Rechecked when it is sent, an entry whose
+  session's row ended (or started again) fails, and so do an answer
+  whose dialog is known not to wait, an entry whose session its host's
+  complete list of this run (its snapshot and its ended rows) does not
+  have (`not sent: session not found`; the open session just started,
+  whose row may still be on its way, is not taken for absent unless an
+  entry was queued while it had a row), and an entry whose host the app
+  no longer follows (`babysit hosts` answered in this run, and neither
+  it nor the fixed hosts name it; such a host's stored rows no longer
+  wait for a list either). babysit answers a send to a session that does
+  not run, or does not exist, as any other failure that wrote nothing
+  (`written: "none"`, with a text for people only), so the app does not
+  tell those apart by babysit's answer: the list does. Entries never
+  expire and are sent however old they are. What the outbox keeps of a
+  session (whether its input may be torn, whether its babysit takes
+  keyed sends) and whether the app titled it are dropped once the
+  session is gone (its row ended, its host's complete list does not
+  have it, or its host is no longer followed), and when a host no longer
+  followed was last followed with it. An entry is `queued`,
   `sending`, `sent` (written to pi's stdin) or `failed`, shown in
   `$.session.outbox` (the default definition lists them above the
   composer, with Cancel and Retry). It leaves when pi's response to its
@@ -537,14 +553,23 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   entry a new key) first sends a lone newline with a key of its own, so
   pi reads a torn line as one bad line, then the entry with a new key and
   command id; babysit is not asked to close lines, since it knows nothing
-  of pi's JSONL. `cancel_outbox` takes a queued or failed entry out at
-  once, offline too, and the window puts a prompt's text back in the
-  composer (editing is cancelling and writing again); one whose earlier
-  try had no answer adds a warning notice (a toast) that it may have been sent. An entry
-  being sent cannot be called back: the cancel waits for that call and
-  is honoured only when it wrote nothing (it is not sent again);
-  otherwise it was sent, the cancel fails with that, and the entry says
-  it could not be cancelled. A host whose babysit rejects `--key` (a
+  of pi's JSONL. `cancel_outbox` takes a queued or failed entry that was
+  certainly not written out at once, offline too, and the window puts a
+  prompt's text back in the composer (editing is cancelling and writing
+  again). An entry being sent cannot be called back: the cancel waits
+  for that call and is honoured only when it wrote nothing (it is not
+  sent again); written, the cancel fails with that, and the entry says
+  it could not be cancelled. An entry that may have been written (a try
+  whose answer was lost or that had none, before or during the cancel,
+  or a partial write) is never shown as cancelled: babysit has no way to
+  ask whether a key was written without sending it (a send with the same
+  key would write it if it was not), so the cancel stops it from being
+  sent again and leaves it failed, saying that it may have been sent,
+  with its text: the composer does not get it back, the cancel fails
+  saying so (a toast), and the default definition's Copy and Retry (a
+  new key) take the text from the entry. Cancelled again, such an entry
+  is dismissed (it leaves, its text with it). pi refusing an entry
+  settles that question: a cancel then takes it back. A host whose babysit rejects `--key` (a
   usage error) or a session whose worker predates it (`unsupported:
   "key"`) falls back, for that session, to the live path: its entries
   are written to the attachment only while the session is open and
@@ -744,8 +769,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 - **Flaky networks** (a phone on a train): connections fail often and the
   network comes back for short times, so the pauses before trying again
   after a failure stay short (the list's up to 10 s, a session's up to
-  5 s), and they end at once when something shows the network works
-  again. The engine holds one wake (`wake::Wake`), shared by the list
+  5 s; the outbox's grow to a minute, as a failure that lasts is more
+  likely a host that is off than the network, but its backoff starts
+  over on the wake), and they end at once when something shows the
+  network works again. The engine holds one wake (`wake::Wake`), shared by the list
   watchers, the `babysit hosts` reader, the open session's driver, the
   outbox's deliveries and New Session's repeats;
   it notifies it when a host's list streams (or is polled) again after
@@ -820,7 +847,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   host keeps its own. The engine asks each host whose list is followed
   for it (`Transport::host_label`) when the list is first followed and
   again every 5 minutes, and `rename_host` sets or clears it there; a
-  host whose babysit is older has none. The labels are not stored: until
+  host whose babysit is older has none. A read whose call was out while
+  a rename of its host started or ended is dropped (babysit may have
+  answered it with the label from before the rename): each host counts
+  its renames' starts and ends, and a read answers only at the count it
+  started with. The labels are not stored: until
   a host's label is read, it shows its own name. `host_labels::HostLabels::label` is how the data model names
   a host everywhere (`$.host_items`, host rows, `host_label`s, the
   filter's host items); `sessions::host_name`, the host's own name, is
@@ -888,7 +919,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   `dialogs.json` (the dialogs answered and those kept
   waiting), `mirrors.json` and `mirrors/` (the transcripts' sources, see
   Mirrors), `version` (the format: a store of another one is emptied and
-  written anew, with a notice) and `lock` (one engine at a time: another
+  written anew, with a notice, but its `outbox.json`, whose prompts are
+  nowhere else, is kept beside it as `outbox.json.v<format>.bad`, or
+  `.vunknown.bad` without a version file, for the user to copy from;
+  when it cannot be kept, nothing is dropped and nothing is kept in that
+  run) and `lock` (one engine at a time: another
   process finds it taken, says so and keeps nothing, since two outboxes
   would overwrite each other and a prompt cancelled in one would be sent
   by the other). It is read once, when the engine starts; a file or an
@@ -900,8 +935,10 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   when the app quits (GPUI waits up to 200 ms for it), writes every part
   at once, as does an engine that stops. The engine thread only
   serializes: a thread of the store's writes each file to a file beside
-  it, flushed to disk and renamed over it, so a write cut off leaves the
-  last complete file. A write that fails says so once and the engine goes
+  it, flushed to disk and renamed over it, then flushes the directory
+  (`engine::atomic`, which writes `state.json` and the mirrors' files
+  too), so a write cut off, or a power loss after it, leaves the last
+  complete file. A write that fails says so once and the engine goes
   on in memory, trying again with the next change. An engine that only
   observes (`ui render --live`) keeps no store, and the app gives it none.
 - **Mirrors** (`engine::mirror`): the store keeps the sources of the

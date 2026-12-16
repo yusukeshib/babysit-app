@@ -34,7 +34,8 @@ pub(super) enum Then {
         dequeue: bool,
     },
     /// Put the text of a cancelled outbox entry (`cancel_outbox`'s `text`,
-    /// none for a dialog answer) back in the composer.
+    /// none for a dialog answer or a dismissed entry that may have been
+    /// sent) back in the composer.
     RestoreCancelled {
         composer: Option<Entity<TextareaState>>,
     },
@@ -226,8 +227,9 @@ impl WindowView {
                     s.set_cursor_position(end, window, cx);
                 });
             }
-            // A cancel that came too late says so (the engine's error is
-            // the action's only: the entry shows it was sent).
+            // A cancel that came too late, or of an entry that may have
+            // been sent, says so (the engine's error is the action's only:
+            // the entry shows it was sent, or that it may have been).
             (Then::RestoreCancelled { .. }, Err(e)) => self.set_local_notice(e, cx),
             (Then::ReapplyWidgets, Ok(r)) => {
                 let rev = r["rev"].as_u64().unwrap_or(0);
