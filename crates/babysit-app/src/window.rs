@@ -144,6 +144,8 @@ pub struct WindowView {
     toast_timer: Option<(Instant, Task<()>)>,
     /// The clock toasts are timed by (the executor's: simulated in tests).
     clock: BackgroundExecutor,
+    /// The clock of the `busy` icons drawn, and their next redraw.
+    busy: Rc<crate::busy::Ticker>,
     /// The engine's event stream ended (said in a toast).
     engine_stopped: bool,
     /// Counts subscriptions to the engine's events (see `follow_events`).
@@ -314,6 +316,10 @@ impl WindowView {
             dropped_notices: Vec::new(),
             toast_timer: None,
             clock: cx.background_executor().clone(),
+            busy: Rc::new(crate::busy::Ticker::new(
+                cx.entity().downgrade(),
+                cx.background_executor().now(),
+            )),
             engine_stopped: false,
             events_generation: 0,
             inputs: Rc::new(HashMap::new()),
@@ -417,6 +423,12 @@ impl WindowView {
     #[cfg(test)]
     pub fn newest_local_notice(&self) -> Option<&ViewNotice> {
         self.toasts.newest_local()
+    }
+
+    /// A redraw for the `busy` icons drawn is asked for.
+    #[cfg(test)]
+    pub fn busy_redraw_waiting(&self) -> bool {
+        self.busy.waiting()
     }
 
     #[cfg(test)]
@@ -1168,6 +1180,7 @@ impl WindowView {
             toggle: None,
             compact: self.compact,
             safe_area: Edges::default(),
+            busy: self.busy.clone(),
         }
     }
 }

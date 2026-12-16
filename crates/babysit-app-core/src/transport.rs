@@ -261,6 +261,28 @@ impl SessionStatus {
     }
 }
 
+/// What a session's program reports it is doing: a session row's
+/// `activity` (`babysit list --json` and `babysit events`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    /// Working (pi: a run is under way).
+    Busy,
+    /// Waiting for input.
+    Idle,
+}
+
+impl Activity {
+    /// `busy` or `idle`; `None` for anything else.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "busy" => Some(Self::Busy),
+            "idle" => Some(Self::Idle),
+            _ => None,
+        }
+    }
+}
+
 /// A row of `babysit list --json` (or of a `babysit events` snapshot).
 ///
 /// babysit 0.21.0 rows: `id`, `host` (`local` or `ts://<name>`, with
@@ -270,7 +292,9 @@ impl SessionStatus {
 /// owner (`dead`), while `state` (and `babysit status`) can still say
 /// `running` for such a session. There is no working directory; `cwd` is
 /// read when a later version adds it. `title` (babysit 0.22.0, `run --title` or `babysit
-/// title`) is a human-readable name. The whole row is kept in `raw`.
+/// title`) is a human-readable name. `activity` (`busy` or `idle`) is what
+/// the session's own program last reported (pi-babysit sets it for pi);
+/// older babysit has none. The whole row is kept in `raw`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
     /// `local` when the row has no host.
@@ -287,6 +311,11 @@ pub struct SessionInfo {
     pub cwd: Option<String>,
     /// Human-readable title, when the session has one.
     pub title: Option<String>,
+    /// What the session's program last reported it is doing (`activity`),
+    /// when it reported it: absent, `null` (never set or cleared, or the
+    /// session does not run) and a value the app does not know are `None`.
+    /// Any program can set it; it is not tied to pi.
+    pub activity: Option<Activity>,
     /// Id of the session this one was started from (babysit 0.25.0:
     /// the inherited `$BABYSIT_SESSION_ID`, on any host), when there is one
     /// (`None` for a `null`, empty or absent `parent`). A pi agent without
@@ -322,6 +351,7 @@ impl SessionInfo {
             started_at: s("started_at"),
             cwd: s("cwd"),
             title: s("title").filter(|t| !t.trim().is_empty()),
+            activity: s("activity").as_deref().and_then(Activity::parse),
             parent: s("parent").filter(|p| !p.is_empty()),
             cmd: raw
                 .get("cmd")
@@ -2061,6 +2091,72 @@ mod tests {
         let stopped = rows.iter().find(|r| r.state == "killed").unwrap();
         assert_eq!(stopped.alive, Some(false));
         assert!(stopped.exit_code.is_some());
+    }
+
+    /// `activity` from list and events rows alike: `busy` or `idle`;
+    /// absent (older babysit), `null` (never set, cleared, or not running)
+    /// and an unknown value are none. A change event replaces it.
+    #[test]
+    fn activity_from_list_and_events_rows() {
+        use serde_json::json;
+        let activity = |v: Value| SessionInfo::from_value(v).unwrap().activity;
+        assert_eq!(
+            activity(json!({"id": "x", "activity": "busy"})),
+            Some(Activity::Busy)
+        );
+        assert_eq!(
+            activity(json!({"id": "x", "activity": "idle"})),
+            Some(Activity::Idle)
+        );
+        assert_eq!(activity(json!({"id": "x"})), None);
+        assert_eq!(activity(json!({"id": "x", "activity": null})), None);
+        assert_eq!(activity(json!({"id": "x", "activity": "later"})), None);
+        assert_eq!(activity(json!({"id": "x", "activity": true})), None);
+        let rows = parse_host_list(
+            br#"[{"id": "a", "activity": "busy"}, {"id": "b"}]"#,
+            "ts://h",
+        )
+        .unwrap();
+        assert_eq!(rows[0].activity, Some(Activity::Busy));
+        assert_eq!(rows[1].activity, None);
+        // `babysit events`: a snapshot, then changes of `a`'s activity.
+        use crate::watch::{HostEvent, HostSessions, parse_event};
+        let mut sessions = HostSessions::default();
+        let snapshot =
+            br#"{"type": "snapshot", "sessions": [{"id": "a", "state": "running", "activity": "idle"}]}"#;
+        let event = parse_event("ts://h", snapshot).expect("a snapshot");
+        let HostEvent::Snapshot { rows, .. } = &event else {
+            panic!("a snapshot");
+        };
+        assert_eq!(rows[0].activity, Some(Activity::Idle));
+        assert!(sessions.apply("ts://h", event));
+        let a = |s: &HostSessions| s.rows().iter().find(|r| r.id == "a").unwrap().activity;
+        for (line, want) in [
+            (
+                &br#"{"type": "changed", "session": {"id": "a", "state": "running", "activity": "busy"}}"#[..],
+                Some(Activity::Busy),
+            ),
+            (
+                br#"{"type": "changed", "session": {"id": "a", "state": "running", "activity": "idle"}}"#,
+                Some(Activity::Idle),
+            ),
+            (
+                br#"{"type": "changed", "session": {"id": "a", "state": "running", "activity": null}}"#,
+                None,
+            ),
+            (
+                br#"{"type": "changed", "session": {"id": "a", "state": "running", "activity": "busy"}}"#,
+                Some(Activity::Busy),
+            ),
+            (
+                br#"{"type": "changed", "session": {"id": "a", "state": "running"}}"#,
+                None,
+            ),
+        ] {
+            let event = parse_event("ts://h", line).expect("a change");
+            assert!(sessions.apply("ts://h", event), "a change applies");
+            assert_eq!(a(&sessions), want);
+        }
     }
 
     /// `parent` from list and events rows alike (one row format): an id,

@@ -8,6 +8,7 @@
 // GPUI macros (e.g. `#[gpui_kit::test]`) expand to `gpui::` paths.
 extern crate gpui_kit as gpui;
 
+mod busy;
 mod definition;
 #[cfg(not(target_os = "ios"))]
 mod desktop;

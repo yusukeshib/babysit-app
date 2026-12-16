@@ -174,6 +174,10 @@ pub enum Symbol {
     Info,
     /// A spinning activity indicator (something is in progress).
     Spinner,
+    /// Working: one, two, then three dots (`.`, `..`, `...`), about
+    /// three steps a second, in a box as wide in every step (the default
+    /// sidebar's busy sessions).
+    Busy,
 }
 
 /// Layout props shared by `row`, `column`, `scroll` and `sheet`.

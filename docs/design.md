@@ -109,7 +109,10 @@ skipped.
   line: the kind icon (a robot for an agent, two linked nodes for a
   subagent, a terminal for a process), the session title (babysit
   `title`, e.g. a description its starter gave or the first prompt), else its
-  id. Finished sessions are dimmed. A host header is the collapse
+  id. While a running session's program reports it busy (babysit
+  `activity`, e.g. pi during a run), three dots fill in one by one in
+  place of the kind icon (`.`, `..`, `...`, about three steps a second,
+  in the icon's box), and nothing else in the row changes. Finished sessions are dimmed. A host header is the collapse
   chevron, the host's name and right after it the connection dot, with no
   host icon; the rows under it are indented
   so that their kind icons start where its name does. A right click (or
@@ -539,7 +542,8 @@ the same on both. The UI definition names the differing ones by role
   others are found through it. One section per host: its name as a section
   header (as the rows: Subheadline) after the collapse chevron and
   before the connection dot; no
-  button on the header. Rows: the kind icon (20, secondary), the title
+  button on the header. Rows: the kind icon (20, secondary; the busy
+  dots while the session is busy, as on the Mac), the title
   (Body) and the attention dot at the trailing edge. A tap opens
   the session; a pressed row turns `systemFill`. Finished sessions are
   dimmed. A row has no menu. At the bottom, the search field of iOS
