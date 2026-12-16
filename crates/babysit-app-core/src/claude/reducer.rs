@@ -120,6 +120,7 @@ impl ClaudeState {
                 value: m.clone(),
                 id: m.clone(),
                 label: m.clone(),
+                qualified_id: m.clone(),
             }),
             thinking: self.effort.as_ref().map(|e| ThinkingChoice {
                 value: e.clone(),

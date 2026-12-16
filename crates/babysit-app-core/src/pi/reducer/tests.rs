@@ -1835,7 +1835,8 @@ fn model_settings_come_from_pis_answers() {
     assert_eq!(
         s,
         json!({
-            "model": {"value": "anthropic/claude-opus-5-5", "id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
+            "model": {"value": "anthropic/claude-opus-5-5", "id": "claude-opus-5-5", "label": "Claude Opus 5.5",
+                "qualified_id": "anthropic/claude-opus-5-5"},
             "thinking": {"value": "high", "label": "high"},
             "models": [
                 {"value": "anthropic/claude-opus-5-5", "id": "claude-opus-5-5",

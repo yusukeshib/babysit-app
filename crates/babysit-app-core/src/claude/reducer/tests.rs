@@ -349,7 +349,8 @@ fn model_settings_have_the_model_and_effort_of_init_only() {
     assert_eq!(
         s,
         json!({
-            "model": {"value": "claude-x", "id": "claude-x", "label": "claude-x"},
+            "model": {"value": "claude-x", "id": "claude-x", "label": "claude-x",
+                "qualified_id": "claude-x"},
             "thinking": {"value": "high", "label": "high"},
             "models": [],
             "thinking_levels": [],
@@ -365,5 +366,8 @@ fn model_settings_have_the_model_and_effort_of_init_only() {
         &mut t,
         json!({"type": "system", "subtype": "init", "model": "claude-y"}),
     );
-    assert_eq!(t.model_settings().model.unwrap().id, "claude-y");
+    let model = t.model_settings().model.unwrap();
+    assert_eq!(model.id, "claude-y");
+    // Claude names no provider: the id alone.
+    assert_eq!(model.qualified_id, "claude-y");
 }
