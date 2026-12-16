@@ -13,11 +13,16 @@
 //!
 //! The client asks for zstd-compressed output, pings every
 //! [`KEEPALIVE_INTERVAL`] and gives up after [`KEEPALIVE_TIMEOUT`] without a
-//! frame (the server drops silent peers as well). A host is dialed at the
-//! IPv4 address `babysit hosts --json` last reported for it, else by its
-//! MagicDNS name `babysit-<name>`. With an address file
+//! frame (the server drops silent peers as well); time spent waiting for
+//! the reader of a stream's output to take it is not the peer's silence. A
+//! host is dialed at the IPv4 address `babysit hosts --json` last reported
+//! for it, else by its MagicDNS name `babysit-<name>`; when the address
+//! fails (the node may have another one now), by the name too, and where
+//! that connects is dialed from then on. Only tailnet addresses are learned
+//! ([`is_tailnet_ip`]). With an address file
 //! ([`TailnetTransport::with_address_file`]) the addresses learned are kept
-//! there, so the next start dials them at once too.
+//! there (written on a thread of its own), so the next start dials them at
+//! once too.
 //!
 //! A dial that goes unanswered is not waited out alone ([`dial`]): another
 //! one starts every [`DIAL_INTERVAL`] alongside the newest still waiting
@@ -31,7 +36,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -48,8 +53,9 @@ use zstd::stream::raw::{Decoder, InBuffer, Operation, OutBuffer};
 
 use super::{
     Attachment, BoxReader, CALL_TIMEOUT, FilterlessHosts, KeyedSend, LogFilter, LogStream,
-    ProcessFailed, RemoteHost, RunSpec, SessionInfo, SessionRef, SessionScope, SessionStatus,
-    StreamGuard, Transport, args, parse_host_list, parse_keyed_send, parse_put, parse_status,
+    NODE_PREFIX, ProcessFailed, RemoteHost, RunSpec, STDERR_TAIL, SessionInfo, SessionRef,
+    SessionScope, SessionStatus, StreamGuard, Transport, args, parse_host_list, parse_keyed_send,
+    parse_put, parse_status,
 };
 use crate::screen::{Screen, parse_screenshot};
 
@@ -57,9 +63,6 @@ use crate::screen::{Screen, parse_screenshot};
 pub const PORT: u16 = 7447;
 /// The `--host` prefix of tailnet hosts.
 pub const HOST_SCHEME: &str = "ts://";
-/// Prefix of babysit's tailnet node names: `babysit-<name>` serves
-/// `ts://<name>`.
-const NODE_PREFIX: &str = "babysit-";
 /// Exec protocol version (babysit `PROTOCOL_VERSION`).
 const PROTOCOL_VERSION: u32 = 1;
 
@@ -101,9 +104,6 @@ const DIAL_INTERVAL: Duration = Duration::from_secs(2);
 const DIALS_KEPT: usize = 2;
 /// Connects that took this long are written to the diagnostics.
 const SLOW_CONNECT: Duration = Duration::from_secs(1);
-/// How much of the end of a command's stderr is kept for its error
-/// message (as the CLI transport keeps).
-const STDERR_TAIL: usize = 4096;
 /// Size of one read from a stream's stdin.
 const STDIN_CHUNK: usize = 32 * 1024;
 
@@ -130,6 +130,37 @@ pub struct TailnetTransport {
     redial: Arc<event_listener::Event>,
     /// Where the learned addresses are kept between runs, if anywhere.
     addr_file: Option<Arc<PathBuf>>,
+    /// Writes them there (see [`Self::save_addresses`]).
+    saver: Arc<Mutex<AddressSaver>>,
+    /// Where MagicDNS names lead instead of resolving them (tests).
+    #[cfg(test)]
+    names: Arc<Mutex<HashMap<String, SocketAddr>>>,
+}
+
+/// The address file's writer: the newest addresses wait while a write
+/// runs, and one thread writes until none waits.
+#[derive(Debug, Default)]
+struct AddressSaver {
+    /// The newest addresses not written yet.
+    pending: Option<BTreeMap<String, SocketAddr>>,
+    /// A thread writes now.
+    writing: bool,
+}
+
+/// Whether `ip` is an address Tailscale gives its nodes: IPv4 in
+/// 100.64.0.0/10, IPv6 in fd7a:115c:a1e0::/48. Other addresses are not
+/// learned: a host is dialed by name instead.
+pub fn is_tailnet_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 100 && b & 0xc0 == 64
+        }
+        IpAddr::V6(v6) => {
+            let [a, b, c, ..] = v6.segments();
+            (a, b, c) == (0xfd7a, 0x115c, 0xa1e0)
+        }
+    }
 }
 
 impl TailnetTransport {
@@ -188,53 +219,153 @@ impl TailnetTransport {
         }
     }
 
+    /// Where MagicDNS name `node` leads instead of resolving it (tests).
+    #[cfg(test)]
+    fn set_name_address(&self, node: impl Into<String>, addr: SocketAddr) {
+        if let Ok(mut n) = self.names.lock() {
+            n.insert(node.into(), addr);
+        }
+    }
+
+    /// Connects to `host`'s serve: at its known address, else by its
+    /// MagicDNS name. When the known address fails or goes unanswered (the
+    /// node may have another one now), by the name too; where that leads
+    /// is then dialed instead (see [`Self::relearn`]).
     async fn connect(&self, host: &str) -> Result<TcpStream> {
         let node = Self::node(host)?;
-        let known = self.address(host);
-        let target = known.map_or_else(|| format!("{node}:{PORT}"), |a| a.to_string());
-        let started = Instant::now();
-        let dialed = dial(
-            || {
-                let node = node.clone();
-                async move {
-                    match known {
-                        Some(addr) => TcpStream::connect(addr).await,
-                        None => TcpStream::connect((node.as_str(), PORT)).await,
+        let stream = match self.address(host) {
+            Some(addr) => {
+                match dial_logged(host, &addr.to_string(), &self.redial, || {
+                    TcpStream::connect(addr)
+                })
+                .await
+                {
+                    Ok(stream) => stream,
+                    Err(by_addr) => {
+                        let stream = self
+                            .dial_name(host, &node)
+                            .await
+                            .map_err(|by_name| anyhow!("{by_name:#}; before: {by_addr:#}"))?;
+                        self.relearn(host, addr, stream.peer_addr().ok());
+                        stream
                     }
                 }
-            },
-            &self.redial,
-            DIAL_INTERVAL,
-            CONNECT_TIMEOUT,
-        )
-        .await;
-        let secs = started.elapsed().as_secs_f64();
-        let stream = match dialed {
-            Ok((stream, attempts)) => {
-                if attempts > 1 || started.elapsed() >= SLOW_CONNECT {
-                    crate::diag!("{host}: connected to {target} in {secs:.1} s ({attempts} dials)");
-                }
-                stream
             }
-            Err(e) => {
-                let e = match e {
-                    DialError::Failed(e) => {
-                        anyhow!(e).context(format!("{host}: connecting to {target}"))
-                    }
-                    DialError::TimedOut { attempts, last } => {
-                        let last = last.map(|e| format!(" (last: {e})")).unwrap_or_default();
-                        anyhow!(
-                            "{host}: timed out connecting to {target} after {attempts} dials{last}"
-                        )
-                    }
-                };
-                crate::diag!("{e:#} ({secs:.1} s)");
-                return Err(e);
-            }
+            None => self.dial_name(host, &node).await?,
         };
         // Small frames (pings, prompts) go out at once.
         let _ = stream.set_nodelay(true);
         Ok(stream)
+    }
+
+    /// Dials `host` by its MagicDNS name `node`.
+    async fn dial_name(&self, host: &str, node: &str) -> Result<TcpStream> {
+        #[cfg(test)]
+        let named = self.names.lock().ok().and_then(|n| n.get(node).copied());
+        #[cfg(not(test))]
+        let named: Option<SocketAddr> = None;
+        dial_logged(host, &format!("{node}:{PORT}"), &self.redial, || {
+            let node = node.to_owned();
+            async move {
+                match named {
+                    Some(addr) => TcpStream::connect(addr).await,
+                    None => TcpStream::connect((node.as_str(), PORT)).await,
+                }
+            }
+        })
+        .await
+    }
+
+    /// `host`'s known address `stale` failed and its name connected to
+    /// `peer`: `host` is dialed there from now on (and the address file
+    /// says so), or by name when `peer` is not a tailnet address. Nothing
+    /// changes when another connect changed the address meanwhile.
+    fn relearn(&self, host: &str, stale: SocketAddr, peer: Option<SocketAddr>) {
+        let peer = peer
+            .filter(|p| is_tailnet_ip(p.ip()))
+            .map(|p| SocketAddr::new(p.ip(), PORT));
+        let changed = self.addrs.lock().is_ok_and(|mut a| {
+            if a.get(host) != Some(&stale) {
+                return false;
+            }
+            match peer {
+                Some(p) => a.insert(host.to_owned(), p) != Some(p),
+                None => a.remove(host).is_some(),
+            }
+        });
+        if changed {
+            match peer {
+                Some(p) => crate::diag!("{host}: {stale} failed; dialed at {p} from now on"),
+                None => crate::diag!("{host}: {stale} failed; dialed by name from now on"),
+            }
+            self.save_addresses();
+        }
+    }
+
+    /// Keeps the learned addresses in the address file, if any, written on
+    /// a thread of its own: never on the caller's (the engine's) thread.
+    fn save_addresses(&self) {
+        let Some(path) = self.addr_file.clone() else {
+            return;
+        };
+        let Ok(all) = self
+            .addrs
+            .lock()
+            .map(|a| a.iter().map(|(h, a)| (h.clone(), *a)).collect())
+        else {
+            return;
+        };
+        let Ok(mut saver) = self.saver.lock() else {
+            return;
+        };
+        saver.pending = Some(all);
+        if std::mem::replace(&mut saver.writing, true) {
+            // The thread writing now takes them next.
+            return;
+        }
+        drop(saver);
+        let shared = self.saver.clone();
+        let spawned = std::thread::Builder::new()
+            .name("babysit-app addresses".to_owned())
+            .spawn(move || {
+                loop {
+                    let next = {
+                        let Ok(mut s) = shared.lock() else {
+                            return;
+                        };
+                        match s.pending.take() {
+                            Some(next) => next,
+                            None => {
+                                s.writing = false;
+                                return;
+                            }
+                        }
+                    };
+                    if let Err(e) = write_addresses(&path, &next) {
+                        crate::diag!("cannot save {}: {e}", path.display());
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            crate::diag!("cannot save the addresses: {e}");
+            if let Ok(mut s) = self.saver.lock() {
+                s.writing = false;
+            }
+        }
+    }
+
+    /// Waits until the address file's writer is done (tests).
+    #[cfg(test)]
+    fn saved(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self
+            .saver
+            .lock()
+            .is_ok_and(|s| s.writing || s.pending.is_some())
+        {
+            assert!(Instant::now() < deadline, "the addresses were not saved");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Runs `babysit <args>` on `host` and returns its stdout, failing with
@@ -376,26 +507,26 @@ impl TailnetTransport {
     }
 
     /// Asks `host` for the babysit hosts it reaches, and learns their
-    /// addresses.
+    /// addresses (tailnet ones only, see [`is_tailnet_ip`]).
     async fn hosts_via(&self, host: &str) -> Result<Vec<RemoteHost>> {
         let out = self.output(host, args::hosts()).await?;
         let rows = parse_host_rows(&out)?;
-        // Every address once some changed, to be kept.
-        let changed: Option<BTreeMap<String, SocketAddr>> =
-            self.addrs.lock().ok().and_then(|mut a| {
-                let mut changed = false;
-                for r in &rows {
-                    if let Some(ip) = r.ipv4 {
+        let changed = self.addrs.lock().is_ok_and(|mut a| {
+            let mut changed = false;
+            for r in &rows {
+                match r.ipv4 {
+                    Some(ip) if is_tailnet_ip(IpAddr::V4(ip)) => {
                         let addr = SocketAddr::from((ip, PORT));
                         changed |= a.insert(r.host.clone(), addr) != Some(addr);
                     }
+                    Some(ip) => crate::diag!("{}: {ip} is not a tailnet address", r.host),
+                    None => {}
                 }
-                changed.then(|| a.iter().map(|(h, a)| (h.clone(), *a)).collect())
-            });
-        if let (Some(all), Some(path)) = (changed, &self.addr_file)
-            && let Err(e) = write_addresses(path, &all)
-        {
-            crate::diag!("cannot save {}: {e}", path.display());
+            }
+            changed
+        });
+        if changed {
+            self.save_addresses();
         }
         Ok(rows
             .into_iter()
@@ -620,6 +751,45 @@ where
     }
 }
 
+/// [`dial`]s `host` at `target` with `attempt` (redialing when `redial`
+/// is notified, for at most [`CONNECT_TIMEOUT`]), and writes a slow or
+/// failed connect to the diagnostics.
+async fn dial_logged<F, Fut>(
+    host: &str,
+    target: &str,
+    redial: &event_listener::Event,
+    attempt: F,
+) -> Result<TcpStream>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = std::io::Result<TcpStream>>,
+{
+    let started = Instant::now();
+    let dialed = dial(attempt, redial, DIAL_INTERVAL, CONNECT_TIMEOUT).await;
+    let secs = started.elapsed().as_secs_f64();
+    match dialed {
+        Ok((stream, attempts)) => {
+            if attempts > 1 || started.elapsed() >= SLOW_CONNECT {
+                crate::diag!("{host}: connected to {target} in {secs:.1} s ({attempts} dials)");
+            }
+            Ok(stream)
+        }
+        Err(e) => {
+            let e = match e {
+                DialError::Failed(e) => {
+                    anyhow!(e).context(format!("{host}: connecting to {target}"))
+                }
+                DialError::TimedOut { attempts, last } => {
+                    let last = last.map(|e| format!(" (last: {e})")).unwrap_or_default();
+                    anyhow!("{host}: timed out connecting to {target} after {attempts} dials{last}")
+                }
+            };
+            crate::diag!("{e:#} ({secs:.1} s)");
+            Err(e)
+        }
+    }
+}
+
 /// Awaits `f` for at most `limit`; `None` when the time ran out first.
 async fn with_timeout<T>(f: impl Future<Output = T>, limit: Duration) -> Option<T> {
     let f = std::pin::pin!(f);
@@ -703,6 +873,15 @@ impl Decompressor {
     }
 }
 
+/// When an exec's peer was last heard from, as its keepalive sees it.
+struct Liveness {
+    /// When the last frame arrived, or output was last written.
+    last_seen: Instant,
+    /// Output is being written to the reader of stdout, which may not take
+    /// it for a while: no frame is read meanwhile.
+    writing: bool,
+}
+
 /// What ended the frame reader.
 enum ReadEnd {
     Exit(i32),
@@ -750,17 +929,20 @@ where
         Stdin::Open => None,
         Stdin::Piped(r) => Some(r),
     };
-    let last_seen = Arc::new(Mutex::new(Instant::now()));
-    let seen_now = |at: &Mutex<Instant>| {
-        if let Ok(mut t) = at.lock() {
-            *t = Instant::now();
+    let liveness = Arc::new(Mutex::new(Liveness {
+        last_seen: Instant::now(),
+        writing: false,
+    }));
+    let seen_now = |l: &Mutex<Liveness>| {
+        if let Ok(mut l) = l.lock() {
+            l.last_seen = Instant::now();
         }
     };
 
     // Reads frames until the exit, an error frame or the end. Output is
     // written here, so a slow consumer of stdout never holds up the pings.
     let reading = {
-        let last_seen = last_seen.clone();
+        let liveness = liveness.clone();
         async move {
             let mut out_zstd: Option<Decompressor> = None;
             let mut err_zstd: Option<Decompressor> = None;
@@ -770,16 +952,16 @@ where
                     Ok(None) => bail!("connection to the remote babysit was lost"),
                     Err(e) => return Err(e.context("reading from the remote babysit")),
                 };
-                seen_now(&last_seen);
+                seen_now(&liveness);
                 match frame.kind {
-                    STDOUT => stdout_write(stdout, &frame.payload).await?,
+                    STDOUT => write_output(&liveness, stdout, &frame.payload).await?,
                     STDOUT_ZSTD => {
                         let d = match &mut out_zstd {
                             Some(d) => d,
                             None => out_zstd.insert(Decompressor::new()?),
                         };
                         let bytes = d.decompress(&frame.payload).context("corrupt stdout")?;
-                        stdout_write(stdout, &bytes).await?;
+                        write_output(&liveness, stdout, &bytes).await?;
                     }
                     STDERR | STDERR_ZSTD => {
                         let bytes = if frame.kind == STDERR {
@@ -848,13 +1030,23 @@ where
         }
     };
 
-    // Pings, and gives up on a silent peer.
+    // Pings, and gives up on a silent peer (not while output waits for its
+    // reader, see `write_output`).
     let keepalive = {
         let mut tx = out_tx;
         async move {
             loop {
                 async_io::Timer::after(KEEPALIVE_INTERVAL).await;
-                let silent = last_seen.lock().map(|t| t.elapsed()).unwrap_or_default();
+                let silent = liveness
+                    .lock()
+                    .map(|l| {
+                        if l.writing {
+                            Duration::ZERO
+                        } else {
+                            l.last_seen.elapsed()
+                        }
+                    })
+                    .unwrap_or_default();
                 if silent > KEEPALIVE_TIMEOUT {
                     return anyhow!("the remote babysit stopped responding");
                 }
@@ -882,6 +1074,26 @@ where
         ReadEnd::Exit(code) => Ok(Some(code)),
         ReadEnd::Error(message) => bail!("the remote babysit refused: {message}"),
     }
+}
+
+/// Writes output to `stdout` for [`exec`]. While its reader does not take
+/// it (its pipe is full), no frame is read and the peer's silence is ours:
+/// that time does not count for the keepalive (`liveness` says so, and its
+/// clock restarts once written).
+async fn write_output<O: AsyncWrite + Unpin>(
+    liveness: &Mutex<Liveness>,
+    stdout: &mut O,
+    bytes: &[u8],
+) -> Result<()> {
+    if let Ok(mut l) = liveness.lock() {
+        l.writing = true;
+    }
+    let written = stdout_write(stdout, bytes).await;
+    if let Ok(mut l) = liveness.lock() {
+        l.writing = false;
+        l.last_seen = Instant::now();
+    }
+    written
 }
 
 async fn stdout_write<O: AsyncWrite + Unpin>(stdout: &mut O, bytes: &[u8]) -> Result<()> {
@@ -940,6 +1152,10 @@ impl Transport for TailnetTransport {
 
     fn set_log_flags(&self, host: &str, flags: super::LogFlags) {
         self.filterless.set(host, flags);
+    }
+
+    fn reset_log_flags(&self, host: &str) {
+        self.filterless.reset(host);
     }
 
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {

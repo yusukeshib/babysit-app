@@ -23,7 +23,10 @@
 //!
 //! The pauses before a host is tried again after a failure end early when
 //! the engine's [`Wake`] says the network may work again; the polls of a
-//! host that answers keep their interval.
+//! host that answers keep their interval. A host whose stream worked and
+//! then ended reconnects quietly ([`RECONNECTING`] after
+//! [`RECONNECT_GRACE`]) until its reconnects keep failing
+//! ([`RECONNECT_FAILURES`], [`RECONNECT_LIMIT`]): then the list shows why.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +40,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use serde_json::Value;
 
 use crate::framing::Framer;
-use crate::transport::{ProcessFailed, SessionInfo, SessionScope, Transport};
+use crate::transport::{SessionInfo, SessionScope, Transport, is_unsupported, is_usage_error};
 use crate::wake::Wake;
 
 /// How many bytes of each `cmd` element the list asks for (`--cmd-max`,
@@ -86,6 +89,18 @@ pub const RECONNECT_GRACE: Duration = if cfg!(test) {
 };
 /// What the list says of such a host after [`RECONNECT_GRACE`].
 pub const RECONNECTING: &str = "reconnecting\u{2026}";
+/// How many reconnects in a row of a host whose stream worked in this run
+/// may fail (end before `hello`) before the list shows why, in place of
+/// [`RECONNECTING`]; it is still tried again.
+const RECONNECT_FAILURES: u32 = 5;
+/// How long such a host may stay down before the list shows why at its
+/// next failed reconnect (whichever of this and [`RECONNECT_FAILURES`]
+/// comes first). (Short in tests.)
+const RECONNECT_LIMIT: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_secs(60)
+};
 /// What the list says of a host that is not followed because `babysit
 /// hosts` reports it offline (see [`HostSessions::set_offline`]).
 pub const OFFLINE: &str = "offline";
@@ -123,7 +138,8 @@ pub enum HostEvent {
     /// The stream of a host whose stream worked in this run ended: it
     /// reconnects. The list is not followed meanwhile, but no error shows
     /// (a [`HostEvent::Disconnected`] with [`RECONNECTING`] follows after
-    /// [`RECONNECT_GRACE`] if it is still down).
+    /// [`RECONNECT_GRACE`] if it is still down, and one with the reason
+    /// once its reconnects keep failing, see [`RECONNECT_FAILURES`]).
     Reconnecting,
     /// The stream's first line: the host has `babysit events`.
     Hello,
@@ -458,12 +474,6 @@ impl HostSessions {
     }
 }
 
-/// Whether `e` is babysit rejecting the command line ([`ProcessFailed`]).
-fn is_usage_error(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<ProcessFailed>()
-        .is_some_and(ProcessFailed::is_usage_error)
-}
-
 /// How one `babysit events` stream of a host ended.
 enum StreamEnd {
     /// The receiver went away.
@@ -473,7 +483,10 @@ enum StreamEnd {
     /// The host's babysit rejected the command line (a usage error): it
     /// has no `events`, or not its arguments.
     Rejected,
-    /// The stream could not start (the transport has no events).
+    /// The transport has no events at all
+    /// ([`crate::transport::Unsupported`]). A stream that could not start
+    /// for another reason (babysit could not be started) is
+    /// [`StreamEnd::Ended`].
     NoEvents,
 }
 
@@ -527,6 +540,14 @@ enum Need {
 /// `events` tried again every [`EVENTS_RETRY`]. A transport whose stream
 /// cannot start is asked for every session, then polled, the same way.
 /// `wake` ends the pause after a stream that ended early.
+///
+/// A host whose stream worked in this run and ends shows no error while
+/// it reconnects ([`HostEvent::Reconnecting`]), then [`RECONNECTING`]
+/// after [`RECONNECT_GRACE`], and why it fails once [`RECONNECT_FAILURES`]
+/// reconnects in a row failed or it has been down for [`RECONNECT_LIMIT`]
+/// (at a failure), while it is still tried again. Each `hello` forgets the
+/// `babysit log` flags the host rejected
+/// ([`Transport::reset_log_flags`]): babysit there may have been upgraded.
 ///
 /// Its first stream asks for the sessions that have not finished
 /// ([`RUNNING_WINDOW`]); one that reconnects for those changed since the
@@ -625,9 +646,13 @@ async fn follow_host<T: Transport>(
     // the next `hello`), and whether the list says so yet.
     let down = Cell::new(None::<Instant>);
     let told = Cell::new(false);
+    // Its reconnects that failed in a row since it went down.
+    let failures = Cell::new(0u32);
     let on_hello = || {
         down.set(None);
         told.set(false);
+        failures.set(0);
+        transport.reset_log_flags(host);
     };
     loop {
         let scope = flags.scope(if events_all {
@@ -657,11 +682,24 @@ async fn follow_host<T: Transport>(
                 let sent = if worked {
                     // Routine: shown only if it lasts (see `with_grace`).
                     eprintln!("babysit-app: {host}: {why}; reconnecting");
-                    if down.get().is_none() {
-                        down.set(Some(Instant::now()));
-                        send(HostEvent::Reconnecting)
-                    } else {
-                        true
+                    match down.get() {
+                        None => {
+                            down.set(Some(Instant::now()));
+                            send(HostEvent::Reconnecting)
+                        }
+                        Some(since) => {
+                            failures.set(failures.get() + 1);
+                            if failures.get() >= RECONNECT_FAILURES
+                                || since.elapsed() >= RECONNECT_LIMIT
+                            {
+                                // Not routine any more: why, from now on
+                                // (no `RECONNECTING` over it).
+                                told.set(true);
+                                send(HostEvent::Disconnected(why))
+                            } else {
+                                true
+                            }
+                        }
                     }
                 } else {
                     send(HostEvent::Disconnected(why))
@@ -837,9 +875,17 @@ async fn follow_events<T: Transport, S: Fn(HostEvent) -> bool>(
     let requested = Instant::now();
     // A stream after one that delivered: its window covers the time since.
     let reconnect = last_seen.is_some();
-    // A transport without events says so here.
-    let Ok(mut stream) = transport.events(host, scope) else {
-        return StreamEnd::NoEvents;
+    // A transport without events says so here; another failure here (the
+    // CLI could not be started) is the host's.
+    let mut stream = match transport.events(host, scope) {
+        Ok(stream) => stream,
+        Err(e) if is_unsupported(&e) => return StreamEnd::NoEvents,
+        Err(e) => {
+            return StreamEnd::Ended {
+                hello: false,
+                why: format!("{e:#}"),
+            };
+        }
     };
     let mut hello = false;
     let mut snapshot = false;
@@ -1172,7 +1218,8 @@ mod tests {
     use futures::future::{Either, select};
 
     use crate::transport::{
-        Attachment, LogStream, RunSpec, SessionRef, SessionStatus, StreamGuard,
+        Attachment, LogStream, ProcessFailed, RunSpec, SessionRef, SessionStatus, StreamGuard,
+        Unsupported,
     };
 
     /// What one `babysit events` of [`Host`] does.
@@ -1217,6 +1264,11 @@ mod tests {
         /// `events` cannot start (fails at once, as a transport without
         /// events does).
         no_events: bool,
+        /// `events` fails at once as babysit that cannot be started does
+        /// (counted in `events`).
+        spawn_fails: bool,
+        /// [`Transport::reset_log_flags`] calls.
+        resets: AtomicUsize,
         /// What feeds the last [`Stream::Fed`] stream.
         fed: Mutex<Option<UnboundedSender<Vec<u8>>>>,
         /// `list` calls that were not rejected wait while set.
@@ -1237,6 +1289,8 @@ mod tests {
                 rejected: AtomicUsize::new(0),
                 scopes: Mutex::new(Vec::new()),
                 no_events: false,
+                spawn_fails: false,
+                resets: AtomicUsize::new(0),
                 fed: Mutex::new(None),
                 hold_list: std::sync::atomic::AtomicBool::new(false),
                 lists_started: AtomicUsize::new(0),
@@ -1332,7 +1386,11 @@ mod tests {
         }
         fn events(&self, _: &str, scope: SessionScope) -> Result<LogStream> {
             if self.no_events {
-                anyhow::bail!("no session events here");
+                return Err(Unsupported("no session events here".into()).into());
+            }
+            if self.spawn_fails {
+                self.events.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("spawning babysit events: No such file or directory");
             }
             if let Some(rejected) = self.rejects("events", scope) {
                 return Ok(LogStream {
@@ -1392,6 +1450,9 @@ mod tests {
         }
         async fn kill(&self, _: &SessionRef) -> Result<()> {
             Ok(())
+        }
+        fn reset_log_flags(&self, _: &str) {
+            self.resets.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -1599,7 +1660,9 @@ mod tests {
     }
 
     /// One that stays down past [`RECONNECT_GRACE`] (its reconnects fail
-    /// before `hello`) says it reconnects, once, without the raw reason.
+    /// before `hello`) says it reconnects, once, without the raw reason
+    /// (fewer than [`RECONNECT_FAILURES`] reconnects failed: 100, 200 and
+    /// 400 ms apart, past the grace of 600 ms).
     #[test]
     fn a_stream_down_past_the_grace_shows_reconnecting() {
         let host = Host::new([
@@ -1610,8 +1673,8 @@ mod tests {
                 stderr: "connection refused".into(),
             }),
         ]);
-        let started = Instant::now();
-        let seen = watch_until(&host, |_| started.elapsed() > RECONNECT_GRACE * 3);
+        // The stream that worked, then four failed reconnects.
+        let seen = watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 5);
         let told: Vec<&HostEvent> = seen
             .iter()
             .filter(|e| matches!(e, HostEvent::Disconnected(_)))
@@ -1622,6 +1685,63 @@ mod tests {
             "{seen:?}"
         );
         assert_eq!(applied(&seen).errors["ts://h"], RECONNECTING);
+    }
+
+    /// One whose reconnects keep failing shows why after
+    /// [`RECONNECT_FAILURES`] of them in a row (after [`RECONNECTING`]),
+    /// and is still tried again.
+    #[test]
+    fn a_stream_that_keeps_failing_to_reconnect_shows_why() {
+        let host = Host::new([
+            Stream::Ends,
+            Stream::Fails(ProcessFailed {
+                command: "babysit events".into(),
+                code: Some(255),
+                stderr: "connection refused".into(),
+            }),
+        ]);
+        // The stream that worked and five failed reconnects, then a little
+        // longer: the fifth is told.
+        let mut fifth = None;
+        let seen = watch_until(&host, |h| {
+            h.events.load(Ordering::SeqCst) > RECONNECT_FAILURES as usize
+                && fifth.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(100)
+        });
+        let told: Vec<&HostEvent> = seen
+            .iter()
+            .filter(|e| matches!(e, HostEvent::Disconnected(_)))
+            .collect();
+        assert_eq!(told.len(), 2, "{seen:?}");
+        assert_eq!(told[0], &HostEvent::Disconnected(RECONNECTING.into()));
+        assert!(
+            matches!(told[1], HostEvent::Disconnected(why) if why.contains("connection refused")),
+            "{seen:?}"
+        );
+        assert!(applied(&seen).errors["ts://h"].contains("connection refused"));
+    }
+
+    /// Each `hello` forgets the `babysit log` flags the host rejected: its
+    /// babysit may have been upgraded.
+    #[test]
+    fn each_hello_forgets_the_rejected_log_flags() {
+        let host = Host::new([Stream::Ends, Stream::Works]);
+        watch_until(&host, |h| h.resets.load(Ordering::SeqCst) >= 2);
+        assert_eq!(host.events.load(Ordering::SeqCst), 2);
+    }
+
+    /// A stream that cannot start for another reason than a transport
+    /// without events (babysit cannot be started) is the host's error,
+    /// tried again; the list is not polled.
+    #[test]
+    fn a_stream_that_fails_to_start_is_an_error() {
+        let mut host = Host::new([Stream::Works]);
+        host.spawn_fails = true;
+        let seen = watch_until(&host, |h| h.events.load(Ordering::SeqCst) >= 3);
+        assert_eq!(host.lists.load(Ordering::SeqCst), 0);
+        assert!(
+            matches!(&seen[0], HostEvent::Disconnected(why) if why.contains("spawning babysit events")),
+            "{seen:?}"
+        );
     }
 
     /// A host whose stream never worked in this run shows its error at

@@ -271,7 +271,9 @@ fn put(line: &mut Vec<char>, cursor: &mut usize, c: char) {
 
 /// The Log view's lines, each at most [`MAX_LINE_CHARS`] characters, keyed
 /// by where they start in the output (their keys stay when earlier output is
-/// put in front). At most [`LOG_MAX_BYTES`] of text are kept: new lines at
+/// put in front). At most [`LOG_MAX_BYTES`] are kept, each line counted
+/// with its text and [`LOG_LINE_OVERHEAD`] (so a log of many short lines
+/// is bounded in memory as well as one of long ones): new lines at
 /// the end push the first ones out ([`Self::push`]), and of earlier output
 /// put in front only the newest lines that fit ([`Self::prepend`]), so the
 /// end the view follows is never what goes. Once lines were left out for
@@ -287,7 +289,8 @@ pub struct LogBuffer {
     id: u64,
     /// Changes with the lines.
     rev: u64,
-    /// The bytes of text kept.
+    /// What the lines kept cost: their text and [`LOG_LINE_OVERHEAD`]
+    /// each ([`Self::cost`]).
     bytes: usize,
     max_bytes: usize,
     /// Lines were left out to keep within the bound (see
@@ -295,10 +298,16 @@ pub struct LogBuffer {
     kept_all: bool,
 }
 
-/// The most text a Log view keeps (bytes; about 50,000 lines of a typical
-/// log): enough to scroll back through a long build, bounded for a process
-/// that prints for days.
+/// The most a Log view keeps (bytes of text and [`LOG_LINE_OVERHEAD`] per
+/// line; about 50,000 lines of a typical log): enough to scroll back
+/// through a long build, bounded for a process that prints for days.
 pub const LOG_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// What a Log line costs besides its text, as [`LogBuffer`] counts it
+/// toward its bound: its entry (where it starts, and its string's pointer,
+/// length and capacity, 32 bytes) and about what its allocation takes
+/// beyond the text. A log of empty lines would otherwise be kept by the
+/// million.
+pub const LOG_LINE_OVERHEAD: usize = 48;
 /// Longer lines are cut (with `…`).
 pub const MAX_LINE_CHARS: usize = 2000;
 
@@ -309,7 +318,8 @@ impl Default for LogBuffer {
 }
 
 impl LogBuffer {
-    /// A buffer keeping at most `max_bytes` of text (at least one line).
+    /// A buffer keeping at most `max_bytes` (text and
+    /// [`LOG_LINE_OVERHEAD`] per line), and at least one line.
     pub fn new(max_bytes: usize) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Self {
@@ -359,17 +369,22 @@ impl LogBuffer {
         }
     }
 
+    /// What a line with `text` costs toward the bound.
+    fn cost(text: &str) -> usize {
+        text.len() + LOG_LINE_OVERHEAD
+    }
+
     /// Adds the line starting at `start` at the end. Returns how many lines
     /// went from the front to keep within the bound.
     pub fn push(&mut self, text: String, start: u64) -> usize {
         let text = Self::cut(text);
-        self.bytes += text.len();
+        self.bytes += Self::cost(&text);
         self.lines.push_back((start, text));
         self.rev += 1;
         let mut dropped = 0;
         while self.bytes > self.max_bytes && self.lines.len() > 1 {
             let (_, t) = self.lines.pop_front().expect("more than one line");
-            self.bytes -= t.len();
+            self.bytes -= Self::cost(&t);
             dropped += 1;
         }
         if dropped > 0 {
@@ -389,11 +404,11 @@ impl LogBuffer {
         let mut added = 0;
         for (start, text) in lines.into_iter().rev() {
             let text = Self::cut(text);
-            if self.bytes + text.len() > self.max_bytes {
+            if self.bytes + Self::cost(&text) > self.max_bytes {
                 self.kept_all = true;
                 break;
             }
-            self.bytes += text.len();
+            self.bytes += Self::cost(&text);
             self.lines.push_front((start, text));
             added += 1;
         }
@@ -1475,7 +1490,8 @@ mod tests {
     /// [`MAX_LINE_CHARS`].
     #[test]
     fn log_buffer_keeps_its_end_within_its_bound() {
-        let mut b = LogBuffer::new(6);
+        // Three lines of two characters.
+        let mut b = LogBuffer::new(3 * (2 + LOG_LINE_OVERHEAD));
         for i in 0..5u64 {
             let dropped = b.push(format!("l{i}"), 10 * i);
             assert_eq!(dropped, usize::from(i == 3 || i == 4), "{i}");
@@ -2856,7 +2872,8 @@ mod tests {
     /// front keeps only its newest lines that fit.
     #[test]
     fn a_log_buffer_that_left_lines_out_loads_no_more() {
-        let mut b = LogBuffer::new(100);
+        // 100 bytes of text in three lines.
+        let mut b = LogBuffer::new(100 + 3 * LOG_LINE_OVERHEAD);
         b.push("x".repeat(60), 100);
         b.push("y".repeat(30), 200);
         assert!(!b.kept_all());
@@ -2880,11 +2897,32 @@ mod tests {
         assert_eq!(v["lines"][0]["more"], false);
 
         // Pushed out at the end first: the same.
-        let mut b = LogBuffer::new(10);
+        let mut b = LogBuffer::new(10 + 2 * LOG_LINE_OVERHEAD);
         b.push("12345678".into(), 0);
         assert_eq!(b.push("abc".into(), 9), 1);
         assert!(b.kept_all());
         assert_eq!(b.prepend(vec![(0, "1".into())]), 0);
+    }
+
+    /// Every line counts [`LOG_LINE_OVERHEAD`] beside its text: a log of
+    /// empty lines is bounded too, not only one of long lines.
+    #[test]
+    fn a_log_buffer_counts_each_line_beside_its_text() {
+        let mut b = LogBuffer::new(10 * LOG_LINE_OVERHEAD);
+        for i in 0..1000u64 {
+            b.push(String::new(), i);
+        }
+        assert_eq!(b.len(), 10);
+        assert_eq!(b.first_start(), Some(990));
+        assert!(b.kept_all());
+
+        let mut b = LogBuffer::new(10 * LOG_LINE_OVERHEAD);
+        b.push("z".into(), 100);
+        let earlier = (0..20u64).map(|i| (i, String::new())).collect();
+        // Eight empty lines fit beside the one of a single character (nine
+        // would be a byte too many).
+        assert_eq!(b.prepend(earlier), 8);
+        assert_eq!(b.first_start(), Some(12));
     }
 
     /// Flags a host's babysit rejects are dropped a level at a time and

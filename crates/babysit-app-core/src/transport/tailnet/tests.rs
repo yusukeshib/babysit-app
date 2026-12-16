@@ -617,6 +617,8 @@ fn learned_addresses_are_kept_in_the_address_file() {
     let t = TailnetTransport::with_address_file(&file);
     assert_eq!(t.address(HOST), Some(addr));
     async_io::block_on(t.hosts(&[HOST.to_owned()])).unwrap();
+    // Written on a thread of its own.
+    t.saved();
     // The next start dials what was learned.
     let next = TailnetTransport::with_address_file(&file);
     assert_eq!(
@@ -631,6 +633,116 @@ fn learned_addresses_are_kept_in_the_address_file() {
         None
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only addresses Tailscale gives are learned: a host reported elsewhere
+/// is dialed by name.
+#[test]
+fn only_tailnet_addresses_are_learned() {
+    for ip in [
+        "100.64.0.1",
+        "100.127.255.254",
+        "100.100.100.100",
+        "fd7a:115c:a1e0::1",
+    ] {
+        assert!(is_tailnet_ip(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in [
+        "100.63.255.255",
+        "100.128.0.1",
+        "192.168.1.5",
+        "127.0.0.1",
+        "fd7a:115c:a1e1::1",
+        "::1",
+    ] {
+        assert!(!is_tailnet_ip(ip.parse().unwrap()), "{ip}");
+    }
+    let t = serve(|c| {
+        let rows = json!([
+            {"host": "ts://a", "name": "a", "ipv4": "100.64.0.1"},
+            {"host": "ts://lan", "name": "lan", "ipv4": "192.168.1.5"}
+        ]);
+        c.send(STDOUT, rows.to_string().as_bytes());
+        c.exit(0);
+    });
+    let hosts = async_io::block_on(t.hosts(&[HOST.to_owned()])).unwrap();
+    assert!(hosts.iter().any(|h| h.host == "ts://lan"), "{hosts:?}");
+    assert_eq!(t.address("ts://lan"), None);
+    assert_eq!(
+        t.address("ts://a"),
+        Some(SocketAddr::from(([100, 64, 0, 1], PORT)))
+    );
+}
+
+/// A known address that fails (the node may have another one now) is
+/// followed by a dial of the host's MagicDNS name; where that leads is
+/// dialed from then on, or the name when it is not a tailnet address.
+#[test]
+fn a_failing_address_is_dialed_by_name_again() {
+    let t = TailnetTransport::new();
+    // Refused: nothing listens there.
+    let stale = SocketAddr::from(([127, 0, 0, 1], 1));
+    t.set_address(HOST, stale);
+    t.set_name_address(
+        "babysit-h",
+        listen(vec![Box::new(|c: &mut Conn| {
+            assert_eq!(c.args(), ["kill", "-s", "s1"]);
+            c.exit(0);
+        })]),
+    );
+    async_io::block_on(t.kill(&session())).unwrap();
+    // The name led to a loopback address: the stale one is forgotten.
+    assert_eq!(t.address(HOST), None);
+
+    // A tailnet address the name led to replaces the stale one, unless
+    // another connect changed it meanwhile.
+    let now = SocketAddr::from(([100, 64, 0, 9], 40000));
+    t.set_address(HOST, stale);
+    t.relearn(HOST, stale, Some(now));
+    let learned = SocketAddr::from(([100, 64, 0, 9], PORT));
+    assert_eq!(t.address(HOST), Some(learned));
+    t.relearn(
+        HOST,
+        stale,
+        Some(SocketAddr::from(([100, 64, 0, 10], PORT))),
+    );
+    assert_eq!(t.address(HOST), Some(learned));
+
+    // Both fail: the error says so of each.
+    let t = TailnetTransport::new();
+    t.set_address(HOST, stale);
+    t.set_name_address("babysit-h", stale);
+    let e = async_io::block_on(t.kill(&session())).unwrap_err();
+    let text = format!("{e:#}");
+    assert!(text.contains("babysit-h:7447"), "{text}");
+    assert!(text.contains("127.0.0.1:1"), "{text}");
+}
+
+/// A stream's reader that does not take its output for longer than
+/// [`KEEPALIVE_TIMEOUT`] does not end the connection: the peer, which
+/// keeps pinging, is not silent; only nothing is read meanwhile.
+#[test]
+fn a_slow_reader_is_not_a_silent_peer() {
+    const CHUNK: usize = 32 * 1024;
+    const CHUNKS: usize = 32;
+    let t = serve(|c| {
+        // More than the stream's pipe holds: the reading waits for its
+        // reader.
+        for i in 0..CHUNKS {
+            c.send(STDOUT, &vec![b'a' + (i % 26) as u8; CHUNK]);
+        }
+        for _ in 0..30 {
+            c.send(PING, &[]);
+            std::thread::sleep(KEEPALIVE_INTERVAL);
+        }
+        c.exit(0);
+    });
+    let mut log = t.log(&session(), 0, true).unwrap();
+    std::thread::sleep(KEEPALIVE_TIMEOUT * 3);
+    let mut out = Vec::new();
+    async_io::block_on(log.reader.read_to_end(&mut out)).unwrap();
+    assert_eq!(out.len(), CHUNK * CHUNKS);
+    async_io::block_on(log.guard.finish()).unwrap();
 }
 
 #[test]
