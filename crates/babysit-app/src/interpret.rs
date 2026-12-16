@@ -1839,7 +1839,7 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
         .mt(px(TITLEBAR_HEIGHT))
         .w(px(p.width.unwrap_or(440.)))
         .max_w(relative(1.))
-        .flex_shrink()
+        .flex_shrink_1()
         .min_h_0()
         .flex()
         .flex_col();
@@ -1926,17 +1926,21 @@ pub(crate) fn sheet_scroll() -> ScrollHandle {
 
 /// A sheet's children, one under the other, scrolling when they are
 /// taller than the room the sheet has.
-fn sheet_content(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> Stateful<Div> {
-    div()
+fn sheet_content(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
+    let d = div()
         .id(env.element_id(&format!("{}-content", node.id)))
         .flex()
         .flex_col()
-        .flex_shrink()
+        .flex_shrink_1()
         .min_h_0()
         .gap(px(p.gap.unwrap_or(12.)))
         .overflow_y_scroll()
         .track_scroll(&sheet_scroll())
-        .children(children(node, env, cx))
+        .children(children(node, env, cx));
+    // Window tests find it to check that it fits the window.
+    #[cfg(test)]
+    let d = d.test_support();
+    d.into_any_element()
 }
 
 fn sheet_drag_offset(cx: &App) -> Pixels {
@@ -2011,7 +2015,7 @@ fn bottom_sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement 
         .relative()
         .w_full()
         .min_h(relative(bottom::MIN_HEIGHT))
-        .flex_shrink()
+        .flex_shrink_1()
         .flex()
         .flex_col()
         .pt(px(13.))

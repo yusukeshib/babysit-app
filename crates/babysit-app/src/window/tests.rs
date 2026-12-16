@@ -4114,9 +4114,15 @@ fn a_sheet_taller_than_a_phone_scrolls_and_keeps_its_done(cx: &mut TestAppContex
     view.update(cx, |v, _| v.touch = true);
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(240.)));
     redraw(cx, &view);
-    action(cx, &view, json!("show_settings"), None);
-    redraw(cx, &view);
-    assert_eq!(pages(cx, &view).0, true, "compact");
+    // It rises from the bottom (300 ms).
+    let open = |cx: &mut VisualTestContext| {
+        action(cx, &view, json!("show_settings"), None);
+        redraw(cx, &view);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        redraw(cx, &view);
+    };
+    open(cx);
+    assert!(pages(cx, &view).0, "compact");
     let bounds = |cx: &mut VisualTestContext, id: &str| {
         cx.update(|window, _| {
             find(window, &[], &id.to_owned().into())
@@ -4125,12 +4131,27 @@ fn a_sheet_taller_than_a_phone_scrolls_and_keeps_its_done(cx: &mut TestAppContex
         })
     };
     let done = bounds(cx, "settings-done");
-    assert!(done.top() >= gpui_kit::px(0.), "Done on the screen: {done:?}");
+    assert!(
+        done.top() >= gpui_kit::px(0.),
+        "Done on the screen: {done:?}"
+    );
     let content = bounds(cx, "settings-sheet-content");
     assert!(
         content.bottom() <= gpui_kit::px(240.),
         "the content fits the window: {content:?}"
     );
+    let scroll = crate::interpret::sheet_scroll();
+    assert!(
+        scroll.max_offset().y > gpui_kit::px(0.),
+        "the rest scrolls into view"
+    );
+    // Scrolled down, it opens again at its top.
+    scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), -scroll.max_offset().y));
+    action(cx, &view, json!("hide_settings"), None);
+    redraw(cx, &view);
+    open(cx);
+    assert_eq!(scroll.offset().y, gpui_kit::px(0.), "opens at its top");
+    assert!(bounds(cx, "settings-done").top() >= gpui_kit::px(0.));
 }
 
 /// The push or pop sliding, if any.
