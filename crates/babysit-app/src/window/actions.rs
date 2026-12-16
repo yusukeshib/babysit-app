@@ -237,9 +237,10 @@ impl WindowView {
                     self.reapply_at = Some(rev);
                 }
             }
-            (Then::ReachedStart(list), _) => {
+            (Then::ReachedStart(list), result) => {
+                let rev = result.ok().and_then(|r| r["rev"].as_u64());
                 if let Some(entry) = self.lists.get_mut(&list) {
-                    entry.reach_pending = false;
+                    entry.reach_answered(rev, self.rev);
                 }
             }
             _ => {}
