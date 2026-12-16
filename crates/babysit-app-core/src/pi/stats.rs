@@ -1,23 +1,22 @@
 //! The status line of pi's interactive footer, from what pi answers over
-//! RPC: `↑945k ↓2.6M R645M W7.6M CH98.8% $246.322 (sub) 54.6%/1.0M (auto)`
-//! and `claude-opus-5-5 • high`.
+//! RPC: `$246.322 (sub) 54.6%/1.0M (auto)` and
+//! `anthropic/claude-opus-5-5 • high`.
 //!
-//! pi (1.9.0, `modes/interactive/components/footer.js`) builds it from
-//! - the session's usage totals: input, output, cache read and cache write
-//!   tokens and the cost (`get_session_stats` `tokens` / `cost`, which add up
-//!   the same entries the footer does);
-//! - the cache hit rate of the latest assistant message: cache read /
-//!   (input + cache read + cache write) of its `usage`;
+//! pi (1.9.0, `modes/interactive/components/footer.js`) builds its footer
+//! from the parts below and, before them, the session's token totals and
+//! the latest message's cache hit rate, which the app leaves out:
+//! - the session's cost (`get_session_stats` `cost`, which adds up the same
+//!   entries the footer does);
 //! - the context usage (`get_session_stats` `contextUsage`: percent, or
 //!   `?` right after a compaction, and the window, else the model's);
-//! - the model id and, for reasoning models, the thinking level
-//!   (`get_state`), and ` (auto)` while auto-compaction is on.
+//! - the provider and model id (pi shows the id alone) and, for reasoning
+//!   models, the thinking level (`get_state`), and ` (auto)` while auto-compaction is on.
 //!
 //! Until pi has answered `get_session_stats` (a deck session right after it
 //! opens, a read-only session whose output holds no answer yet), the line
 //! shows what the transcript itself tells ([`Observed`]): the context the
 //! latest assistant message used, as pi's `getContextUsage` counts it, and
-//! its model. The usage totals and the cost are left out: a read-only
+//! its model. The cost is left out: a read-only
 //! transcript may hold only part of the session.
 //!
 //! Every number is formatted as pi formats it ([`format_tokens`], one
@@ -85,14 +84,6 @@ fn num(v: Option<&Value>) -> u64 {
     v.and_then(|v| v.as_f64()).map_or(0, |f| f.max(0.0) as u64)
 }
 
-/// The cache hit rate in percent of an assistant message's `usage`, when it
-/// had prompt tokens.
-pub fn cache_hit_rate(usage: &Value) -> Option<f64> {
-    let get = |k: &str| usage.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-    let prompt = get("input") + get("cacheRead") + get("cacheWrite");
-    (prompt > 0.0).then(|| get("cacheRead") / prompt * 100.0)
-}
-
 /// pi's context tokens of an assistant message's `usage`
 /// (`calculateContextTokens`): its `totalTokens`, else the sum of its parts.
 fn context_tokens(usage: &Value) -> u64 {
@@ -104,26 +95,25 @@ fn context_tokens(usage: &Value) -> u64 {
 }
 
 /// What the transcript itself tells about the status line, as pi's footer
-/// reads it from the session's entries: the latest assistant message's
-/// `usage` (pi's `CH`), the context it used and its model. Kept by the
-/// reducer for every kind of session, the same way.
+/// reads it from the session's entries: the context the latest assistant
+/// message used and its model. Kept by the reducer for every kind of
+/// session, the same way.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Observed {
-    /// The `usage` of the latest assistant message.
-    pub usage: Option<Value>,
     /// The context tokens of the latest assistant message that counts for
     /// pi's context usage (not aborted or failed, more than 0 tokens);
     /// `Some(None)` after a compaction, until the next such message.
     pub context_tokens: Option<Option<u64>>,
     /// The `model` id of the latest assistant message.
     pub model: Option<String>,
+    /// The `provider` of the latest assistant message that has a model.
+    pub provider: Option<String>,
 }
 
 impl Observed {
     /// Takes in an assistant message (its `message` object).
     pub fn assistant(&mut self, message: &Value) {
         if let Some(u) = message.get("usage").filter(|u| u.is_object()) {
-            self.usage = Some(u.clone());
             let stop = message.get("stopReason").and_then(Value::as_str);
             let tokens = context_tokens(u);
             if !matches!(stop, Some("aborted" | "error")) && tokens > 0 {
@@ -136,6 +126,11 @@ impl Observed {
             .filter(|m| !m.is_empty())
         {
             self.model = Some(m.to_owned());
+            self.provider = message
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
         }
     }
 
@@ -156,19 +151,16 @@ pub struct StatsData {
     /// There is a line to show: pi has answered `get_session_stats`, or
     /// the transcript has an assistant message (else the texts are empty).
     pub available: bool,
-    /// `↑945k ↓2.6M R645M W7.6M CH98.8% $246.322 54.6%/1.0M (auto)`:
-    /// input, output, cache read and cache write tokens, the latest
-    /// message's cache hit rate, the cost, context usage / window.
+    /// `$246.322 54.6%/1.0M (auto)`: the cost, context usage / window.
     pub text: String,
-    /// `text` without the context usage (`↑945k ... $246.322`), which pi
-    /// colors on its own.
-    pub usage_text: String,
-    /// The context usage / window (`54.6%/1.0M (auto)`).
+    /// The context usage / window (`54.6%/1.0M (auto)`), which pi colors
+    /// on its own.
     pub context_text: String,
-    /// The session's cost as in `usage_text` (`$246.322`, `$0.000 (sub)`
-    /// on a subscription); empty while pi has not told one.
+    /// The session's cost (`$246.322`, `$0.000 (sub)` on a subscription);
+    /// empty while pi has not told one.
     pub cost_text: String,
-    /// `claude-opus-5-5 • high`: the model id and thinking level.
+    /// `anthropic/claude-opus-5-5 • high`: the provider, model id and
+    /// thinking level.
     pub model_text: String,
     /// `text` and `model_text` on one line.
     pub line: String,
@@ -199,8 +191,8 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
     let model_window = model
         .and_then(|m| m.get("contextWindow"))
         .and_then(Value::as_f64);
-    let (usage_text, cost_text, context_text, percent) = match stats {
-        Some(stats) => from_stats(stats, model, observed.usage.as_ref(), model_window, auto),
+    let (cost_text, context_text, percent) = match stats {
+        Some(stats) => from_stats(stats, model, model_window, auto),
         None if observed.context_tokens.is_none() && observed.model.is_none() => {
             return StatsData::default();
         }
@@ -216,12 +208,23 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
                 Some(None) => (format!("? context{auto}"), None),
                 None => (String::new(), None),
             };
-            (String::new(), String::new(), context_text, percent)
+            (String::new(), context_text, percent)
         }
     };
 
+    // The model with its provider (`anthropic/claude-opus-5-5`), which
+    // tells which account a session bills when one service has several
+    // providers (`anthropic`, `anthropic-personal`).
+    let qualified = |provider: Option<&str>, id: &str| match provider.filter(|p| !p.is_empty()) {
+        Some(p) => format!("{p}/{id}"),
+        None => id.to_owned(),
+    };
     let model_text = match model.and_then(|m| m.get("id")).and_then(Value::as_str) {
         Some(id) => {
+            let provider = model
+                .and_then(|m| m.get("provider"))
+                .and_then(Value::as_str);
+            let id = qualified(provider, id);
             let reasoning = model
                 .and_then(|m| m.get("reasoning"))
                 .and_then(Value::as_bool)
@@ -231,7 +234,7 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
                 .and_then(Value::as_str)
                 .unwrap_or("off");
             if !reasoning {
-                id.to_owned()
+                id
             } else if thinking == "off" {
                 format!("{id} • thinking off")
             } else {
@@ -243,10 +246,11 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
         // level it does not tell.
         None => observed
             .model
-            .clone()
+            .as_deref()
+            .map(|m| qualified(observed.provider.as_deref(), m))
             .unwrap_or_else(|| "no-model".to_owned()),
     };
-    let text = [usage_text.as_str(), context_text.as_str()]
+    let text = [cost_text.as_str(), context_text.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -256,7 +260,6 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
         available: true,
         line: format!("{text}  {model_text}"),
         text,
-        usage_text,
         context_text,
         cost_text,
         model_text,
@@ -275,53 +278,25 @@ fn context_text(percent: Option<f64>, window: u64, auto: &str) -> String {
     }
 }
 
-/// The usage totals and cost, the cost alone, the context usage text and
-/// percent of a `get_session_stats` answer.
+/// The cost, the context usage text and percent of a `get_session_stats`
+/// answer.
 fn from_stats(
     stats: &Value,
     model: Option<&Value>,
-    usage: Option<&Value>,
     model_window: Option<f64>,
     auto: &str,
-) -> (String, String, String, Option<f64>) {
-    let tokens = stats.get("tokens");
-    let t = |k: &str| num(tokens.and_then(|t| t.get(k)));
-    let (input, output, cache_read, cache_write) =
-        (t("input"), t("output"), t("cacheRead"), t("cacheWrite"));
+) -> (String, String, Option<f64>) {
     let cost = stats.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
     let provider = model
         .and_then(|m| m.get("provider"))
         .and_then(Value::as_str);
     let subscription = provider == Some("kimi-coding");
-    let hit = usage.and_then(cache_hit_rate);
-
-    let mut parts = Vec::new();
-    if input > 0 {
-        parts.push(format!("↑{}", format_tokens(input)));
-    }
-    if output > 0 {
-        parts.push(format!("↓{}", format_tokens(output)));
-    }
-    if cache_read > 0 {
-        parts.push(format!("R{}", format_tokens(cache_read)));
-    }
-    if cache_write > 0 {
-        parts.push(format!("W{}", format_tokens(cache_write)));
-    }
-    if (cache_read > 0 || cache_write > 0)
-        && let Some(h) = hit
-    {
-        parts.push(format!("CH{}%", js_fixed(h, 1)));
-    }
     let cost_text = if cost != 0.0 || subscription {
         let sub = if subscription { " (sub)" } else { "" };
         format!("${}{sub}", js_fixed(cost, 3))
     } else {
         String::new()
     };
-    if !cost_text.is_empty() {
-        parts.push(cost_text.clone());
-    }
     let context = stats.get("contextUsage").filter(|c| c.is_object());
     let window = context
         .and_then(|c| c.get("contextWindow"))
@@ -335,12 +310,7 @@ fn from_stats(
         Some(Some(p)) => Some(p.as_f64().unwrap_or(0.0)),
         _ => Some(0.0),
     };
-    (
-        parts.join(" "),
-        cost_text,
-        context_text(percent, window, auto),
-        percent,
-    )
+    (cost_text, context_text(percent, window, auto), percent)
 }
 
 #[cfg(test)]
@@ -348,12 +318,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn status(stats: Option<&Value>, state: Option<&Value>, usage: Option<&Value>) -> Value {
-        let observed = Observed {
-            usage: usage.cloned(),
-            ..Observed::default()
-        };
-        serde_json::to_value(data(stats, state, &observed)).unwrap()
+    fn status(stats: Option<&Value>, state: Option<&Value>) -> Value {
+        serde_json::to_value(data(stats, state, &Observed::default())).unwrap()
     }
 
     /// Before `get_session_stats`: the context usage and the model of the
@@ -367,7 +333,7 @@ mod tests {
             "usage": {"input": 10, "output": 2_000, "cacheRead": 44_000, "cacheWrite": 4_000}}));
         let v = data(None, None, &o);
         assert!(v.available);
-        assert_eq!(v.usage_text, "");
+        assert_eq!(v.cost_text, "");
         assert_eq!(v.text, "50k context (auto)");
         assert_eq!(v.model_text, "claude-opus-5-5");
         assert_eq!(v.context_percent, None);
@@ -388,7 +354,7 @@ mod tests {
         let v = data(None, Some(&state("anthropic", false)), &o);
         assert_eq!(v.text, "80.0%/200k");
         assert_eq!(v.context_text, v.text);
-        assert_eq!(v.model_text, "claude-opus-5-5 • high");
+        assert_eq!(v.model_text, "anthropic/claude-opus-5-5 • high");
         assert!(v.context_warning);
         // After a compaction: unknown until the next assistant message.
         o.compacted();
@@ -399,9 +365,16 @@ mod tests {
         assert_eq!(data(None, None, &o).text, "? context (auto)");
         // pi's answer replaces it all.
         let v = data(Some(&stats()), Some(&state("anthropic", false)), &o);
-        assert_eq!(v.text, "↑945k ↓2.6M R645M W7.6M CH0.0% $246.322 54.6%/1.0M");
+        assert_eq!(v.text, "$246.322 54.6%/1.0M");
         // Its model id stands in for a missing get_state.
         assert_eq!(data(Some(&stats()), None, &o).model_text, "claude-opus-5-5");
+        // With the message's provider, the model is qualified by it.
+        o.assistant(&json!({"role": "assistant", "model": "claude-opus-5-5",
+            "provider": "anthropic-personal", "usage": {"input": 1}}));
+        assert_eq!(
+            data(Some(&stats()), None, &o).model_text,
+            "anthropic-personal/claude-opus-5-5"
+        );
     }
 
     #[test]
@@ -457,13 +430,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cache_hit_of_the_latest_message() {
-        let u = json!({"input": 10, "cacheRead": 988, "cacheWrite": 2});
-        assert_eq!(format!("{:.1}", cache_hit_rate(&u).unwrap()), "98.8");
-        assert_eq!(cache_hit_rate(&json!({"input": 0})), None);
-    }
-
     fn stats() -> Value {
         json!({
             "tokens": {"input": 945_000, "output": 2_600_000, "cacheRead": 645_000_000,
@@ -484,28 +450,22 @@ mod tests {
 
     #[test]
     fn the_footer_line() {
-        let usage = json!({"input": 10, "output": 5, "cacheRead": 988, "cacheWrite": 2});
-        let v = status(
-            Some(&stats()),
-            Some(&state("anthropic", false)),
-            Some(&usage),
-        );
+        let v = status(Some(&stats()), Some(&state("anthropic", false)));
         assert_eq!(v["available"], true);
-        assert_eq!(
-            v["text"],
-            "↑945k ↓2.6M R645M W7.6M CH98.8% $246.322 54.6%/1.0M"
-        );
-        assert_eq!(v["model_text"], "claude-opus-5-5 • high");
+        // The token totals and the cache hit rate are left out.
+        assert_eq!(v["text"], "$246.322 54.6%/1.0M");
+        assert_eq!(v["cost_text"], "$246.322");
+        assert_eq!(v["model_text"], "anthropic/claude-opus-5-5 • high");
         assert_eq!(v["context_warning"], false);
         // Auto-compaction, subscription (kimi-coding only), thinking off.
         let mut st = state("kimi-coding", true);
         st["thinkingLevel"] = json!("off");
-        let v = status(Some(&stats()), Some(&st), Some(&usage));
+        let v = status(Some(&stats()), Some(&st));
+        assert_eq!(v["text"], "$246.322 (sub) 54.6%/1.0M (auto)");
         assert_eq!(
-            v["text"],
-            "↑945k ↓2.6M R645M W7.6M CH98.8% $246.322 (sub) 54.6%/1.0M (auto)"
+            v["model_text"],
+            "kimi-coding/claude-opus-5-5 • thinking off"
         );
-        assert_eq!(v["model_text"], "claude-opus-5-5 • thinking off");
     }
 
     #[test]
@@ -515,22 +475,22 @@ mod tests {
         let s = json!({"tokens": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
                        "cost": 0, "contextUsage": {"tokens": null, "contextWindow": 200_000, "percent": null}});
         let st = json!({"model": {"id": "m", "provider": "p", "reasoning": false}});
-        let v = status(Some(&s), Some(&st), None);
+        let v = status(Some(&s), Some(&st));
         assert_eq!(v["text"], "?/200k (auto)");
-        assert_eq!(v["model_text"], "m");
+        assert_eq!(v["model_text"], "p/m");
         // No context usage at all: 0%, window from the model.
         let s = json!({"tokens": {"input": 5, "output": 0, "cacheRead": 100, "cacheWrite": 0}, "cost": 0.0004});
         let st =
             json!({"model": {"id": "m", "contextWindow": 128_000}, "autoCompactionEnabled": false});
-        let v = status(Some(&s), Some(&st), None);
-        assert_eq!(v["text"], "↑5 R100 $0.000 0.0%/128k");
+        let v = status(Some(&s), Some(&st));
+        assert_eq!(v["text"], "$0.000 0.0%/128k");
         // Nothing from get_session_stats: not shown.
-        let v = status(None, Some(&st), None);
+        let v = status(None, Some(&st));
         assert_eq!(v["available"], false);
         assert_eq!(v["text"], "");
         // Warning and error levels as pi colors them.
         let s = json!({"contextUsage": {"contextWindow": 100, "percent": 91.0}});
-        assert_eq!(status(Some(&s), None, None)["context_error"], true);
-        assert_eq!(status(Some(&s), None, None)["model_text"], "no-model");
+        assert_eq!(status(Some(&s), None)["context_error"], true);
+        assert_eq!(status(Some(&s), None)["model_text"], "no-model");
     }
 }

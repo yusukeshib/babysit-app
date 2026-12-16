@@ -82,7 +82,6 @@ impl ClaudeState {
         StatsData {
             available: self.model.is_some() || self.cost_usd.is_some(),
             text: cost_text.clone(),
-            usage_text: cost_text.clone(),
             cost_text,
             model_text,
             line,

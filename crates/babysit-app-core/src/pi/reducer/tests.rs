@@ -1172,7 +1172,7 @@ fn status_line_from_stats_state_and_the_latest_usage() {
         apply(&mut t, &line(v));
     }
     let s = &t.to_value()["stats"];
-    assert_eq!(s["text"], "↑945k ↓2.6M W2.0k CH99.0% $1.500 54.6%/1.0M");
+    assert_eq!(s["text"], "$1.500 54.6%/1.0M");
     assert_eq!(s["model_text"], "m • high");
     assert!(
         t.items
@@ -1218,7 +1218,7 @@ fn status_line_from_the_latest_assistant_usage() {
         );
     }
     assert_eq!(footer(&events), "46k context (auto)");
-    assert_eq!(model(&events), "m2");
+    assert_eq!(model(&events), "anthropic/m2");
 
     apply(
         &mut events,
@@ -1290,7 +1290,7 @@ fn footer_line_orders_stats_statuses_and_one_line_widgets_like_pi() {
     );
     let v = t.to_value();
     let spans = v["footer"]["spans"].as_array().unwrap();
-    assert_eq!(spans[0]["text"], "↑3.3k ↓1.0M $1.500 ");
+    assert_eq!(spans[0]["text"], "$1.500 ");
     assert_eq!(spans[1]["text"], "75.8%/1.0M (auto)");
     assert_eq!(spans[1]["tint"], "orange");
     assert_eq!(spans[2]["text"], " · ");
@@ -1298,7 +1298,7 @@ fn footer_line_orders_stats_statuses_and_one_line_widgets_like_pi() {
         v["footer"]["text"]
             .as_str()
             .unwrap()
-            .starts_with("↑3.3k ↓1.0M $1.500 75.8%/1.0M (auto) · first ")
+            .starts_with("$1.500 75.8%/1.0M (auto) · first ")
     );
 }
 

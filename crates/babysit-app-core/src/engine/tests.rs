@@ -5729,12 +5729,12 @@ fn read_only_stats_come_from_the_latest_answer_read() {
     });
     assert!(!has_text(&d, "early"));
     assert_eq!(text(&d), "30k context (auto)");
-    assert_eq!(model(&d), "claude-x");
+    assert_eq!(model(&d), "anthropic/claude-x");
     assert_eq!(d["current"]["footer"]["text"], "30k context (auto)");
     deck.act(json!({"name": "load_earlier"})).unwrap();
     let d = deck.data();
     assert!(has_text(&d, "early"));
-    assert_eq!(text(&d), "↑3.0k 10.0%/200k (auto)");
+    assert_eq!(text(&d), "10.0%/200k (auto)");
 
     // Answers in both parts: the later one, before and after loading.
     let fake = Fake::new();
@@ -5757,11 +5757,11 @@ fn read_only_stats_come_from_the_latest_answer_read() {
     let d = deck.wait_data("the tail", |d| {
         d["session"]["status"] == "live" && has_text(d, "after the answer")
     });
-    assert_eq!(text(&d), "↑4.0k 15.0%/200k (auto)");
+    assert_eq!(text(&d), "15.0%/200k (auto)");
     deck.act(json!({"name": "load_earlier"})).unwrap();
     let d = deck.data();
     assert!(has_text(&d, "early"));
-    assert_eq!(text(&d), "↑4.0k 15.0%/200k (auto)");
+    assert_eq!(text(&d), "15.0%/200k (auto)");
 }
 
 // -- Hosts the user adds ------------------------------------------------------

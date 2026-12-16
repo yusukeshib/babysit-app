@@ -346,8 +346,8 @@ skipped.
   field of the window has these keys.
 - **Status line**: one line below the composer, in secondary small text
   (11 pt) with monospaced digits so it does not jitter, as pi's terminal
-  interface's footer: input, output, cache read and cache write tokens,
-  the cache hit rate of the latest message, the cost, context usage /
+  interface's footer without its token totals and cache hit rate: the
+  session's cost, context usage /
   window (orange over 70 %, red over 90 %, pi's thresholds), then the
   extensions' statuses (sorted by key, as pi orders them) and one-line
   widgets below the editor, after a quiet `·` (left); the model with its
