@@ -1,19 +1,35 @@
 #!/bin/bash
 # Builds the distributable babysit DMG for Apple silicon:
-# build -> bundle -> sign (Developer ID, hardened runtime) -> DMG -> sign
-# -> notarize -> staple -> Gatekeeper check.
+# build -> bundle -> sign the app (Developer ID, hardened runtime) ->
+# notarize the app -> staple it -> DMG -> sign the DMG -> notarize the DMG
+# -> staple it -> Gatekeeper check.
 #
-#   scripts/release.sh              # signed and notarized (CI on main)
+#   scripts/release.sh              # all of it, signed and notarized
+#   scripts/release.sh --build      # only build and bundle Babysit.app
+#   scripts/release.sh --sign       # sign, notarize and staple what --build made
 #   scripts/release.sh --unsigned   # local check: ad-hoc app, unsigned DMG
 #   scripts/release.sh --check      # only check that the credentials are set
 #
+# The build runs third-party code (cargo build scripts and proc macros), so
+# it never sees the signing and notarization secrets: --build reads none,
+# and CI runs --sign in a job of its own, on another runner, the only one
+# that gets them. Without an option, the build
+# runs with those variables removed from its environment and before the
+# signing identity is imported.
+#
+# Both the app and the DMG are notarized and get their tickets stapled: the
+# DMG so the download opens offline, the app so it passes Gatekeeper offline
+# once copied out of the DMG (the updater checks a copy with spctl before
+# offering it).
+#
 # Output: target/release/dist/babysit-app-<version>-arm64.dmg (with
 # "-unsigned" before ".dmg" in --unsigned mode). When GITHUB_OUTPUT is set,
-# the path is also written there as `dmg`.
+# the path is also written there as `dmg`. --build leaves the app in
+# target/release/bundle/Babysit.app, where --sign takes it.
 #
 # Version: BABYSIT_APP_VERSION (CFBundleShortVersionString) and
 # BABYSIT_APP_BUILD_NUMBER (CFBundleVersion). Without them: 0.1.<N> and <N>,
-# N = `git rev-list --count HEAD`.
+# N = `git rev-list --count HEAD`. --sign checks that the bundle has them.
 #
 # Signing, one of:
 #   MACOS_CERTIFICATE (base64 .p12 with the "Developer ID Application"
@@ -38,20 +54,30 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { echo "usage: scripts/release.sh [--unsigned | --check]"; }
+usage() { echo "usage: scripts/release.sh [--build | --sign | --unsigned | --check]"; }
 die() { echo "release: error: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
 
-mode=signed
+# What runs: build (build and bundle), sign (sign, notarize and staple the
+# app and the DMG), unsigned_dmg (an unsigned DMG), check (only the
+# credentials).
+build=false sign=false unsigned_dmg=false check=false
 case "${1:-}" in
-  "") ;;
-  --unsigned) mode=unsigned ;;
-  --check) mode=check ;;
+  "") build=true sign=true ;;
+  --build) build=true ;;
+  --sign) sign=true ;;
+  --unsigned) build=true unsigned_dmg=true ;;
+  --check) check=true ;;
   -h | --help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
 
 team_id=${BABYSIT_APP_TEAM_ID:-4TZUUASNPN}
+
+# Every variable that carries a signing or notarization secret.
+secret_vars=(MACOS_CERTIFICATE MACOS_CERTIFICATE_PASSWORD
+  APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER_ID
+  APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID)
 
 # --- Credentials (checked before the long build) ----------------------------
 
@@ -89,10 +115,10 @@ check_credentials() {
   echo "credentials: signing $(set_ BABYSIT_APP_SIGN_IDENTITY && echo BABYSIT_APP_SIGN_IDENTITY || echo MACOS_CERTIFICATE), notarization $notary"
 }
 
-if [ "$mode" != unsigned ]; then
+if $sign || $check; then
   check_credentials
 fi
-[ "$mode" = check ] && exit 0
+$check && exit 0
 
 [ "$(uname -s)" = Darwin ] || die "macOS only"
 [ "$(uname -m)" = arm64 ] || die "the release is arm64 only; run on Apple silicon"
@@ -105,6 +131,7 @@ fi
 BABYSIT_APP_BUILD_NUMBER=${BABYSIT_APP_BUILD_NUMBER:-$BABYSIT_APP_VERSION}
 export BABYSIT_APP_VERSION BABYSIT_APP_BUILD_NUMBER
 version=$BABYSIT_APP_VERSION
+app=target/release/bundle/Babysit.app
 
 work=$(mktemp -d)
 keychain=""
@@ -120,6 +147,73 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# --- Build and bundle ---------------------------------------------------------
+
+if $build; then
+  step "Building Babysit.app $version ($BABYSIT_APP_BUILD_NUMBER)"
+  # Without the secrets: cargo runs build scripts and proc macros of every
+  # dependency.
+  unset_secrets=()
+  for v in "${secret_vars[@]}"; do unset_secrets+=(-u "$v"); done
+  env "${unset_secrets[@]}" scripts/bundle.sh
+fi
+
+[ -d "$app" ] || die "$app does not exist; build it first (scripts/release.sh --build)"
+grep -qw arm64 <<<"$(lipo -archs "$app/Contents/MacOS/babysit-app")" ||
+  die "$app is not an arm64 binary"
+plist_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
+[ "$(plist_value CFBundleShortVersionString)" = "$version" ] &&
+  [ "$(plist_value CFBundleVersion)" = "$BABYSIT_APP_BUILD_NUMBER" ] ||
+  die "$app is not version $version ($BABYSIT_APP_BUILD_NUMBER); build it again with the same BABYSIT_APP_VERSION and BABYSIT_APP_BUILD_NUMBER"
+
+if ! $sign && ! $unsigned_dmg; then
+  echo "built $app $version ($BABYSIT_APP_BUILD_NUMBER), not signed"
+  exit 0
+fi
+
+# --- DMG ----------------------------------------------------------------------
+
+dist=target/release/dist
+mkdir -p "$dist"
+if $sign; then
+  dmg="$dist/babysit-app-$version-arm64.dmg"
+else
+  dmg="$dist/babysit-app-$version-arm64-unsigned.dmg"
+fi
+
+# Packs the app into $dmg with an /Applications link.
+make_dmg() {
+  rm -f "$dmg"
+  step "Creating $dmg"
+  local stage="$work/dmg"
+  rm -rf "$stage"
+  mkdir -p "$stage"
+  ditto "$app" "$stage/Babysit.app"
+  ln -s /Applications "$stage/Applications"
+  # hdiutil sometimes fails with "Resource busy" on CI machines; retry.
+  local attempt
+  for attempt in 1 2 3; do
+    if hdiutil create -volname Babysit -srcfolder "$stage" -fs HFS+ \
+      -format UDZO -ov "$dmg"; then
+      break
+    fi
+    [ "$attempt" = 3 ] && die "hdiutil create failed"
+    sleep 5
+  done
+  hdiutil verify -quiet "$dmg"
+}
+
+if $unsigned_dmg; then
+  make_dmg
+  echo "built $dmg"
+  echo "UNSIGNED: ad-hoc app, unsigned DMG, not notarized. For local checks" \
+    "only; Gatekeeper blocks it on other Macs."
+  [ -n "${GITHUB_OUTPUT:-}" ] && echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+
+# --- Signing identity ---------------------------------------------------------
+
 # The temporary keychain (with a random password) for the imported
 # certificate and the notarization profile; created once, deleted on exit.
 create_keychain() {
@@ -131,8 +225,6 @@ create_keychain() {
   security set-keychain-settings -lut 21600 "$keychain"
   security unlock-keychain -p "$keychain_password" "$keychain"
 }
-
-# --- Signing identity ---------------------------------------------------------
 
 identity=""
 setup_identity() {
@@ -165,78 +257,26 @@ setup_identity() {
     die "MACOS_CERTIFICATE has no valid \"Developer ID Application: ... ($team_id)\" identity"
 }
 
-# --- Build and bundle ---------------------------------------------------------
+setup_identity
 
-if [ "$mode" = signed ]; then
-  setup_identity
-fi
+# --- Sign the app -------------------------------------------------------------
 
-step "Building Babysit.app $version ($BABYSIT_APP_BUILD_NUMBER)"
-scripts/bundle.sh
-app=target/release/bundle/Babysit.app
-grep -qw arm64 <<<"$(lipo -archs "$app/Contents/MacOS/babysit-app")" ||
-  die "$app is not an arm64 binary"
+# Hardened runtime, no entitlements: Metal compiles GPUI's shaders in
+# Apple's own compiler service, and the app needs no JIT, unsigned
+# executable memory, DYLD variables or third-party libraries.
+step "Signing Babysit.app (Developer ID, hardened runtime)"
+codesign --force --options runtime --timestamp --sign "$identity" "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+details=$(codesign --display --verbose=2 "$app" 2>&1)
+grep -q '^Authority=Developer ID Application:' <<<"$details" ||
+  die "Babysit.app is not signed with a Developer ID Application identity"
+grep -q "^TeamIdentifier=$team_id\$" <<<"$details" ||
+  die "Babysit.app is not signed by team $team_id"
+grep -q 'flags=.*runtime' <<<"$details" ||
+  die "Babysit.app lacks the hardened runtime"
 
-if [ "$mode" = signed ]; then
-  # Hardened runtime, no entitlements: Metal compiles GPUI's shaders in
-  # Apple's own compiler service, and the app needs no JIT, unsigned
-  # executable memory, DYLD variables or third-party libraries.
-  step "Signing Babysit.app (Developer ID, hardened runtime)"
-  codesign --force --options runtime --timestamp --sign "$identity" "$app"
-  codesign --verify --deep --strict --verbose=2 "$app"
-  details=$(codesign --display --verbose=2 "$app" 2>&1)
-  grep -q '^Authority=Developer ID Application:' <<<"$details" ||
-    die "Babysit.app is not signed with a Developer ID Application identity"
-  grep -q "^TeamIdentifier=$team_id\$" <<<"$details" ||
-    die "Babysit.app is not signed by team $team_id"
-  grep -q 'flags=.*runtime' <<<"$details" ||
-    die "Babysit.app lacks the hardened runtime"
-fi
+# --- Notarization -------------------------------------------------------------
 
-# --- DMG ----------------------------------------------------------------------
-
-dist=target/release/dist
-mkdir -p "$dist"
-if [ "$mode" = signed ]; then
-  dmg="$dist/babysit-app-$version-arm64.dmg"
-else
-  dmg="$dist/babysit-app-$version-arm64-unsigned.dmg"
-fi
-rm -f "$dmg"
-
-step "Creating $dmg"
-stage="$work/dmg"
-mkdir -p "$stage"
-ditto "$app" "$stage/Babysit.app"
-ln -s /Applications "$stage/Applications"
-# hdiutil sometimes fails with "Resource busy" on CI machines; retry.
-for attempt in 1 2 3; do
-  if hdiutil create -volname Babysit -srcfolder "$stage" -fs HFS+ \
-    -format UDZO -ov "$dmg"; then
-    break
-  fi
-  [ "$attempt" = 3 ] && die "hdiutil create failed"
-  sleep 5
-done
-hdiutil verify -quiet "$dmg"
-
-if [ "$mode" = unsigned ]; then
-  echo "built $dmg"
-  echo "UNSIGNED: ad-hoc app, unsigned DMG, not notarized. For local checks" \
-    "only; Gatekeeper blocks it on other Macs."
-  [ -n "${GITHUB_OUTPUT:-}" ] && echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
-  exit 0
-fi
-
-step "Signing the DMG"
-codesign --force --timestamp --sign "$identity" "$dmg"
-codesign --verify --strict --verbose=2 "$dmg"
-
-# --- Notarize and staple ------------------------------------------------------
-
-# The DMG is the one thing notarized: Apple's ticket covers the DMG and the
-# signed app inside it. The ticket is stapled to the DMG, so the download
-# opens offline; the app copied out of it is checked online on first launch.
 if [ "$notary" = api ]; then
   (umask 077 && printf '%s' "$APPLE_API_KEY" | base64 --decode > "$work/AuthKey.p8") ||
     die "APPLE_API_KEY is not valid base64"
@@ -254,18 +294,42 @@ else
   notary_auth=(--keychain-profile babysit-app --keychain "$keychain")
 fi
 
-step "Notarizing the DMG (waits for Apple)"
-xcrun notarytool submit "$dmg" "${notary_auth[@]}" --wait --timeout 1h \
-  --output-format plist > "$work/notary.plist" || true
-status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$work/notary.plist" 2>/dev/null) ||
-  die "notarytool submit failed (see its output above)"
-submission=$(/usr/libexec/PlistBuddy -c 'Print :id' "$work/notary.plist" 2>/dev/null || true)
-echo "notarization $submission: $status"
-if [ "$status" != Accepted ]; then
-  [ -n "$submission" ] && xcrun notarytool log "$submission" "${notary_auth[@]}" >&2 || true
-  die "notarization was not accepted ($status)"
-fi
+# Submits $1 (a zip, DMG or package) for notarization and waits for Apple's
+# verdict; $2 names it in the output.
+notarize() {
+  local file=$1 what=$2 plist="$work/notary-$(basename "$1").plist" status submission
+  step "Notarizing $what (waits for Apple)"
+  xcrun notarytool submit "$file" "${notary_auth[@]}" --wait --timeout 1h \
+    --output-format plist > "$plist" || true
+  status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$plist" 2>/dev/null) ||
+    die "notarytool submit failed for $what (see its output above)"
+  submission=$(/usr/libexec/PlistBuddy -c 'Print :id' "$plist" 2>/dev/null || true)
+  echo "notarization of $what $submission: $status"
+  if [ "$status" != Accepted ]; then
+    [ -n "$submission" ] && xcrun notarytool log "$submission" "${notary_auth[@]}" >&2 || true
+    die "notarization of $what was not accepted ($status)"
+  fi
+}
 
+# The app goes to Apple as a zip (notarytool takes no bare bundle); the
+# ticket is then stapled to the app itself, so the copy inside the DMG
+# carries it.
+ditto -c -k --keepParent "$app" "$work/Babysit.zip"
+notarize "$work/Babysit.zip" Babysit.app
+rm -f "$work/Babysit.zip"
+step "Stapling the ticket to Babysit.app"
+xcrun stapler staple "$app"
+xcrun stapler validate "$app"
+
+# --- DMG: sign, notarize, staple ----------------------------------------------
+
+make_dmg
+
+step "Signing the DMG"
+codesign --force --timestamp --sign "$identity" "$dmg"
+codesign --verify --strict --verbose=2 "$dmg"
+
+notarize "$dmg" "the DMG"
 step "Stapling the ticket to the DMG"
 xcrun stapler staple "$dmg"
 xcrun stapler validate "$dmg"

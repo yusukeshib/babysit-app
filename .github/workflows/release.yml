@@ -37,7 +37,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
+  # Builds the app. The build runs third-party code (cargo build scripts
+  # and proc macros of every dependency), so this job never holds a signing
+  # or notarization secret while it builds, nor a token that can write to
+  # the repository: it hands the unsigned Babysit.app to `sign`, a job of
+  # its own on a fresh machine that runs no cargo.
+  build:
     # Publishing: only after CI succeeded for a push to main of this
     # repository, and for exactly the commit CI checked.
     if: >-
@@ -50,14 +55,23 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 120
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+      number: ${{ steps.version.outputs.number }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+      latest: ${{ steps.version.outputs.latest }}
     steps:
       # A workflow_run event's own commit is the latest on main, which may
-      # be newer than the one CI checked.
+      # be newer than the one CI checked. No credentials are left in the
+      # checkout for the build to find.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0 # the version counts every commit on main
+          persist-credentials: false
 
       # `latest`: CI runs of two pushes can finish out of order; an older
       # build published after a newer one must not become the latest
@@ -93,7 +107,9 @@ jobs:
           fi
 
       # Fails here, before the build, when the secrets are not configured:
-      # an unsigned release is never published.
+      # an unsigned release is never published. The secrets are only in
+      # this step's environment, which ends before any third-party code
+      # runs.
       - name: Signing secrets
         if: steps.version.outputs.publish == 'true'
         env:
@@ -128,12 +144,59 @@ jobs:
           BABYSIT_APP_BUILD_NUMBER: ${{ steps.version.outputs.number }}
         run: scripts/release.sh --unsigned
 
-      - name: Build, sign and notarize DMG
-        id: dmg
+      - name: Build Babysit.app
         if: steps.version.outputs.publish == 'true'
         env:
           BABYSIT_APP_VERSION: ${{ steps.version.outputs.version }}
           BABYSIT_APP_BUILD_NUMBER: ${{ steps.version.outputs.number }}
+        run: scripts/release.sh --build
+
+      # A zip made by ditto keeps the bundle's symbolic links, modes and
+      # extended attributes, which an artifact alone would not.
+      - name: Pack Babysit.app
+        if: steps.version.outputs.publish == 'true'
+        run: ditto -c -k --keepParent target/release/bundle/Babysit.app "$RUNNER_TEMP/Babysit.app.zip"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          name: babysit-app-unsigned
+          path: ${{ runner.temp }}/Babysit.app.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  # Signs, notarizes and staples the app the build job made, then
+  # publishes the release: the only job with the secrets and a token that
+  # can write. It runs no cargo and no code of the dependencies.
+  sign:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      # Only for scripts/release.sh, of the commit the app was built from.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: babysit-app-unsigned
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Unpack Babysit.app
+        run: |
+          mkdir -p target/release/bundle
+          ditto -x -k "$RUNNER_TEMP/unsigned/Babysit.app.zip" target/release/bundle
+
+      - name: Sign, notarize and staple the app and the DMG
+        id: dmg
+        env:
+          BABYSIT_APP_VERSION: ${{ needs.build.outputs.version }}
+          BABYSIT_APP_BUILD_NUMBER: ${{ needs.build.outputs.number }}
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -142,16 +205,15 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: scripts/release.sh
+        run: scripts/release.sh --sign
 
       - name: Publish release
-        if: steps.version.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
-          SHA: ${{ steps.version.outputs.sha }}
-          LATEST: ${{ steps.version.outputs.latest }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SHA: ${{ needs.build.outputs.sha }}
+          LATEST: ${{ needs.build.outputs.latest }}
           DMG: ${{ steps.dmg.outputs.dmg }}
         run: |
           gh release create "$TAG" "$DMG" \

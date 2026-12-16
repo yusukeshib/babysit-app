@@ -10,15 +10,20 @@
 //! the running bundle's `CFBundleVersion`, it downloads the release's
 //! `babysit-app-0.1.<N>-arm64.dmg` into `~/Library/Caches/babysit-app/updates`,
 //! copies `Babysit.app` out of it and verifies the copy: a valid, strict
-//! code signature, team `4TZUUASNPN`, identifier `dev.yusukeshib.babysit`,
-//! accepted by Gatekeeper as notarized, and `CFBundleVersion` N. Only then
-//! is it offered ([`Staged`]); a build that fails any check is discarded
-//! and never offered. A download that fails or is cut short, or a copy
-//! that fails, is retried at the next check.
+//! code signature that satisfies [`code_requirement`] (Apple's CA, team
+//! `4TZUUASNPN`, identifier `dev.yusukeshib.babysit`), `CFBundleVersion` N,
+//! and accepted by Gatekeeper as notarized. Only then is it offered
+//! ([`Staged`]); a build that fails any check is discarded and never
+//! offered. A download that fails or is cut short, or a copy that fails,
+//! is retried at the next check, and so is a build Gatekeeper refuses
+//! although its signature passed (spctl may need Apple's online service),
+//! up to [`GATEKEEPER_TRIES`] times.
 //!
 //! Installing ([`install`]) happens only when the user clicks Restart to
-//! Update: the staged app is copied next to the running bundle, checked
-//! again, swapped in ([`swap`]: the bundle's `Contents` is replaced, so
+//! Update: leftovers of installs that were cut short are removed
+//! ([`stale_incoming`]), the staged app is copied next to the running
+//! bundle, its signature checked again against the same requirement
+//! ([`verify`]), swapped in ([`swap`]: the bundle's `Contents` is replaced, so
 //! the `.app` stays the same file and the Dock keeps it; one atomic
 //! exchange where the volume supports it, else renames that put the old
 //! `Contents` back when a step fails), a bundle still named `babysit.app`
@@ -290,13 +295,26 @@ pub enum Failure {
     /// release's or with another SHA-256, the signature, team,
     /// notarization or version): never offer it.
     Reject(u64, anyhow::Error),
+    /// Gatekeeper refused this build although its signature passed
+    /// ([`Assessment::Refused`]). That can be transient (spctl asks Apple
+    /// online), so the update thread retries it like [`Failure::Retry`],
+    /// and rejects the build once Gatekeeper refused it
+    /// [`GATEKEEPER_TRIES`] times ([`Checks::finish`]).
+    Gatekeeper(u64, anyhow::Error),
 }
+
+/// How many times Gatekeeper may refuse a build whose signature passed
+/// before the update thread rejects it.
+pub const GATEKEEPER_TRIES: u32 = 3;
 
 impl Failure {
     pub fn into_error(self) -> anyhow::Error {
         match self {
             Failure::Retry(e) => e,
             Failure::Reject(build, e) => e.context(format!("0.1.{build} failed verification")),
+            Failure::Gatekeeper(build, e) => e.context(format!(
+                "Gatekeeper refused 0.1.{build} (this can pass; try again later)"
+            )),
         }
     }
 }
@@ -448,7 +466,7 @@ fn check_forever(bundle: Bundle, requests: mpsc::Receiver<Request>, report: impl
                 })
             },
         );
-        if !matches!(result, Err(Failure::Retry(_))) {
+        if !matches!(result, Err(Failure::Retry(_) | Failure::Gatekeeper(..))) {
             checked = attempted;
         }
         let (message, wait) = checks.finish(result, wake == Wake::CheckNow);
@@ -494,6 +512,9 @@ struct Checks {
     /// The builds that failed verification, with why: never offered again,
     /// and Check for Updates… says why when the latest is one of them.
     rejected: HashMap<u64, String>,
+    /// How many times Gatekeeper refused each build whose signature passed
+    /// ([`Failure::Gatekeeper`]).
+    refused: HashMap<u64, u32>,
     /// The wait after the next failed check.
     retry: Duration,
 }
@@ -504,6 +525,7 @@ impl Checks {
             running,
             offered: running,
             rejected: HashMap::new(),
+            refused: HashMap::new(),
             retry: RETRY,
         }
     }
@@ -517,7 +539,9 @@ impl Checks {
 
     /// Takes the result of a check: what to report to the window (a newly
     /// verified build always, anything else only for a check the user
-    /// asked for, `manual`) and how long to wait for the next check.
+    /// asked for, `manual`) and how long to wait for the next check. A
+    /// Gatekeeper refusal is retried as long as the build has had fewer
+    /// than [`GATEKEEPER_TRIES`] of them, and rejects it at the last.
     fn finish(
         &mut self,
         result: Result<Option<Staged>, Failure>,
@@ -559,6 +583,21 @@ impl Checks {
                 let failed =
                     || Report::Failed(format!("0.1.{build} failed verification: {reason}"));
                 (manual.then(failed), INTERVAL)
+            }
+            Err(Failure::Gatekeeper(build, e)) => {
+                let tries = self.refused.entry(build).or_insert(0);
+                *tries += 1;
+                let failure = if *tries >= GATEKEEPER_TRIES {
+                    Failure::Reject(
+                        build,
+                        e.context(format!("Gatekeeper refused it {GATEKEEPER_TRIES} times")),
+                    )
+                } else {
+                    Failure::Retry(e.context(format!(
+                        "Gatekeeper refused 0.1.{build} ({tries} of {GATEKEEPER_TRIES} tries)"
+                    )))
+                };
+                self.finish(Err(failure), manual)
             }
         }
     }
@@ -814,13 +853,20 @@ fn shasum(file: &Path) -> Result<String> {
 }
 
 /// Copies `Babysit.app` out of the DMG into `<dir>/<version>/` and
-/// verifies it. Mounting or copying that fails is retried later; only a
-/// copy that fails verification rejects the build.
+/// verifies it ([`verify`], then [`assess`]). Mounting or copying that
+/// fails is retried later, and so is a Gatekeeper refusal of a copy whose
+/// signature passed, a limited number of times ([`Failure::Gatekeeper`]);
+/// any other failed check rejects the build.
 fn stage(lock: &CacheLock, release: &Release, dmg: &Path) -> Result<Staged, Failure> {
     let stage = lock.dir.join(&release.version);
     let app = stage.join(APP_NAME);
     copy_out(&lock.dir, dmg, &stage, &app).map_err(Failure::Retry)?;
-    verify(&app, release.build, true).map_err(|e| Failure::Reject(release.build, e))?;
+    verify(&app, release.build).map_err(|e| Failure::Reject(release.build, e))?;
+    match assess(&app) {
+        Assessment::Notarized => {}
+        Assessment::Refused(e) => return Err(Failure::Gatekeeper(release.build, e)),
+        Assessment::NotNotarized(e) => return Err(Failure::Reject(release.build, e)),
+    }
     Ok(Staged {
         build: release.build,
         version: release.version.clone(),
@@ -997,35 +1043,30 @@ fn remove_other_versions(lock: &CacheLock, release: &Release) {
     }
 }
 
-/// Checks that `app` is a Babysit.app build `build` signed by the release team:
-/// a valid, strict signature of the whole bundle, the team and identifier,
-/// and, with `gatekeeper`, that Gatekeeper accepts it as notarized.
-pub fn verify(app: &Path, build: u64, gatekeeper: bool) -> Result<()> {
+/// The code requirement a release satisfies, as `codesign -R` takes it
+/// (`=` and the requirement's text): a certificate chain to Apple's root
+/// (`anchor apple generic`), a leaf certificate of team [`TEAM_ID`] (its
+/// subject's organizational unit) and the identifier [`BUNDLE_ID`].
+/// codesign checks it against the signature itself, so neither can be
+/// claimed by a signature that does not have them.
+pub fn code_requirement() -> String {
+    format!(
+        "=anchor apple generic and certificate leaf[subject.OU] = \"{TEAM_ID}\" and identifier \"{BUNDLE_ID}\""
+    )
+}
+
+/// Checks that `app` is a Babysit.app build `build` signed by the release
+/// team: a valid, strict signature of the whole bundle that satisfies
+/// [`code_requirement`], and `CFBundleVersion` `build`. Whether Gatekeeper
+/// accepts it is [`assess`].
+pub fn verify(app: &Path, build: u64) -> Result<()> {
     run(Command::new(CODESIGN)
-        .args(["--verify", "--deep", "--strict"])
+        .args(["--verify", "--deep", "--strict", "-R"])
+        .arg(code_requirement())
         .arg(app))
-    .context("codesign --verify")?;
-    let out = run(Command::new(CODESIGN).arg("-dv").arg(app)).context("codesign -dv")?;
-    // codesign -d writes to stderr.
-    let details = String::from_utf8_lossy(&out.stderr);
-    check_signature_details(&details)?;
-    if gatekeeper {
-        let out = run(Command::new(SPCTL)
-            .args(["-a", "-t", "exec", "-vv"])
-            .arg(app))
-        .context("Gatekeeper (spctl) rejects it")?;
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stderr),
-            String::from_utf8_lossy(&out.stdout)
-        );
-        ensure!(
-            text.lines()
-                .any(|l| l.trim() == "source=Notarized Developer ID"),
-            "Gatekeeper does not report it as notarized: {}",
-            text.trim()
-        );
-    }
+    .with_context(|| {
+        format!("codesign --verify: no valid signature by team {TEAM_ID} as {BUNDLE_ID}")
+    })?;
     let actual = bundle_build(app)?;
     ensure!(
         actual == build,
@@ -1034,27 +1075,44 @@ pub fn verify(app: &Path, build: u64, gatekeeper: bool) -> Result<()> {
     Ok(())
 }
 
-/// Checks `codesign -dv` output: signed by [`TEAM_ID`] as [`BUNDLE_ID`].
-pub fn check_signature_details(details: &str) -> Result<()> {
-    let field = |key: &str| {
-        details
-            .lines()
-            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-            .map(str::trim)
+/// How Gatekeeper judges an app whose signature [`verify`] accepted.
+#[derive(Debug)]
+pub enum Assessment {
+    /// Accepted as notarized.
+    Notarized,
+    /// spctl refused it or failed. That can pass: without a stapled ticket
+    /// spctl asks Apple online, and it fails while offline or while Apple's
+    /// service does (see [`Failure::Gatekeeper`]).
+    Refused(anyhow::Error),
+    /// Accepted, but not as notarized: that does not change.
+    NotNotarized(anyhow::Error),
+}
+
+/// Whether Gatekeeper accepts `app` as notarized (`spctl -a -t exec`).
+pub fn assess(app: &Path) -> Assessment {
+    let out = match run(Command::new(SPCTL)
+        .args(["-a", "-t", "exec", "-vv"])
+        .arg(app))
+    {
+        Ok(out) => out,
+        Err(e) => return Assessment::Refused(e.context("Gatekeeper (spctl) rejects it")),
     };
-    let team = field("TeamIdentifier");
-    ensure!(
-        team == Some(TEAM_ID),
-        "signed by team {}, not {TEAM_ID}",
-        team.unwrap_or("(none)")
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
     );
-    let id = field("Identifier");
-    ensure!(
-        id == Some(BUNDLE_ID),
-        "signing identifier {}, not {BUNDLE_ID}",
-        id.unwrap_or("(none)")
-    );
-    Ok(())
+    if text
+        .lines()
+        .any(|l| l.trim() == "source=Notarized Developer ID")
+    {
+        Assessment::Notarized
+    } else {
+        Assessment::NotNotarized(anyhow!(
+            "Gatekeeper does not report it as notarized: {}",
+            text.trim()
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,8 +1138,10 @@ impl InstallError {
     }
 }
 
-/// Replaces the bundle at `bundle` with the staged update: copies it into
-/// the bundle's directory, verifies the copy (signature, team and build;
+/// Replaces the bundle at `bundle` with the staged update: removes what
+/// installs of processes that no longer run left in the bundle's
+/// directory ([`stale_incoming`]), copies the update into that directory,
+/// verifies the copy ([`verify`]: signature, team, identifier and build;
 /// Gatekeeper accepted the staged app already) and swaps it in
 /// ([`swap`]). The running bundle is unchanged when this fails. Then a
 /// bundle named `babysit.app` is renamed to `Babysit.app`
@@ -1091,7 +1151,12 @@ pub fn install(bundle: &Path, staged: &Staged) -> Result<PathBuf, InstallError> 
         .parent()
         .with_context(|| format!("{} has no parent directory", bundle.display()))
         .map_err(InstallError::Other)?;
-    let incoming = dir.join(format!(".babysit-app-update-{}.app", std::process::id()));
+    for stale in stale_incoming(dir, &process_alive) {
+        if let Err(e) = std::fs::remove_dir_all(&stale) {
+            log(format!("could not remove {}: {e}", stale.display()));
+        }
+    }
+    let incoming = dir.join(incoming_name(std::process::id()));
     if incoming.exists() {
         std::fs::remove_dir_all(&incoming)
             .with_context(|| format!("removing {}", incoming.display()))
@@ -1111,12 +1176,42 @@ pub fn install(bundle: &Path, staged: &Staged) -> Result<PathBuf, InstallError> 
         return Err(InstallError::Other(e));
     }
     let result = copy_staged(staged, &incoming)
-        .and_then(|()| verify(&incoming, staged.build, false).map_err(InstallError::Staged))
+        .and_then(|()| verify(&incoming, staged.build).map_err(InstallError::Staged))
         .and_then(|()| swap(bundle, &incoming).map_err(InstallError::Other));
     if result.is_err() && incoming.exists() {
         let _ = std::fs::remove_dir_all(&incoming);
     }
     result.map(|()| rename_legacy(bundle))
+}
+
+/// `.babysit-app-update-<pid>.app`: where [`install`] in process `pid`
+/// copies the update before it swaps it in.
+fn incoming_name(pid: u32) -> String {
+    format!(".babysit-app-update-{pid}.app")
+}
+
+/// The copies of updates ([`incoming_name`]) in `dir` of processes that no
+/// longer run (`alive` says which do): an install cut short between the
+/// copy and the swap (the app was killed or crashed) leaves its copy
+/// behind, a whole hidden app bundle. Another process's install in
+/// progress is kept, and so is anything else.
+fn stale_incoming(dir: &Path, alive: &dyn Fn(u32) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let pid: u32 = name
+                .to_str()?
+                .strip_prefix(".babysit-app-update-")?
+                .strip_suffix(".app")?
+                .parse()
+                .ok()?;
+            (!alive(pid)).then(|| entry.path())
+        })
+        .collect()
 }
 
 /// Renames a bundle named exactly `babysit.app` to `Babysit.app` in its
@@ -1476,8 +1571,10 @@ fn terminate(pid: u32) -> bool {
 }
 
 /// `babysit-app update [--check] [--app PATH] [--no-restart] [--json]`. Exit
-/// status: 0 up to date (or updated), 1 an update is available (`--check`),
-/// 2 an error.
+/// status: 0 up to date (or updated, also when a running instance did not
+/// quit or could not be reopened: see [`restart`]; the warnings go to
+/// stderr, or into the JSON report), 1 an update is available
+/// (`--check`), 2 an error.
 pub fn cli(check_only: bool, app: Option<&Path>, no_restart: bool, json: bool) -> u8 {
     let say = |line: &str| {
         if !json {
@@ -1489,6 +1586,10 @@ pub fn cli(check_only: bool, app: Option<&Path>, no_restart: bool, json: bool) -
         Ok((code, report)) => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&report).expect("json"));
+            } else if let Some(warnings) = report["warnings"].as_array() {
+                for warning in warnings.iter().filter_map(|w| w.as_str()) {
+                    eprintln!("babysit-app update: warning: {warning}");
+                }
             }
             code
         }
@@ -1548,25 +1649,71 @@ fn cli_run(
     report["updated"] = true.into();
     report["stopped"] = serde_json::json!([]);
     report["relaunched"] = false.into();
+    report["warnings"] = serde_json::json!([]);
     if pids.is_empty() {
         say("It was not running.");
     } else if no_restart {
         say("It is running; it uses the update from its next start (--no-restart).");
     } else {
-        for pid in &pids {
-            say(&format!("Quitting the running app (pid {pid})"));
-            ensure!(terminate(*pid), "pid {pid} did not quit within 5 s");
-            report["stopped"]
-                .as_array_mut()
-                .expect("array")
-                .push((*pid).into());
-        }
         // The arguments the app was started with are unknown here.
-        relaunch(&app, &[])?;
-        report["relaunched"] = true.into();
-        say(&format!("Reopened {}", app.display()));
+        restart(
+            &pids,
+            &app,
+            terminate,
+            || relaunch(&app, &[]),
+            say,
+            &mut report,
+        );
     }
     Ok((0, report))
+}
+
+/// After the update is installed into `app`: quits its running instances
+/// `pids` (`terminate`, true when the instance ended) and, once all have
+/// ended, reopens it (`reopen`). Records `stopped` (the pids that ended),
+/// `relaunched` and `warnings` in `report`. The update is installed
+/// whatever happens here, so an instance that does not quit (it keeps
+/// running the old version until it restarts, and is not reopened) or a
+/// reopen that fails is a warning, not an error: `babysit-app update`
+/// still exits 0 and prints its report.
+fn restart(
+    pids: &[u32],
+    app: &Path,
+    terminate: impl Fn(u32) -> bool,
+    reopen: impl FnOnce() -> Result<()>,
+    say: &dyn Fn(&str),
+    report: &mut serde_json::Value,
+) {
+    let mut stopped = Vec::new();
+    let mut warnings = Vec::new();
+    for &pid in pids {
+        say(&format!("Quitting the running app (pid {pid})"));
+        if terminate(pid) {
+            stopped.push(pid);
+        } else {
+            warnings.push(format!(
+                "pid {pid} did not quit within 5 s; it runs the old version until it is restarted"
+            ));
+        }
+    }
+    let mut relaunched = false;
+    if stopped.len() == pids.len() {
+        match reopen() {
+            Ok(()) => {
+                relaunched = true;
+                say(&format!("Reopened {}", app.display()));
+            }
+            Err(e) => warnings.push(format!("could not reopen {}: {e:#}", app.display())),
+        }
+    } else {
+        warnings.push(format!(
+            "not reopening {} while an old instance still runs",
+            app.display()
+        ));
+    }
+    report["stopped"] = serde_json::json!(stopped);
+    report["relaunched"] = relaunched.into();
+    report["warnings"] = serde_json::json!(warnings);
 }
 
 // ---------------------------------------------------------------------------

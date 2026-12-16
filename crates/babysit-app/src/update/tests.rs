@@ -195,20 +195,15 @@ fn bundle_of_executable_needs_an_app_bundle() {
     }
 }
 
+/// codesign checks the team and the identifier against the signature:
+/// the requirement is text (`=`), anchored at Apple's CA, with both.
 #[test]
-fn signature_details_need_the_team_and_identifier() {
-    let ok = "Executable=/x/babysit.app/Contents/MacOS/babysit-app\n\
-              Identifier=dev.yusukeshib.babysit\n\
-              Format=app bundle with Mach-O thin (arm64)\n\
-              TeamIdentifier=4TZUUASNPN\n";
-    check_signature_details(ok).unwrap();
-    let other_team = ok.replace("4TZUUASNPN", "ABCDE12345");
-    assert!(check_signature_details(&other_team).is_err());
-    // Ad-hoc signatures have no team.
-    let ad_hoc = ok.replace("TeamIdentifier=4TZUUASNPN", "TeamIdentifier=not set");
-    assert!(check_signature_details(&ad_hoc).is_err());
-    let other_id = ok.replace("Identifier=dev.yusukeshib.babysit", "Identifier=com.evil");
-    assert!(check_signature_details(&other_id).is_err());
+fn the_code_requirement_names_apple_the_team_and_the_identifier() {
+    assert_eq!(
+        code_requirement(),
+        "=anchor apple generic and certificate leaf[subject.OU] = \"4TZUUASNPN\" \
+         and identifier \"dev.yusukeshib.babysit\""
+    );
 }
 
 #[test]
@@ -598,6 +593,56 @@ fn checks_report_new_builds_and_manual_results() {
     assert_eq!(checks.retry, RETRY);
 }
 
+/// Gatekeeper refusing a build whose signature passed is retried (spctl
+/// may need Apple's online service), quietly and with the back-off of
+/// other failed checks, and rejects the build at the last of
+/// GATEKEEPER_TRIES; then it is never staged again.
+#[test]
+fn a_gatekeeper_refusal_is_retried_a_few_times_then_rejects_the_build() {
+    let mut checks = Checks::new(5);
+    let refused = || Err(Failure::Gatekeeper(7, anyhow!("spctl: offline")));
+    assert_eq!(checks.finish(refused(), false), (None, RETRY));
+    let (report, wait) = checks.finish(refused(), true);
+    assert_eq!(wait, RETRY * 2);
+    match report {
+        Some(Report::Failed(why)) => {
+            assert!(why.contains("2 of 3 tries"), "{why}");
+            assert!(why.contains("spctl: offline"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(checks.rejected.is_empty());
+    // Another build's refusals are counted apart.
+    checks.finish(Err(Failure::Gatekeeper(8, anyhow!("offline"))), false);
+    assert!(checks.rejected.is_empty());
+    let (report, wait) = checks.finish(refused(), true);
+    assert_eq!(wait, INTERVAL);
+    match report {
+        Some(Report::Failed(why)) => {
+            assert!(why.starts_with("0.1.7 failed verification"), "{why}");
+            assert!(why.contains("refused it 3 times"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(checks.rejected.contains_key(&7));
+    let never =
+        |_: &Release| -> Result<Staged, Failure> { panic!("rejected builds are not staged") };
+    assert!(matches!(
+        check(5, &checks.rejected, Ok(Some(release(7))), never),
+        Err(Failure::Reject(7, _))
+    ));
+}
+
+/// The command line reports a Gatekeeper refusal as an error that can pass.
+#[test]
+fn a_gatekeeper_refusal_says_it_can_pass() {
+    let e = Failure::Gatekeeper(7, anyhow!("spctl failed")).into_error();
+    assert_eq!(
+        format!("{e:#}"),
+        "Gatekeeper refused 0.1.7 (this can pass; try again later): spctl failed"
+    );
+}
+
 /// After a restage request the offered build is offered again by the next
 /// check.
 #[test]
@@ -822,6 +867,51 @@ fn an_install_whose_staged_app_is_gone_asks_to_stage_it_again() {
     assert_eq!(entries(&dir.path().join("Applications")), ["babysit.app"]);
 }
 
+/// What an install cut short left (a copy named after a process that no
+/// longer runs) is found; another process's install in progress, and
+/// anything else, is not.
+#[test]
+fn stale_copies_of_updates_are_those_of_ended_processes() {
+    let dir = TempDir::new("incoming");
+    for name in [
+        incoming_name(100),
+        incoming_name(200),
+        ".babysit-app-update-x.app".into(),
+        ".babysit-app-update-300".into(),
+        "Babysit.app".into(),
+    ] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let alive = |pid: u32| pid == 100;
+    assert_eq!(
+        stale_incoming(dir.path(), &alive),
+        [dir.path().join(".babysit-app-update-200.app")]
+    );
+    assert!(stale_incoming(&dir.path().join("missing"), &alive).is_empty());
+}
+
+/// An install removes the copies earlier installs left behind, even when
+/// it fails itself.
+#[test]
+fn an_install_removes_stale_copies_of_updates() {
+    let dir = TempDir::new("install-stale");
+    let apps = dir.path().join("Applications");
+    let bundle = apps.join("Babysit.app");
+    write_app(&bundle, "5", "old");
+    // A pid no process has.
+    let stale = apps.join(incoming_name(999_999_999));
+    write_app(&stale, "7", "new");
+    let staged = Staged {
+        build: 7,
+        version: "0.1.7".into(),
+        app: dir.path().join("cache/0.1.7/Babysit.app"),
+    };
+    let err = install(&bundle, &staged).unwrap_err();
+    assert!(matches!(err, InstallError::Staged(_)), "{err:?}");
+    assert_eq!(entries(&apps), ["Babysit.app"]);
+    assert_eq!(binary(&bundle), "old");
+}
+
 /// The bundle's directory is the problem, not the staged app: no restage.
 #[test]
 fn an_install_into_a_missing_directory_is_another_error() {
@@ -919,6 +1009,81 @@ fn the_relaunch_helper_gives_up_waiting() {
     let _ = app.wait();
     assert!(status.success());
     assert!(marker.exists());
+}
+
+/// `babysit-app update` quits the running instances and reopens the app.
+#[test]
+fn restart_quits_the_instances_and_reopens_the_app() {
+    let app = Path::new("/Applications/Babysit.app");
+    let mut report = json!({});
+    let reopened = std::cell::Cell::new(false);
+    restart(
+        &[10, 11],
+        app,
+        |_| true,
+        || {
+            reopened.set(true);
+            Ok(())
+        },
+        &|_| {},
+        &mut report,
+    );
+    assert!(reopened.get());
+    assert_eq!(
+        report,
+        json!({ "stopped": [10, 11], "relaunched": true, "warnings": [] })
+    );
+}
+
+/// The update is installed already: an instance that does not quit is a
+/// warning (it keeps the old version until it restarts), not an error, and
+/// the app is not reopened while the old instance runs.
+#[test]
+fn restart_warns_when_an_instance_does_not_quit() {
+    let app = Path::new("/Applications/Babysit.app");
+    let mut report = json!({});
+    restart(
+        &[10, 11],
+        app,
+        |pid| pid == 10,
+        || panic!("reopened while pid 11 runs"),
+        &|_| {},
+        &mut report,
+    );
+    assert_eq!(report["stopped"], json!([10]));
+    assert_eq!(report["relaunched"], json!(false));
+    let warnings = report["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .starts_with("pid 11 did not quit"),
+        "{warnings:?}"
+    );
+}
+
+/// A reopen that fails after the instances quit is a warning too.
+#[test]
+fn restart_warns_when_the_app_cannot_be_reopened() {
+    let app = Path::new("/Applications/Babysit.app");
+    let mut report = json!({});
+    restart(
+        &[10],
+        app,
+        |_| true,
+        || Err(anyhow!("open failed")),
+        &|_| {},
+        &mut report,
+    );
+    assert_eq!(
+        report,
+        json!({
+            "stopped": [10],
+            "relaunched": false,
+            "warnings": ["could not reopen /Applications/Babysit.app: open failed"],
+        })
+    );
 }
 
 #[test]
