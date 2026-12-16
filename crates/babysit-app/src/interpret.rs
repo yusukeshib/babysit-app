@@ -221,6 +221,38 @@ fn keep_mouse_down<E: InteractiveElement>(e: E) -> E {
     e.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// Opens a row's context menu at a point in the window.
+type OpenMenu = Rc<dyn Fn(Point<Pixels>, &mut App)>;
+
+/// Covers a row on a touch screen: a long press that starts on it runs
+/// `open` where it started (the row's context menu, as a right click on the
+/// Mac). Claiming the press keeps its release from being a tap, so the row's
+/// `action` does not run too.
+fn long_press_target(open: OpenMenu) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let open = open.clone();
+            window.on_mouse_event(move |e: &LongPressEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || e.phase != TouchPhase::Started
+                    || window.default_prevented()
+                    || !hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                open(e.start_position, cx);
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// How far the pointer may move between press and release for a click to
 /// toggle a block (farther is a drag that selects text).
 const CLICK_SLOP: f32 = 4.;
@@ -2220,21 +2252,28 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     }
                 });
             }
-            // A right click opens the row's context menu (see `menu.rs`).
+            // A right click, or a long press on a touch screen, opens the
+            // row's context menu (see `menu.rs`).
+            let mut long_press = None;
             if let (Some(entries), Some(view)) = (&p.context_menu, env.view.clone()) {
                 let entries = entries.clone();
                 let item = env.item.clone();
+                let open: OpenMenu = Rc::new(move |at, cx| {
+                    let (entries, item) = (entries.clone(), item.clone());
+                    let _ = view.update(cx, |v, cx| v.open_context_menu(at, entries, item, cx));
+                });
+                if env.touch {
+                    long_press = Some(long_press_target(open.clone()));
+                }
                 d = d.on_mouse_down(MouseButton::Right, move |e, _, cx| {
                     cx.stop_propagation();
-                    let (entries, item) = (entries.clone(), item.clone());
-                    let _ = view.update(cx, |v, cx| {
-                        v.open_context_menu(e.position, entries, item, cx)
-                    });
+                    open(e.position, cx);
                 });
             }
             // Observed, so in-process drivers and tests can find it by id.
             keep_mouse_down(d)
                 .children(children(node, &inner, cx))
+                .children(long_press)
                 .test_support()
                 .into_any_element()
         }

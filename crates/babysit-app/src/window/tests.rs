@@ -4388,6 +4388,69 @@ fn a_double_click_on_a_session_row_does_not_rename(cx: &mut TestAppContext) {
     assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
 }
 
+/// On a touch screen a long press on a row opens its context menu (a
+/// right click on the Mac) and does not run the row's action.
+#[gpui_kit::test]
+fn a_long_press_on_a_row_opens_its_context_menu_on_touch(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    view.update(cx, |v, _| v.touch = true);
+    settle(cx, &view, "the rows", |v, _| {
+        v.data()["sessions"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|r| r["id"] == "s1"))
+    });
+    redraw(cx, &view);
+    let key = data(cx, &view)["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "s1")
+        .unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = format!("sessions-{key}-session-row");
+    let at = cx.update(|window, _| {
+        find(window, &[], &id.clone().into())
+            .unwrap_or_else(|| panic!("{id} is drawn"))
+            .bounds()
+            .center()
+    });
+    let touch = |cx: &mut VisualTestContext, phase| {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            phase,
+            position: at,
+            predicted_position: None,
+            force: None,
+        })
+    };
+    touch(cx, TouchPhase::Started);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| {
+        let menu = v.context_menu.as_ref().expect("a context menu");
+        assert!(
+            menu.entries
+                .iter()
+                .any(|e| e.label.as_deref() == Some("Rename…")),
+            "the row's menu"
+        );
+    });
+    touch(cx, TouchPhase::Ended);
+    idle(cx);
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(v.context_menu.is_some(), "stays open"));
+    assert_ne!(
+        data(cx, &view)["session"]["id"],
+        "s1",
+        "the row is not opened"
+    );
+}
+
 /// On a phone the list's Filter field takes a tap: it focuses (which
 /// opens the keyboard) and what is typed filters the list.
 #[gpui_kit::test]
