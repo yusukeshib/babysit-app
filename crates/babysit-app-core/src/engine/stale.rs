@@ -49,11 +49,14 @@ impl Seen {
     }
 
     /// `updated 3 min ago` (from when it last worked to `now`); empty when
-    /// it never worked.
+    /// it never worked, and under a minute ago: what it shows is current
+    /// enough (a reconnect at start or resume takes seconds), and the red
+    /// dot already says the connection is down.
     pub(super) fn updated_text(&self, now: u64) -> String {
-        self.at
-            .map(|at| format!("updated {}", ago(now.saturating_sub(at))))
-            .unwrap_or_default()
+        match self.at.map(|at| now.saturating_sub(at)) {
+            Some(age) if age >= 60 => format!("updated {}", ago(age)),
+            _ => String::new(),
+        }
     }
 
     /// When it last worked.
@@ -111,6 +114,8 @@ mod tests {
         // Down: the time stays.
         s.tick(102, false, false);
         assert_eq!(s.at(), Some(101));
+        assert_eq!(s.updated_text(101 + 59), "", "under a minute: nothing");
+        assert_eq!(s.updated_text(101 + 60), "updated 1 min ago");
         assert_eq!(s.updated_text(101 + 180), "updated 3 min ago");
         // Up again, then suspended for an hour: the tick after the gap
         // and those after it confirm nothing until it delivers again.

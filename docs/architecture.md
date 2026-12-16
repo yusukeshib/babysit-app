@@ -766,11 +766,13 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   spends its time.
 - **How old what is shown is**: while the open session's connection does
   not work (reconnecting, connecting again, error) after it worked,
-  `$.session.stale_text` says how old its transcript is (`updated just
-  now`, `updated 3 min ago`, `updated 2 h ago`), and while the list has
+  `$.session.stale_text` says how old its transcript is (`updated 3 min
+  ago`, `updated 2 h ago`), and while the list has
   rows but no host's list is followed (every stream failed),
   `$.deck.list_stale_text` says how old they are (`list updated 3 min
-  ago`, after a red dot in the default layout); both are empty otherwise, before a connection
+  ago`, after a red dot in the default layout); both are empty otherwise,
+  under a minute old (a reconnect at start or resume takes seconds, and
+  the red dot already says the connection is down), before a connection
   ever worked, and for a session that exited. The time is when the
   connection was last known to work: when it last delivered, or the
   engine's clock last ticked while it was up. A tick more than 3 s after
