@@ -88,6 +88,8 @@ impl WindowView {
             if self.shown_sheets.contains(&sheet.id) {
                 continue;
             }
+            // It opens at its top.
+            crate::interpret::sheet_scroll().set_offset(Point::default());
             // Its selects start again from their `default` (see
             // `sync_selects`).
             let mut selects = Vec::new();

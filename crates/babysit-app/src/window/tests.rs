@@ -4103,6 +4103,36 @@ fn a_narrow_touch_window_shows_the_list_in_a_drawer(cx: &mut TestAppContext) {
     assert_eq!(pages(cx, &view), (false, false, false, false), "wide: both");
 }
 
+/// A sheet taller than an iPhone's window keeps its top (the Settings
+/// bar's Done) on the screen; its content scrolls instead of running off
+/// the top.
+#[gpui_kit::test]
+fn a_sheet_taller_than_a_phone_scrolls_and_keeps_its_done(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    view.update(cx, |v, _| v.touch = true);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(240.)));
+    redraw(cx, &view);
+    action(cx, &view, json!("show_settings"), None);
+    redraw(cx, &view);
+    assert_eq!(pages(cx, &view).0, true, "compact");
+    let bounds = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| {
+            find(window, &[], &id.to_owned().into())
+                .unwrap_or_else(|| panic!("{id} is drawn"))
+                .bounds()
+        })
+    };
+    let done = bounds(cx, "settings-done");
+    assert!(done.top() >= gpui_kit::px(0.), "Done on the screen: {done:?}");
+    let content = bounds(cx, "settings-sheet-content");
+    assert!(
+        content.bottom() <= gpui_kit::px(240.),
+        "the content fits the window: {content:?}"
+    );
+}
+
 /// The push or pop sliding, if any.
 fn sliding(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> Option<super::stack::Move> {
     view.read_with(cx, |v, _| v.stack.slide.as_ref().map(|s| s.kind))

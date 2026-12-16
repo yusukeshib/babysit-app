@@ -324,7 +324,9 @@ refused.
   focus, with its text set to its `value` (empty without one) and
   selected, so typing replaces it: the Rename sheet's field has `"value":
   "{{ $.view.rename.title }}"`. Esc or a
-  click outside runs its `dismiss`. A sheet without a textarea takes the
+  click outside runs its `dismiss`. A sheet taller than the window
+  stays inside it and its children scroll; on an iPhone a swipe down
+  dismisses it only while they are scrolled to the top. A sheet without a textarea takes the
   keys from the composer while it is shown. `ui check` reports a `focus`
   that names no textarea of the sheet.
 - **Stop confirmation**: the first `stop_session` of any session sets
