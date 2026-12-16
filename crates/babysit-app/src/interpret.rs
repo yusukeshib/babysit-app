@@ -96,6 +96,8 @@ pub struct Env {
     /// Inside a collapsible's header: the collapsible's toggle, whose
     /// target node ([`Toggle::target`]) is drawn as a button toggling it.
     pub toggle: Option<Rc<Toggle>>,
+    /// The window's clock for `busy` icons (see [`crate::busy`]).
+    pub busy: Rc<crate::busy::Ticker>,
 }
 
 /// The toggle of a collapsible being drawn: its chevron and its target (a
@@ -291,6 +293,8 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::Settings => Icon::default().data(SETTINGS_SVG),
         Symbol::Info => Icon::default().data(INFO_CIRCLE_SVG),
         Symbol::Spinner => Icon::default().data(LOADER_SVG),
+        // Its last step, when drawn as a still symbol.
+        Symbol::Busy => Icon::default().data(crate::busy::FRAMES[2]),
     }
 }
 
@@ -2271,6 +2275,29 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         .color(color)
                         .with_size(px(size)),
                 )
+                .into_any_element()
+            } else if p.symbol == Symbol::Busy {
+                // One, two, then three dots, stepped by the window's
+                // clock; drawing it asks for the redraw at the next step.
+                let dots = env.busy.dots(cx.background_executor().now());
+                let ticker = env.busy.clone();
+                d.child(
+                    Icon::default()
+                        .data(crate::busy::FRAMES[dots - 1])
+                        .with_size(px(size))
+                        .text_color(color),
+                )
+                .child(
+                    canvas(
+                        move |_, window, cx| ticker.redraw_at_next_step(window, cx),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+                // The step in the id, for window tests.
+                .id(env.element_id(&format!("{}-{dots}", node.id)))
+                .test_support()
                 .into_any_element()
             } else if p.pulse {
                 // Breathing, as long as it shows.

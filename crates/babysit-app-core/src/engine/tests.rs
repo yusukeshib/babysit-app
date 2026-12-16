@@ -3771,6 +3771,52 @@ fn host_lists_show_at_once_and_load_when_every_host_reported() {
     assert!(sent.elapsed() >= super::list::LIST_COALESCE / 2);
 }
 
+/// A session's `activity` reaches its `$.sessions` row as the events
+/// stream reports it: `busy` while it is busy, not when it is idle or
+/// cleared. (Rows of every kind carry it: see `crate::sessions`.)
+#[test]
+fn session_rows_follow_the_reported_activity() {
+    let t = Events::default();
+    let h = Engine::spawn(SharedTransport::new(t.clone()), None);
+    let call = |m: Method| futures::executor::block_on(h.call(m)).unwrap();
+    let row = |activity: Value| {
+        let mut r = json!({"id": "p", "state": "running",
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]});
+        if !activity.is_null() {
+            r["activity"] = activity;
+        }
+        r
+    };
+    let shown = |d: &Value| {
+        sessions(d)
+            .iter()
+            .find(|r| r["id"] == "p")
+            .map(|r| (r["activity"].clone(), r["busy"].clone()))
+    };
+    t.send("local", json!({"type": "hello", "protocol": 1}));
+    t.send(
+        "local",
+        json!({"type": "snapshot", "sessions": [row(json!("busy"))]}),
+    );
+    wait_for("the busy row", || {
+        shown(&call(Method::State)) == Some((json!("busy"), json!(true)))
+    });
+    for (activity, want) in [
+        (json!("idle"), (json!("idle"), json!(false))),
+        (json!("busy"), (json!("busy"), json!(true))),
+        // Cleared.
+        (Value::Null, (Value::Null, json!(false))),
+    ] {
+        t.send(
+            "local",
+            json!({"type": "changed", "session": row(activity.clone())}),
+        );
+        wait_for(&format!("activity {activity}"), || {
+            shown(&call(Method::State)) == Some(want.clone())
+        });
+    }
+}
+
 /// The hosts' streams hold the sessions that run: the ended ones are read
 /// (once per host, with `babysit list`) only when needed: for a link to a
 /// session the stream does not have (found, or not found once they are

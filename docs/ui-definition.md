@@ -401,7 +401,10 @@ refused.
 - **Progress bars**: a `progress` node draws a bar for `value`, a path
   to the fraction done (0 to 1); a value that is not a number draws an
   indeterminate bar. `width` fixes its width, else it fills the row.
-  The `spinner` symbol of an `icon` turns. An `icon` with `"pulse":
+  The `spinner` symbol of an `icon` turns. The `busy` symbol shows one,
+  two, then three dots, about three steps a second, each as wide (the
+  default sidebar draws it instead of a busy session's kind icon); a
+  window redraws for it only while it draws one. An `icon` with `"pulse":
   true` fades out and back in for as long as it shows (something under
   way; the default layout's orange connection dots).
 - **History**: the window keeps the sessions it showed, as a browser
@@ -597,7 +600,11 @@ refused.
   subagent); either is controlled when pi runs directly and read-only
   behind a wrapper or a shell; a `claude` row may be controlled or
   read-only; see architecture.md, Sessions, for the rules and their known
-  limit; rows have
+  limit; `activity` (`busy`, `idle` or null) is what the session's own
+  program last reported to babysit (pi-babysit sets it for pi; any
+  session can have it; null when it never did, cleared it, or babysit is
+  too old to say), and `busy` is true while a running session's activity
+  is `busy`; rows have
   no namespace, the babysit row in `raw` still does),
   `$.session` (the open session and its state, its `kind`,
   `kind_label` (`pi`, `Claude`, `process`), `is_process` and

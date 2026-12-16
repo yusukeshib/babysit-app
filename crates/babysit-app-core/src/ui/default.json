@@ -1105,10 +1105,19 @@
           { "label": "Stop", "action": "stop_session", "visible": "item.can_stop" }
         ],
         "children": [
-          { "id": "session-agent", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.deck" },
-          { "id": "session-subagent", "type": "icon", "symbol": "subagent", "style": "secondary", "visible": "item.pi_rpc" },
-          { "id": "session-claude", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.claude" },
-          { "id": "session-process", "type": "icon", "symbol": "terminal", "style": "secondary", "visible": "item.process" },
+          { "id": "session-busy", "type": "icon", "symbol": "busy", "style": "secondary", "visible": "item.busy" },
+          {
+            "id": "session-icon",
+            "type": "row",
+            "align": "center",
+            "visible": "!item.busy",
+            "children": [
+              { "id": "session-agent", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.deck" },
+              { "id": "session-subagent", "type": "icon", "symbol": "subagent", "style": "secondary", "visible": "item.pi_rpc" },
+              { "id": "session-claude", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.claude" },
+              { "id": "session-process", "type": "icon", "symbol": "terminal", "style": "secondary", "visible": "item.process" }
+            ]
+          },
           { "id": "session-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
           { "id": "session-gap", "type": "row", "grow": true },
           { "id": "session-attention", "type": "icon", "symbol": "dot", "tint": "orange", "visible": "item.needs_attention" },

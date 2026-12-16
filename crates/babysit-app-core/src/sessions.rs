@@ -14,7 +14,7 @@ use crate::agent::detect::shell_c;
 use crate::agent::{AgentId, SessionClass};
 use crate::host_labels::HostLabels;
 use crate::transcript::one_line;
-use crate::transport::{RunSpec, SessionInfo, SessionRef};
+use crate::transport::{Activity, RunSpec, SessionInfo, SessionRef};
 use crate::ui::data::const_str;
 
 /// What a session is, from its list row: the public and persisted name of
@@ -241,6 +241,13 @@ pub struct SessionRow<'a> {
     /// babysit state: running, exited, killed, ...
     state: &'a str,
     running: bool,
+    /// What the session's own program last reported it is doing (babysit's
+    /// `activity`: pi-babysit sets it for pi, any program can): busy or
+    /// idle, null when it never reported one, cleared it, or the babysit
+    /// does not have it.
+    activity: Option<Activity>,
+    /// The session runs and its activity is busy.
+    busy: bool,
     /// Ended on its own with a non-zero exit code (not killed).
     failed: bool,
     /// Stop applies (running, no confirmation pending).
@@ -351,6 +358,8 @@ pub fn session_rows<'a>(
                 cwd: s.cwd.as_deref(),
                 state: &s.state,
                 running: s.is_running(),
+                activity: s.activity,
+                busy: s.is_running() && s.activity == Some(Activity::Busy),
                 // Ended on its own with a non-zero status (not stopped by
                 // someone).
                 failed: !s.is_running()
@@ -924,6 +933,36 @@ mod tests {
         assert_eq!(rows[1]["raw"]["alive"], false);
         assert_eq!(rows[2]["started"], Value::Null);
         assert_eq!(rows[2]["cwd"], Value::Null);
+    }
+
+    /// A row's `activity` is babysit's, for any kind of session; `busy`
+    /// only while it runs. Absent, null and unknown values are no activity
+    /// (older babysit sends none).
+    #[test]
+    fn rows_carry_the_reported_activity() {
+        let list = parse_list(
+            br#"[
+            {"id":"p","state":"running","alive":true,"started_at":"2026-12-10T19:00:06Z","activity":"busy","cmd":["pi","--mode","rpc"]},
+            {"id":"q","state":"running","alive":true,"started_at":"2026-12-10T19:00:05Z","activity":"busy","cmd":["make","test"]},
+            {"id":"i","state":"running","alive":true,"started_at":"2026-12-10T19:00:04Z","activity":"idle","cmd":["make"]},
+            {"id":"a","state":"running","alive":true,"started_at":"2026-12-10T19:00:03Z","cmd":["make"]},
+            {"id":"n","state":"running","alive":true,"started_at":"2026-12-10T19:00:02Z","activity":null,"cmd":["make"]},
+            {"id":"u","state":"running","alive":true,"started_at":"2026-12-10T19:00:01Z","activity":"thinking","cmd":["make"]},
+            {"id":"x","state":"exited","exit_code":0,"activity":"busy","cmd":["make"]}
+        ]"#,
+        )
+        .unwrap();
+        let rows = values(session_rows(&list, RowMarks::default(), false));
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+        let activity = |id: &str| (row(id)["activity"].clone(), row(id)["busy"].clone());
+        assert_eq!(activity("p"), (json!("busy"), json!(true)));
+        assert_eq!(activity("q"), (json!("busy"), json!(true)));
+        assert_eq!(activity("i"), (json!("idle"), json!(false)));
+        assert_eq!(activity("a"), (Value::Null, json!(false)));
+        assert_eq!(activity("n"), (Value::Null, json!(false)));
+        assert_eq!(activity("u"), (Value::Null, json!(false)));
+        // An ended session is never busy, whatever its row says.
+        assert_eq!(activity("x"), (json!("busy"), json!(false)));
     }
 
     #[test]

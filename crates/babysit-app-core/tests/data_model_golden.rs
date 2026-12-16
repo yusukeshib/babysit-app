@@ -49,7 +49,10 @@
 //! color tags' removal (no `tag` in `$.session` and the rows of
 //! `$.sessions`; `$.filter` had no color; nothing else changed), and for
 //! hidden hosts (`$.hidden_hosts`, and a host row's `hidden` and
-//! `can_hide`; nothing else changed).
+//! `can_hide`; nothing else changed), and for the sessions' reported
+//! activity (a row of `$.sessions` has `activity` and `busy` after
+//! `running`: null and false, as the recorded list has no `activity`;
+//! nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

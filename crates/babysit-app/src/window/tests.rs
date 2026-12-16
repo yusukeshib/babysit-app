@@ -4528,3 +4528,101 @@ fn a_trailing_edge_swipe_goes_forward(cx: &mut TestAppContext) {
     });
     assert_eq!(shown(cx).as_deref(), Some("s2"));
 }
+
+/// Sets session `id`'s `activity` on the local host (`None`: no field)
+/// and sends the change.
+fn set_activity(fake: &Fake, id: &str, activity: Option<&str>) {
+    for r in fake
+        .rows
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .filter(|r| r.host == "local" && r.id == id)
+    {
+        let mut raw = r.raw.clone();
+        match activity {
+            Some(a) => raw["activity"] = json!(a),
+            None => {
+                raw.as_object_mut().unwrap().remove("activity");
+            }
+        }
+        *r = SessionInfo::from_value(raw).unwrap();
+    }
+    fake.changed("local");
+}
+
+/// A busy session's row draws the busy dots instead of its kind icon, one
+/// more at each step ([`crate::busy::STEP`]) by a redraw the window asks
+/// for itself; a row that is not busy keeps its kind icon, and with no
+/// busy row drawn no redraw is asked for.
+#[gpui_kit::test]
+fn a_busy_row_steps_its_dots_by_a_timer(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let row_busy = |v: &WindowView, id: &str| {
+        v.data()["sessions"]
+            .as_array()
+            .and_then(|r| r.iter().find(|r| r["id"] == id).map(|r| r["busy"] == true))
+    };
+    settle(cx, &view, "the rows", |v, _| row_busy(v, "s1").is_some());
+    redraw(cx, &view);
+    let drawn = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| find(window, &[], &id.to_owned().into()).is_some())
+    };
+    // The dots drawn in s1's row (none: its kind icon).
+    let dots = |cx: &mut VisualTestContext| -> Vec<usize> {
+        (1..=3)
+            .filter(|n| drawn(cx, &format!("sessions-local/s1-session-busy-{n}")))
+            .collect()
+    };
+    let waiting = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.busy_redraw_waiting());
+    assert_eq!(dots(cx), Vec::<usize>::new());
+    assert!(drawn(cx, "sessions-local/s1-session-icon"));
+    assert!(!waiting(cx), "no busy row: no timer");
+
+    set_activity(&fake, "s1", Some("busy"));
+    settle(cx, &view, "s1 busy", |v, _| row_busy(v, "s1") == Some(true));
+    redraw(cx, &view);
+    let first = dots(cx);
+    assert_eq!(first.len(), 1, "one step drawn: {first:?}");
+    assert!(!drawn(cx, "sessions-local/s1-session-icon"), "no kind icon");
+    assert!(
+        drawn(cx, "sessions-local/s2-session-icon"),
+        "s2 is not busy"
+    );
+    assert!(waiting(cx), "the next step's redraw");
+    // Each step's timer redraws the window with one more dot (three, then
+    // one again), without anything else asking for a frame.
+    let mut at = first[0];
+    for _ in 0..4 {
+        cx.executor().advance_clock(crate::busy::STEP);
+        cx.run_until_parked();
+        at = at % 3 + 1;
+        assert_eq!(dots(cx), [at]);
+        assert!(waiting(cx));
+    }
+
+    // Idle: the kind icon again, and the timer stops after its last step.
+    set_activity(&fake, "s1", Some("idle"));
+    settle(cx, &view, "s1 idle", |v, _| {
+        row_busy(v, "s1") == Some(false)
+    });
+    redraw(cx, &view);
+    assert_eq!(dots(cx), Vec::<usize>::new());
+    assert!(drawn(cx, "sessions-local/s1-session-icon"));
+    cx.executor().advance_clock(crate::busy::STEP);
+    cx.run_until_parked();
+    assert!(!waiting(cx), "no busy row: no timer");
+    // Cleared (or from a babysit without `activity`): not busy either.
+    set_activity(&fake, "s1", None);
+    settle(cx, &view, "s1 without activity", |v, _| {
+        v.data()["sessions"]
+            .as_array()
+            .and_then(|r| r.iter().find(|r| r["id"] == "s1"))
+            .is_some_and(|r| r["activity"].is_null())
+    });
+    redraw(cx, &view);
+    assert_eq!(dots(cx), Vec::<usize>::new());
+    assert!(!waiting(cx));
+}
