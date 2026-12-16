@@ -406,7 +406,8 @@ refused.
   indeterminate bar. `width` fixes its width, else it fills the row.
   The `spinner` symbol of an `icon` turns. The `busy` symbol shows one,
   two, then three dots, about three steps a second, each as wide (the
-  default sidebar draws it instead of a busy session's kind icon); a
+  default sidebar draws it at a busy session row's trailing edge, before
+  the attention dot, and keeps the kind icon); a
   window redraws for it only while it draws one. An `icon` with `"pulse":
   true` fades out and back in for as long as it shows (something under
   way; the default layout's orange connection dots).

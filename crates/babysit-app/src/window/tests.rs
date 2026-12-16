@@ -4665,8 +4665,9 @@ fn set_activity(fake: &Fake, id: &str, activity: Option<&str>) {
     fake.changed("local");
 }
 
-/// A busy session's row draws the busy dots instead of its kind icon, one
-/// more at each step ([`crate::busy::STEP`]) by a redraw the window asks
+/// A busy session's row draws the busy dots at its trailing edge and keeps
+/// its kind icon (the session's kind shows while it works), one
+/// more dot at each step ([`crate::busy::STEP`]) by a redraw the window asks
 /// for itself; a row that is not busy keeps its kind icon, and with no
 /// busy row drawn no redraw is asked for.
 #[gpui_kit::test]
@@ -4700,7 +4701,25 @@ fn a_busy_row_steps_its_dots_by_a_timer(cx: &mut TestAppContext) {
     redraw(cx, &view);
     let first = dots(cx);
     assert_eq!(first.len(), 1, "one step drawn: {first:?}");
-    assert!(!drawn(cx, "sessions-local/s1-session-icon"), "no kind icon");
+    assert!(
+        drawn(cx, "sessions-local/s1-session-icon"),
+        "the kind icon stays"
+    );
+    // The dots are not in the icon's place: they follow it, at the row's
+    // trailing edge.
+    let x = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| {
+            find(window, &[], &id.to_owned().into())
+                .unwrap_or_else(|| panic!("{id} is drawn"))
+                .bounds()
+                .left()
+        })
+    };
+    assert!(
+        x(cx, &format!("sessions-local/s1-session-busy-{}", first[0]))
+            > x(cx, "sessions-local/s1-session-icon") + gpui_kit::px(40.),
+        "dots at the trailing edge"
+    );
     assert!(
         drawn(cx, "sessions-local/s2-session-icon"),
         "s2 is not busy"
