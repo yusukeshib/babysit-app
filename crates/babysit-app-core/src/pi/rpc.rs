@@ -81,9 +81,14 @@ pub enum Kind {
     ToolExecutionEnd(ToolExecution),
     ExtensionUiRequest(ExtensionUiRequest),
     QueueUpdate(QueueUpdate),
-    /// An extension stored a custom session entry (`pi.appendEntry()`):
-    /// its own state, not part of the conversation.
-    EntryAppended,
+    /// An extension appended a `custom_message` entry (for example at a
+    /// turn boundary): a message in the conversation like any other, given
+    /// as the `message` a `message_end` would carry. Other appended entries
+    /// are [`Kind::Unknown`] and shown as they are.
+    EntryMessage {
+        message: Message,
+        raw: Value,
+    },
     /// The session's thinking level changed (from any client, or pi
     /// itself when the model changed).
     ThinkingLevelChanged {
@@ -144,13 +149,35 @@ impl Kind {
             "tool_execution_end" => typed(raw, Kind::ToolExecutionEnd),
             "extension_ui_request" => typed(raw, Kind::ExtensionUiRequest),
             "queue_update" => typed(raw, Kind::QueueUpdate),
-            "entry_appended" => Kind::EntryAppended,
+            "entry_appended" => match entry_message(raw) {
+                Some(raw) => match Message::deserialize(&raw) {
+                    Ok(message) => Kind::EntryMessage { message, raw },
+                    Err(e) => Kind::Malformed {
+                        error: format!("entry: {e}"),
+                    },
+                },
+                None => Kind::Unknown,
+            },
             "thinking_level_changed" => {
                 field(raw, "level", |level| Kind::ThinkingLevelChanged { level })
             }
             _ => Kind::Unknown,
         }
     }
+}
+
+/// The message of an `entry_appended` record whose entry is a
+/// `custom_message`: the entry's fields as a `custom` message, as pi builds
+/// it for the model (`customType`, `content`, `display`, `details`, ...).
+fn entry_message(raw: &Value) -> Option<Value> {
+    let entry = raw.get("entry")?.as_object()?;
+    if entry.get("type").and_then(Value::as_str) != Some("custom_message") {
+        return None;
+    }
+    let mut message = entry.clone();
+    message.remove("type");
+    message.insert("role".into(), Value::from("custom"));
+    Some(Value::Object(message))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -356,11 +383,6 @@ impl Message {
     }
     pub fn error_message(&self) -> Option<&str> {
         self.extra.get("errorMessage").and_then(Value::as_str)
-    }
-    /// An extension's custom message sent with `display: false`: context
-    /// for the model that pi's terminal interface does not show.
-    pub fn is_hidden(&self) -> bool {
-        self.role == "custom" && self.extra.get("display").and_then(Value::as_bool) == Some(false)
     }
 }
 
