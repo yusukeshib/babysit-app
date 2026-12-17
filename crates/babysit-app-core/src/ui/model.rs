@@ -523,6 +523,13 @@ pub struct CollapsibleProps {
     /// child; none when that is a `for_each`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle: Option<String>,
+    /// The user's toggle is kept per session (by the node's id) in the
+    /// app's state file, so the session's page shows it so again, after a
+    /// restart too (`$.session.collapsibles`). Only for one in the
+    /// layout, not in a list item. Default: false (kept while the session
+    /// is shown).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remember: bool,
     /// Space between the header and the body children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<Px>,

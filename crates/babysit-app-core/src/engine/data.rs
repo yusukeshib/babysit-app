@@ -203,6 +203,10 @@ pub struct SessionData {
     /// The directory the command started in (babysit 0.26.0), null when
     /// babysit does not say.
     cwd: Option<String>,
+    /// The collapsibles of this session's page (those with `remember`)
+    /// the user opened (true) or closed (false), by node id; saved in the
+    /// state file (`set_collapsible`).
+    collapsibles: std::collections::BTreeMap<String, bool>,
 }
 
 fn stop_label(pending: bool) -> &'static str {
@@ -261,6 +265,7 @@ impl SessionData {
             label: String::new(),
             command: String::new(),
             cwd: None,
+            collapsibles: Default::default(),
         }
     }
 }
@@ -362,6 +367,7 @@ impl Connection {
             label: String::new(),
             command: String::new(),
             cwd: None,
+            collapsibles: Default::default(),
         }
     }
 }
@@ -701,6 +707,13 @@ impl Engine {
         session.title = title.map(str::to_owned);
         session.label = title.unwrap_or(&open.session.id).to_owned();
         session.host_label = self.list.host_labels.label(&open.session.host);
+        session.collapsibles = self
+            .list
+            .collapsibles
+            .iter()
+            .filter(|c| c.host == open.session.host && c.id == open.session.id)
+            .map(|c| (c.key.clone(), c.open))
+            .collect();
         if let Some(row) = self.list.row(&open.session) {
             session.command = crate::sessions::command_text(&row.cmd);
             session.cwd = row.cwd.clone();

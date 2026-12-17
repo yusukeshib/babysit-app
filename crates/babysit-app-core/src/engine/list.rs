@@ -160,6 +160,9 @@ pub(super) struct SessionList {
     state_file: Option<StateFile>,
     /// Hosts whose sidebar section is closed (persisted).
     pub(super) collapsed_hosts: Vec<String>,
+    /// Collapsibles toggled on sessions' pages, the latest last
+    /// (persisted).
+    pub(super) collapsibles: Vec<crate::filter::SavedCollapsible>,
     /// The view a process opens with (the one chosen last), persisted.
     pub(super) process_view: crate::filter::SavedView,
     /// The session opened last (persisted).
@@ -222,6 +225,7 @@ impl SessionList {
             filter: state.filter,
             state_file,
             collapsed_hosts: state.collapsed_hosts,
+            collapsibles: state.collapsibles,
             process_view: state.process_view,
             last_session: state.last_session.map(|s| SessionRef::new(s.host, s.id)),
             healthy_hosts: HashSet::new(),
@@ -480,6 +484,7 @@ impl SessionList {
             process_view: self.process_view,
             hidden_hosts: self.hidden_hosts.clone(),
             show_quiet_records: self.quiet_shown,
+            collapsibles: self.collapsibles.clone(),
         };
         // Whole or not at all: a crash or a full disk while writing leaves
         // the old file, never a part.
@@ -892,6 +897,26 @@ impl Engine {
             }
             None => collapsed.push(host),
         }
+        self.save_state();
+    }
+
+    /// Keeps collapsible `key` of `session`'s page open or closed (see
+    /// [`Action::SetCollapsible`]).
+    ///
+    /// [`Action::SetCollapsible`]: super::Action::SetCollapsible
+    pub(super) fn set_collapsible(&mut self, session: SessionRef, key: String, open: bool) {
+        let kept = &mut self.list.collapsibles;
+        kept.retain(|c| !(c.host == session.host && c.id == session.id && c.key == key));
+        kept.push(crate::filter::SavedCollapsible {
+            host: session.host,
+            id: session.id,
+            key,
+            open,
+        });
+        let over = kept
+            .len()
+            .saturating_sub(crate::filter::SavedCollapsible::KEPT);
+        kept.drain(..over);
         self.save_state();
     }
 

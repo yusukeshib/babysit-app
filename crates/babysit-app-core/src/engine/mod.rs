@@ -448,6 +448,15 @@ impl Engine {
                 self.toggle_host(host);
                 Ok(())
             }
+            Action::SetCollapsible {
+                host,
+                id,
+                key,
+                open,
+            } => {
+                self.set_collapsible(SessionRef::new(host, id), key, open);
+                Ok(())
+            }
             Action::AddHost { host } => return self.add_host(&host, reply),
             Action::RenameHost { host, label } => return self.rename_host(host, label, reply),
             Action::HideHost { host } => self.hide_host(host),

@@ -909,7 +909,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   hidden hosts (for the Settings sheet) and a host row's `hidden` says
   it is one. They are the app's own state: no `writes_session` action.
 - **`state.json`** (the filter, collapsed hosts, the session opened
-  last, the hosts added, the hidden hosts) is read value by value: a value the app cannot read (a kind or field
+  last, the hosts added, the hidden hosts, the collapsibles toggled on
+  sessions' pages, at most 500, the latest kept) is read value by value: a value the app cannot read (a kind or field
   of a newer version) loses only itself, and a copy of the file is kept
   as `state.json.bad` before it is saved again. The `tags` of earlier
   versions (sessions' color tags) are ignored without a word. The

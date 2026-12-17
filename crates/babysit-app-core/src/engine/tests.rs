@@ -2826,6 +2826,46 @@ fn scratch_state(name: &str) -> std::path::PathBuf {
     dir.join("state.json")
 }
 
+/// A collapsible's toggle is kept per session in the state file and shows
+/// in `$.session.collapsibles` of that session alone, after a restart too.
+#[test]
+fn collapsible_toggles_are_persisted_per_session() {
+    let path = scratch_state("collapsibles");
+    let fake = Fake::new();
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    deck.open("local", "s1");
+    assert_eq!(deck.data()["session"]["collapsibles"], json!({}));
+    let set = |id: &str, open: bool| {
+        deck.act(json!({"name": "set_collapsible", "host": "local", "id": id,
+            "key": "children", "open": open}))
+            .unwrap();
+    };
+    set("s1", true);
+    set("s1", false);
+    set("s2", true);
+    assert_eq!(
+        deck.data()["session"]["collapsibles"],
+        json!({"children": false})
+    );
+    let saved = crate::filter::SavedState::parse(&std::fs::read_to_string(&path).unwrap())
+        .unwrap()
+        .0;
+    let kept: Vec<_> = saved
+        .collapsibles
+        .iter()
+        .map(|c| (c.id.as_str(), c.key.as_str(), c.open))
+        .collect();
+    assert_eq!(kept, [("s1", "children", false), ("s2", "children", true)]);
+    drop(deck);
+
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    deck.open("local", "s2");
+    assert_eq!(
+        deck.data()["session"]["collapsibles"],
+        json!({"children": true})
+    );
+}
+
 #[test]
 fn filter_changes_are_persisted() {
     let path = scratch_state("save");

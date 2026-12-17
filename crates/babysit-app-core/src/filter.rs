@@ -454,6 +454,27 @@ pub struct SavedState {
     /// left out) by default.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub show_quiet_records: bool,
+    /// Collapsibles the user opened or closed on a session's page (those
+    /// with `remember`), the latest last (at most
+    /// [`SavedCollapsible::KEPT`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collapsibles: Vec<SavedCollapsible>,
+}
+
+/// A collapsible the user toggled on a session's page, as saved in the
+/// state file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedCollapsible {
+    pub host: String,
+    pub id: String,
+    /// The collapsible's node id in the definition.
+    pub key: String,
+    pub open: bool,
+}
+
+impl SavedCollapsible {
+    /// How many are kept: the least recently toggled go first.
+    pub const KEPT: usize = 500;
 }
 
 /// A process's view as saved in the state file.
@@ -502,6 +523,7 @@ impl SavedState {
             "process_view",
             "hidden_hosts",
             "show_quiet_records",
+            "collapsibles",
         ];
         known.extend(Self::RETIRED_FIELDS);
         let mut dropped = unknown_keys(&fields, &known, "");
@@ -531,6 +553,8 @@ impl SavedState {
                 &mut dropped,
             )
             .unwrap_or_default(),
+            collapsibles: field(&fields, "collapsibles", "collapsibles", &mut dropped)
+                .unwrap_or_default(),
         };
         Ok((state, dropped))
     }
