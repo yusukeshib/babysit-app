@@ -1834,15 +1834,21 @@ fn input_refs(template: &str) -> Vec<String> {
         .collect()
 }
 
-/// The textareas and selects an action names: `send_prompt`'s `input`, and
-/// `$.input.<id>` in its interpolated arguments (the strings of a JSON
-/// argument such as `send_rpc`'s `rpc` included).
+/// The textareas and selects an action names: `send_prompt`'s `input` and
+/// `attach_files`' `value` (a textarea of `layout`), and `$.input.<id>` in
+/// its interpolated arguments (the strings of a JSON argument such as
+/// `send_rpc`'s `rpc` included).
 fn check_action_inputs(c: &mut Checker, ptr: &str, spec: &ActionSpec, inputs: &Inputs) {
-    if let ActionSpec::SendPrompt { input: Some(input) } = spec
+    let textarea = match spec {
+        ActionSpec::SendPrompt { input: Some(input) } => Some(("input", input)),
+        ActionSpec::AttachFiles { value } => Some(("value", value)),
+        _ => None,
+    };
+    if let Some((arg, input)) = textarea
         && !inputs.textareas.iter().any(|t| t == input)
     {
         c.error(
-            &format!("{ptr}/input"),
+            &format!("{ptr}/{arg}"),
             format!("no textarea with id `{input}`"),
             Some(format!("one of: {}", inputs.textareas.join(", "))),
         );
@@ -2660,6 +2666,39 @@ mod tests {
         let default = crate::ui::DEFAULT_DEFINITION;
         assert!(check(default).ok());
         assert!(default.contains(r#""drop_files": "input""#));
+    }
+
+    #[test]
+    fn attach_files_names_a_layout_textarea() {
+        let text = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
+            {"id": "in", "type": "textarea"},
+            {"id": "a", "type": "button", "icon": "paperclip",
+             "action": {"name": "attach_files", "value": "in"}},
+            {"id": "b", "type": "button", "label": "B",
+             "action": {"name": "attach_files", "value": "nope"}},
+            {"id": "c", "type": "button", "label": "C", "action": "attach_files"}
+        ]}, "templates": [{"name": "t", "match": {"kind": "user", "when": "item.key"}, "layout":
+            {"id": "t", "type": "column", "children": [
+                {"id": "own", "type": "textarea"},
+                {"id": "d", "type": "button", "label": "D",
+                 "action": {"name": "attach_files", "value": "in"}},
+                {"id": "e", "type": "button", "label": "E",
+                 "action": {"name": "attach_files", "value": "own"}}
+            ]}}]}"#;
+        let c = check(text);
+        assert!(!c.ok());
+        let e = |s: &str| (Severity::Error, s.to_owned());
+        // Not a textarea, no textarea named, an item's own textarea (one
+        // per item, not the composer's).
+        assert_eq!(
+            pointers(text),
+            vec![
+                e("/layout/children/3/action"),
+                e("/layout/children/2/action/value"),
+                e("/templates/0/layout/children/2/action/value"),
+            ]
+        );
+        assert!(c.issues.iter().all(|i| i.expected.is_some()));
     }
 
     #[test]

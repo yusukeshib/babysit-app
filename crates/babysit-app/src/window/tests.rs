@@ -2375,6 +2375,51 @@ fn files_dropped_for_another_host_are_uploaded_there(cx: &mut TestAppContext) {
     );
     assert_eq!(input_text(cx, &view, "input"), before);
     assert_eq!(fake.log(|l| l.uploads.len()), 2);
+
+    // attach_files: the files chosen in the prompt go in as dropped ones,
+    // and the user's files stay.
+    set_input(cx, &view, "input", "");
+    action(
+        cx,
+        &view,
+        json!({"name": "attach_files", "value": "input"}),
+        None,
+    );
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|o| {
+        assert!(o.files && !o.directories && o.multiple);
+        Some(vec![dir.join("b.txt")])
+    });
+    settle(cx, &view, "the attached path", |v, cx| {
+        !v.inputs["input"].read(cx).value().is_empty()
+    });
+    assert_eq!(
+        input_text(cx, &view, "input"),
+        "/home/u/.babysit/uploads/r1/b.txt "
+    );
+    assert_eq!(fake.log(|l| l.uploads.len()), 3);
+    assert!(dir.join("b.txt").exists());
+
+    // Copies (the iOS document picker's) go once uploaded, whether it
+    // worked or not; so does a folder, which is not uploaded.
+    let copies = dir.join("copies");
+    std::fs::create_dir_all(copies.join("folder")).unwrap();
+    for name in ["c.txt", "old.txt"] {
+        std::fs::write(copies.join(name), b"c").unwrap();
+    }
+    let paths = ["c.txt", "folder", "old.txt"].map(|n| copies.join(n));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.put_files("input", &paths, super::editing::Files::Copies, window, cx)
+        })
+    });
+    settle(cx, &view, "the copies uploaded", |v, cx| {
+        v.inputs["input"].read(cx).value().contains("c.txt")
+    });
+    assert_eq!(fake.log(|l| l.uploads.len()), 4);
+    for p in &paths {
+        assert!(!p.exists(), "{} is not removed", p.display());
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

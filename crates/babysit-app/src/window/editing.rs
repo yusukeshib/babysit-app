@@ -1,5 +1,5 @@
 //! Editing text fields beyond GPUI Kit: readline kill and yank keys, and
-//! files dropped on a textarea.
+//! files dropped on a textarea or chosen to attach (`attach_files`).
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -103,20 +103,96 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() || self.preview.is_some() {
-            return;
-        }
-        let Some(state) = self.droppable_input(input, cx) else {
-            return;
+        self.put_files(input, paths, Files::Originals, window, cx);
+    }
+
+    /// [`Self::drop_paths`] for `files`: copies made for this are removed
+    /// once uploaded, or at once when they do not go in (the textarea is
+    /// hidden or disabled, the image preview is open, a folder). Inserted
+    /// as local paths (a session on `local`), they stay.
+    pub(super) fn put_files(
+        &mut self,
+        input: &str,
+        paths: &[PathBuf],
+        files: Files,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = (!paths.is_empty() && self.preview.is_none())
+            .then(|| self.droppable_input(input, cx))
+            .flatten();
+        let Some(state) = state else {
+            return files.remove(paths);
         };
         match self.current_session() {
             Some(session) if session.host != "local" => {
-                self.upload_dropped(input, &state, session, paths, window, cx);
+                self.upload_dropped(input, &state, session, paths, files, window, cx);
             }
             _ => {
                 insert_words(&state, &paths_text(paths), None, window, cx);
                 cx.notify();
             }
+        }
+    }
+
+    /// Asks for files to attach with a file picker (`attach_files`) and
+    /// puts the files chosen into the textarea `input` as
+    /// [`Self::drop_paths`] puts dropped ones. On iOS the picker is UIKit's
+    /// document picker ([`crate::ios_files`]), whose copies of the files
+    /// are removed once uploaded; elsewhere GPUI's prompt (an Open panel on
+    /// the Mac). Nothing happens while the textarea is hidden or disabled,
+    /// when the picker opens or when it answers.
+    pub(super) fn attach_files(
+        &mut self,
+        input: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.droppable_input(input, cx).is_none() {
+            return;
+        }
+        let input = input.to_owned();
+        #[cfg(target_os = "ios")]
+        {
+            let Some(chosen) = crate::ios_files::pick(window) else {
+                return self.set_local_notice("attach_files: the file picker cannot open", cx);
+            };
+            cx.spawn_in(window, async move |this, cx| {
+                // Cancelled: nothing chosen (or the sender dropped).
+                let paths = chosen.await.unwrap_or_default();
+                let put = this.update_in(cx, |v, window, cx| {
+                    v.put_files(&input, &paths, Files::Copies, window, cx)
+                });
+                if put.is_err() {
+                    Files::Copies.remove(&paths);
+                }
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let chosen = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: None,
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let paths = match chosen.await {
+                    Ok(Ok(Some(paths))) => paths,
+                    // Cancelled, or the prompt went away.
+                    Ok(Ok(None)) | Err(_) => return,
+                    Ok(Err(e)) => {
+                        let _ = this.update(cx, |v, cx| {
+                            v.set_local_notice(format!("attach_files: {e:#}"), cx)
+                        });
+                        return;
+                    }
+                };
+                let _ =
+                    this.update_in(cx, |v, window, cx| v.drop_paths(&input, &paths, window, cx));
+            })
+            .detach();
         }
     }
 
@@ -145,17 +221,21 @@ impl WindowView {
     /// while its text is unchanged, else at its cursor. Folders are not
     /// uploaded. Failures go to an error toast (the others are still
     /// inserted); nothing is inserted once the session is no longer open
-    /// or the textarea no longer takes drops.
+    /// or the textarea no longer takes drops. Copies (`files`) are removed
+    /// as each upload ends, whether it worked or not.
+    #[allow(clippy::too_many_arguments)]
     fn upload_dropped(
         &mut self,
         input: &str,
         state: &Entity<TextareaState>,
         session: SessionRef,
         paths: &[PathBuf],
+        kind: Files,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(engine) = &self.engine else {
+            kind.remove(paths);
             return self.set_local_notice("no engine: nothing uploads here", cx);
         };
         let transport = engine.transport().clone();
@@ -167,6 +247,7 @@ impl WindowView {
                     "Couldn't upload {}: it is a folder; only files can be uploaded",
                     display_name(p)
                 ));
+                kind.remove(std::slice::from_ref(p));
             } else {
                 files.push(p.clone());
             }
@@ -196,7 +277,11 @@ impl WindowView {
                 let result = cx
                     .background_spawn({
                         let (transport, session) = (transport.clone(), session.clone());
-                        async move { upload::send(&transport, &session, &path).await }
+                        async move {
+                            let result = upload::send(&transport, &session, &path).await;
+                            kind.remove(std::slice::from_ref(&path));
+                            result
+                        }
                     })
                     .await;
                 match result {
@@ -279,6 +364,47 @@ impl WindowView {
             n => format!("{first} (and {} more)", n - 1),
         };
         self.show_local_notice(ViewNotice::error(text), cx);
+    }
+}
+
+/// What the files put into a textarea are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Files {
+    /// The user's files (dropped, or chosen in an Open panel): kept.
+    Originals,
+    /// Copies made for this in the temporary directory (the iOS document
+    /// picker's): removed once uploaded.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    Copies,
+}
+
+impl Files {
+    /// Removes `paths` when they are copies: files, and folders with what
+    /// they hold. Only what is inside the temporary directory, whatever
+    /// gave the paths.
+    fn remove(self, paths: &[PathBuf]) {
+        if self == Files::Originals {
+            return;
+        }
+        let Ok(temp) = std::env::temp_dir().canonicalize() else {
+            return;
+        };
+        for p in paths {
+            let Ok(p) = p.canonicalize() else {
+                continue;
+            };
+            if !p.starts_with(&temp) || p == temp {
+                continue;
+            }
+            let removed = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            if let Err(e) = removed {
+                eprintln!("babysit-app: removing {}: {e}", p.display());
+            }
+        }
     }
 }
 

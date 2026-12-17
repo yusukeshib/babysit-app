@@ -372,6 +372,7 @@ impl WindowView {
             LocalAction::CopyText { text } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text))
             }
+            LocalAction::AttachFiles { input } => self.attach_files(&input, window, cx),
             LocalAction::GoBack => self.go(Step::Back, cx),
             LocalAction::GoForward => self.go(Step::Forward, cx),
             LocalAction::ShowList => self.open_drawer(cx),

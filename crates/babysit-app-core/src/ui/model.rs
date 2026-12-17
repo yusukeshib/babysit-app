@@ -195,6 +195,8 @@ pub enum Symbol {
     /// A page with lines of text rolled up (a summary of earlier
     /// messages: `compactionSummary`, `branchSummary`).
     Summary,
+    /// A paperclip (attach files).
+    Paperclip,
 }
 
 impl Symbol {

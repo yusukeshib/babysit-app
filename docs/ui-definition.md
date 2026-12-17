@@ -149,6 +149,21 @@ refused.
   (`$.view.toasts`), and folders are not uploaded. `ui check` reports an id that is not a textarea of `layout`, and
   `drop_files` inside a template. The default definition drops onto its
   `main` column, into the composer.
+- **Attaching files**: the window-only action `attach_files` (`{"name":
+  "attach_files", "value": "<textarea id>"}`) opens a file picker and puts
+  the files chosen into that textarea as dropped files go (uploaded first
+  to a session on another host, with the same toasts). On iOS the picker
+  is UIKit's document picker (what the Files app shows, any file, several
+  at once; not the photo library): it hands the app copies in its
+  temporary directory, and each copy is removed once its upload ended,
+  whether it worked or not (at once when it does not go in: a folder, or
+  the textarea hidden or disabled). On the Mac it is an Open panel (files
+  only, several at once). Cancelling puts nothing in; nothing goes in
+  while the textarea is hidden or disabled. `ui check` reports a `value`
+  that is not a textarea of `layout` (as for `drop_files`; a template's
+  own textarea is not one). The default definition shows it on touch
+  screens only: a paperclip button (`touch-attach`) before the composer's
+  text field, while `$.session.can_send`.
 - **Touch screens and narrow windows**: `$.view.touch` is true in the
   iOS app (no hover, no right click), and `$.view.compact` when a touch
   window is narrower than 700 pt (an iPhone); `$.view.narrow` when the
@@ -467,7 +482,7 @@ refused.
   `surface`, `tint`, button and textarea variants, `symbol`); see
   [design.md](design.md). Symbols include `list` (bulleted lines: the
   default definition's session list buttons), `settings` (a gear) and
-  `minus`; `sidebar` stays for definitions that use it. There are no colors or font sizes in a definition.
+  `minus`, and `paperclip` (attach files); `sidebar` stays for definitions that use it. There are no colors or font sizes in a definition.
 - **Bindings**: paths start at `$` (the data model) or `item` (inside a
   template), then `.key` / `[index]`. Conditions are `path` or `!path`;
   strings interpolate `{{ path }}`. There is no expression language.
@@ -534,7 +549,8 @@ refused.
   `reconnect` (connect again at once, without waiting for the retry),
   `set_view`, `load_earlier`, and
   the window-only `copy_text` (puts `text` on the clipboard; a session
-  row's `info` is the session as another host names it), `go_back` / `go_forward` (the window's history, see
+  row's `info` is the session as another host names it), `attach_files`
+  (see Attaching files), `go_back` / `go_forward` (the window's history, see
   History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (on a touch screen the New
   Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to
