@@ -188,6 +188,13 @@ pub enum Symbol {
     Folder,
     /// A wrench (any other tool).
     Tool,
+    /// A speech bubble (a message of another role).
+    Message,
+    /// A puzzle piece (a message an extension added: `custom`).
+    Extension,
+    /// A page with lines of text rolled up (a summary of earlier
+    /// messages: `compactionSummary`, `branchSummary`).
+    Summary,
 }
 
 impl Symbol {

@@ -434,7 +434,12 @@ refused.
   `file_pen` for `edit`, `file_plus` for `write`, `search` for `grep`
   and `find`, `folder` for `ls`, and `tool` (a wrench) for any other
   tool; the default definition shows it instead of the tool name in a
-  narrow session column (`$.view.narrow`).
+  narrow session column (`$.view.narrow`). A message item's
+  `role_symbol` is one too: `info` for `system`, `terminal` for
+  `bashExecution`, `extension` for `custom`, `summary` for
+  `compactionSummary` and `branchSummary`, and `message` (a speech
+  bubble) for any other role; the default definition shows it instead of
+  the role there likewise.
 - **History**: the window keeps the sessions it showed, as a browser
   does, in memory: every change of the open session is a visit (a click
   in the sidebar, `open_adjacent_session`, a `babysit://` link, a new
