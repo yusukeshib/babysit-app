@@ -1455,7 +1455,7 @@
               { "id": "custom-preview", "type": "text", "text": "{{ item.text }}", "style": "body", "truncate": true, "grow": true }
             ]
           },
-          { "id": "custom-text", "type": "text", "text": "{{ item.text }}", "style": "secondary" }
+          { "id": "custom-text", "type": "text", "text": "{{ item.text }}", "style": "body" }
         ]
       }
     },
