@@ -160,8 +160,18 @@ impl Filter {
             .collect()
     }
 
-    /// Whether `s` (its host in `host` state) passes every criterion.
-    pub fn matches(&self, s: &SessionInfo, host: HostState) -> bool {
+    /// The query's terms, lowercased: [`Self::apply`] prepares them once
+    /// for every row.
+    fn terms(&self) -> Vec<String> {
+        self.query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect()
+    }
+
+    /// Whether `s` (its host in `host` state) passes every criterion;
+    /// `terms` are [`Self::terms`].
+    fn matches(&self, s: &SessionInfo, host: HostState, terms: &[String]) -> bool {
         if self.running_only && !s.is_running() {
             return false;
         }
@@ -171,11 +181,6 @@ impl Filter {
         if !self.shows_host(&s.host, host) {
             return false;
         }
-        let terms: Vec<String> = self
-            .query
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect();
         if !terms.is_empty() {
             let haystack = format!(
                 "{}\n{}\n{}",
@@ -199,10 +204,33 @@ impl Filter {
         list: &'a [S],
         host: impl Fn(&str) -> HostState,
     ) -> Vec<&'a SessionInfo> {
+        let terms = self.terms();
         list.iter()
             .map(Borrow::borrow)
-            .filter(|s| self.matches(s, host(&s.host)))
+            .filter(|s| self.matches(s, host(&s.host), &terms))
             .collect()
+    }
+
+    /// Puts the filter in its one form, which [`Self::set`],
+    /// [`Self::toggle`] and loading a saved filter all end with: `hosts`
+    /// trimmed, without empty entries and duplicates (the first kept), and
+    /// empty (every host) when it names `all`; `kinds` sorted, without
+    /// duplicates. So a host or kind is never listed twice (toggling it
+    /// once would leave it shown), `all` is never taken for a host name,
+    /// and filters that show the same rows compare equal (`is_default`).
+    pub fn normalize(&mut self) {
+        let mut hosts: Vec<String> = Vec::with_capacity(self.hosts.len());
+        for h in self.hosts.iter().map(|h| h.trim()) {
+            if !h.is_empty() && !hosts.iter().any(|x| x == h) {
+                hosts.push(h.to_owned());
+            }
+        }
+        if hosts.iter().any(|h| h == ALL_HOSTS) {
+            hosts.clear();
+        }
+        self.hosts = hosts;
+        self.kinds.sort();
+        self.kinds.dedup();
     }
 
     /// `set_filter`: `query` takes the text; `running_only`,
@@ -223,29 +251,21 @@ impl Filter {
                 self.active_only = parse_bool(value)
                     .ok_or_else(|| format!("active_only: `{value}` is not true or false"))?
             }
-            FilterField::Hosts => {
-                let hosts = parse_list(value);
-                self.hosts = if hosts.iter().any(|h| h == ALL_HOSTS) {
-                    Vec::new()
-                } else {
-                    hosts
-                };
-            }
+            FilterField::Hosts => self.hosts = parse_list(value),
             FilterField::Kinds => {
-                let mut kinds = parse_list(value)
+                self.kinds = parse_list(value)
                     .iter()
                     .map(|k| parse_kind(k))
                     .collect::<Result<Vec<_>, _>>()?;
-                kinds.sort();
-                kinds.dedup();
-                self.kinds = kinds;
             }
         }
+        self.normalize();
         Ok(())
     }
 
     /// `toggle_filter`: flips `running_only`, `online_only` or
-    /// `active_only`, or adds / removes `value` in `kinds` or `hosts`.
+    /// `active_only`, or adds / removes `value` in `kinds` or `hosts`
+    /// (adding `all` to `hosts` empties it: every host).
     pub fn toggle(&mut self, field: FilterField, value: Option<&str>) -> Result<(), String> {
         let value = value.map(str::trim).filter(|v| !v.is_empty());
         match (field, value) {
@@ -258,7 +278,6 @@ impl Filter {
                     self.kinds.remove(i);
                 } else {
                     self.kinds.push(k);
-                    self.kinds.sort();
                 }
             }
             (FilterField::Hosts, Some(v)) => {
@@ -277,6 +296,7 @@ impl Filter {
                 return Err(format!("toggle_filter: `{field}` is text; use set_filter"));
             }
         }
+        self.normalize();
         Ok(())
     }
 
@@ -539,7 +559,8 @@ impl Filter {
 
     /// A state file's `filter`, field by field (see [`SavedState::parse`]):
     /// a kind this version of the app does not know is left out of `kinds`,
-    /// and a retired field ([`Self::RETIRED_FIELDS`]) is ignored.
+    /// and a retired field ([`Self::RETIRED_FIELDS`]) is ignored. The
+    /// result is normalized ([`Self::normalize`]).
     fn from_value_lenient(value: &Value, dropped: &mut Vec<String>) -> Self {
         let mut f = Filter::default();
         let Some(fields) = value.as_object() else {
@@ -585,6 +606,7 @@ impl Filter {
         if let Some(active_only) = field(fields, "active_only", "filter.active_only", dropped) {
             f.active_only = active_only;
         }
+        f.normalize();
         f
     }
 }
@@ -846,6 +868,55 @@ mod tests {
             serde_json::from_value::<FilterField>(json!("running_only")).unwrap(),
             RunningOnly
         );
+    }
+
+    /// `set`, `toggle` and a loaded state file give the one normal form:
+    /// no host or kind twice, kinds sorted, `all` meaning every host.
+    #[test]
+    fn set_toggle_and_loading_normalize() {
+        use FilterField::*;
+        let mut f = Filter::default();
+        f.set(Hosts, "ts://a, local, ts://a").unwrap();
+        assert_eq!(f.hosts, ["ts://a", "local"]);
+        f.set(Hosts, "ts://a, all").unwrap();
+        assert!(f.hosts.is_empty());
+        // Toggling `all` in shows every host, not a host named `all`.
+        f.set(Hosts, "ts://a").unwrap();
+        f.toggle(Hosts, Some(" all ")).unwrap();
+        assert!(f.hosts.is_empty());
+        f.toggle(Hosts, Some("all")).unwrap();
+        assert!(f.hosts.is_empty());
+        f.toggle(Hosts, Some(" ts://b ")).unwrap();
+        assert_eq!(f.hosts, ["ts://b"]);
+        f.set(Kinds, "process, deck, process").unwrap();
+        assert_eq!(f.kinds, [SessionKind::Deck, SessionKind::Process]);
+        f.toggle(Kinds, Some("claude")).unwrap();
+        assert_eq!(
+            f.kinds,
+            [SessionKind::Deck, SessionKind::Claude, SessionKind::Process]
+        );
+
+        // A state file written by hand (or by an older version) that lists
+        // a host or kind twice: one toggle removes it.
+        let (state, dropped) = SavedState::parse(
+            r#"{"filter": {"hosts": ["ts://a", " ts://a ", "", "local"],
+                "kinds": ["process", "deck", "process"]}}"#,
+        )
+        .unwrap();
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let mut f = state.filter;
+        assert_eq!(f.hosts, ["ts://a", "local"]);
+        assert_eq!(f.kinds, [SessionKind::Deck, SessionKind::Process]);
+        f.toggle(Hosts, Some("ts://a")).unwrap();
+        f.toggle(Kinds, Some("process")).unwrap();
+        assert_eq!(f.hosts, ["local"]);
+        assert_eq!(f.kinds, [SessionKind::Deck]);
+        let (state, _) = SavedState::parse(
+            r#"{"filter": {"hosts": ["local", "all"],
+            "kinds": ["claude", "pi_rpc", "deck"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(state.filter, Filter::default());
     }
 
     #[test]

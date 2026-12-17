@@ -14,7 +14,7 @@ use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::action::{self, ActionProp, ActionSpec, ArgKind};
+use super::action::{self, ActionProp, ActionSpec, ArgKind, ItemDefault};
 use super::data::{self, Miss, MissReason, Shape};
 use super::model::*;
 use super::path::{self, Path, Root, Segment};
@@ -40,7 +40,10 @@ pub(super) const CONTAINERS: &[&str] = &[
 pub enum Severity {
     /// The definition is rejected.
     Error,
-    /// The definition loads; the node renders as a placeholder.
+    /// The definition loads, but this part of it may not do what was
+    /// meant: an unknown primitive or action renders as a placeholder, a
+    /// path that does not resolve evaluates to `null`, a prop without
+    /// effect is ignored.
     Warning,
 }
 
@@ -479,7 +482,7 @@ impl Checker {
                 self.actions.push((ptr.to_owned(), spec.clone()));
                 true
             }
-            ActionProp::Invalid(raw) => self.invalid_action(ptr, raw),
+            ActionProp::Invalid { raw, .. } => self.invalid_action(ptr, raw),
         }
     }
 
@@ -531,7 +534,10 @@ impl Checker {
 
     /// Reports an argument left out whose default comes from where the
     /// action runs, when that place cannot give it: the action would fail
-    /// every time it runs.
+    /// every time it runs. The item's defaults are
+    /// [`ActionSpec::item_default`], which the action resolves with too.
+    /// Warns about a `session` given without `host` where the item has a
+    /// `host`: the session is taken on `local`.
     fn context_defaults(&mut self, ptr: &str, spec: &ActionSpec, ctx: Ctx<'_>, by: RunBy) {
         if let ActionSpec::SendPrompt { input: None } = spec
             && by != RunBy::Textarea
@@ -542,15 +548,49 @@ impl Checker {
                 Some("\"input\": \"<textarea id>\", or the action in a textarea's submit, change or keys".into()),
             );
         }
-        // The item key each action reads when its argument is left out.
-        let (arg, key) = match spec {
-            ActionSpec::OpenSession { session: None, .. } => ("session", "id"),
-            ActionSpec::AnswerDialog {
-                request_id: None, ..
-            } => ("request_id", "request_id"),
-            ActionSpec::ToggleHost { value: None } => ("value", "host"),
-            ActionSpec::DismissToast { key: None } => ("key", "key"),
-            _ => return,
+        // A `session` without `host` is on `local`: the item's `host` does
+        // not come along as it does when `session` is left out.
+        if let ActionSpec::OpenSession {
+            host: None,
+            session: Some(_),
+        }
+        | ActionSpec::StopSession {
+            host: None,
+            session: Some(_),
+        }
+        | ActionSpec::BeginRename {
+            host: None,
+            session: Some(_),
+            ..
+        }
+        | ActionSpec::RenameSession {
+            host: None,
+            session: Some(_),
+            ..
+        } = spec
+            && let Ctx::Template(item) = ctx
+            && item
+                .shapes
+                .iter()
+                .any(|s| s.at(&[Segment::Key("host".into())]).is_some())
+        {
+            self.warning(
+                &format!("{ptr}/session"),
+                format!(
+                    "`{}`: `session` without `host` is a session on `local`, though {} has a `host`",
+                    spec.name(),
+                    item.what
+                ),
+                Some("\"host\": \"{{ item.host }}\" with `session`, or neither (the item's)".into()),
+            );
+        }
+        // The item key the action reads when its argument is left out,
+        // where it has nothing else to take.
+        let Some(ItemDefault { arg, key, .. }) = spec
+            .item_default()
+            .filter(|d| d.given.is_none() && !d.or_open)
+        else {
+            return;
         };
         let name = spec.name();
         match ctx {
@@ -1311,6 +1351,23 @@ impl Checker {
                     self.static_text(&format!("{p}/placeholder"), ph);
                 }
                 self.list_path(&format!("{p}/options"), &t.options, ctx, true);
+                // `option_value` and `option_label` are templates whose
+                // `item` is an option.
+                let option = list_entry(&t.options, ctx);
+                let what = format!("an option of `{}`", t.options);
+                let octx = Ctx::Template(Item {
+                    shapes: option.as_slice(),
+                    what: &what,
+                    each: true,
+                });
+                for (k, s) in [
+                    ("option_value", &t.option_value),
+                    ("option_label", &t.option_label),
+                ] {
+                    if let Some(s) = s {
+                        self.template_string(&format!("{p}/{k}"), s, octx);
+                    }
+                }
                 if let Some(d) = &t.default {
                     self.template_string(&format!("{p}/default"), d, ctx);
                 }
@@ -2125,6 +2182,173 @@ mod tests {
         assert!(
             e[0].starts_with("/templates/0/layout/action `open_session` needs a `session`: an item of kind `tool` has no `id`"),
             "{e:#?}"
+        );
+    }
+
+    /// Every argument of `ActionSpec::item_default` is checked where it is
+    /// left out, the same table the action resolves with: in the layout
+    /// (no item) it is an error unless the action takes the open session;
+    /// in a template the item must have its key.
+    #[test]
+    fn every_item_default_is_checked() {
+        let errors = |text: &str| -> Vec<String> {
+            check(text)
+                .issues
+                .into_iter()
+                .filter(|i| i.severity == Severity::Error)
+                .map(|i| format!("{} {}", i.pointer, i.message))
+                .collect()
+        };
+        let bare = |name: &str| match name {
+            "answer_dialog" => json!({"name": name, "cancelled": true}),
+            _ => json!(name),
+        };
+        let mut checked = Vec::new();
+        for name in action::names() {
+            let Some(spec) = ActionProp::parse(bare(name)).spec().cloned() else {
+                continue;
+            };
+            let Some(d) = spec.item_default() else {
+                continue;
+            };
+            let layout = json!({"version": 1, "layout": {"id": "root", "type": "column", "children": [
+                {"id": "b", "type": "button", "label": "b", "action": bare(name)}
+            ]}});
+            let e = errors(&layout.to_string());
+            if d.or_open {
+                assert!(e.is_empty(), "{name}: {e:#?}");
+            } else {
+                assert_eq!(
+                    e,
+                    [format!(
+                        "/layout/children/0/action `{name}` needs a `{}` outside a template (there is no item)",
+                        d.arg
+                    )],
+                    "{name}"
+                );
+                checked.push(name);
+            }
+        }
+        checked.sort_unstable();
+        assert_eq!(
+            checked,
+            [
+                "answer_dialog",
+                "begin_rename_host",
+                "cancel_outbox",
+                "dismiss_toast",
+                "hide_host",
+                "open_session",
+                "rename_host",
+                "retry_outbox",
+                "set_model",
+                "set_thinking",
+                "show_host",
+                "toggle_host",
+            ]
+        );
+        // Items that have the key: a host row's `host`, a model option's
+        // `value`, an outbox entry's `key`. Items that do not: a tool's.
+        let text = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
+            {"id": "m", "type": "menu_button", "icon": "filter", "items": [
+                {"label": "{{ item.label }}", "for_each": "$.current.model_settings.models", "action": "set_model"},
+                {"label": "{{ item.label }}", "for_each": "$.filter.host_items", "action": "set_thinking"}
+            ]},
+            {"id": "o", "type": "for_each", "items": "$.session.outbox", "children": [
+                {"id": "ob", "type": "button", "label": "x", "action": "retry_outbox"}
+            ]}
+        ]}, "templates": [
+            {"name": "host", "match": {"kind": "host"}, "layout": {"id": "b", "type": "button", "label": "b", "action": "hide_host"}},
+            {"name": "tool", "match": {"kind": "tool"}, "layout": {"id": "b", "type": "button", "label": "b", "action": "rename_host"}}
+        ]}"#;
+        let e = errors(text);
+        assert_eq!(
+            e,
+            [
+                "/layout/children/0/items/1/action `set_thinking` needs a `value`: an entry of `$.filter.host_items` has no `value` to default to",
+                "/templates/1/layout/action `rename_host` needs a `host`: an item of kind `tool` has no `host` to default to",
+            ],
+            "{e:#?}"
+        );
+    }
+
+    /// A `session` given without `host` is on `local`: where the item has
+    /// a `host`, that is a warning.
+    #[test]
+    fn a_session_without_its_host_is_a_warning() {
+        let text = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
+            {"id": "a", "type": "button", "label": "a", "action": {"name": "open_session", "session": "x"}}
+        ]}, "templates": [
+            {"name": "row", "match": {"kind": "session"}, "layout": {"id": "r", "type": "column", "children": [
+                {"id": "a", "type": "button", "label": "a", "action": {"name": "open_session", "session": "{{ item.id }}"}},
+                {"id": "b", "type": "button", "label": "b", "action": {"name": "stop_session", "session": "{{ item.id }}"}},
+                {"id": "c", "type": "button", "label": "c", "action": {"name": "begin_rename", "session": "{{ item.id }}"}},
+                {"id": "d", "type": "button", "label": "d", "action": {"name": "rename_session", "session": "{{ item.id }}", "value": "t"}},
+                {"id": "e", "type": "button", "label": "e", "action": {"name": "open_session", "session": "{{ item.id }}", "host": "{{ item.host }}"}},
+                {"id": "f", "type": "button", "label": "f", "action": "open_session"}
+            ]}},
+            {"name": "tool", "match": {"kind": "tool"}, "layout": {"id": "a", "type": "button", "label": "a",
+             "action": {"name": "open_session", "session": "x"}}}
+        ]}"#;
+        let c = check(text);
+        assert!(c.ok(), "{:#?}", c.issues);
+        let w: Vec<&str> = c
+            .issues
+            .iter()
+            .filter(|i| i.severity == Severity::Warning)
+            .map(|i| i.pointer.as_str())
+            .collect();
+        assert_eq!(
+            w,
+            [
+                "/templates/0/layout/children/0/action/session",
+                "/templates/0/layout/children/1/action/session",
+                "/templates/0/layout/children/2/action/session",
+                "/templates/0/layout/children/3/action/session",
+            ],
+            "{:#?}",
+            c.issues
+        );
+        assert!(
+            c.issues[0]
+                .message
+                .contains("`session` without `host` is a session on `local`"),
+            "{:#?}",
+            c.issues
+        );
+    }
+
+    /// A select's `option_value` and `option_label` are templates whose
+    /// `item` is an option.
+    #[test]
+    fn select_option_templates_are_checked() {
+        let text = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
+            {"id": "a", "type": "select", "options": "$.filter.host_items",
+             "option_value": "{{ item.host }}", "option_label": "{{ item.label }}"},
+            {"id": "b", "type": "select", "options": "$.filter.host_items",
+             "option_value": "{{ item.hots }}", "option_label": "{{ $.filter.nope }}"},
+            {"id": "c", "type": "select", "options": "$.filter.host_items", "option_value": "{{ item.host"}
+        ]}}"#;
+        let c = check(text);
+        let p: Vec<(Severity, &str)> = c
+            .issues
+            .iter()
+            .map(|i| (i.severity, i.pointer.as_str()))
+            .collect();
+        assert_eq!(
+            p,
+            [
+                (Severity::Warning, "/layout/children/1/option_value"),
+                (Severity::Warning, "/layout/children/1/option_label"),
+                (Severity::Error, "/layout/children/2/option_value"),
+            ],
+            "{:#?}",
+            c.issues
+        );
+        assert!(
+            c.issues[0].message.contains("did you mean `host`?"),
+            "{:#?}",
+            c.issues
         );
     }
 

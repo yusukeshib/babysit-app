@@ -132,10 +132,12 @@ impl<T> Serialize for Bound<T> {
 }
 
 impl<'de, T: DeserializeOwned> Deserialize<'de> for Bound<T> {
+    /// A literal is checked as [`Bound::eval`] reads it: trimmed.
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;
         if !text.contains("{{") {
-            serde_json::from_value::<T>(Value::String(text.clone())).map_err(D::Error::custom)?;
+            serde_json::from_value::<T>(Value::String(text.trim().to_owned()))
+                .map_err(D::Error::custom)?;
         }
         Ok(Bound {
             text,
@@ -163,7 +165,8 @@ impl<T: JsonSchema> JsonSchema for Bound<T> {
 /// An action of a UI definition, with its arguments. In a definition it is
 /// written as its name (when it needs no argument) or as an object with
 /// `name` and the arguments. Session arguments (`session`, `host`) default to
-/// the template item's `id` and `host`.
+/// the template item's `id` and `host`; which other argument defaults to
+/// which key of the item is [`ActionSpec::item_default`].
 ///
 /// Each variant's documentation is the action's description in the schema
 /// (`x-actions`); each field's is the argument's.
@@ -238,8 +241,8 @@ pub enum ActionSpec {
         host: Text,
     },
     /// Open the new-session sheet with `host` chosen (default: the open
-    /// session's host, else none); `$.view.new_session` is set while it is
-    /// open.
+    /// session's host, else none; given but empty is an error);
+    /// `$.view.new_session` is set while it is open.
     BeginNewSession {
         /// babysit host (`local`, `ts://<name>`, ...).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -416,7 +419,8 @@ pub enum ActionSpec {
         value: Text,
     },
     /// Flip `running_only`, `online_only` or `active_only`, or add/remove
-    /// `value` in `kinds` or `hosts`. Persisted.
+    /// `value` in `kinds` or `hosts` (adding `all` to `hosts`: every
+    /// host). Persisted.
     ToggleFilter {
         /// The filter field: running_only, online_only, active_only, kinds
         /// or hosts.
@@ -518,7 +522,12 @@ pub enum ActionSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionProp {
     Valid(ActionSpec),
-    Invalid(Value),
+    /// `raw` as written, and why it does not parse as an [`ActionSpec`]
+    /// (serde's message, kept from [`ActionProp::parse`]).
+    Invalid {
+        raw: Value,
+        why: String,
+    },
 }
 
 impl ActionProp {
@@ -526,7 +535,7 @@ impl ActionProp {
     pub fn spec(&self) -> Option<&ActionSpec> {
         match self {
             ActionProp::Valid(s) => Some(s),
-            ActionProp::Invalid(_) => None,
+            ActionProp::Invalid { .. } => None,
         }
     }
 
@@ -534,15 +543,18 @@ impl ActionProp {
     pub fn name(&self) -> Option<&str> {
         match self {
             ActionProp::Valid(s) => Some(s.name()),
-            ActionProp::Invalid(Value::String(s)) => Some(s),
-            ActionProp::Invalid(v) => v.get("name").and_then(Value::as_str),
+            ActionProp::Invalid {
+                raw: Value::String(s),
+                ..
+            } => Some(s),
+            ActionProp::Invalid { raw, .. } => raw.get("name").and_then(Value::as_str),
         }
     }
 
     /// Why an invalid prop does not run, for a notice: an unknown action,
     /// or arguments that do not fit a known one. `None` when it is valid.
     pub fn invalid_reason(&self) -> Option<String> {
-        let ActionProp::Invalid(raw) = self else {
+        let ActionProp::Invalid { why, .. } = self else {
             return None;
         };
         let Some(name) = self.name() else {
@@ -551,14 +563,6 @@ impl ActionProp {
         if info(name).is_none() {
             return Some(format!("unknown action `{name}`"));
         }
-        let object = match raw {
-            Value::String(s) => json!({ "name": s }),
-            v => v.clone(),
-        };
-        let why = match serde_json::from_value::<ActionSpec>(object) {
-            Err(e) => e.to_string(),
-            Ok(_) => "invalid arguments".into(),
-        };
         Some(format!("`{name}`: {why}"))
     }
 
@@ -570,7 +574,10 @@ impl ActionProp {
         };
         match serde_json::from_value(object) {
             Ok(spec) => ActionProp::Valid(spec),
-            Err(_) => ActionProp::Invalid(raw),
+            Err(e) => ActionProp::Invalid {
+                raw,
+                why: e.to_string(),
+            },
         }
     }
 }
@@ -591,7 +598,7 @@ impl Serialize for ActionProp {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             ActionProp::Valid(spec) => spec.serialize(s),
-            ActionProp::Invalid(raw) => raw.serialize(s),
+            ActionProp::Invalid { raw, .. } => raw.serialize(s),
         }
     }
 }
@@ -857,6 +864,22 @@ pub struct Problem {
     pub expected: String,
 }
 
+/// An argument that, left out, takes a key of the template item (see
+/// [`ActionSpec::item_default`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemDefault<'a> {
+    /// The argument.
+    pub arg: &'static str,
+    /// The key of the item it takes when it is left out.
+    pub key: &'static str,
+    /// The argument as given; `None` when it is left out.
+    pub given: Option<&'a Text>,
+    /// Without it (no item, or an item without `key`), the action takes
+    /// the open session: it never lacks one. A session action
+    /// (`stop_session`, `begin_rename`, `rename_session`).
+    pub or_open: bool,
+}
+
 impl ActionSpec {
     /// The action name: its `name` tag in a definition (serde's
     /// `snake_case` of the variant; a test checks it against the catalog).
@@ -925,6 +948,44 @@ impl ActionSpec {
         v.into_iter()
             .filter_map(|(k, v)| Some((info.arg(&k)?, v)))
             .collect()
+    }
+
+    /// The one table of which argument of an action, left out, takes which
+    /// key of the template item: [`resolve`] reads the item through it, and
+    /// `ui check` reports an action that leaves the argument out where no
+    /// item can give it (it would fail every time it runs, unless
+    /// [`ItemDefault::or_open`]). A session's `session` takes the item's
+    /// `id`, and its `host` comes along with it (the item's `host`, else
+    /// `local`). `None` for an action without such an argument.
+    ///
+    /// Not here: defaults that only fill in a text (`begin_rename`'s
+    /// `title`, `begin_rename_host`'s `label`) and those that are not the
+    /// item's (`send_prompt`'s `input`, `begin_new_session`'s `host`).
+    pub fn item_default(&self) -> Option<ItemDefault<'_>> {
+        use ActionSpec as A;
+        let (arg, key, given, or_open) = match self {
+            A::OpenSession { session, .. } => ("session", "id", session, false),
+            A::StopSession { session, .. }
+            | A::BeginRename { session, .. }
+            | A::RenameSession { session, .. } => ("session", "id", session, true),
+            A::AnswerDialog { request_id, .. } => ("request_id", "request_id", request_id, false),
+            A::SetModel { value } | A::SetThinking { value } => ("value", "value", value, false),
+            A::CancelOutbox { key } | A::RetryOutbox { key } | A::DismissToast { key } => {
+                ("key", "key", key, false)
+            }
+            A::ToggleHost { value } => ("value", "host", value, false),
+            A::HideHost { host }
+            | A::ShowHost { host }
+            | A::RenameHost { host, .. }
+            | A::BeginRenameHost { host, .. } => ("host", "host", host, false),
+            _ => return None,
+        };
+        Some(ItemDefault {
+            arg,
+            key,
+            given: given.as_ref(),
+            or_open,
+        })
     }
 
     /// What `ui check` reports beyond the argument types.
@@ -1116,37 +1177,50 @@ pub struct Context<'a> {
     pub textarea: Option<&'a str>,
 }
 
-/// The session an action names: its `session` (and `host`), else the
-/// template item's `id` (and `host`); `None` when it names none. A
-/// `session` or `host` that is given but interpolates to nothing is an
+/// The value of the argument of `spec`'s [`ActionSpec::item_default`]:
+/// the text given, else the template item's key; `None` when it is left out
+/// and there is no item with that key (or the action has no such
+/// argument). An argument that is given but interpolates to nothing is an
 /// error, not "none given": falling back to the item or the open session
-/// would act on another session than the one meant (a confirmed Stop
-/// whose pending session was dropped would kill the open one).
+/// would act on another one than meant (a confirmed Stop whose pending
+/// session was dropped would kill the open session).
+fn item_arg(spec: &ActionSpec, scope: Scope<'_>) -> Result<Option<String>, String> {
+    let Some(d) = spec.item_default() else {
+        return Ok(None);
+    };
+    match d.given {
+        Some(t) => t
+            .text(scope)
+            .map(Some)
+            .ok_or_else(|| format!("{}: `{}` is empty", spec.name(), d.arg)),
+        None => Ok(scope
+            .item
+            .and_then(|i| i.get(d.key))
+            .and_then(Value::as_str)
+            .map(str::to_owned)),
+    }
+}
+
+/// The session a session action names: its `session` (on `host`, else
+/// `local`), else the template item's (its `id`, on its `host`, else
+/// `local`); `None` when it names none. A `session` or `host` given but
+/// empty is an error (see [`item_arg`]).
 fn target(
-    name: &str,
+    spec: &ActionSpec,
     host: &Option<Text>,
-    session: &Option<Text>,
     scope: Scope<'_>,
 ) -> Result<Option<SessionRef>, String> {
-    if let Some(session) = session {
-        let id = session
+    let given = spec.item_default().is_some_and(|d| d.given.is_some());
+    let Some(id) = item_arg(spec, scope)? else {
+        return Ok(None);
+    };
+    let host = match host {
+        Some(h) if given => h
             .text(scope)
-            .ok_or_else(|| format!("{name}: `session` is empty"))?;
-        let host = match host {
-            Some(h) => h
-                .text(scope)
-                .ok_or_else(|| format!("{name}: `host` is empty"))?,
-            None => "local".to_owned(),
-        };
-        return Ok(Some(SessionRef::new(host, id)));
-    }
-    let Some(item) = scope.item else {
-        return Ok(None);
+            .ok_or_else(|| format!("{}: `host` is empty", spec.name()))?,
+        _ if given => "local".to_owned(),
+        _ => item_host(scope).unwrap_or_else(|| "local".to_owned()),
     };
-    let Some(id) = item.get("id").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let host = item.get("host").and_then(Value::as_str).unwrap_or("local");
     Ok(Some(SessionRef::new(host, id)))
 }
 
@@ -1173,10 +1247,14 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             .cloned()
             .ok_or_else(|| format!("{}: no session is open", spec.name()))
     };
-    let target_or_open = |host, session, missing: &str| {
-        target(spec.name(), host, session, scope)?
+    let target_or_open = |host, missing: &str| {
+        target(spec, host, scope)?
             .or_else(|| current.cloned())
             .ok_or_else(|| format!("{}: {missing}", spec.name()))
+    };
+    // The argument of `spec.item_default()`, which it needs.
+    let from_item = |missing: &str| -> Result<String, String> {
+        item_arg(spec, scope)?.ok_or_else(|| format!("{}: {missing}", spec.name()))
     };
     Ok(match spec {
         ActionSpec::SendPrompt { input } => Local(LocalAction::SendPrompt {
@@ -1209,18 +1287,8 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 rpc,
             })
         }
-        ActionSpec::SetModel { value } | ActionSpec::SetThinking { value } => {
-            let value = text(value)
-                .or_else(|| {
-                    let v = scope.item?.get("value")?.as_str()?;
-                    Some(v.to_owned())
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "{}: no value (needs `value` or an option item)",
-                        spec.name()
-                    )
-                })?;
+        ActionSpec::SetModel { .. } | ActionSpec::SetThinking { .. } => {
+            let value = from_item("no value (needs `value` or an option item)")?;
             let s = open()?;
             Engine(match spec {
                 ActionSpec::SetModel { .. } => Action::SetModel {
@@ -1236,17 +1304,12 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             })
         }
         ActionSpec::AnswerDialog {
-            request_id,
             value,
             confirmed,
             cancelled,
+            ..
         } => {
-            let request_id = text(request_id)
-                .or_else(|| {
-                    let id = scope.item?.get("request_id")?.as_str()?;
-                    Some(id.to_owned())
-                })
-                .ok_or("answer_dialog: no `request_id` (needs one or a dialog item)")?;
+            let request_id = from_item("no `request_id` (needs one or a dialog item)")?;
             let answer = match (value, confirmed, cancelled) {
                 (None, None, true) => DialogAnswer::Cancelled,
                 (Some(v), None, false) => DialogAnswer::Value(v.raw(scope)),
@@ -1265,12 +1328,8 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 answer,
             })
         }
-        ActionSpec::CancelOutbox { key } | ActionSpec::RetryOutbox { key } => {
-            let key = text(key)
-                .or_else(|| Some(scope.item?.get("key")?.as_str()?.to_owned()))
-                .ok_or_else(|| {
-                    format!("{}: no `key` (needs one or an outbox item)", spec.name())
-                })?;
+        ActionSpec::CancelOutbox { .. } | ActionSpec::RetryOutbox { .. } => {
+            let key = from_item("no `key` (needs one or an outbox item)")?;
             let s = open()?;
             if matches!(spec, ActionSpec::CancelOutbox { .. }) {
                 Engine(Action::CancelOutbox {
@@ -1286,8 +1345,8 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 })
             }
         }
-        ActionSpec::OpenSession { host, session } => {
-            let s = target(spec.name(), host, session, scope)?
+        ActionSpec::OpenSession { host, .. } => {
+            let s = target(spec, host, scope)?
                 .ok_or("open_session: no session (needs `session` or a session item)".to_owned())?;
             Engine(Action::OpenSession {
                 host: s.host,
@@ -1305,12 +1364,16 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::NewSession { host } => Engine(Action::NewSession {
             host: host.text(scope).ok_or("new_session: choose a host")?,
         }),
+        // A `host` given but empty is an error, not the open session's.
         ActionSpec::BeginNewSession { host } => Local(LocalAction::BeginNewSession {
-            host: text(host).or_else(|| current.map(|s| s.host.clone())),
+            host: match host {
+                Some(h) => Some(h.text(scope).ok_or("begin_new_session: `host` is empty")?),
+                None => current.map(|s| s.host.clone()),
+            },
         }),
         ActionSpec::CancelNewSession {} => Local(LocalAction::CancelNewSession),
-        ActionSpec::StopSession { host, session } => {
-            let s = target_or_open(host, session, "no session is open")?;
+        ActionSpec::StopSession { host, .. } => {
+            let s = target_or_open(host, "no session is open")?;
             Engine(Action::StopSession {
                 host: s.host,
                 id: s.id,
@@ -1322,7 +1385,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             session: id,
             title,
         } => {
-            let named = target(spec.name(), host, id, scope)?;
+            let named = target(spec, host, scope)?;
             let session = named
                 .clone()
                 .or_else(|| current.cloned())
@@ -1342,12 +1405,8 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             Local(LocalAction::BeginRename { session, title })
         }
         ActionSpec::CancelRename {} => Local(LocalAction::CancelRename),
-        ActionSpec::BeginRenameHost { host, label } => {
-            let named = text(host);
-            let host = named
-                .clone()
-                .or_else(|| item_host(scope))
-                .ok_or("begin_rename_host: no host (needs `host` or a host item)")?;
+        ActionSpec::BeginRenameHost { host: named, label } => {
+            let host = from_item("no host (needs `host` or a host item)")?;
             let label = match label {
                 Some(l) => l.text(scope),
                 // The item's, when it is the host's.
@@ -1391,17 +1450,11 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::CopyText { text } => Local(LocalAction::CopyText {
             text: text.text(scope).ok_or("copy_text: `text` is empty")?,
         }),
-        ActionSpec::DismissToast { key } => Local(LocalAction::DismissToast {
-            key: text(key)
-                .or_else(|| Some(scope.item?.get("key")?.as_str()?.to_owned()))
-                .ok_or("dismiss_toast: no `key` (needs one or a toast item)")?,
+        ActionSpec::DismissToast { .. } => Local(LocalAction::DismissToast {
+            key: from_item("no `key` (needs one or a toast item)")?,
         }),
-        ActionSpec::RenameSession {
-            host,
-            session,
-            value,
-        } => {
-            let s = target_or_open(host, session, "no session")?;
+        ActionSpec::RenameSession { host, value, .. } => {
+            let s = target_or_open(host, "no session")?;
             Engine(Action::RenameSession {
                 host: s.host,
                 id: s.id,
@@ -1420,29 +1473,21 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 .filter(|v| !v.trim().is_empty()),
         }),
         ActionSpec::ResetFilter {} => Engine(Action::ResetFilter),
-        ActionSpec::ToggleHost { value } => Engine(Action::ToggleHost {
-            host: text(value)
-                .or_else(|| item_host(scope))
-                .ok_or("toggle_host: no host (needs `value` or a host item)")?,
+        ActionSpec::ToggleHost { .. } => Engine(Action::ToggleHost {
+            host: from_item("no host (needs `value` or a host item)")?,
         }),
         ActionSpec::AddHost { value } => Engine(Action::AddHost {
             host: value.raw(scope),
         }),
-        ActionSpec::RenameHost { host, value } => Engine(Action::RenameHost {
-            host: text(host)
-                .or_else(|| item_host(scope))
-                .ok_or("rename_host: no host (needs `host` or a host item)")?,
+        ActionSpec::RenameHost { value, .. } => Engine(Action::RenameHost {
+            host: from_item("no host (needs `host` or a host item)")?,
             label: text(value),
         }),
-        ActionSpec::HideHost { host } => Engine(Action::HideHost {
-            host: text(host)
-                .or_else(|| item_host(scope))
-                .ok_or("hide_host: no host (needs `host` or a host item)")?,
+        ActionSpec::HideHost { .. } => Engine(Action::HideHost {
+            host: from_item("no host (needs `host` or a host item)")?,
         }),
-        ActionSpec::ShowHost { host } => Engine(Action::ShowHost {
-            host: text(host)
-                .or_else(|| item_host(scope))
-                .ok_or("show_host: no host (needs `host` or a host item)")?,
+        ActionSpec::ShowHost { .. } => Engine(Action::ShowHost {
+            host: from_item("no host (needs `host` or a host item)")?,
         }),
         ActionSpec::LoadEarlier {} => {
             if !cx.header.can_load_earlier {
@@ -1475,7 +1520,7 @@ mod tests {
     fn spec(v: Value) -> ActionSpec {
         match ActionProp::parse(v.clone()) {
             ActionProp::Valid(s) => s,
-            ActionProp::Invalid(_) => panic!("invalid action {v}"),
+            ActionProp::Invalid { .. } => panic!("invalid action {v}"),
         }
     }
 
@@ -1718,7 +1763,7 @@ mod tests {
             json!(3),
         ] {
             assert!(
-                matches!(ActionProp::parse(bad.clone()), ActionProp::Invalid(_)),
+                matches!(ActionProp::parse(bad.clone()), ActionProp::Invalid { .. }),
                 "{bad}"
             );
         }
@@ -2129,7 +2174,7 @@ mod tests {
         );
         assert!(matches!(
             ActionProp::parse(json!({"name": "set_font", "role": "serif", "value": "x"})),
-            ActionProp::Invalid(_)
+            ActionProp::Invalid { .. }
         ));
         let settings = json!({"view": {"settings": {"larger": 110, "smaller": null}}});
         let s = Scope::new(&settings);
@@ -2173,6 +2218,88 @@ mod tests {
                 Action::OpenAdjacentSession { direction: d }
             );
         }
+    }
+
+    /// An action whose argument is left out takes the template item's key
+    /// that [`ActionSpec::item_default`] names (the table `ui check`
+    /// checks with), and fails without it unless it takes the open
+    /// session. Given but empty, the argument is an error, never the
+    /// item's or the open session's.
+    #[test]
+    fn item_defaults_are_what_resolve_reads() {
+        let data = json!({});
+        let scope = Scope::new(&data);
+        let current = SessionRef::new("local", "cur");
+        let with = |name: &str, args: Value| {
+            let mut v = json!({"name": name});
+            if name == "answer_dialog" {
+                v["cancelled"] = json!(true);
+            }
+            for (k, a) in args.as_object().unwrap() {
+                v[k] = a.clone();
+            }
+            ActionProp::parse(v).spec().cloned()
+        };
+        let mut seen = 0;
+        for name in names() {
+            let Some(s) = with(name, json!({})) else {
+                continue;
+            };
+            let Some(d) = s.item_default() else {
+                continue;
+            };
+            seen += 1;
+            // The item's key, wherever the action puts it.
+            let mut item = json!({});
+            item[d.key] = json!("from-item");
+            let r = resolve(&s, cx(scope.with_item(&item), Some(&current)));
+            let r = format!("{:?}", r.expect(name));
+            assert!(r.contains("\"from-item\""), "{name}: {r}");
+            // Without it: the open session, or an error.
+            let other = json!({"other": "x"});
+            let r = resolve(&s, cx(scope.with_item(&other), Some(&current)));
+            if d.or_open {
+                let r = format!("{:?}", r.expect(name));
+                assert!(r.contains("\"cur\""), "{name}: {r}");
+            } else {
+                assert!(r.is_err(), "{name}: {r:?}");
+            }
+            // Given but empty: an error naming it.
+            let mut arg = json!({});
+            arg[d.arg] = json!("{{ $.missing }}");
+            let given = with(name, arg).expect(name);
+            let err = resolve(&given, cx(scope.with_item(&item), Some(&current))).expect_err(name);
+            assert_eq!(err, format!("{name}: `{}` is empty", d.arg));
+        }
+        assert_eq!(seen, 15);
+        // Not an item default, but no fallback when given empty either.
+        let begin = with("begin_new_session", json!({"host": "{{ $.missing }}"})).unwrap();
+        assert_eq!(
+            resolve(&begin, cx(scope, Some(&current))),
+            Err("begin_new_session: `host` is empty".into())
+        );
+    }
+
+    /// A literal of a typed argument is read trimmed, when the definition
+    /// loads as when the action runs.
+    #[test]
+    fn bound_literals_are_trimmed() {
+        let data = json!({});
+        let current = SessionRef::new("local", "cur");
+        let s = spec(json!({"name": "set_view", "value": " log "}));
+        assert_eq!(
+            engine(resolve(&s, cx(Scope::new(&data), Some(&current)))),
+            Action::SetView {
+                host: "local".into(),
+                id: "cur".into(),
+                view: View::Log
+            }
+        );
+        assert!(
+            ActionProp::parse(json!({"name": "set_view", "value": " logs "}))
+                .spec()
+                .is_none()
+        );
     }
 
     /// `rename_host` names the item's host, or the one given; an empty
