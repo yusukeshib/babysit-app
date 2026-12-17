@@ -87,3 +87,75 @@ jobs:
         run: |
           babysit --version
           cargo test --workspace
+
+  # Whether the macOS job has anything to check: as ios.yml, only when
+  # something the Mac app builds from changed. A job-level filter, since
+  # workflow-level `paths` would skip the Linux checks too.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.filter.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # The changed files: of the pull request against its base, or of the
+      # push. When the base cannot be read (a new branch, a force push),
+      # everything counts as changed.
+      - name: Changed paths
+        id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ] ||
+            ! git fetch --quiet --depth=1 origin "$BASE" ||
+            ! files=$(git diff --name-only "$BASE" HEAD); then
+            echo "no base to compare with; checking macOS"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          macos=false
+          while IFS= read -r f; do
+            case "$f" in
+              crates/* | Cargo.toml | Cargo.lock | rust-toolchain.toml | patches/* | \
+                scripts/patch-deps.sh | fonts/* | .github/workflows/ci.yml)
+                echo "changed: $f"
+                macos=true ;;
+            esac
+          done <<< "$files"
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+
+  # The Mac app's own code (cfg(target_os = "macos")) is not compiled on
+  # Linux: clippy for the release target, and the updater's tests, whose
+  # swap of the bundle's Contents takes the macOS path there (renamex_np on
+  # APFS).
+  macos:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin
+
+      - name: Patched dependencies
+        run: scripts/patch-deps.sh
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ hashFiles('.github/workflows/ci.yml') }}
+          cache-workspace-crates: true
+          cache-directories: patches/gpui-component-macros
+
+      - name: Patched dependencies (after cache restore)
+        run: scripts/patch-deps.sh
+
+      - name: Clippy (aarch64-apple-darwin)
+        run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
+
+      - name: Update tests
+        run: "cargo test -p babysit-app --target aarch64-apple-darwin -- update::"

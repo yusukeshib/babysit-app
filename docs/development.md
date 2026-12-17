@@ -137,7 +137,12 @@ mid-line. Without `babysit` on `PATH` it is skipped, unless
 `BABYSIT_APP_REQUIRE_BABYSIT` is set (as in CI).
 
 CI (GitHub Actions, ubuntu): fmt, clippy, core tests (with babysit installed),
-and the app tests with GPUI's Linux system libraries. Releases: see below.
+and the app tests with GPUI's Linux system libraries. When something the
+Mac app builds from changes (`crates/`, the Cargo manifests and lockfile,
+`rust-toolchain.toml`, `patches/`, `scripts/patch-deps.sh`, `fonts/`, the
+workflow), a macOS job also runs clippy for `aarch64-apple-darwin`, so the
+code only macOS compiles is linted before a release, and the updater's
+tests (`update::`). Releases: see below.
 
 ## GPUI and GPUI Kit
 
@@ -149,11 +154,15 @@ and the app tests with GPUI's Linux system libraries. Releases: see below.
   rejects (`default-features = false` cannot override the workspace's
   `default-features`), so Cargo cannot load that crate from the git source.
   `patches/gpui-component-macros.patch` makes its manifest standalone;
-  `scripts/patch-deps.sh` downloads the pinned revision, applies the patch
+  `scripts/patch-deps.sh` downloads the pinned revision, checks the
+  tarball against the SHA-256 pinned in the script for that revision
+  (`gpui_kit_rev`, `gpui_kit_sha256`; it stops on any other), applies the patch
   into `patches/gpui-component-macros/` (gitignored), and the workspace
   `Cargo.toml` points `[patch."https://github.com/longbridge/gpui-kit"]` at
   it. **Run `scripts/patch-deps.sh` once after cloning and after changing the
-  rev** (CI runs it). Drop the patch once upstream fixes the manifest.
+  rev** (CI runs it). Changing the rev also takes the new `gpui_kit_rev`
+  and `gpui_kit_sha256` in the script: with only `gpui_kit_rev` updated,
+  the script stops and prints the tarball's SHA-256. Drop the patch once upstream fixes the manifest.
 - The app enables GPUI Kit's `test-support` feature: `ui render` needs its
   headless renderer.
 - Optional `driver` feature: GPUI Kit's in-process driver for scripted checks
@@ -190,12 +199,20 @@ installed apps offer every release as an update:
   publishes nothing, so re-runs are safe. The release is built from the
   commit CI checked; when CI runs finish out of order, an older release
   published after a newer one is not marked as the latest.
-- `scripts/release.sh` builds the release, bundles `Babysit.app`, signs it
-  with the Developer ID Application identity (team `4TZUUASNPN`, hardened
-  runtime, no entitlements), packs it into a DMG with an `/Applications`
-  link, signs the DMG, notarizes it with `notarytool`, staples the ticket
-  to the DMG and checks both with `spctl`. The workflow then creates the
-  GitHub Release with the DMG attached.
+- The `build` job runs `scripts/release.sh --build`, which builds the
+  release and bundles `Babysit.app`. It holds none of the secrets below
+  and no token that can write to the repository (the checkout keeps no
+  credentials), since the build runs the build scripts and proc macros
+  of every dependency; it uploads the unsigned app as an artifact. The
+  `sign` job, on a fresh runner, runs no cargo and is the only one that
+  gets the secrets and write access: `scripts/release.sh --sign` signs
+  the app with the Developer ID Application identity (team `4TZUUASNPN`,
+  hardened runtime, no entitlements), notarizes it with `notarytool` and
+  staples the ticket to the app (so a copy taken out of the DMG passes
+  Gatekeeper offline, as the updater checks it), packs it into a DMG with
+  an `/Applications` link, signs, notarizes and staples the DMG, and
+  checks both with `spctl`. The workflow then creates the GitHub Release
+  with the DMG attached.
 - Pull requests that change the release tooling or what the macOS build
   depends on (`scripts/patch-deps.sh`, `patches/`, `icon/`, the Cargo manifests,
   `Cargo.lock`, `rust-toolchain.toml`) build an unsigned DMG in CI to
@@ -220,7 +237,9 @@ stored as a `notarytool` profile in a temporary keychain.
 Locally, `scripts/release.sh --unsigned` builds
 `target/release/dist/babysit-app-<version>-arm64-unsigned.dmg` (ad-hoc app,
 unsigned DMG, not notarized) to check packaging; the same environment
-variables make a signed release (see the header of `scripts/release.sh`).
+variables make a signed release with `scripts/release.sh` and no option,
+which builds (with those variables removed from the build's environment)
+and signs in one run (see the header of `scripts/release.sh`).
 
 ## Updates
 
@@ -244,12 +263,17 @@ check.
   is downloaded in the background into `~/Library/Caches/babysit-app/updates`
   (size and SHA-256 from the API checked), mounted read-only
   (`hdiutil attach -nobrowse -readonly`), and `Babysit.app` is copied out
-  and checked: `codesign --verify --deep --strict`, signing team
-  `4TZUUASNPN` and identifier `dev.yusukeshib.babysit` (`codesign -dv`),
-  Gatekeeper accepts it as notarized (`spctl -a -t exec`), and its
-  `CFBundleVersion` is N. A build that fails any check is deleted and never
+  and checked: `codesign --verify --deep --strict` with the requirement
+  `anchor apple generic and certificate leaf[subject.OU] = "4TZUUASNPN"
+  and identifier "dev.yusukeshib.babysit"` (Apple's CA, the signing team
+  and the identifier, checked against the signature itself), its
+  `CFBundleVersion` is N, and Gatekeeper accepts it as notarized
+  (`spctl -a -t exec`). A build that fails any check is deleted and never
   offered (Check for Updates… then says why). A download that fails or is
-  cut short, or a copy that fails, is retried at the next check. Several
+  cut short, or a copy that fails, is retried at the next check. So is a
+  build Gatekeeper refuses although its signature passed (spctl can need
+  Apple's online service), up to 3 times for that build; the third refusal
+  rejects it. Several
   babysit-app processes (the app, `babysit-app update`) share the directory: each
   downloads into a file of its own, and staging, removing other versions
   and installing take turns under a lock on its `.lock` file.
@@ -276,8 +300,10 @@ check.
   ready during the install is offered instead of the error. When the
   staged update is gone (the cache was cleared, or another app process
   replaced it), the app stages it again and offers it anew. The app never
-  restarts on its own. The click copies the update next to the running
-  bundle, checks its signature again and swaps the two bundles' `Contents`
+  restarts on its own. The click removes the copies of updates that
+  installs cut short left next to the bundle (`.babysit-app-update-<pid>.app`
+  of a process that no longer runs), copies the update next to the running
+  bundle, checks its signature again against the same requirement and swaps the two bundles' `Contents`
   in one step (on APFS; elsewhere it moves the old `Contents` aside, moves
   the new one in and puts the old one back when that fails) and removes
   the old one. The `.app` directory itself stays the same file, so the
@@ -308,5 +334,8 @@ and changes nothing. When that bundle is running
 `babysit-app update` sends it SIGTERM, which the app takes as Quit (it stops
 its attach processes), waits up to 5 s and reopens it with `open`
 (without the arguments it was started with); `--no-restart` leaves it
-running (it uses the update from its next start). `--json` prints one
-JSON object. Errors exit with 2.
+running (it uses the update from its next start). An instance that does
+not quit in time keeps running the old version and the app is not
+reopened; that, like a reopen that fails, is a warning (on stderr, or in
+the JSON's `warnings`), and the command still exits 0, since the update is
+installed. `--json` prints one JSON object. Errors exit with 2.

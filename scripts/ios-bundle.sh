@@ -78,7 +78,10 @@ if [ "$kind" = appstore ]; then
   # What Xcode records about the build; App Store Connect checks them.
   sdk_version=$(xcrun --sdk "$sdk" --show-sdk-version)
   sdk_build=$(xcrun --sdk "$sdk" --show-sdk-build-version)
-  xcode=$(xcodebuild -version | awk 'NR==1 {split($2, v, "."); printf "%d%d%d0", v[1], v[2], v[3]}')
+  # DTXcode is the version as Xcode writes it in its own Info.plist: two
+  # digits of major, one of minor, one of patch (Xcode 27.3 -> 2730, 16.0.1
+  # -> 1601).
+  xcode=$(xcodebuild -version | awk 'NR==1 {split($2, v, "."); printf "%02d%d%d", v[1], v[2], v[3]}')
   xcode_build=$(xcodebuild -version | awk 'NR==2 {print $3}')
   for kv in "DTPlatformName string $sdk" "DTPlatformVersion string $sdk_version" \
     "DTSDKName string $sdk$sdk_version" "DTSDKBuild string $sdk_build" \
