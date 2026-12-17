@@ -19,6 +19,16 @@ messages sent for the model only (`display: false`), extension entries
 - When this conflicts with another principle or a request for a cleaner
   view, transparency wins; ask the user before going against it.
 
+## babysit is not pi's
+
+babysit runs and records any command, not only pi or coding agents; its
+features (`--skip-json`, `send --key`, ...) are generic. Everything that
+knows pi or another agent (what its records mean, which are duplicates,
+how to show them) belongs in this app
+([docs/architecture.md](docs/architecture.md#decisions)). Never solve an
+app problem by teaching babysit an agent's format; ask the user before
+proposing any babysit change for the app.
+
 ## Seeing what the app shows
 
 An agent cannot capture the screen (`screencapture` has no permission), so

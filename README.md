@@ -9,6 +9,9 @@ because it looks redundant, internal or unknown; presentation may change
 how something reads, never whether it can be seen. See
 [Design](docs/design.md#principles).
 
+babysit itself is generic (it runs and records any command); all
+knowledge of pi and other agents lives in this app.
+
 ## Install
 
 - Mac: download `babysit-app-<version>-arm64.dmg` from the
