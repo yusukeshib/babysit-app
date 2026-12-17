@@ -1446,7 +1446,8 @@
             "type": "row",
             "gap": 8,
             "children": [
-              { "id": "message-role", "type": "text", "text": "{{ item.role }}", "style": "code", "tint": "purple" },
+              { "id": "message-role", "type": "text", "text": "{{ item.role }}", "style": "code", "tint": "purple", "visible": "!item.model_only" },
+              { "id": "message-role-model-only", "type": "text", "text": "{{ item.role }}", "style": "code_secondary", "visible": "item.model_only" },
               { "id": "message-preview", "type": "text", "text": "{{ item.text }}", "style": "body", "truncate": true, "grow": true, "visible": "!item.model_only" },
               { "id": "message-preview-model-only", "type": "text", "text": "{{ item.text }}", "style": "secondary", "truncate": true, "grow": true, "visible": "item.model_only" }
             ]
