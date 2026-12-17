@@ -22,7 +22,7 @@ use super::path::{self, Scope};
 use crate::agent::DialogAnswer;
 use crate::engine::{Action, SessionHeader, View};
 use crate::filter::{FilterField, parse_kind};
-use crate::sessions::{Direction, SessionKind};
+use crate::sessions::{Direction, GroupBy, SessionGroup, SessionKind};
 use crate::transport::SessionRef;
 
 /// Text with `{{ path }}` interpolation, evaluated when the action runs.
@@ -439,6 +439,23 @@ pub enum ActionSpec {
     /// template item's `host`). Persisted.
     ToggleHost {
         /// The host whose section opens or closes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Text>,
+    },
+    /// Divide the sidebar (`$.sessions`) into a section per host (`host`,
+    /// the default) or per type of session (`kind`: agents, subagents,
+    /// processes); `$.group_by` and `$.group_by_kind` tell which.
+    /// Persisted; not part of the filter (`reset_filter` keeps it).
+    SetGroupBy {
+        /// host or kind.
+        value: Bound<GroupBy>,
+    },
+    /// Open or close the sidebar section of the type `value` (agents,
+    /// subagents or processes; default: the template item's `group`), when
+    /// the sidebar is grouped by type. Persisted, apart from the hosts'
+    /// sections.
+    ToggleGroup {
+        /// The type whose section opens or closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
     },
@@ -940,6 +957,8 @@ impl ActionSpec {
             ActionSpec::ToggleFilter { .. } => "toggle_filter",
             ActionSpec::ResetFilter { .. } => "reset_filter",
             ActionSpec::ToggleHost { .. } => "toggle_host",
+            ActionSpec::SetGroupBy { .. } => "set_group_by",
+            ActionSpec::ToggleGroup { .. } => "toggle_group",
             ActionSpec::AddHost { .. } => "add_host",
             ActionSpec::RenameHost { .. } => "rename_host",
             ActionSpec::HideHost { .. } => "hide_host",
@@ -996,6 +1015,7 @@ impl ActionSpec {
                 ("key", "key", key, false)
             }
             A::ToggleHost { value } => ("value", "host", value, false),
+            A::ToggleGroup { value } => ("value", "group", value, false),
             A::HideHost { host }
             | A::ShowHost { host }
             | A::RenameHost { host, .. }
@@ -1071,6 +1091,14 @@ impl ActionSpec {
                 None,
                 format!("toggle_filter `{}` needs a `value`", field.as_str()),
                 "\"value\": \"...\" ({{ path }} interpolation)",
+            ),
+            // A group written as it is must be one.
+            ActionSpec::ToggleGroup {
+                value: Some(Text(v)),
+            } if !v.contains("{{") && SessionGroup::parse(v.trim()).is_none() => problem(
+                Some("value"),
+                format!("unknown group `{}`", v.trim()),
+                "agents, subagents, processes (or a `{{ path }}` giving one)",
             ),
             _ => {}
         }
@@ -1504,6 +1532,22 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::ToggleHost { .. } => Engine(Action::ToggleHost {
             host: from_item("no host (needs `value` or a host item)")?,
         }),
+        ActionSpec::SetGroupBy { value } => Engine(Action::SetGroupBy {
+            value: value
+                .eval(scope)
+                .map_err(|v| format!("set_group_by: {v} is not a grouping (host, kind)"))?,
+        }),
+        ActionSpec::ToggleGroup { .. } => {
+            let group = from_item("no group (needs `value` or a group item)")?;
+            Engine(Action::ToggleGroup {
+                group: SessionGroup::parse(group.trim()).ok_or_else(|| {
+                    format!(
+                        "toggle_group: `{}` is not a group (agents, subagents, processes)",
+                        group.trim()
+                    )
+                })?,
+            })
+        }
         ActionSpec::AddHost { value } => Engine(Action::AddHost {
             host: value.raw(scope),
         }),
@@ -1615,6 +1659,8 @@ mod tests {
                 "toggle_filter",
                 "reset_filter",
                 "toggle_host",
+                "set_group_by",
+                "toggle_group",
                 "add_host",
                 "rename_host",
                 "hide_host",
@@ -1748,6 +1794,22 @@ mod tests {
                     template: true
                 }
             )]
+        );
+        assert_eq!(
+            args("set_group_by"),
+            [(
+                "value".into(),
+                true,
+                ArgKind::Choice {
+                    what: "group by".into(),
+                    values: ["host", "kind"].map(String::from).to_vec(),
+                    template: true
+                }
+            )]
+        );
+        assert_eq!(
+            args("toggle_group"),
+            [("value".into(), false, ArgKind::Text)]
         );
         for a in catalog() {
             assert!(!a.description.is_empty(), "{} has no description", a.name);
@@ -2008,6 +2070,36 @@ mod tests {
             }
         );
         assert!(resolve(&spec(json!("toggle_host")), cx(scope, None)).is_err());
+
+        // A type's section: the group item's, or the one given.
+        let group = json!({"kind": "group", "group": "processes"});
+        assert_eq!(
+            engine(resolve(
+                &spec(json!("toggle_group")),
+                cx(scope.with_item(&group), None)
+            )),
+            Action::ToggleGroup {
+                group: SessionGroup::Processes
+            }
+        );
+        assert_eq!(
+            engine(resolve(
+                &spec(json!({"name": "toggle_group", "value": " agents "})),
+                cx(scope, None)
+            )),
+            Action::ToggleGroup {
+                group: SessionGroup::Agents
+            }
+        );
+        assert!(resolve(&spec(json!("toggle_group")), cx(scope, None)).is_err());
+        assert!(resolve(&spec(json!("toggle_group")), cx(in_item, None)).is_err());
+        assert_eq!(
+            resolve(
+                &spec(json!({"name": "toggle_group", "value": "{{ $.input.new-host }}"})),
+                cx(scope, None)
+            ),
+            Err("toggle_group: `ts://h2` is not a group (agents, subagents, processes)".into())
+        );
 
         // A `session` or `host` given but empty is an error, not the item's
         // or the open session (a dropped pending Stop must not kill the
@@ -2297,12 +2389,17 @@ mod tests {
                 continue;
             };
             seen += 1;
-            // The item's key, wherever the action puts it.
+            // The item's key, wherever the action puts it (a typed one
+            // read as its type).
+            let (value, read) = match name {
+                "toggle_group" => ("subagents", "Subagents"),
+                _ => ("from-item", "\"from-item\""),
+            };
             let mut item = json!({});
-            item[d.key] = json!("from-item");
+            item[d.key] = json!(value);
             let r = resolve(&s, cx(scope.with_item(&item), Some(&current)));
             let r = format!("{:?}", r.expect(name));
-            assert!(r.contains("\"from-item\""), "{name}: {r}");
+            assert!(r.contains(read), "{name}: {r}");
             // Without it: the open session, or an error.
             let other = json!({"other": "x"});
             let r = resolve(&s, cx(scope.with_item(&other), Some(&current)));
@@ -2319,7 +2416,7 @@ mod tests {
             let err = resolve(&given, cx(scope.with_item(&item), Some(&current))).expect_err(name);
             assert_eq!(err, format!("{name}: `{}` is empty", d.arg));
         }
-        assert_eq!(seen, 15);
+        assert_eq!(seen, 16);
         // Not an item default, but no fallback when given empty either.
         let begin = with("begin_new_session", json!({"host": "{{ $.missing }}"})).unwrap();
         assert_eq!(
@@ -2477,6 +2574,33 @@ mod tests {
         assert_eq!(
             resolve(&view("screen"), cx(scope, None)),
             Err("set_view: no session is open".into())
+        );
+        // The grouping needs no open session.
+        let group_by = |v: &str| spec(json!({"name": "set_group_by", "value": v}));
+        assert_eq!(
+            engine(resolve(&group_by("kind"), cx(scope, None))),
+            Action::SetGroupBy {
+                value: GroupBy::Kind
+            }
+        );
+        assert_eq!(
+            engine(resolve(&group_by(" host "), cx(scope, None))),
+            Action::SetGroupBy {
+                value: GroupBy::Host
+            }
+        );
+        assert_eq!(
+            resolve(&group_by("{{ $.input.bad }}"), cx(scope, None)),
+            Err("set_group_by: `movie` is not a grouping (host, kind)".into())
+        );
+        assert!(
+            ActionProp::parse(json!({"name": "set_group_by", "value": "type"}))
+                .spec()
+                .is_none()
+        );
+        assert!(
+            ActionProp::parse(json!("set_group_by")).spec().is_none(),
+            "`value` is required"
         );
     }
 

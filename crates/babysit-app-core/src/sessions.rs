@@ -2,7 +2,8 @@
 //!
 //! Pure: the engine keeps every host's rows current ([`crate::watch`]),
 //! filters them ([`crate::filter`]) and turns them into the `$.sessions`
-//! data model with [`sidebar_items`].
+//! data model with [`sidebar_items`], in sections by host or by type
+//! ([`GroupBy`]).
 
 use std::collections::BTreeMap;
 
@@ -140,7 +141,89 @@ pub fn short_time(rfc3339: &str) -> String {
     }
 }
 
+/// How the sidebar is divided into sections: one per host (the default)
+/// or one per type of session ([`SessionGroup`]). A view setting, not a
+/// filter criterion: saved beside the filter, and Reset Filter keeps it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBy {
+    /// A section per host, its sessions by kind, each kind newest first.
+    #[default]
+    Host,
+    /// A section per type of session ([`SessionGroup`]), its sessions of
+    /// every host newest first.
+    Kind,
+}
+
+impl GroupBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GroupBy::Host => "host",
+            GroupBy::Kind => "kind",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A section of the sidebar grouped by type ([`GroupBy::Kind`]): the
+/// kinds of session it holds.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionGroup {
+    /// Top-level agents: deck and Claude sessions.
+    Agents,
+    /// pi agents with a parent session (pi_rpc).
+    Subagents,
+    /// Anything else (process).
+    Processes,
+}
+
+impl SessionGroup {
+    /// In the sidebar's order.
+    pub const ALL: [SessionGroup; 3] = [
+        SessionGroup::Agents,
+        SessionGroup::Subagents,
+        SessionGroup::Processes,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionGroup::Agents => "agents",
+            SessionGroup::Subagents => "subagents",
+            SessionGroup::Processes => "processes",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.as_str() == s)
+    }
+
+    /// The section's heading.
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionGroup::Agents => "Agents",
+            SessionGroup::Subagents => "Subagents",
+            SessionGroup::Processes => "Processes",
+        }
+    }
+
+    /// The section a session of `kind` is in.
+    pub fn of(kind: SessionKind) -> Self {
+        match kind {
+            SessionKind::Deck | SessionKind::Claude => SessionGroup::Agents,
+            SessionKind::PiRpc => SessionGroup::Subagents,
+            SessionKind::Process => SessionGroup::Processes,
+        }
+    }
+}
+
 const_str!(HostRowKind = "host");
+const_str!(GroupRowKind = "group");
 const_str!(SessionRowKind = "session");
 
 /// A row of `$.sessions`; `kind` picks the template.
@@ -148,7 +231,30 @@ const_str!(SessionRowKind = "session");
 #[serde(untagged)]
 pub enum SidebarItem<'a> {
     Host(HostRow<'a>),
+    Group(GroupRow),
     Session(SessionRow<'a>),
+}
+
+/// The heading of a section of sessions of one type, when the sidebar is
+/// grouped by type ([`GroupBy::Kind`]).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GroupRow {
+    /// `group:<group>`.
+    key: String,
+    kind: GroupRowKind,
+    /// agents (deck and claude), subagents (pi_rpc) or processes
+    /// (process).
+    group: SessionGroup,
+    /// `Agents`, `Subagents` or `Processes`.
+    label: &'static str,
+    /// The first section of the list (no section above it).
+    first: bool,
+    /// The section is closed (its sessions are left out).
+    collapsed: bool,
+    /// The section's sessions that pass the filter, and whether there
+    /// are none.
+    count: usize,
+    empty: bool,
 }
 
 /// The heading of a host's section.
@@ -228,6 +334,8 @@ pub struct SessionRow<'a> {
     /// it controls).
     read_only: bool,
     host: &'a str,
+    /// The host as the app names it (see `$.host_items`).
+    host_label: String,
     id: &'a str,
     /// Human-readable title (babysit 0.22.0 `run --title` / `babysit
     /// title`), null without one.
@@ -317,83 +425,100 @@ pub struct RowMarks<'r> {
     pub this_host: Option<&'r str>,
 }
 
-/// The `$.sessions` rows: agents (deck) first, then subagents (pi_rpc),
-/// then Claude sessions, then processes, each group newest first. `selected` marks the open
-/// session, `stop_pending` the session whose Stop waits for its
-/// confirmation, `attention` those that `needs_attention`, and
-/// with `with_raw` each row has `raw` (the babysit row; large, so only
-/// when a definition reads it, see [`crate::ui::DataUses`]).
+/// The `$.sessions` rows of `list`: agents (deck) first, then subagents
+/// (pi_rpc), then Claude sessions, then processes, each group newest
+/// first. `selected` marks the open session, `stop_pending` the session
+/// whose Stop waits for its confirmation, `attention` those that
+/// `needs_attention`; `labels` names their hosts, and with `with_raw`
+/// each row has `raw` (the babysit row; large, so only when a definition
+/// reads it, see [`crate::ui::DataUses`]).
 pub fn session_rows<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
     marks: RowMarks<'_>,
+    labels: &HostLabels,
     with_raw: bool,
 ) -> Vec<SessionRow<'a>> {
+    sorted(list, GroupBy::Host)
+        .into_iter()
+        .map(|(class, s)| session_row(class, s, marks, labels, with_raw))
+        .collect()
+}
+
+/// The row of `s` (of class `class`); see [`session_rows`].
+fn session_row<'a>(
+    class: SessionClass,
+    s: &'a SessionInfo,
+    marks: RowMarks<'_>,
+    labels: &HostLabels,
+    with_raw: bool,
+) -> SessionRow<'a> {
     let RowMarks {
         selected,
         stop_pending,
         attention,
         this_host,
     } = marks;
-    sorted(list)
-        .into_iter()
-        .map(|(class, s)| {
-            let kind = SessionKind::from(class);
-            let is = |r: Option<&SessionRef>| r.is_some_and(|r| r.host == s.host && r.id == s.id);
-            let is_selected = is(selected);
-            let pending = is(stop_pending);
-            SessionRow {
-                key: format!("{}/{}", s.host, s.id),
-                kind: SessionRowKind,
-                session_kind: kind,
-                deck: kind == SessionKind::Deck,
-                pi_rpc: kind == SessionKind::PiRpc,
-                claude: kind == SessionKind::Claude,
-                process: kind == SessionKind::Process,
-                read_only: !class.controlled(),
-                host: &s.host,
-                id: &s.id,
-                title: s.title.as_deref(),
-                label: s.title.as_deref().unwrap_or(&s.id),
-                command: one_line(&command_text(&s.cmd), 60),
-                cwd: s.cwd.as_deref(),
-                state: &s.state,
-                running: s.is_running(),
-                activity: s.activity,
-                busy: s.is_running() && s.activity == Some(Activity::Busy),
-                // Ended on its own with a non-zero status (not stopped by
-                // someone).
-                failed: !s.is_running()
-                    && s.state != "killed"
-                    && s.exit_code.is_some_and(|c| c != 0),
-                can_stop: s.is_running() && !pending,
-                stop_pending: pending,
-                exit_code: s.exit_code,
-                started_at: s.started_at.as_deref(),
-                started: s.started_at.as_deref().map(short_time),
-                selected: is_selected,
-                needs_attention: s.is_running() && attention.iter().any(|a| is(Some(a))),
-                info: session_info(s, this_host),
-                raw: with_raw.then_some(&s.raw),
-            }
-        })
-        .collect()
+    let kind = SessionKind::from(class);
+    let is = |r: Option<&SessionRef>| r.is_some_and(|r| r.host == s.host && r.id == s.id);
+    let is_selected = is(selected);
+    let pending = is(stop_pending);
+    SessionRow {
+        key: format!("{}/{}", s.host, s.id),
+        kind: SessionRowKind,
+        session_kind: kind,
+        deck: kind == SessionKind::Deck,
+        pi_rpc: kind == SessionKind::PiRpc,
+        claude: kind == SessionKind::Claude,
+        process: kind == SessionKind::Process,
+        read_only: !class.controlled(),
+        host: &s.host,
+        host_label: labels.label(&s.host),
+        id: &s.id,
+        title: s.title.as_deref(),
+        label: s.title.as_deref().unwrap_or(&s.id),
+        command: one_line(&command_text(&s.cmd), 60),
+        cwd: s.cwd.as_deref(),
+        state: &s.state,
+        running: s.is_running(),
+        activity: s.activity,
+        busy: s.is_running() && s.activity == Some(Activity::Busy),
+        // Ended on its own with a non-zero status (not stopped by
+        // someone).
+        failed: !s.is_running() && s.state != "killed" && s.exit_code.is_some_and(|c| c != 0),
+        can_stop: s.is_running() && !pending,
+        stop_pending: pending,
+        exit_code: s.exit_code,
+        started_at: s.started_at.as_deref(),
+        started: s.started_at.as_deref().map(short_time),
+        selected: is_selected,
+        needs_attention: s.is_running() && attention.iter().any(|a| is(Some(a))),
+        info: session_info(s, this_host),
+        raw: with_raw.then_some(&s.raw),
+    }
 }
 
-/// `list` in the order of the sidebar's rows, with each row's class: agents
-/// (deck) first, then subagents (pi_rpc), then Claude sessions, then
-/// processes, each group newest first.
+/// `list` in the order of a section's rows, with each row's class. In a
+/// host's section ([`GroupBy::Host`]): agents (deck) first, then
+/// subagents (pi_rpc), then Claude sessions, then processes, each group
+/// newest first. In a type's ([`GroupBy::Kind`]): newest first, whatever
+/// their kind and host.
 fn sorted<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
+    group_by: GroupBy,
 ) -> Vec<(SessionClass, &'a SessionInfo)> {
     let mut rows: Vec<(SessionClass, &SessionInfo)> = list
         .into_iter()
         .map(|s| (crate::agent::detect(s), s))
         .collect();
-    // Kinds in their order (deck, pi_rpc, claude, process); then RFC 3339
-    // UTC timestamps sort as strings, and rows without one go last.
+    // Kinds in their order (deck, pi_rpc, claude, process) in a host's
+    // section; then RFC 3339 UTC timestamps sort as strings, and rows
+    // without one go last.
     rows.sort_by(|(ca, a), (cb, b)| {
-        SessionKind::from(*ca)
-            .cmp(&SessionKind::from(*cb))
+        let by_kind = match group_by {
+            GroupBy::Host => SessionKind::from(*ca).cmp(&SessionKind::from(*cb)),
+            GroupBy::Kind => std::cmp::Ordering::Equal,
+        };
+        by_kind
             .then_with(|| b.started_at.cmp(&a.started_at))
             .then_with(|| a.host.cmp(&b.host))
             .then_with(|| a.id.cmp(&b.id))
@@ -401,18 +526,93 @@ fn sorted<'a>(
     rows
 }
 
+/// How the sidebar is divided into sections (see [`sidebar_items`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Sections<'s> {
+    /// A section per host, or per type of session.
+    pub group_by: GroupBy,
+    /// The hosts whose section is closed ([`GroupBy::Host`]).
+    pub collapsed_hosts: &'s [String],
+    /// The types whose section is closed ([`GroupBy::Kind`]), by
+    /// [`SessionGroup::as_str`].
+    pub collapsed_groups: &'s [String],
+    /// The kinds the filter shows: a type's section shows when it holds
+    /// one of them ([`GroupBy::Kind`]).
+    pub kinds: &'s [SessionKind],
+}
+
+/// What a section is of.
+enum Heading<'a> {
+    Host(&'a String),
+    Group(SessionGroup),
+}
+
+/// A section of the sidebar: its heading, whether it is closed, and its
+/// rows in order (also those of a closed section, which it counts).
+struct Section<'a> {
+    heading: Heading<'a>,
+    collapsed: bool,
+    rows: Vec<(SessionClass, &'a SessionInfo)>,
+}
+
+/// The sidebar's sections, in order: one per host of `hosts` with its
+/// sessions of `shown`, or one per type of session ([`SessionGroup::ALL`]
+/// order) that holds a kind the filter shows, with its sessions of
+/// `shown` on `hosts`.
+fn sections<'a>(
+    shown: &[&'a SessionInfo],
+    hosts: &'a [String],
+    sections: Sections<'_>,
+) -> Vec<Section<'a>> {
+    match sections.group_by {
+        GroupBy::Host => hosts
+            .iter()
+            .map(|host| Section {
+                heading: Heading::Host(host),
+                collapsed: sections.collapsed_hosts.contains(host),
+                rows: sorted(
+                    shown.iter().copied().filter(|s| &s.host == host),
+                    GroupBy::Host,
+                ),
+            })
+            .collect(),
+        GroupBy::Kind => {
+            let on_hosts: Vec<(SessionClass, &SessionInfo)> = sorted(
+                shown.iter().copied().filter(|s| hosts.contains(&s.host)),
+                GroupBy::Kind,
+            );
+            SessionGroup::ALL
+                .into_iter()
+                .filter(|g| sections.kinds.iter().any(|k| SessionGroup::of(*k) == *g))
+                .map(|group| Section {
+                    heading: Heading::Group(group),
+                    collapsed: sections
+                        .collapsed_groups
+                        .iter()
+                        .any(|c| c == group.as_str()),
+                    rows: on_hosts
+                        .iter()
+                        .copied()
+                        .filter(|(class, _)| SessionGroup::of(SessionKind::from(*class)) == group)
+                        .collect(),
+                })
+                .collect()
+        }
+    }
+}
+
 /// The sessions of the sidebar's rows, in its order (see
-/// [`sidebar_items`]): those of `shown` on each of `hosts` that is not in
-/// `collapsed`.
+/// [`sidebar_items`]): those of the sections of `shown` on `hosts` that
+/// are not closed.
 pub fn sidebar_sessions(
     shown: &[&SessionInfo],
     hosts: &[String],
-    collapsed: &[String],
+    layout: Sections<'_>,
 ) -> Vec<SessionRef> {
-    hosts
-        .iter()
-        .filter(|h| !collapsed.contains(h))
-        .flat_map(|host| sorted(shown.iter().copied().filter(|s| &s.host == host)))
+    sections(shown, hosts, layout)
+        .into_iter()
+        .filter(|s| !s.collapsed)
+        .flat_map(|s| s.rows)
         .map(|(_, s)| SessionRef::new(s.host.clone(), s.id.clone()))
         .collect()
 }
@@ -668,49 +868,71 @@ pub fn host_name(host: &str) -> String {
     }
 }
 
-/// The sidebar (`$.sessions`): one `host` item per host in `hosts` order
-/// (named as `states.labels` says), each followed by its sessions from `shown`
-/// (newest first) unless the host is in `collapsed`.
+/// The sidebar (`$.sessions`): its sections in order (see [`Sections`]),
+/// each a heading followed by its sessions unless it is closed.
+///
+/// Grouped by host, a `host` item per host in `hosts` order (named as
+/// `states.labels` says), then its sessions of `shown`. Grouped by type, a
+/// `group` item per type of session that holds a kind the filter shows
+/// (`layout.kinds`; it shows also while it has no session), then its
+/// sessions of `shown` on `hosts`, newest first.
 ///
 /// Session items are the rows of [`session_rows`].
 pub fn sidebar_items<'a>(
     shown: &[&'a SessionInfo],
     hosts: &'a [String],
-    collapsed: &[String],
+    layout: Sections<'_>,
     states: HostStates<'a>,
     marks: RowMarks<'_>,
     with_raw: bool,
 ) -> Vec<SidebarItem<'a>> {
     let mut out = Vec::new();
-    for host in hosts {
-        let rows = session_rows(
-            shown.iter().copied().filter(|s| &s.host == host),
-            marks,
-            with_raw,
-        );
-        let is_collapsed = collapsed.contains(host);
-        let names = states.labels.item(host);
-        out.push(SidebarItem::Host(HostRow {
-            key: format!("host:{host}"),
-            kind: HostRowKind,
-            host,
-            label: names.label,
-            name: names.name,
-            custom_label: names.custom_label,
-            local: host == "local",
-            first: out.is_empty(),
-            collapsed: is_collapsed,
-            count: rows.len(),
-            empty: rows.is_empty(),
-            connected: states.connected.contains(host),
-            connecting: !states.connected.contains(host) && !states.errors.contains_key(host),
-            offline: states.errors.contains_key(host),
-            error: states.errors.get(host).map(String::as_str),
-            hidden: states.hidden.contains(host),
-            can_hide: host != "local" && !states.hidden.contains(host),
-        }));
-        if !is_collapsed {
-            out.extend(rows.into_iter().map(SidebarItem::Session));
+    for section in sections(shown, hosts, layout) {
+        let Section {
+            heading,
+            collapsed,
+            rows,
+        } = section;
+        let (count, first) = (rows.len(), out.is_empty());
+        out.push(match heading {
+            Heading::Host(host) => {
+                let names = states.labels.item(host);
+                SidebarItem::Host(HostRow {
+                    key: format!("host:{host}"),
+                    kind: HostRowKind,
+                    host,
+                    label: names.label,
+                    name: names.name,
+                    custom_label: names.custom_label,
+                    local: host == "local",
+                    first,
+                    collapsed,
+                    count,
+                    empty: count == 0,
+                    connected: states.connected.contains(host),
+                    connecting: !states.connected.contains(host)
+                        && !states.errors.contains_key(host),
+                    offline: states.errors.contains_key(host),
+                    error: states.errors.get(host).map(String::as_str),
+                    hidden: states.hidden.contains(host),
+                    can_hide: host != "local" && !states.hidden.contains(host),
+                })
+            }
+            Heading::Group(group) => SidebarItem::Group(GroupRow {
+                key: format!("group:{}", group.as_str()),
+                kind: GroupRowKind,
+                group,
+                label: group.label(),
+                first,
+                collapsed,
+                count,
+                empty: count == 0,
+            }),
+        });
+        if !collapsed {
+            out.extend(rows.into_iter().map(|(class, s)| {
+                SidebarItem::Session(session_row(class, s, marks, states.labels, with_raw))
+            }));
         }
     }
     out
@@ -723,6 +945,16 @@ mod tests {
     use crate::pi::detect::is_pi_rpc_command;
     use crate::transport::parse_list;
     use serde_json::json;
+
+    /// Sections by host, those of `collapsed` closed.
+    fn by_host(collapsed: &[String]) -> Sections<'_> {
+        Sections {
+            group_by: GroupBy::Host,
+            collapsed_hosts: collapsed,
+            collapsed_groups: &[],
+            kinds: &SessionKind::ALL,
+        }
+    }
 
     fn values<T: Serialize>(rows: Vec<T>) -> Vec<Value> {
         rows.iter()
@@ -756,7 +988,7 @@ mod tests {
         let items = values(sidebar_items(
             &shown,
             &hosts,
-            &[],
+            by_host(&[]),
             states,
             RowMarks::default(),
             true,
@@ -801,7 +1033,7 @@ mod tests {
         let items = values(sidebar_items(
             &shown,
             &hosts,
-            &["ts://a".to_owned()],
+            by_host(&["ts://a".to_owned()]),
             states,
             RowMarks::default(),
             true,
@@ -817,7 +1049,7 @@ mod tests {
         // The sessions of the rows, in the same order; none of a collapsed
         // host.
         let ids = |collapsed: &[String]| -> Vec<String> {
-            sidebar_sessions(&shown, &hosts, collapsed)
+            sidebar_sessions(&shown, &hosts, by_host(collapsed))
                 .into_iter()
                 .map(|s| format!("{}/{}", s.host, s.id))
                 .collect()
@@ -878,6 +1110,8 @@ mod tests {
         .unwrap();
         let sel = SessionRef::new("ts://a", "old");
         let pending = SessionRef::new("local", "new");
+        let mut labels = HostLabels::default();
+        labels.set("ts://a", Some("Build box"));
         let rows = values(session_rows(
             &list,
             RowMarks {
@@ -886,8 +1120,15 @@ mod tests {
                 attention: &[sel.clone(), pending.clone()],
                 this_host: Some("ts://mac"),
             },
+            &labels,
             true,
         ));
+        // Each row names its host as the app does.
+        let host_label =
+            |id: &str| rows.iter().find(|r| r["id"] == id).unwrap()["host_label"].clone();
+        assert_eq!(host_label("new"), "This Mac");
+        assert_eq!(host_label("old"), "Build box");
+        assert_eq!(host_label("nostamp"), "b");
         // `info` names the session for another host: `local` as this
         // machine's tailnet host, a title only when it has one.
         let info = |id: &str| {
@@ -900,7 +1141,12 @@ mod tests {
         );
         assert_eq!(info("old"), r#"{"host":"ts://a","id":"old"}"#);
         // Without the tailnet host, a local session has none.
-        let unnamed = values(session_rows(&list, RowMarks::default(), false));
+        let unnamed = values(session_rows(
+            &list,
+            RowMarks::default(),
+            &HostLabels::default(),
+            false,
+        ));
         let local = unnamed.iter().find(|r| r["id"] == "new").unwrap();
         assert_eq!(local["info"], Value::Null);
         // Only a running session needs attention.
@@ -908,7 +1154,12 @@ mod tests {
         assert_eq!(rows[1]["needs_attention"], false);
         assert_eq!(rows[2]["needs_attention"], false);
         assert!(
-            values(session_rows(&list, RowMarks::default(), false))[0]
+            values(session_rows(
+                &list,
+                RowMarks::default(),
+                &HostLabels::default(),
+                false
+            ))[0]
                 .get("raw")
                 .is_none()
         );
@@ -952,7 +1203,12 @@ mod tests {
         ]"#,
         )
         .unwrap();
-        let rows = values(session_rows(&list, RowMarks::default(), false));
+        let rows = values(session_rows(
+            &list,
+            RowMarks::default(),
+            &HostLabels::default(),
+            false,
+        ));
         let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
         let activity = |id: &str| (row(id)["activity"].clone(), row(id)["busy"].clone());
         assert_eq!(activity("p"), (json!("busy"), json!(true)));
@@ -988,7 +1244,7 @@ mod tests {
         let items = values(sidebar_items(
             &shown,
             &hosts,
-            &[],
+            by_host(&[]),
             HostStates {
                 labels: &HostLabels::default(),
                 errors: &errors,
@@ -1007,6 +1263,165 @@ mod tests {
             [
                 "deck-new", "deck-old", "sub-new", "sub-old", "proc-new", "proc-old"
             ]
+        );
+    }
+
+    /// Grouped by type, a section per type of session the filter shows,
+    /// in order (agents, subagents, processes), each with the sessions of
+    /// the hosts given, newest first across hosts and kinds.
+    #[test]
+    fn sidebar_groups_sessions_by_type() {
+        let pi = r#""cmd":["pi","--mode","rpc"]"#;
+        let claude = r#""cmd":["claude","-p","--input-format","stream-json","--output-format","stream-json"]"#;
+        let list = parse_list(
+            format!(
+                r#"[
+            {{"id":"d-l","host":"local","state":"running","started_at":"2026-12-10T18:00:00Z",{pi}}},
+            {{"id":"c-a","host":"ts://a","state":"running","started_at":"2026-12-10T19:00:00Z",{claude}}},
+            {{"id":"d-a","host":"ts://a","state":"running","started_at":"2026-12-10T17:00:00Z",{pi}}},
+            {{"id":"s-l","host":"local","state":"running","started_at":"2026-12-10T16:00:00Z","parent":"d-l",{pi}}},
+            {{"id":"p-a","host":"ts://a","state":"running","started_at":"2026-12-10T20:00:00Z","cmd":["sleep","9"]}},
+            {{"id":"d-b","host":"ts://b","state":"running","started_at":"2026-12-10T21:00:00Z",{pi}}}
+        ]"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let shown: Vec<&SessionInfo> = list.iter().collect();
+        // ts://b is not a sidebar host (hidden, or left out by the
+        // filter): its sessions are not shown.
+        let hosts = ["local".to_owned(), "ts://a".to_owned()];
+        let mut labels = HostLabels::default();
+        labels.set("ts://a", Some("Build box"));
+        let states = HostStates {
+            labels: &labels,
+            errors: &BTreeMap::new(),
+            connected: &Default::default(),
+            hidden: &[],
+        };
+        fn by_kind<'s>(kinds: &'s [SessionKind], collapsed: &'s [String]) -> Sections<'s> {
+            Sections {
+                group_by: GroupBy::Kind,
+                collapsed_hosts: &[],
+                collapsed_groups: collapsed,
+                kinds,
+            }
+        }
+        let items = |shown: &[&SessionInfo], layout| {
+            values(sidebar_items(
+                shown,
+                &hosts,
+                layout,
+                states,
+                RowMarks::default(),
+                false,
+            ))
+        };
+        let keys = |items: &[Value]| -> Vec<String> {
+            items
+                .iter()
+                .map(|i| i["key"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let all = items(&shown, by_kind(&SessionKind::ALL, &[]));
+        assert_eq!(
+            keys(&all),
+            [
+                "group:agents",
+                "ts://a/c-a",
+                "local/d-l",
+                "ts://a/d-a",
+                "group:subagents",
+                "local/s-l",
+                "group:processes",
+                "ts://a/p-a",
+            ]
+        );
+        assert_eq!(
+            all[0],
+            json!({"key": "group:agents", "kind": "group", "group": "agents",
+                "label": "Agents", "first": true, "collapsed": false, "count": 3,
+                "empty": false})
+        );
+        assert_eq!(all[4]["label"], "Subagents");
+        assert_eq!(all[4]["first"], false);
+        assert_eq!(all[6]["label"], "Processes");
+        // Rows name their host.
+        assert_eq!(all[1]["host_label"], "Build box");
+        assert_eq!(all[2]["host_label"], "This Mac");
+
+        // Only the types of the kinds the filter shows have a section,
+        // also while it has no session.
+        let agents = items(&shown, by_kind(&[SessionKind::Deck], &[]));
+        assert_eq!(keys(&agents)[0], "group:agents");
+        assert!(
+            !keys(&agents)
+                .iter()
+                .any(|k| k.starts_with("group:") && k != "group:agents")
+        );
+        let none = items(&[], by_kind(&[SessionKind::PiRpc], &[]));
+        assert_eq!(keys(&none), ["group:subagents"]);
+        assert_eq!(none[0]["empty"], true);
+        assert_eq!(none[0]["count"], 0);
+        assert_eq!(none[0]["first"], true);
+        let claude_only = items(&[], by_kind(&[SessionKind::Claude], &[]));
+        assert_eq!(keys(&claude_only), ["group:agents"]);
+
+        // A closed section keeps its heading and count.
+        let subagents = ["subagents".to_owned()];
+        let closed = items(&shown, by_kind(&SessionKind::ALL, &subagents));
+        assert_eq!(
+            keys(&closed),
+            [
+                "group:agents",
+                "ts://a/c-a",
+                "local/d-l",
+                "ts://a/d-a",
+                "group:subagents",
+                "group:processes",
+                "ts://a/p-a",
+            ]
+        );
+        assert_eq!(closed[4]["collapsed"], true);
+        assert_eq!(closed[4]["count"], 1);
+        // Host sections closed do not close type sections.
+        let host_closed = Sections {
+            collapsed_hosts: &hosts,
+            ..by_kind(&SessionKind::ALL, &[])
+        };
+        assert_eq!(keys(&items(&shown, host_closed)), keys(&all));
+
+        // The keyboard goes through the rows shown, in their order.
+        let ids = |layout| -> Vec<String> {
+            sidebar_sessions(&shown, &hosts, layout)
+                .into_iter()
+                .map(|s| format!("{}/{}", s.host, s.id))
+                .collect()
+        };
+        assert_eq!(
+            ids(by_kind(&SessionKind::ALL, &[])),
+            [
+                "ts://a/c-a",
+                "local/d-l",
+                "ts://a/d-a",
+                "local/s-l",
+                "ts://a/p-a"
+            ]
+        );
+        let rows = sidebar_sessions(&shown, &hosts, by_kind(&SessionKind::ALL, &subagents));
+        let ids_closed: Vec<String> = rows
+            .iter()
+            .map(|s| format!("{}/{}", s.host, s.id))
+            .collect();
+        assert_eq!(
+            ids_closed,
+            ["ts://a/c-a", "local/d-l", "ts://a/d-a", "ts://a/p-a"]
+        );
+        let from = SessionRef::new("ts://a", "d-a");
+        assert_eq!(
+            adjacent(&rows, Some(&from), Direction::Next),
+            Some(&SessionRef::new("ts://a", "p-a")),
+            "a closed section is skipped"
         );
     }
 
@@ -1223,7 +1638,12 @@ mod tests {
             row("r", &["claude", "-p", "hi", "--output-format=stream-json"]),
             row("d", &["pi", "--mode", "rpc"]),
         ];
-        let rows = values(session_rows(&list, RowMarks::default(), false));
+        let rows = values(session_rows(
+            &list,
+            RowMarks::default(),
+            &HostLabels::default(),
+            false,
+        ));
         let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["d", "c", "r", "p"]);
         for (id, read_only) in [("c", false), ("r", true)] {
@@ -1246,7 +1666,12 @@ mod tests {
     #[test]
     fn recorded_list_has_every_kind() {
         let list = parse_list(ALL_KINDS).unwrap();
-        let rows = values(session_rows(&list, RowMarks::default(), true));
+        let rows = values(session_rows(
+            &list,
+            RowMarks::default(),
+            &HostLabels::default(),
+            true,
+        ));
         let kind_of =
             |id: &str| rows.iter().find(|r| r["id"] == id).unwrap()["session_kind"].clone();
         assert_eq!(kind_of("d632eb0a"), "deck");

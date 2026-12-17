@@ -158,6 +158,10 @@
                   { "label": "All Hosts", "checked": "$.filter.all_hosts", "action": { "name": "set_filter", "field": "hosts", "value": "all" } },
                   { "label": "{{ item.label }}", "for_each": "$.filter.host_items", "checked": "item.checked", "action": { "name": "toggle_filter", "field": "hosts", "value": "{{ item.host }}" } },
                   { "separator": true },
+                  { "header": "Group By" },
+                  { "label": "Host", "checked": "!$.group_by_kind", "action": { "name": "set_group_by", "value": "host" } },
+                  { "label": "Type", "checked": "$.group_by_kind", "action": { "name": "set_group_by", "value": "kind" } },
+                  { "separator": true },
                   { "label": "Reset Filter", "action": "reset_filter" }
                 ]
               }
@@ -1117,6 +1121,33 @@
       }
     },
     {
+      "name": "group",
+      "match": { "kind": "group" },
+      "layout": {
+        "id": "group",
+        "type": "column",
+        "padding_y": 2,
+        "children": [
+          { "id": "group-space", "type": "row", "padding_y": 5, "visible": "!item.first" },
+          {
+            "id": "group-row",
+            "type": "pressable",
+            "style": "plain",
+            "action": "toggle_group",
+            "padding_x": 4,
+            "gap": 6,
+            "children": [
+              { "id": "group-open", "type": "icon", "symbol": "chevron_down", "style": "tertiary", "visible": "!item.collapsed" },
+              { "id": "group-closed", "type": "icon", "symbol": "chevron_right", "style": "tertiary", "visible": "item.collapsed" },
+              { "id": "group-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
+              { "id": "group-gap", "type": "row", "grow": true },
+              { "id": "group-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary", "visible": "item.collapsed" }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "session",
       "match": { "kind": "session" },
       "layout": {
@@ -1146,6 +1177,7 @@
             ]
           },
           { "id": "session-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
+          { "id": "session-host", "type": "text", "text": "{{ item.host_label }}", "style": "tertiary", "truncate": true, "visible": "$.group_by_kind" },
           { "id": "session-gap", "type": "row", "grow": true },
           { "id": "session-busy", "type": "icon", "symbol": "busy", "style": "secondary", "visible": "item.busy" },
           { "id": "session-attention", "type": "icon", "symbol": "dot", "tint": "orange", "visible": "item.needs_attention" },

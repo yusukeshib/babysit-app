@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::host_labels::HostLabels;
-use crate::sessions::{SessionKind, classify, command_text};
+use crate::sessions::{GroupBy, SessionKind, classify, command_text};
 use crate::transport::SessionInfo;
 
 /// A criterion of the [`Filter`]: the `field` of `set_filter` /
@@ -434,6 +434,15 @@ pub struct SavedState {
     pub filter: Filter,
     /// Hosts whose sidebar section is closed.
     pub collapsed_hosts: Vec<String>,
+    /// How the sidebar is divided: by host (the default) or by type of
+    /// session. Not part of the filter: Reset Filter keeps it.
+    #[serde(skip_serializing_if = "GroupBy::is_default")]
+    pub group_by: GroupBy,
+    /// Types of session whose sidebar section is closed (when grouped by
+    /// type), by [`crate::sessions::SessionGroup::as_str`]; kept apart
+    /// from `collapsed_hosts`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_groups: Vec<String>,
     /// The session opened last, reopened at the next start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_session: Option<SavedSession>,
@@ -518,6 +527,8 @@ impl SavedState {
         let mut known = vec![
             "filter",
             "collapsed_hosts",
+            "group_by",
+            "collapsed_groups",
             "last_session",
             "hosts",
             "process_view",
@@ -534,6 +545,14 @@ impl SavedState {
                 .unwrap_or_default(),
             collapsed_hosts: field(&fields, "collapsed_hosts", "collapsed_hosts", &mut dropped)
                 .unwrap_or_default(),
+            group_by: field(&fields, "group_by", "group_by", &mut dropped).unwrap_or_default(),
+            collapsed_groups: field(
+                &fields,
+                "collapsed_groups",
+                "collapsed_groups",
+                &mut dropped,
+            )
+            .unwrap_or_default(),
             last_session: field::<Option<SavedSession>>(
                 &fields,
                 "last_session",
@@ -1049,6 +1068,24 @@ mod tests {
         assert_eq!(hidden.filter, Filter::default());
         assert_eq!(parse(&hidden.to_json()).unwrap(), hidden);
         assert!(!SavedState::default().to_json().contains("hidden_hosts"));
+        // Grouping by type and its closed sections are kept beside the
+        // filter, and written only when not the default.
+        let json = SavedState::default().to_json();
+        assert!(!json.contains("group_by"), "{json}");
+        assert!(!json.contains("collapsed_groups"), "{json}");
+        let grouped = parse(
+            r#"{"group_by": "kind", "collapsed_groups": ["subagents"],
+                "collapsed_hosts": ["ts://a"]}"#,
+        )
+        .unwrap();
+        assert_eq!(grouped.group_by, GroupBy::Kind);
+        assert_eq!(grouped.collapsed_groups, ["subagents"]);
+        assert_eq!(grouped.collapsed_hosts, ["ts://a"]);
+        assert_eq!(grouped.filter, Filter::default());
+        assert_eq!(parse(&grouped.to_json()).unwrap(), grouped);
+        assert!(grouped.to_json().contains(r#""group_by": "kind""#));
+        let host = parse(r#"{"group_by": "host"}"#).unwrap();
+        assert_eq!(host, SavedState::default());
         // A filter saved before Claude sessions keeps its kinds as saved
         // (it no longer equals the default, which shows them).
         let old = parse(r#"{"filter": {"kinds": ["deck", "pi_rpc"]}}"#).unwrap();
@@ -1113,6 +1150,8 @@ mod tests {
         let text = r#"{
             "filter": {"query": "q", "kinds": ["deck", "robot"], "running_only": "yes"},
             "collapsed_hosts": ["ts://a"],
+            "group_by": "color",
+            "collapsed_groups": ["agents"],
             "last_session": {"host": "local"},
             "future": 1
         }"#;
@@ -1121,9 +1160,11 @@ mod tests {
         assert_eq!(s.filter.kinds, [SessionKind::Deck]);
         assert!(s.filter.running_only, "the default");
         assert_eq!(s.collapsed_hosts, ["ts://a"]);
+        assert_eq!(s.group_by, GroupBy::Host, "the default");
+        assert_eq!(s.collapsed_groups, ["agents"]);
         assert_eq!(s.last_session, None);
-        // robot, running_only, last_session and future.
-        assert_eq!(dropped.len(), 4, "{dropped:?}");
+        // robot, running_only, group_by, last_session and future.
+        assert_eq!(dropped.len(), 5, "{dropped:?}");
     }
 
     #[test]

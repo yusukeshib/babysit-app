@@ -29,7 +29,7 @@ use super::path::Segment;
 use crate::engine::data::{CurrentData, DeckData, HiddenHostItem, ScreenData, SessionData};
 use crate::filter::FilterData;
 use crate::host_labels::HostItem;
-use crate::sessions::SidebarItem;
+use crate::sessions::{GroupBy, SidebarItem};
 use crate::tail::LogData;
 use crate::transport::SessionRef;
 
@@ -82,13 +82,24 @@ pub struct DataModel {
     /// Text of each textarea and the value of each select, by node id (set
     /// by the window).
     input: BTreeMap<String, String>,
-    /// The sidebar: per host (`local`, then `babysit hosts`, then other
-    /// hosts seen; only the filter's hosts when it names some) a `host`
-    /// item, then that host's sessions that pass `$.filter`, newest first
-    /// (none while the host's section is closed). Kept current from each
-    /// host's `babysit events` (or `babysit list` every 5 s where a host
-    /// has no events); a host's last rows are kept while it is unreachable.
+    /// The sidebar, by `$.group_by`. By host: per host (`local`, then
+    /// `babysit hosts`, then other hosts seen; only the filter's hosts
+    /// when it names some) a `host` item, then that host's sessions that
+    /// pass `$.filter`, by kind, newest first. By type: per type of
+    /// session that the filter's kinds show (agents: deck and claude,
+    /// subagents: pi_rpc, processes: process) a `group` item, then its
+    /// sessions that pass `$.filter` on those hosts, newest first. A
+    /// section's sessions are left out while it is closed. Kept current
+    /// from each host's `babysit events` (or `babysit list` every 5 s
+    /// where a host has no events); a host's last rows are kept while it
+    /// is unreachable.
     sessions: Vec<SidebarItem<'static>>,
+    /// How `sessions` is divided: `host` (a section per host, the
+    /// default) or `kind` (a section per type of session); set with
+    /// `set_group_by`, saved in `~/.config/babysit-app/state.json`.
+    group_by: GroupBy,
+    /// `group_by` is `kind`.
+    group_by_kind: bool,
     /// The session list filter (persisted in `~/.config/babysit-app/state.json`).
     filter: FilterData<'static>,
     /// The open process session's Log view.
