@@ -927,10 +927,9 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd => {}
         // Shown in the status line, as pi's terminal interface shows it.
         Kind::ThinkingLevelChanged { level } => t.set_thinking_level(level),
-        // An extension's stored state: pi's terminal interface shows a
-        // custom entry only through that extension's own renderer, which
-        // the app does not have.
-        Kind::EntryAppended => {}
+        // Every message is shown, whatever event brought it and whether
+        // or not pi's terminal interface displays it (`display: false`).
+        Kind::EntryMessage { message, raw } => t.message_end(message, raw),
         Kind::MessageStart(m) => {
             // A message starts when pi sends it: its time follows every
             // dialog before it.
@@ -940,9 +939,6 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             if m.role == "toolResult" {
                 return; // shown through its tool item
             }
-            if m.is_hidden() {
-                return; // not shown, as in pi's terminal interface
-            }
             t.message_start(m, &record.raw["message"]);
         }
         Kind::MessageUpdate(ev) => {
@@ -950,7 +946,6 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                 t.push_raw(record.raw.clone(), format!("could not parse: {e}"));
             }
         }
-        Kind::MessageEnd(m) if m.is_hidden() => {}
         Kind::MessageEnd(m) => t.message_end(m, &record.raw["message"]),
         Kind::ToolExecutionStart(x) => t.tool_event(x, ExecPhase::Start),
         Kind::ToolExecutionUpdate(x) => t.tool_event(x, ExecPhase::Update),

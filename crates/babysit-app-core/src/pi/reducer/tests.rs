@@ -330,34 +330,56 @@ fn tool_call_joined_mid_stream_gets_its_id_at_the_end() {
 }
 
 #[test]
-fn extension_entries_are_not_shown() {
+fn extension_entries_are_shown_raw() {
     let mut t = Transcript::new();
     apply(
         &mut t,
         &Line::parse(br#"{"type":"entry_appended","entry":{"type":"custom","customType":"web-search","data":{}}}"#),
     );
-    assert!(t.items.is_empty(), "{:#?}", t.items);
+    assert_eq!(t.items.len(), 1, "{:#?}", t.items);
+    assert_eq!(t.items[0].to_value()["kind"], json!("raw"));
 }
 
 #[test]
-fn hidden_custom_messages_are_not_shown() {
+fn model_only_custom_messages_are_shown_dimmed() {
     let custom = |display: bool, text: &str| {
         json!({"role": "custom", "customType": "note", "content": text,
             "display": display, "timestamp": 1})
     };
     let mut lines = Vec::new();
-    for (display, text) in [(false, "[now: hidden]"), (true, "shown")] {
+    for (display, text) in [(false, "[now: model only]"), (true, "shown")] {
         let m = custom(display, text);
         lines.push(line(json!({"type": "message_start", "message": m})));
         lines.push(line(json!({"type": "message_end", "message": m})));
     }
+    // A note an extension appends at a turn boundary.
+    lines.push(line(json!({"type": "entry_appended", "entry": {
+        "type": "custom_message", "id": "e1", "customType": "note",
+        "content": "[now: appended]", "display": false,
+        "timestamp": "2026-12-17T11:00:00.000Z"}})));
     let t = replay(&lines);
-    let texts: Vec<_> = t
+    let shown: Vec<_> = t
         .items
         .iter()
-        .map(|i| i.to_value()["text"].clone())
+        .map(|i| {
+            let v = i.to_value();
+            (
+                v["role"].clone(),
+                v["text"].clone(),
+                v["model_only"].clone(),
+            )
+        })
         .collect();
-    assert_eq!(texts, vec![json!("shown")], "{:#?}", t.items);
+    assert_eq!(
+        shown,
+        vec![
+            (json!("custom"), json!("[now: model only]"), json!(true)),
+            (json!("custom"), json!("shown"), json!(false)),
+            (json!("custom"), json!("[now: appended]"), json!(true)),
+        ],
+        "{:#?}",
+        t.items
+    );
 }
 
 #[test]

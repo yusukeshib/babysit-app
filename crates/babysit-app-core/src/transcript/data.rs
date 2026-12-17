@@ -117,6 +117,9 @@ pub struct MessageItem<'a> {
     kind: MessageKind,
     role: &'a str,
     text: &'a str,
+    /// Sent for the model only (`display: false`), which pi's terminal
+    /// interface does not show: the app shows it dimmed.
+    model_only: bool,
     /// The record.
     record: &'a Value,
 }
@@ -441,6 +444,7 @@ impl Item {
                 kind: MessageKind,
                 role,
                 text,
+                model_only: raw.get("display").and_then(Value::as_bool) == Some(false),
                 record: raw,
             }),
             ItemBody::Tool(t) => ItemData::Tool(Box::new(t.data(key, uses))),
