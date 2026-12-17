@@ -1451,8 +1451,8 @@
             "type": "row",
             "gap": 8,
             "children": [
-              { "id": "custom-role", "type": "text", "text": "{{ item.role }}", "style": "code_tertiary" },
-              { "id": "custom-preview", "type": "text", "text": "{{ item.text }}", "style": "tertiary", "truncate": true, "grow": true }
+              { "id": "custom-role", "type": "text", "text": "{{ item.role }}", "style": "code", "tint": "purple" },
+              { "id": "custom-preview", "type": "text", "text": "{{ item.text }}", "style": "body", "truncate": true, "grow": true }
             ]
           },
           { "id": "custom-text", "type": "text", "text": "{{ item.text }}", "style": "secondary" }
