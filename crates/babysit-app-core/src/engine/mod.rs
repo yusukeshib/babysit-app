@@ -448,6 +448,14 @@ impl Engine {
                 self.toggle_host(host);
                 Ok(())
             }
+            Action::SetGroupBy { value } => {
+                self.set_group_by(value);
+                Ok(())
+            }
+            Action::ToggleGroup { group } => {
+                self.toggle_group(group);
+                Ok(())
+            }
             Action::SetCollapsible {
                 host,
                 id,

@@ -11,6 +11,7 @@ use anyhow::{Result, bail};
 use babysit_app_core::engine::{Action, Engine, EngineHandle, Method, View};
 use babysit_app_core::filter::FilterField;
 use babysit_app_core::screen::{Screen, parse_screenshot};
+use babysit_app_core::sessions::{GroupBy, SessionGroup};
 use babysit_app_core::tail::TRANSCRIPT_STEP_BYTES;
 use babysit_app_core::transport::{
     Attachment, LogStream, RunSpec, SessionInfo, SessionRef, SessionState, SessionStatus,
@@ -258,6 +259,30 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
         .to_owned();
     act(&h, Action::ToggleHost { host: closed }).unwrap();
     states.push(state(&h));
+
+    // Grouped by type, the processes' section closed; then by host again.
+    act(
+        &h,
+        Action::SetGroupBy {
+            value: GroupBy::Kind,
+        },
+    )
+    .unwrap();
+    act(
+        &h,
+        Action::ToggleGroup {
+            group: SessionGroup::Processes,
+        },
+    )
+    .unwrap();
+    states.push(state(&h));
+    act(
+        &h,
+        Action::SetGroupBy {
+            value: GroupBy::Host,
+        },
+    )
+    .unwrap();
 
     // A read-only pi session with earlier output.
     let pi = running_row(&states[1], "pi_rpc");

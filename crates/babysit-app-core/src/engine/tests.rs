@@ -2456,6 +2456,96 @@ fn adjacent_sessions_follow_the_sidebar_rows() {
     assert_eq!(open_ref(&deck.data()), before);
 }
 
+/// Grouped by type, the sidebar has a section per type of session with
+/// the same rows, the keyboard follows its order and skips a closed
+/// type's rows, and the grouping and the closed types are saved apart
+/// from the filter (Reset Filter keeps them) and loaded at the next start.
+#[test]
+fn sidebar_grouped_by_type() {
+    let path = scratch_state("group-by");
+    let fake = Fake::all_kinds();
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    deck.show_all();
+    let d = deck.data();
+    assert_eq!(d["group_by"], "host");
+    assert_eq!(d["group_by_kind"], false);
+    let key = |r: &SessionRef| format!("{}/{}", r.host, r.id);
+    let mut by_host: Vec<String> = row_refs(&d).iter().map(key).collect();
+    by_host.sort();
+
+    deck.act(json!({"name": "set_group_by", "value": "kind"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["group_by"], "kind");
+    assert_eq!(d["group_by_kind"], true);
+    let items = d["sessions"].as_array().unwrap();
+    let heads: Vec<&str> = items
+        .iter()
+        .filter(|i| i["kind"] != "session")
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        heads,
+        ["group:agents", "group:subagents", "group:processes"]
+    );
+    // The same rows, each under its type, in the types' order.
+    let rows = row_refs(&d);
+    let mut by_kind: Vec<String> = rows.iter().map(key).collect();
+    by_kind.sort();
+    assert_eq!(by_kind, by_host);
+    let section = |kind: &Value| match kind.as_str().unwrap() {
+        "deck" | "claude" => 0,
+        "pi_rpc" => 1,
+        _ => 2,
+    };
+    let order: Vec<usize> = sessions(&d)
+        .iter()
+        .map(|r| section(&r["session_kind"]))
+        .collect();
+    assert!(order.is_sorted(), "{order:?}");
+    assert!(sessions(&d).iter().all(|r| r["host_label"].is_string()));
+    assert_eq!(walk(&deck, "next"), rows);
+
+    // A closed type keeps its heading; its rows are left out, also for
+    // the keyboard.
+    deck.act(json!({"name": "toggle_group", "group": "agents"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["sessions"][0]["collapsed"], true);
+    let open: Vec<SessionRef> = row_refs(&d);
+    assert!(sessions(&d).iter().all(|r| section(&r["session_kind"]) > 0));
+    assert!(open.len() < rows.len());
+
+    // Reset Filter keeps the grouping and the closed types.
+    deck.act(json!({"name": "reset_filter"})).unwrap();
+    assert_eq!(deck.data()["group_by"], "kind");
+    let saved = crate::filter::SavedState::parse(&std::fs::read_to_string(&path).unwrap())
+        .unwrap()
+        .0;
+    assert_eq!(saved.group_by, crate::sessions::GroupBy::Kind);
+    assert_eq!(saved.collapsed_groups, ["agents"]);
+    assert!(saved.collapsed_hosts.is_empty(), "kept apart");
+    drop(deck);
+
+    // Loaded at the next start.
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    deck.show_all();
+    let d = deck.data();
+    assert_eq!(d["group_by_kind"], true);
+    assert_eq!(d["sessions"][0]["key"], "group:agents");
+    assert_eq!(d["sessions"][0]["collapsed"], true);
+    assert_eq!(walk(&deck, "next"), open);
+
+    // Back to hosts: the hosts' sections again.
+    deck.act(json!({"name": "set_group_by", "value": "host"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["sessions"][0]["kind"], "host");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("group_by"), "{saved}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 #[test]
 fn the_header_lists_every_session_filtered_or_not() {
     let fake = Fake::all_kinds();

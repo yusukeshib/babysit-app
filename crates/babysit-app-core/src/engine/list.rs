@@ -23,7 +23,7 @@ use super::{Engine, Reply, StateFile, now_secs};
 use crate::driver::NoticeLevel;
 use crate::filter::{Filter, HostState, SavedSession, SavedState};
 use crate::host_labels::HostLabels;
-use crate::sessions::{self, Direction, POLL_INTERVAL};
+use crate::sessions::{self, Direction, GroupBy, POLL_INTERVAL, SessionGroup};
 use crate::transport::{
     LabelChange, RemoteHost, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
@@ -160,6 +160,11 @@ pub(super) struct SessionList {
     state_file: Option<StateFile>,
     /// Hosts whose sidebar section is closed (persisted).
     pub(super) collapsed_hosts: Vec<String>,
+    /// How the sidebar is divided: by host or by type (persisted).
+    pub(super) group_by: GroupBy,
+    /// Types of session whose sidebar section is closed, by
+    /// [`SessionGroup::as_str`] (persisted).
+    pub(super) collapsed_groups: Vec<String>,
     /// Collapsibles toggled on sessions' pages, the latest last
     /// (persisted).
     pub(super) collapsibles: Vec<crate::filter::SavedCollapsible>,
@@ -225,6 +230,8 @@ impl SessionList {
             filter: state.filter,
             state_file,
             collapsed_hosts: state.collapsed_hosts,
+            group_by: state.group_by,
+            collapsed_groups: state.collapsed_groups,
             collapsibles: state.collapsibles,
             process_view: state.process_view,
             last_session: state.last_session.map(|s| SessionRef::new(s.host, s.id)),
@@ -456,6 +463,17 @@ impl SessionList {
         self.hidden_hosts.iter().any(|h| h == host) && !self.connected_hosts.contains(host)
     }
 
+    /// How the sidebar is divided into sections now (see
+    /// [`sessions::sidebar_items`]).
+    pub(super) fn sections(&self) -> sessions::Sections<'_> {
+        sessions::Sections {
+            group_by: self.group_by,
+            collapsed_hosts: &self.collapsed_hosts,
+            collapsed_groups: &self.collapsed_groups,
+            kinds: &self.filter.kinds,
+        }
+    }
+
     /// The rows the filter shows, in list order.
     pub(super) fn shown(&self) -> Vec<&SessionInfo> {
         let active = self.filter.active_hosts(&self.sessions);
@@ -476,6 +494,8 @@ impl SessionList {
         let state = SavedState {
             filter: self.filter.clone(),
             collapsed_hosts: self.collapsed_hosts.clone(),
+            group_by: self.group_by,
+            collapsed_groups: self.collapsed_groups.clone(),
             last_session: self.last_session.as_ref().map(|s| SavedSession {
                 host: s.host.clone(),
                 id: s.id.clone(),
@@ -875,13 +895,14 @@ impl Engine {
     }
 
     /// Opens the session of the sidebar row before or after the open
-    /// session's (the rows the filter shows, without those of closed host
-    /// sections). Nothing past either end; with no row of the open session,
-    /// the first row going down and the last going up.
+    /// session's (the rows the filter shows, in the sidebar's order by
+    /// host or by type, without those of closed sections). Nothing past
+    /// either end; with no row of the open session, the first row going
+    /// down and the last going up.
     pub(super) fn open_adjacent_session(&mut self, direction: Direction) {
         let list = &self.list;
         let shown = list.shown();
-        let rows = sessions::sidebar_sessions(&shown, &list.sidebar_hosts(), &list.collapsed_hosts);
+        let rows = sessions::sidebar_sessions(&shown, &list.sidebar_hosts(), list.sections());
         let current = self.current_ref();
         if let Some(s) = sessions::adjacent(&rows, current.as_ref(), direction) {
             self.open_session(s.clone());
@@ -896,6 +917,27 @@ impl Engine {
                 collapsed.remove(i);
             }
             None => collapsed.push(host),
+        }
+        self.save_state();
+    }
+
+    /// Divides the sidebar by host or by type of session. Saved.
+    pub(super) fn set_group_by(&mut self, group_by: GroupBy) {
+        if self.list.group_by != group_by {
+            self.list.group_by = group_by;
+            self.save_state();
+        }
+    }
+
+    /// Opens or closes the sidebar section of the type `group` (when
+    /// grouped by type). Saved.
+    pub(super) fn toggle_group(&mut self, group: SessionGroup) {
+        let collapsed = &mut self.list.collapsed_groups;
+        match collapsed.iter().position(|g| g == group.as_str()) {
+            Some(i) => {
+                collapsed.remove(i);
+            }
+            None => collapsed.push(group.as_str().to_owned()),
         }
         self.save_state();
     }

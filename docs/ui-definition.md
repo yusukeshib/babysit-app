@@ -467,8 +467,9 @@ refused.
   and Forward buttons (chevrons, disabled while those are false).
   `open_adjacent_session` opens the session of the sidebar row above
   (`"direction": "previous"`) or below (`next`) the open one's: the
-  session rows of `$.sessions` (the filter's, without those of closed
-  host sections), stopping at either end; when no row is the open
+  session rows of `$.sessions` (the filter's, in the sidebar's order by
+  host or by type, without those of closed sections), stopping at either
+  end; when no row is the open
   session's, `next` opens the first row and `previous` the last.
 - **Images**: clicking an image of an `images` node opens it in the
   window's preview, where a pinch or a double click (double tap) zooms it
@@ -534,7 +535,13 @@ refused.
   by its `key`, by default the item's), `open_session`,
   `open_adjacent_session`, `new_session`,
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
-  `reset_filter`, `toggle_host`, `add_host` (a host followed besides the transport's own, saved in
+  `reset_filter`, `toggle_host`, `set_group_by` (`value`: `host` or
+  `kind`; divides `$.sessions` into a section per host or per type of
+  session, saved in `state.json`; not part of the filter, so
+  `reset_filter` keeps it), `toggle_group` (`value`: `agents`,
+  `subagents` or `processes`, by default the item's `group`: opens or
+  closes a type's section, saved apart from the hosts' sections),
+  `add_host` (a host followed besides the transport's own, saved in
   `state.json` once it answers; one that does not is refused with an error
   toast), `rename_host` (`host`, by default the item's; `value`: the host's
   label, set on the host with `babysit host-label`, which needs babysit
@@ -608,7 +615,8 @@ refused.
   no such key: `open_session`'s `session` (the item's `id`),
   `answer_dialog`'s `request_id`, `set_model` / `set_thinking`'s
   `value`, `cancel_outbox` / `retry_outbox` / `dismiss_toast`'s `key`,
-  `toggle_host`'s `value` (the item's `host`), and the `host` of
+  `toggle_host`'s `value` (the item's `host`), `toggle_group`'s `value`
+  (the item's `group`), and the `host` of
   `rename_host`, `begin_rename_host`, `hide_host` and `show_host`; the
   same table, `ActionSpec::item_default`, is what the window reads them
   with. `stop_session`, `begin_rename` and `rename_session` take the open
@@ -669,8 +677,19 @@ refused.
   while `$.session.can_abort`, before Send). A confirming
   `stop_session` less than 500 ms after the first is ignored (the second
   click of a double-click); the Stop stays pending.
-- **Data model**: `$.sessions` (the sidebar: a `host` item per host, then
-  its filtered `session` rows, with their
+- **Data model**: `$.sessions` (the sidebar, divided as `$.group_by`
+  says: `host` (the default; `$.group_by_kind` false), a `host` item per
+  host, then its filtered `session` rows by kind, newest first; or `kind`
+  (`$.group_by_kind` true), a `group` item per type of session the
+  filter's kinds show (`agents`: deck and claude, `subagents`: pi_rpc,
+  `processes`: process; in that order, also while empty), then its
+  filtered rows of the hosts the sidebar shows, newest first across
+  hosts and kinds. A `group` item has `key` (`group:<group>`), `group`,
+  `label` (`Agents`, `Subagents`, `Processes`), `first`, `collapsed`,
+  `count` and `empty`, as a `host` item has; it has none of a host's
+  states or menu. A closed section leaves its rows out. Session rows
+  have `host_label` (the host's `label`, see `$.host_items`), which the
+  default definition shows after the title when grouped by type, and
   `session_kind` (`deck`, `pi_rpc`, `claude`, `process`) with a flag per
   kind, and `read_only`: `deck` is a top-level pi agent (no `parent`
   session), `pi_rpc` a pi agent with a `parent` (a child, e.g. a

@@ -125,7 +125,17 @@ skipped.
   (200 to 480 pt), and the width is remembered across restarts. One
   collapsible section per host (This Mac, then tailnet hosts). Within a
   host, agents the app started come first, then subagents, then
-  processes, each group newest first (no group headers). A row is one
+  processes, each group newest first (no group headers). Group By in the
+  filter menu switches between Host (that, the default) and Type: one
+  collapsible section per type of session, Agents (pi and Claude
+  sessions), Subagents and Processes, each of the sessions of every host
+  shown, newest first; a type shows when the filter shows one of its
+  kinds, even with no session. Its header is the chevron, the type's
+  name and, closed, the count, without the host's menu; each row then
+  names its host after the title, in the tertiary style. The choice and
+  which type sections are closed are remembered across restarts (Reset
+  Filter keeps them), and ⌘↑ / ⌘↓ go through the rows in the order shown
+  either way. A row is one
   line: the kind icon (a robot for an agent, two linked nodes for a
   subagent, a terminal for a process), the session title (babysit
   `title`, e.g. a description its starter gave or the first prompt), else its
@@ -209,7 +219,8 @@ skipped.
   text is Subheadline at the regular weight (as an iOS banner's body),
   not Headline semibold: a long error reads as text, not a bold block.
   At the bottom, a Filter
-  field and a menu that opens upward (kinds, Running Only, hosts, Reset).
+  field and a menu that opens upward (kinds, Running Only, hosts, Group
+  By, Reset).
   Under Hosts, Online Only (off by default) leaves out the sections of
   hosts whose list failed (a red dot: asleep, off the tailnet, or no
   longer used) until it is read again; a host being connected still

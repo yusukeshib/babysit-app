@@ -85,7 +85,11 @@ struct ListInputs {
 #[derive(Debug, Clone, PartialEq)]
 struct SidebarInputs {
     list: ListInputs,
+    /// The hosts whose section is closed.
     collapsed: Vec<String>,
+    /// By host or by type, and the types whose section is closed.
+    group_by: crate::sessions::GroupBy,
+    collapsed_groups: Vec<String>,
     selected: Option<SessionRef>,
     /// The session whose Stop waits for its confirmation.
     stop_pending: Option<SessionRef>,
@@ -204,7 +208,7 @@ impl Engine {
     /// `published`: the same ops as [`patch::diff`] of `published` and
     /// [`Self::data`], but built from what changed. The session list and
     /// filter are rebuilt only when the list, the filter, the hosts, the
-    /// collapsed hosts, the names of hosts, the open session, the pending
+    /// grouping, the collapsed sections, the names of hosts, the open session, the pending
     /// Stop or the fields in use changed; the log only when it changed; transcript items only
     /// when the reducer changed them (see [`crate::transcript::Item::rev`]).
     /// The other keys are small and are built and compared every time.
@@ -242,6 +246,8 @@ impl Engine {
         let sidebar = SidebarInputs {
             list: list.clone(),
             collapsed: self.list.collapsed_hosts.clone(),
+            group_by: self.list.group_by,
+            collapsed_groups: self.list.collapsed_groups.clone(),
             selected: self.current_ref(),
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),

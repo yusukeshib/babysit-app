@@ -2256,6 +2256,7 @@ mod tests {
                 "set_model",
                 "set_thinking",
                 "show_host",
+                "toggle_group",
                 "toggle_host",
             ]
         );
@@ -2826,7 +2827,10 @@ mod tests {
             {"id": "i", "type": "button", "label": "x", "action": {"name": "open_session", "session": 3}},
             {"id": "j", "type": "button", "label": "x", "action": {"value": "x"}},
             {"id": "k", "type": "button", "label": "x", "action": {"name": "send_rpc"}},
-            {"id": "l", "type": "button", "label": "x", "action": {"name": "rename_session", "value": "{{ $.nope }}"}}
+            {"id": "l", "type": "button", "label": "x", "action": {"name": "rename_session", "value": "{{ $.nope }}"}},
+            {"id": "m", "type": "button", "label": "x", "action": {"name": "set_group_by", "value": "type"}},
+            {"id": "n", "type": "button", "label": "x", "action": {"name": "toggle_group", "value": "hosts"}},
+            {"id": "o", "type": "button", "label": "x", "action": {"name": "toggle_group", "value": "{{ $.group_by }}"}}
         ]}}"#;
         let c = check(text);
         assert!(!c.ok());
@@ -2896,8 +2900,21 @@ mod tests {
             "unknown data root `nope`",
             "$.session",
         );
-        // A view from a binding is checked when it runs.
+        has(
+            &at(12, "/value"),
+            e,
+            "unknown group by `type`",
+            "host, kind",
+        );
+        has(
+            &at(13, "/value"),
+            e,
+            "unknown group `hosts`",
+            "agents, subagents, processes",
+        );
+        // A view or a group from a binding is checked when it runs.
         assert!(!c.issues.iter().any(|i| i.pointer.starts_with(&at(6, ""))));
+        assert!(!c.issues.iter().any(|i| i.pointer.starts_with(&at(14, ""))));
         // Unknown actions make placeholders; the others are rejected.
         assert_eq!(
             c.issues.iter().filter(|i| i.severity == w).count(),

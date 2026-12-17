@@ -22,7 +22,7 @@ use super::View;
 use crate::agent::DialogAnswer;
 use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
-use crate::sessions::Direction;
+use crate::sessions::{Direction, GroupBy, SessionGroup};
 use crate::transport::SessionRef;
 use crate::ui::DataUses;
 
@@ -226,6 +226,19 @@ pub enum Action {
     ToggleHost {
         host: String,
     },
+    /// Divide the sidebar into a section per host (`host`, the default)
+    /// or per type of session (`kind`: agents, subagents, processes).
+    /// Saved in the state file (`group_by`); not part of the filter, so
+    /// [`Action::ResetFilter`] keeps it.
+    SetGroupBy {
+        value: GroupBy,
+    },
+    /// Open or close the sidebar section of the type `group` (when
+    /// grouped by type). Saved in the state file (`collapsed_groups`),
+    /// apart from the hosts' sections.
+    ToggleGroup {
+        group: SessionGroup,
+    },
     /// Keep a collapsible of session `host`/`id`'s page (a layout one
     /// with `remember`, by its node id `key`) open or closed: saved in the
     /// state file, shown in `$.session.collapsibles` while it is open.
@@ -341,6 +354,8 @@ impl Action {
             | Action::ToggleFilter { .. }
             | Action::ResetFilter
             | Action::ToggleHost { .. }
+            | Action::SetGroupBy { .. }
+            | Action::ToggleGroup { .. }
             | Action::SetCollapsible { .. }
             | Action::HideHost { .. }
             | Action::ShowHost { .. }
@@ -670,6 +685,18 @@ mod tests {
                 },
             ),
             (
+                json!({"name": "set_group_by", "value": "kind"}),
+                Action::SetGroupBy {
+                    value: GroupBy::Kind,
+                },
+            ),
+            (
+                json!({"name": "toggle_group", "group": "subagents"}),
+                Action::ToggleGroup {
+                    group: SessionGroup::Subagents,
+                },
+            ),
+            (
                 json!({"name": "rename_host", "host": "ts://h", "label": "Work"}),
                 Action::RenameHost {
                     host: "ts://h".into(),
@@ -730,6 +757,8 @@ mod tests {
             // Arguments are typed.
             json!({"name": "set_filter", "field": "color", "value": "x"}),
             json!({"name": "set_view", "host": "local", "id": "x", "view": "movie"}),
+            json!({"name": "set_group_by", "value": "color"}),
+            json!({"name": "toggle_group", "group": "hosts"}),
         ] {
             assert!(
                 serde_json::from_value::<Action>(bad.clone()).is_err(),
@@ -782,6 +811,8 @@ mod tests {
             action(json!({"name": "toggle_filter", "field": "running_only"})),
             action(json!({"name": "reset_filter"})),
             action(json!({"name": "toggle_host", "host": "local"})),
+            action(json!({"name": "set_group_by", "value": "host"})),
+            action(json!({"name": "toggle_group", "group": "agents"})),
             action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
             action(json!({"name": "hide_host", "host": "ts://h"})),
             action(json!({"name": "show_host", "host": "ts://h"})),

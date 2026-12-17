@@ -2,7 +2,7 @@
 //!
 //! The engine runs through the states of the data model test (see
 //! `common::engine_states`): the recorded session list, a closed host
-//! section, a read-only pi session with earlier output, loading it, a
+//! section, the list grouped by type with a closed type section, a read-only pi session with earlier output, loading it, a
 //! failed action and a Stop waiting for its confirmation, and a process
 //! with its Log and Screen views; once with every optional field, once
 //! with none and once with only the image blocks of tool results. Every `$` must equal the one in
@@ -55,7 +55,11 @@
 //! nothing else changed), and for tool icons (a tool item has
 //! `tool_symbol` after `kind_other`; nothing else
 //! changed), and for role icons (a message item has `role_symbol` after
-//! `model_only`; nothing else changed).
+//! `model_only`; nothing else changed), and for the sidebar grouped by
+//! type (`$.group_by` and `$.group_by_kind` after `$.sessions`, `host`
+//! and false, and a row of `$.sessions` has `host_label` after `host`;
+//! the engine's states gained one grouped by type, with the processes'
+//! section closed, after the closed host section; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 
