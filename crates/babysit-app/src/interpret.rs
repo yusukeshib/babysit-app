@@ -510,12 +510,37 @@ fn container_node(
             .clone()
             .map(|view| resize_handle(node, width, limits, view, env));
     }
-    let d = d.children(children(node, env, cx)).children(handle);
+    // The session column's drawn width decides `$.view.narrow`.
+    let measure = (node.id == MAIN)
+        .then(|| env.view.clone())
+        .flatten()
+        .map(|view| {
+            canvas(
+                move |bounds, _, cx| {
+                    let width = f32::from(bounds.size.width);
+                    let _ = view.update(cx, |v, cx| v.measure_main(width, cx));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
+    let d = if measure.is_some() { d.relative() } else { d };
+    let d = d
+        .children(children(node, env, cx))
+        .children(handle)
+        .children(measure);
     // Window tests find containers by node id to compare where they are.
     #[cfg(test)]
     let d = d.id(env.element_id(&node.id)).test_support();
     d.into_any_element()
 }
+
+/// The node id of the column that shows the session (the transcript and
+/// the composer), measured for `$.view.narrow`.
+pub const MAIN: &str = "main";
 
 fn resize_handle(
     node: &Node,
