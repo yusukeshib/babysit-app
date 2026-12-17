@@ -2229,7 +2229,7 @@ fn an_answer_marks_only_a_pending_dialog() {
         &line(json!({"type": "agent_settled", "aborted": false})),
     );
     assert!(!t.extension_ui_responded("d1", &json!({"confirmed": true})));
-    assert_eq!(content(&t).nth(0).unwrap().to_value()["response"], "closed");
+    assert_eq!(content(&t).next().unwrap().to_value()["response"], "closed");
     apply(
         &mut t,
         &line(
