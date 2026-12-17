@@ -1122,21 +1122,8 @@ pub(super) fn write_op(dir: &Path, op: &Op, failed: &mut HashSet<String>) -> Res
     use std::io::{Seek as _, SeekFrom, Write as _};
     let path = |name: &str| dir.join(name);
     let r = match op {
-        Op::Write { name, bytes } => {
-            let tmp = dir.join(format!("{name}.tmp"));
-            let write = || -> std::io::Result<()> {
-                std::fs::create_dir_all(dir)?;
-                let mut f = std::fs::File::create(&tmp)?;
-                f.write_all(bytes)?;
-                f.sync_all()?;
-                std::fs::rename(&tmp, path(name))
-            };
-            let r = write();
-            if r.is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-            r.map_err(|e| format!("cannot write {}: {e}", path(name).display()))
-        }
+        Op::Write { name, bytes } => super::atomic::write_file(&path(name), bytes)
+            .map_err(|e| format!("cannot write {}: {e}", path(name).display())),
         Op::Append { name, at, bytes } => {
             let append = || -> Result<(), String> {
                 if failed.contains(name) {

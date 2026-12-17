@@ -506,6 +506,7 @@
                             ]
                           },
                           { "id": "outbox-retry", "type": "button", "label": "Retry", "visible": "item.can_retry", "action": "retry_outbox" },
+                          { "id": "outbox-copy", "type": "button", "label": "Copy", "visible": "item.failed", "action": { "name": "copy_text", "text": "{{ item.text }}" } },
                           { "id": "outbox-cancel", "type": "button", "label": "Cancel", "visible": "item.can_cancel", "action": "cancel_outbox" }
                         ]
                       }

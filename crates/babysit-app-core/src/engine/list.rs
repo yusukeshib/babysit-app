@@ -5,7 +5,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -145,7 +144,9 @@ pub(super) struct SessionList {
     /// Hosts the store names (their rows, or outbox entries of their
     /// sessions) whose list has not arrived in this run: their rows are
     /// those of an earlier run, which tell a session's kind but not
-    /// whether it runs now (see [`Self::live_row`]).
+    /// whether it runs now (see [`Self::live_row`]). A host the app no
+    /// longer follows ([`Self::host_untracked`]) leaves it: its list will
+    /// not arrive.
     pub(super) unconfirmed: BTreeSet<String>,
     /// What the store kept of the list, for the first list watcher: the
     /// rows by host and the last answer of `babysit hosts`.
@@ -166,6 +167,15 @@ pub(super) struct SessionList {
     pub(super) host_labels: HostLabels,
     /// When each host's label was last asked for (Unix seconds).
     pub(super) labels_read: BTreeMap<String, u64>,
+    /// Counts each host's renames, when they start and when they end: a
+    /// label read that started at another count is dropped, since babysit
+    /// may have answered it before the rename (see
+    /// [`Engine::read_host_labels`]).
+    label_renames: HashMap<String, u64>,
+    /// The hosts whose list arrived in this run (their snapshot; see
+    /// [`HostSessions::listed_hosts`]): with their ended rows in, such a
+    /// list is complete (see [`Engine::absent_from_list`]).
+    pub(super) listed_hosts: BTreeSet<String>,
 }
 
 impl SessionList {
@@ -213,6 +223,8 @@ impl SessionList {
             healthy_hosts: HashSet::new(),
             host_labels: HostLabels::default(),
             labels_read: BTreeMap::new(),
+            label_renames: HashMap::new(),
+            listed_hosts: BTreeSet::new(),
         };
         (list, error)
     }
@@ -324,6 +336,23 @@ impl SessionList {
                 && self
                     .row(session)
                     .is_some_and(|r| r.ended_status().is_some()))
+    }
+
+    /// Whether the app no longer follows `host`: `babysit hosts` answered
+    /// in this run, and neither it nor the fixed hosts name it. Unknown
+    /// (false) until it answers.
+    pub(super) fn host_untracked(&self, host: &str) -> bool {
+        self.hosts_read && !self.host_options().iter().any(|h| h == host)
+    }
+
+    /// `host`'s rename count (see [`Self::label_renames`]).
+    fn label_generation(&self, host: &str) -> u64 {
+        self.label_renames.get(host).copied().unwrap_or(0)
+    }
+
+    /// A rename of `host` starts or ends (see [`Self::label_renames`]).
+    fn next_label_generation(&mut self, host: &str) {
+        *self.label_renames.entry(host.to_owned()).or_default() += 1;
     }
 
     /// The session's title from its list row.
@@ -447,22 +476,10 @@ impl SessionList {
             process_view: self.process_view,
             hidden_hosts: self.hidden_hosts.clone(),
         };
-        // Through a file beside it, renamed over it once complete: a crash
-        // or a full disk while writing leaves the old file, never a part.
-        let tmp = with_suffix(path, ".tmp");
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(state.to_json().as_bytes())?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, path)
-        };
-        write().map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("cannot save {}: {e}", path.display())
-        })
+        // Whole or not at all: a crash or a full disk while writing leaves
+        // the old file, never a part.
+        super::atomic::write_file(path, state.to_json().as_bytes())
+            .map_err(|e| format!("cannot save {}: {e}", path.display()))
     }
 }
 
@@ -615,8 +632,11 @@ impl Engine {
             list.list_rev += 1;
         }
         list.list_loaded = loaded;
+        // What follows asks which lists are complete.
+        list.listed_hosts = listed.clone();
         self.drop_ended_waiting();
         self.outbox_rows_changed();
+        self.prune_sessions();
         // Entries kept from an earlier run go once their host's list says
         // whether their sessions still run.
         self.outbox_hosts_listed(&confirmed);
@@ -734,6 +754,8 @@ impl Engine {
             self.follow_open_row();
         }
         self.outbox_held_rows_changed(Some(hosts));
+        // Their lists are complete now.
+        self.prune_sessions();
     }
 
     fn set_hosts(&mut self, result: anyhow::Result<Vec<RemoteHost>>) {
@@ -747,10 +769,82 @@ impl Engine {
                 self.list.hosts = hosts.into_iter().map(|h| h.host).collect();
                 self.list.hosts_read = true;
                 self.list.hosts_error = None;
+                self.hosts_untracked();
             }
             Err(e) => self.list.hosts_error = Some(format!("babysit hosts failed: {e:#}")),
         }
         self.mark();
+    }
+
+    /// The host set changed: what is kept of hosts the app no longer
+    /// follows ([`SessionList::host_untracked`]) goes. Their outbox entries
+    /// fail (see [`Engine::outbox_hosts_untracked`]), their stored rows no
+    /// longer wait for a list that will not come
+    /// ([`SessionList::unconfirmed`]), and when they were last followed is
+    /// forgotten.
+    fn hosts_untracked(&mut self) {
+        let list = &self.list;
+        let gone: BTreeSet<String> = list
+            .unconfirmed
+            .iter()
+            .chain(list.host_seen.keys())
+            .chain(list.labels_read.keys())
+            .filter(|h| list.host_untracked(h))
+            .cloned()
+            .collect();
+        for h in &gone {
+            self.list.unconfirmed.remove(h);
+            self.list.host_seen.remove(h);
+            self.list.labels_read.remove(h);
+        }
+        self.outbox_hosts_untracked();
+        self.prune_sessions();
+    }
+
+    /// Whether `session` is known not to be on its host: its host's list
+    /// of this run is complete (its snapshot and its ended rows are in)
+    /// and has no row of it, and either it had a row once (`had_row`: an
+    /// outbox entry was queued while it had one, in this run or an earlier
+    /// one) or it is not the open session opened without a stored row (one
+    /// just started, whose row may still be on its way with the stream).
+    /// The ended rows cover only the list's `--recent` window: a session
+    /// that ended before it is not there either, and takes no input
+    /// anyway.
+    pub(super) fn absent_from_list(&self, session: &SessionRef, had_row: bool) -> bool {
+        self.list.listed_hosts.contains(&session.host)
+            && self.list.ended_hosts.contains(&session.host)
+            && !self.list.is_listed(session)
+            && (had_row || !self.opened_live(session))
+    }
+
+    /// Whether nothing will be sent to `session` again: its host is no
+    /// longer followed, this run's row says it ended, or its host's
+    /// complete list does not have it ([`Self::absent_from_list`]; the
+    /// open session opened without a stored row is not gone while its row
+    /// may be on its way).
+    pub(super) fn session_gone(&self, session: &SessionRef) -> bool {
+        self.list.host_untracked(&session.host)
+            || self
+                .list
+                .live_row(session)
+                .is_some_and(|r| r.ended_status().is_some())
+            || self.absent_from_list(session, false)
+    }
+
+    /// Forgets what is kept of sessions that are gone
+    /// ([`Self::session_gone`]): whether the app titled them, and (see
+    /// [`Engine::outbox_prune`]) the outbox's state of them.
+    pub(super) fn prune_sessions(&mut self) {
+        let titled: Vec<SessionRef> = self
+            .titled
+            .iter()
+            .filter(|s| self.session_gone(s))
+            .cloned()
+            .collect();
+        for s in &titled {
+            self.titled.remove(s);
+        }
+        self.outbox_prune();
     }
 
     /// Changes the filter and saves it when it changed.
@@ -894,10 +988,14 @@ impl Engine {
             Some(l) => LabelChange::Set(l),
             None => LabelChange::Clear,
         };
+        // A read that is out now may be answered before the rename.
+        self.list.next_label_generation(&host);
         self.spawn_task(|weak| async move {
             let r = transport.host_label(&host, change).await;
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
+            // And one started while it was out, too.
+            e.list.next_label_generation(&host);
             let result = match r {
                 Ok(label) => {
                     e.list.host_labels.set(&host, label.as_deref());
@@ -939,11 +1037,17 @@ impl Engine {
             .collect();
         for host in due {
             self.list.labels_read.insert(host.clone(), now);
+            let generation = self.list.label_generation(&host);
             let transport = transport.clone();
             self.spawn_task(|weak| async move {
                 let r = transport.host_label(&host, LabelChange::Read).await;
                 let Some(e) = weak.upgrade() else { return };
                 let mut e = e.borrow_mut();
+                // A rename started or ended meanwhile: what this read
+                // says may be older than the rename's label.
+                if e.list.label_generation(&host) != generation {
+                    return;
+                }
                 let label = match r {
                     Ok(label) => label,
                     Err(err) if crate::transport::is_usage_error(&err) => None,
@@ -1477,10 +1581,11 @@ fn publish(w: &mut Watch, e: &mut Engine, loaded: &mut bool) {
         .cloned()
         .collect();
     let now_loaded = w.loaded();
+    let listed: BTreeSet<String> = state.listed_hosts().cloned().collect();
     if std::mem::take(&mut w.changed) || now_loaded != *loaded {
-        let listed = state.listed_hosts().cloned().collect();
         e.set_sessions(state.rows(), now_loaded, &listed);
     }
+    e.list.listed_hosts = listed;
     *loaded = now_loaded;
     let ended: BTreeSet<String> = state.ended_hosts().cloned().collect();
     if ended != e.list.ended_hosts {

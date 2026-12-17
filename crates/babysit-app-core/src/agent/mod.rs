@@ -768,10 +768,13 @@ pub async fn run_attached<T: Transport>(
 
 /// A prefix for command ids (and outbox keys) that no other client uses:
 /// answers are matched by id, and every client of a session sees every
-/// answer.
+/// answer. 64 random bits: outbox keys outlive the process (the store
+/// keeps them, and babysit remembers a session's last 1024), so the
+/// prefixes of every run of every client that ever sent to a session must
+/// differ, which 32 bits do not make unlikely enough.
 pub(crate) fn client_prefix() -> String {
     use std::hash::{BuildHasher as _, Hasher as _};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u32(std::process::id());
-    format!("babysit-app-{:08x}", h.finish() as u32)
+    format!("babysit-app-{:016x}", h.finish())
 }

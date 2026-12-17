@@ -334,10 +334,13 @@ skipped.
   listed above the composer, oldest first, one row each: the text in
   secondary color, truncated to a line, its state below it in caption
   text (`waiting to send`, `sending…`, `sent`), or why it failed in red,
-  and Retry (failed) and Cancel push buttons at the end. A row goes when
-  pi takes the message, and pi's own user message takes its place in the
-  transcript; Cancel puts a message back in the composer, before its
-  text. Interrupting (Esc in the composer, or ⌘.) works as pi's Esc: the
+  and Retry and Copy (failed) and Cancel push buttons at the end. A row
+  goes when pi takes the message, and pi's own user message takes its
+  place in the transcript; Cancel puts a message back in the composer,
+  before its text, unless it may have been sent already (a try had no
+  answer): then the row stays, failed, saying that it may have been
+  sent, a toast says it was not cancelled, and its text is copied or
+  retried from the row; Cancel on that row removes it. Interrupting (Esc in the composer, or ⌘.) works as pi's Esc: the
   queued messages are taken back (`clear_queue`) before the run is
   aborted, so no new turn starts with them, and they return to the
   composer, before the text it holds, separated by blank lines, the

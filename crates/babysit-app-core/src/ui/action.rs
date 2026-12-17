@@ -394,7 +394,10 @@ pub enum ActionSpec {
     /// its `can_cancel`): a queued or failed one at once (offline too), and
     /// a prompt's text goes back to the composer (before its text). One
     /// being sent is cancelled only if that send wrote nothing; otherwise
-    /// a notice says it could not be.
+    /// a notice says it could not be. One that may have been sent already
+    /// (a try had no answer, or part of it may have been written) is not
+    /// cancelled: it stays, failed, saying so, its text not given back (a
+    /// notice says it), and cancelling it then removes it.
     CancelOutbox {
         /// The entry's key. Default: the template item's `key` (an entry of
         /// `$.session.outbox`).
