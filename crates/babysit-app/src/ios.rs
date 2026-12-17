@@ -30,6 +30,7 @@ use crate::style;
 use crate::window::{self, WindowView};
 
 pub fn run() {
+    crate::syntax::preload();
     let store = DefinitionStore::load(definition::default_definition_path(), true);
     if !store.errors.is_empty() {
         eprintln!(

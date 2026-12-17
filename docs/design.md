@@ -268,7 +268,11 @@ skipped.
   saves) and can be dragged out of the window to the Finder, where the
   file is downloaded from the session's host once it is dropped. A file
   path is underlined under the pointer (with the pointing hand), and a
-  click downloads it and opens it with its default app.
+  click downloads it and opens it with its default app when it is a
+  document or media; anything else (an app, a script, an archive) is
+  shown in the Finder, with a toast that says so. Downloads are marked
+  as downloaded from the internet, as Safari marks them, so Gatekeeper
+  checks them when they are opened.
 - **Read-only sessions look like the ones the app controls**: a pi
   session behind a wrapper or a shell has the same header (its kind reads
   `pi`), transcript, extension widgets, status line and dialog cards, each
