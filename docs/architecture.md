@@ -29,7 +29,10 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     the same. `CliTransport` (macOS) runs the `babysit` CLI. Each
     `babysit` process leads its own process group and is stopped with it
     (SIGTERM, then SIGKILL after 0.5 s), so the helper babysit starts for
-    a tailnet host does not outlive it. A stream (`attach`, `log`,
+    a tailnet host does not outlive it. Once babysit itself was reaped, its
+    group is signalled only when a helper was left in it then (its id may
+    be another group's once it has no members). Its errors name the
+    subcommand (`babysit kill failed …`). A stream (`attach`, `log`,
     `events`) reports at its end whether it failed
     (`StreamGuard::finish`): for the CLI, whether its process failed, with
     the end of its stderr. `write_file` (`babysit put`) feeds a file to
@@ -42,7 +45,8 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     (`ts://<name>`, TCP port 7447) over the operating system's Tailscale:
     a JSON header line with the arguments, then length-prefixed frames for
     stdin, stdout, stderr (zstd-compressed when asked), the exit code and
-    pings (every 3 s; it gives up after 10 s of silence). A dial left
+    pings (every 3 s; it gives up after 10 s of silence, not counting the
+    time a stream's output waits for its reader to take it). A dial left
     unanswered gets another alongside it every 2 s (two wait at most, the
     oldest is dropped), and the waiting ones are replaced by a new one at
     once when the network path changes (`TailnetTransport::network_changed`,
@@ -61,10 +65,13 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     (`babysit hosts --json`) and takes the first answer, learning their
     addresses and whether Tailscale has them online (a known host the
     answer does not name is not known to be either); until then a host is dialed by its MagicDNS name
-    `babysit-<name>`. The iOS app keeps the learned addresses in
-    `tailnet-addresses.json` in its configuration directory
-    (`TailnetTransport::with_address_file`), so a start dials them at
-    once.
+    `babysit-<name>`. Only tailnet addresses are learned (100.64.0.0/10,
+    fd7a:115c:a1e0::/48). When a learned address fails or goes unanswered
+    (the node may have another one now), the name is dialed too, and where
+    it connects is dialed from then on. The iOS app keeps the learned
+    addresses in `tailnet-addresses.json` in its configuration directory
+    (`TailnetTransport::with_address_file`, written on a thread of its
+    own), so a start dials them at once.
     `tests/tailnet_live.rs` checks it read-only against a real host when
     `BABYSIT_APP_TAILNET_HOST` is set.
   - `engine`: owns the session list, the open session, its transcript,
@@ -339,9 +346,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   instead (`list --json --recent 6h`, with `--cmd-max 512` until that is
   rejected, or every session once `--recent` is; a poll holds the ended
   rows), and `events` tried again every 60 s, with both flags again (a
-  transport whose stream cannot start at all is asked for every session,
-  then polled, keeping `--cmd-max`: only a usage error says a host does
-  not take it). An older babysit's ended rows are not listed for every
+  transport without events at all, `transport::Unsupported`, is asked
+  for every session, then polled, keeping `--cmd-max`: only a usage
+  error says a host does not take it; a stream that cannot start for
+  another reason, such as a `babysit` that cannot be run, is the host's
+  error). An older babysit's ended rows are not listed for every
   session before its stream (asked for every session too) has
   delivered its snapshot, which holds them; any other end of a stream
   is a disconnect, tried again after 3 s (a stream that ends before `hello`,
@@ -350,7 +359,13 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   run (`hello`): it is not followed meanwhile, but `$.deck.list_error`
   says nothing while it reconnects, and only `<host>: reconnecting…`
   (without the raw reason, which goes to stderr) once it has been down
-  15 s. A host that never connected in this run shows its error at once.
+  15 s; once 5 reconnects in a row failed, or at a failure after 60 s
+  down, it shows the reason of each failure, while it is still tried
+  again. A host that never connected in this run shows its error at once.
+  Each `hello` makes the transport forget the `babysit log` flags the
+  host rejected (`Transport::reset_log_flags`: its babysit may have been
+  upgraded); they are tried again 10 minutes after the last rejection
+  anyway.
   The default layout shows no such text: the host's section header has a
   dot before the host's name, green while its list is followed
   (`item.connected`), orange and pulsing while its stream is being made
@@ -760,9 +775,13 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   last 256 KiB first, the previous 256 KiB when it is scrolled to the top
   (its first row, of kind `log_earlier`; `$.log.prepended` says how far
   the lines moved, and the header's list is then `$.log.lines`), never
-  filtered, at most 64 KiB of a line kept, escapes stripped. Its lines are
-  keyed by where they start in the output. It keeps at most 8 MiB of text
-  (`tail::LOG_MAX_BYTES`, about 50,000 lines of a typical log): lines
+  filtered, at most 64 KiB of a line kept (of a longer line redrawn with
+  `\r`, a progress bar, what follows its last `\r`: its last redraw),
+  escapes stripped. Its lines are
+  keyed by where they start in the output. It keeps at most 8 MiB
+  (`tail::LOG_MAX_BYTES`, about 50,000 lines of a typical log), each line
+  counted with its text and 48 bytes (`tail::LOG_LINE_OVERHEAD`), so a
+  log of short lines is bounded too: lines
   read at the end push the first ones out (their row comes back), and of
   earlier output only the newest lines that fit are put in front, so what
   goes is never the end it follows; once lines were left out for the

@@ -731,7 +731,9 @@ refused.
   `hide_host`) and `can_hide` (`hide_host` applies: not `local`, not
   hidden);
   a host whose list stream worked in this run and ended is not an error
-  while it reconnects, only after 15 s down (`<host>: reconnecting…`);
+  while it reconnects, only after 15 s down (`<host>: reconnecting…`),
+  and with the reason once 5 reconnects in a row failed or it has been
+  down 60 s (it is still tried again);
   busy, `notices`: the engine's notices, newest first, at most 3, each
   with `key`, `id`, `level`, `error`, `warning` and `text`, until
   dismissed; pending Stop), `$.input.<id>` (controls) and

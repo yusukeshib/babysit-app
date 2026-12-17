@@ -199,6 +199,24 @@ fn a_failed_stream_process_is_reported() {
     within(10, log.guard.finish()).unwrap();
 }
 
+/// A short call that fails names its subcommand, and so does one whose
+/// program cannot be started.
+#[test]
+fn a_failed_short_call_names_its_subcommand() {
+    let path = script("fails.sh");
+    let e = within(10, cli(&path).kill(&session())).unwrap_err();
+    let failed = e.downcast_ref::<ProcessFailed>().expect("a ProcessFailed");
+    assert_eq!(failed.command, "babysit kill");
+    assert_eq!(failed.code, Some(3));
+
+    let missing = CliTransport::with_program("/nonexistent/babysit");
+    let e = within(10, missing.kill(&session())).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("/nonexistent/babysit kill"),
+        "{e:#}"
+    );
+}
+
 /// `list` asks for recent sessions, or for every session; a babysit that
 /// rejects `--recent` fails with a usage error the caller can tell apart.
 #[test]

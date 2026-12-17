@@ -14,6 +14,8 @@
 //! A framer made with [`Framer::with_max_line`] keeps at most that many bytes
 //! of a line (the rest is counted and dropped), so terminal output that
 //! redraws with `\r` and never ends a line cannot grow memory without bound.
+//! Of a line over that bound, what follows its last `\r` is kept (its last
+//! redraw, as a terminal shows it), not its first bytes.
 //!
 //! A framer made with [`Framer::with_markers`] reads the output of a
 //! filtered `babysit log` ([`crate::transport::LogFilter`]): a line that is
@@ -81,8 +83,14 @@ pub struct Framer {
     buf: Vec<u8>,
     /// Offset of the incomplete line's first byte in the stream.
     buf_start: u64,
-    /// Bytes of the incomplete line dropped after `buf` (over `max_line`).
+    /// Bytes of the incomplete line not kept in `buf` (over `max_line`):
+    /// before it (redraws a later `\r` replaced) and after it.
     dropped: u64,
+    /// Bytes after `buf` were dropped: its last byte is not the line's.
+    cut: bool,
+    /// A `\r` ended the bytes given so far of the line (with `max_line`):
+    /// what follows it (but its LF) is a new redraw.
+    redraw: bool,
     max_line: Option<usize>,
     /// Which lines may be skip markers that stand for the lines they
     /// replace.
@@ -97,6 +105,8 @@ impl Framer {
             buf: Vec::new(),
             buf_start: offset,
             dropped: 0,
+            cut: false,
+            redraw: false,
             max_line: None,
             markers: Markers::Off,
         }
@@ -126,8 +136,10 @@ impl Framer {
         }
     }
 
-    /// Like [`Framer::new`], keeping at most `max` bytes of each line (the
-    /// first ones); longer lines are cut.
+    /// Like [`Framer::new`], keeping at most `max` bytes of each line;
+    /// longer lines are cut. Of a longer line, the bytes after its last
+    /// `\r` are kept (the start of its last redraw), or its first bytes
+    /// when it has none.
     pub fn with_max_line(offset: u64, max: usize) -> Self {
         Self {
             max_line: Some(max),
@@ -162,6 +174,8 @@ impl Framer {
         if self.holds_marker_start() {
             self.buf.clear();
             self.dropped = 0;
+            self.cut = false;
+            self.redraw = false;
         }
     }
 
@@ -177,14 +191,38 @@ impl Framer {
         &self.buf
     }
 
-    /// Adds bytes of the incomplete line, up to `max_line`.
+    /// Adds bytes of the incomplete line, up to `max_line`. Once the line
+    /// is over it, a `\r` followed by more of the line starts what is kept
+    /// anew: the redraws before it are dropped (counted).
     fn keep(&mut self, bytes: &[u8]) {
-        let room = match self.max_line {
-            Some(max) => max.saturating_sub(self.buf.len()).min(bytes.len()),
-            None => bytes.len(),
+        let Some(max) = self.max_line else {
+            self.buf.extend_from_slice(bytes);
+            return;
         };
+        let mut bytes = bytes;
+        if self.dropped > 0 || self.buf.len() + bytes.len() > max {
+            // A `\r` that ends `bytes` waits for what follows: before the
+            // LF it is the end of a CRLF line, not a redraw.
+            let body = &bytes[..bytes.len().saturating_sub(1)];
+            let restart = match body.iter().rposition(|&b| b == b'\r') {
+                Some(i) => Some(i + 1),
+                None if self.redraw && !bytes.is_empty() => Some(0),
+                None => None,
+            };
+            if let Some(at) = restart {
+                self.dropped += (self.buf.len() + at) as u64;
+                self.buf.clear();
+                self.cut = false;
+                bytes = &bytes[at..];
+            }
+        }
+        if !bytes.is_empty() {
+            self.redraw = bytes.last() == Some(&b'\r');
+        }
+        let room = max.saturating_sub(self.buf.len()).min(bytes.len());
         self.buf.extend_from_slice(&bytes[..room]);
         self.dropped += (bytes.len() - room) as u64;
+        self.cut |= room < bytes.len();
     }
 
     /// Feeds bytes and returns every line they complete.
@@ -204,7 +242,7 @@ impl Framer {
                 // After the LF.
                 None => self.buf_start + bytes.len() as u64 + self.dropped + 1,
             };
-            if marker.is_none() && self.dropped == 0 && bytes.last() == Some(&b'\r') {
+            if marker.is_none() && !self.cut && bytes.last() == Some(&b'\r') {
                 bytes.pop();
             }
             frames.push(Frame {
@@ -215,6 +253,8 @@ impl Framer {
             });
             self.buf_start = end;
             self.dropped = 0;
+            self.cut = false;
+            self.redraw = false;
             if self.markers == Markers::First {
                 self.markers = Markers::Off;
             }
@@ -276,17 +316,52 @@ mod tests {
     #[test]
     fn long_lines_are_cut_but_counted() {
         let mut f = Framer::with_max_line(10, 4);
-        // A line redrawn with CR only, in pieces.
+        // A line redrawn with CR only, in pieces: over the bound, what
+        // follows the last CR is kept.
         assert!(f.push(b"ab").is_empty());
         assert!(f.push(b"cdef\rgh").is_empty());
-        assert_eq!(f.pending(), b"abcd");
+        assert_eq!(f.pending(), b"gh");
         assert_eq!(f.offset(), 10 + 9);
         let out = f.push(b"ij\nxy\r\n");
-        assert_eq!(lines(&out), vec!["abcd", "xy"]);
+        assert_eq!(lines(&out), vec!["ghij", "xy"]);
         assert_eq!((out[0].start, out[0].end), (10, 22));
         assert_eq!((out[1].start, out[1].end), (22, 26));
         assert_eq!(f.offset(), 26);
         assert!(f.pending().is_empty());
+    }
+
+    /// A long line redrawn with CR (a progress bar) keeps its last redraw,
+    /// however the bytes come (a CR at the end of a chunk too), and a CR
+    /// before its LF is still the end of the line, not a redraw. Its
+    /// offsets count every byte. Without a CR, a long line keeps its first
+    /// bytes.
+    #[test]
+    fn a_long_redrawn_line_keeps_its_last_redraw() {
+        let mut line = Vec::new();
+        for i in 0..200 {
+            line.extend(format!("progress {i:3}%\r").as_bytes());
+        }
+        line.extend(b"done: 200 files\r\nnext\n");
+        for chunk in [1, 2, 7, 15, 16, 64, line.len()] {
+            let mut f = Framer::with_max_line(5, 64);
+            let mut out = Vec::new();
+            for c in line.chunks(chunk) {
+                out.extend(f.push(c));
+            }
+            assert_eq!(
+                lines(&out),
+                ["done: 200 files", "next"],
+                "chunks of {chunk}"
+            );
+            let first_end = 5 + line.len() as u64 - b"next\n".len() as u64;
+            assert_eq!((out[0].start, out[0].end), (5, first_end));
+            assert_eq!(f.offset(), 5 + line.len() as u64);
+        }
+
+        let mut f = Framer::with_max_line(0, 4);
+        let out = f.push(b"abcdefgh\r\n");
+        assert_eq!(lines(&out), ["abcd"]);
+        assert_eq!(out[0].end, 10);
     }
 
     /// The marker line for a skipped line of `len` bytes as a filtered

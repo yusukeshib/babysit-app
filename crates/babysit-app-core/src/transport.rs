@@ -148,7 +148,8 @@ pub(crate) mod args {
         owned(&["send", "-s", &s.id, "--key", key, "--json", "--", text])
     }
 
-    /// `babysit title`: sets `title`, or clears it with `None`.
+    /// `babysit host-label --json` (0.40.0): reads the label, sets it or
+    /// clears it, as `change` says.
     pub fn host_label(change: &super::LabelChange) -> Vec<String> {
         let mut a = owned(&["host-label", "--json"]);
         match change {
@@ -159,6 +160,7 @@ pub(crate) mod args {
         a
     }
 
+    /// `babysit title`: sets `title`, or clears it with `None`.
     pub fn title(s: &SessionRef, title: Option<&str>) -> Vec<String> {
         let mut a = owned(&["title", "-s", &s.id]);
         match title {
@@ -406,12 +408,13 @@ pub fn parse_host_list(json: &[u8], host: &str) -> Result<Vec<SessionInfo>> {
 /// Parses `babysit list [--all-hosts] --json`. Rows without an id are skipped.
 pub fn parse_list(json: &[u8]) -> Result<Vec<SessionInfo>> {
     let v: Value = serde_json::from_slice(json).context("list JSON")?;
-    let rows = v
-        .as_array()
-        .ok_or_else(|| anyhow!("list output is not an array"))?;
+    // Rows are taken out of the parsed list, not copied.
+    let Value::Array(rows) = v else {
+        bail!("list output is not an array");
+    };
     Ok(rows
-        .iter()
-        .filter_map(|r| SessionInfo::from_value(r.clone()).ok())
+        .into_iter()
+        .filter_map(|r| SessionInfo::from_value(r).ok())
         .collect())
 }
 
@@ -783,16 +786,26 @@ pub trait Transport: Send + Sync + 'static {
         self.log(session, since, follow)
     }
     /// Which of [`Self::log_with`]'s flags `host`'s babysit takes, as far as
-    /// known (see [`Self::set_log_flags`]): the newest until it rejected
-    /// some.
+    /// known (see [`Self::set_log_flags`]): for a transport with filters,
+    /// the newest until it rejected some. A transport without filters (the
+    /// default, whose [`Self::log_with`] reads the plain output) takes none:
+    /// [`LogFlags::Plain`].
     fn log_flags(&self, host: &str) -> LogFlags {
         let _ = host;
-        LogFlags::NEWEST
+        LogFlags::Plain
     }
     /// Remembers that `host`'s babysit takes only `flags` (it rejected
-    /// more), for as long as this transport (and its clones) lives.
+    /// more), for this transport and its clones: until
+    /// [`Self::reset_log_flags`], or for a while (the transports'
+    /// [`LOG_FLAGS_RETRY`]), after which the newest are tried again.
     fn set_log_flags(&self, host: &str, flags: LogFlags) {
         let _ = (host, flags);
+    }
+    /// Forgets what [`Self::set_log_flags`] remembered of `host`: its
+    /// babysit may take more now. Called when the host's event stream says
+    /// `hello` (babysit was restarted, perhaps upgraded).
+    fn reset_log_flags(&self, host: &str) {
+        let _ = host;
     }
     /// The session's current rendered terminal screen.
     fn screenshot(&self, session: &SessionRef) -> impl Future<Output = Result<Screen>> + Send;
@@ -825,14 +838,16 @@ pub trait Transport: Send + Sync + 'static {
     }
     /// `babysit events` of `host`, for the sessions in `scope`: `hello`, a
     /// snapshot of its sessions, then their changes, as JSON lines (see
-    /// [`crate::watch`]). A transport without events fails here, and a host
-    /// whose babysit rejects the command line fails with a usage error
-    /// ([`ProcessFailed`]) from [`StreamGuard::finish`]: it is asked for
-    /// every session, or has its list polled with [`Self::list`] instead.
-    /// Any other end is a disconnect.
+    /// [`crate::watch`]). A transport without events fails here with
+    /// [`Unsupported`], and a host whose babysit rejects the command line
+    /// fails with a usage error ([`ProcessFailed`]) from
+    /// [`StreamGuard::finish`]: it is asked for every session, or has its
+    /// list polled with [`Self::list`] instead. Any other failure (here,
+    /// such as a babysit that cannot be started, or at the end) is a
+    /// disconnect.
     fn events(&self, host: &str, scope: SessionScope) -> Result<LogStream> {
         let _ = scope;
-        bail!("no session events on {host}")
+        Err(Unsupported(format!("no session events on {host}")).into())
     }
     /// The sessions of `host` in `scope`, every one (rows have `host`
     /// set). A babysit that rejects the command line fails with a usage
@@ -907,6 +922,24 @@ pub trait Transport: Send + Sync + 'static {
     }
 }
 
+/// The transport has no such operation at all (as the defaults of
+/// [`Transport::events`] answer), unlike a host or a babysit that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsupported(pub String);
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
+/// Whether `e` says the transport has no such operation ([`Unsupported`]).
+pub(crate) fn is_unsupported(e: &anyhow::Error) -> bool {
+    e.is::<Unsupported>()
+}
+
 /// What [`Transport::host_label`] does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LabelChange {
@@ -944,6 +977,7 @@ trait DynTransport: Send + Sync + 'static {
     ) -> Result<LogStream>;
     fn dyn_log_flags(&self, host: &str) -> LogFlags;
     fn dyn_set_log_flags(&self, host: &str, flags: LogFlags);
+    fn dyn_reset_log_flags(&self, host: &str);
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream>;
     fn dyn_write_file<'a>(
         &'a self,
@@ -1005,6 +1039,9 @@ impl<T: Transport> DynTransport for T {
     }
     fn dyn_set_log_flags(&self, host: &str, flags: LogFlags) {
         self.set_log_flags(host, flags)
+    }
+    fn dyn_reset_log_flags(&self, host: &str) {
+        self.reset_log_flags(host)
     }
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.read_file(session, path)
@@ -1110,6 +1147,9 @@ impl Transport for SharedTransport {
     fn set_log_flags(&self, host: &str, flags: LogFlags) {
         self.0.dyn_set_log_flags(host, flags)
     }
+    fn reset_log_flags(&self, host: &str) {
+        self.0.dyn_reset_log_flags(host)
+    }
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.0.dyn_read_file(session, path)
     }
@@ -1177,32 +1217,65 @@ pub struct CliTransport {
     filterless: FilterlessHosts,
 }
 
+/// How long a host's rejected [`LogFlags`] are remembered (since its
+/// last rejection) before the newest are tried again: its babysit may have
+/// been upgraded meanwhile, and a host whose event stream says `hello`
+/// again forgets them at once ([`Transport::reset_log_flags`]). (Short in
+/// tests.)
+pub const LOG_FLAGS_RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(10 * 60)
+};
+
 /// The [`LogFlags`] of the hosts of a transport (and its clones) whose
-/// babysit rejected some of [`Transport::log_with`]'s flags.
+/// babysit rejected some of [`Transport::log_with`]'s flags, each with
+/// when it last did (see [`LOG_FLAGS_RETRY`]).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FilterlessHosts(Arc<Mutex<std::collections::HashMap<String, LogFlags>>>);
+pub(crate) struct FilterlessHosts(
+    Arc<Mutex<std::collections::HashMap<String, (LogFlags, Instant)>>>,
+);
 
 impl FilterlessHosts {
-    /// The flags `host` takes: the newest unless it rejected some.
+    /// The flags `host` takes: the newest unless it rejected some within
+    /// [`LOG_FLAGS_RETRY`].
     pub(crate) fn get(&self, host: &str) -> LogFlags {
-        self.0
-            .lock()
-            .ok()
-            .and_then(|h| h.get(host).copied())
-            .unwrap_or(LogFlags::NEWEST)
+        let Ok(mut h) = self.0.lock() else {
+            return LogFlags::NEWEST;
+        };
+        match h.get(host) {
+            Some((flags, at)) if at.elapsed() < LOG_FLAGS_RETRY => *flags,
+            Some(_) => {
+                h.remove(host);
+                LogFlags::NEWEST
+            }
+            None => LogFlags::NEWEST,
+        }
     }
 
-    /// Remembers that `host` takes only `flags`.
+    /// Remembers that `host` takes only `flags` (from now on, for
+    /// [`LOG_FLAGS_RETRY`]).
     pub(crate) fn set(&self, host: &str, flags: LogFlags) {
         if let Ok(mut h) = self.0.lock() {
-            let e = h.entry(host.to_owned()).or_insert(flags);
-            *e = (*e).min(flags);
+            let now = Instant::now();
+            let e = h.entry(host.to_owned()).or_insert((flags, now));
+            if e.1.elapsed() >= LOG_FLAGS_RETRY {
+                e.0 = flags;
+            }
+            *e = (e.0.min(flags), now);
+        }
+    }
+
+    /// Forgets what `host` rejected: the newest flags are tried again.
+    pub(crate) fn reset(&self, host: &str) {
+        if let Ok(mut h) = self.0.lock() {
+            h.remove(host);
         }
     }
 }
 
 /// The live stream processes of a [`CliTransport`] and its clones.
-type Registry = Arc<Mutex<Vec<Arc<Mutex<async_process::Child>>>>>;
+type Registry = Arc<Mutex<Vec<Arc<Mutex<GroupLeader>>>>>;
 
 /// Upper bound for one short babysit call.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1282,7 +1355,7 @@ impl AsyncRead for StdoutReader {
 struct ProcessGuard {
     /// The subcommand, such as `log`.
     subcommand: &'static str,
-    child: Arc<Mutex<async_process::Child>>,
+    child: Arc<Mutex<GroupLeader>>,
     registry: Registry,
     stderr: Arc<Mutex<StderrTail>>,
     /// Held open until the guard drops: `babysit events` ends when its
@@ -1293,13 +1366,20 @@ struct ProcessGuard {
 impl StreamGuard for ProcessGuard {
     fn finish(&mut self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
         Box::pin(async move {
-            let Some(status) = self.child.lock().ok().map(|mut c| c.status()) else {
+            let Some(status) = self.child.lock().ok().map(|mut c| c.child.status()) else {
                 return Ok(());
             };
             let timeout = async_io::Timer::after(EXIT_WAIT);
             futures::pin_mut!(status);
             let status = match select(status, timeout).await {
-                Either::Left((Ok(s), _)) => s,
+                Either::Left((Ok(s), _)) => {
+                    // Reaped just now: whether a helper is left in its
+                    // group decides whether dropping the guard signals it.
+                    if let Ok(mut c) = self.child.lock() {
+                        c.reaped();
+                    }
+                    s
+                }
                 Either::Left((Err(e), _)) => {
                     return Err(e)
                         .with_context(|| format!("waiting for babysit {}", self.subcommand));
@@ -1328,24 +1408,79 @@ impl StreamGuard for ProcessGuard {
 
 impl Drop for ProcessGuard {
     fn drop(&mut self) {
-        if let Ok(c) = self.child.lock() {
-            stop_group(c.id());
-            // Elsewhere the group cannot be signalled: babysit at least.
-            #[cfg(not(unix))]
-            {
-                let mut c = c;
-                let _ = c.kill();
-            }
-        }
+        stop_group(&self.child);
         if let Ok(mut r) = self.registry.lock() {
             r.retain(|c| !Arc::ptr_eq(c, &self.child));
         }
     }
 }
 
+/// A babysit process, which leads a process group of its own (see
+/// [`babysit_command`]), and what was found of that group when the process
+/// was reaped (see [`Self::may_signal`]).
+#[derive(Debug)]
+struct GroupLeader {
+    child: async_process::Child,
+    /// Once the process was found reaped (its exit status read): whether
+    /// its group still had members then, a helper that outlived it (such
+    /// as `__tailnet-exec`).
+    helper_at_reap: Option<bool>,
+}
+
+impl GroupLeader {
+    fn new(child: async_process::Child) -> Self {
+        Self {
+            child,
+            helper_at_reap: None,
+        }
+    }
+
+    fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Whether the process still runs; one that exited is reaped (see
+    /// [`Self::reaped`]).
+    fn running(&mut self) -> bool {
+        match self.child.try_status() {
+            Ok(None) => true,
+            _ => {
+                self.reaped();
+                false
+            }
+        }
+    }
+
+    /// The process was reaped: notes whether its group still has members
+    /// (once; call it as soon as the process is reaped, as its group may
+    /// end, and its id be reused, at any time after).
+    fn reaped(&mut self) {
+        if self.helper_at_reap.is_none() {
+            self.helper_at_reap = Some(group_exists(self.id()));
+        }
+    }
+
+    /// Whether its group may be signalled without reaching another
+    /// program's. Until the process is reaped, its pid, the group's id,
+    /// stays taken. Once it is, the id is free for reuse as soon as the
+    /// group has no members left: the group is signalled only when a
+    /// helper was left in it at the reap (while one is, the id stays
+    /// taken), never when none was.
+    fn may_signal(&mut self) -> bool {
+        self.running() || self.helper_at_reap == Some(true)
+    }
+
+    /// Sends `signal` to its group when [`Self::may_signal`]; false when
+    /// it did not or the group is gone.
+    #[cfg(unix)]
+    fn signal(&mut self, signal: libc::c_int) -> bool {
+        self.may_signal() && signal_group(self.id(), signal)
+    }
+}
+
 /// Sends `signal` to the process group led by the babysit process `pid`
 /// (each leads its own, see [`CliTransport::base_command`]); false when
-/// the group is gone.
+/// the group is gone. See [`GroupLeader::signal`] for when that is safe.
 #[cfg(unix)]
 fn signal_group(pid: u32, signal: libc::c_int) -> bool {
     let Ok(pgid) = libc::pid_t::try_from(pid) else {
@@ -1359,20 +1494,50 @@ fn signal_group(pid: u32, signal: libc::c_int) -> bool {
     unsafe { libc::killpg(pgid, signal) == 0 }
 }
 
-/// Stops the babysit process `pid` and the processes it started, such as
-/// its `__tailnet-exec` helper: SIGTERM to its process group now, so
+/// Whether the process group `pid` has members (signal 0 checks without
+/// sending anything; a group of another user's processes exists too).
+fn group_exists(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pgid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if pgid <= 0 {
+            return false;
+        }
+        // SAFETY: signal 0 sends nothing; killpg only checks the group.
+        let sent = unsafe { libc::killpg(pgid, 0) } == 0;
+        sent || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Stops the babysit process `leader` and the processes it started, such
+/// as its `__tailnet-exec` helper: SIGTERM to its process group now, so
 /// babysit can clean up, and SIGKILL to whatever of the group is left after
 /// [`STOP_GRACE`] (from a short-lived thread, as this runs in `drop`).
-fn stop_group(pid: u32) {
+/// Neither goes to a group [`GroupLeader::may_signal`] rules out (babysit
+/// was reaped and left no helper). Elsewhere than on Unix only babysit
+/// itself is killed.
+fn stop_group(leader: &Arc<Mutex<GroupLeader>>) {
     #[cfg(unix)]
-    if signal_group(pid, libc::SIGTERM) {
+    if leader.lock().is_ok_and(|mut l| l.signal(libc::SIGTERM)) {
+        let leader = leader.clone();
         std::thread::spawn(move || {
             std::thread::sleep(STOP_GRACE);
-            signal_group(pid, libc::SIGKILL);
+            if let Ok(mut l) = leader.lock() {
+                l.signal(libc::SIGKILL);
+            }
         });
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    if let Ok(mut l) = leader.lock() {
+        let _ = l.child.kill();
+    }
 }
 
 impl Default for CliTransport {
@@ -1402,35 +1567,33 @@ impl CliTransport {
 
     /// Stops every attach, log and events process started through this
     /// transport (or a clone), with their process groups: SIGTERM, then
-    /// SIGKILL to what is left after at most [`STOP_GRACE`]. Blocks for that
-    /// long at most (it runs when the app quits). Sessions keep running.
+    /// SIGKILL to what is left after at most [`STOP_GRACE`] (neither to a
+    /// group [`GroupLeader::may_signal`] rules out). Blocks for that long at
+    /// most (it runs when the app quits). Sessions keep running.
     pub fn kill_attached(&self) {
         let children = self.attached.lock().map(|r| r.clone()).unwrap_or_default();
         #[cfg(unix)]
         {
             for c in &children {
-                if let Ok(c) = c.lock() {
-                    signal_group(c.id(), libc::SIGTERM);
+                if let Ok(mut c) = c.lock() {
+                    c.signal(libc::SIGTERM);
                 }
             }
             let deadline = Instant::now() + STOP_GRACE;
-            let running = |c: &Arc<Mutex<async_process::Child>>| {
-                c.lock()
-                    .is_ok_and(|mut c| matches!(c.try_status(), Ok(None)))
-            };
+            let running = |c: &Arc<Mutex<GroupLeader>>| c.lock().is_ok_and(|mut c| c.running());
             while Instant::now() < deadline && children.iter().any(running) {
                 std::thread::sleep(Duration::from_millis(20));
             }
             for c in &children {
-                if let Ok(c) = c.lock() {
-                    signal_group(c.id(), libc::SIGKILL);
+                if let Ok(mut c) = c.lock() {
+                    c.signal(libc::SIGKILL);
                 }
             }
         }
         #[cfg(not(unix))]
         for c in &children {
             if let Ok(mut c) = c.lock() {
-                let _ = c.kill();
+                let _ = c.child.kill();
             }
         }
     }
@@ -1479,7 +1642,7 @@ impl CliTransport {
             pipe: child.stderr.take(),
             tail: Vec::new(),
         }));
-        let child = Arc::new(Mutex::new(child));
+        let child = Arc::new(Mutex::new(GroupLeader::new(child)));
         if let Ok(mut r) = self.attached.lock() {
             r.push(child.clone());
         }
@@ -1497,13 +1660,14 @@ impl CliTransport {
         Ok((reader, stdin, guard))
     }
 
-    /// Runs a short call and returns its stdout, failing with its stderr
-    /// when it exits with a failure (see [`Self::output_status`]).
-    async fn output(&self, cmd: async_process::Command) -> Result<Vec<u8>> {
-        let out = self.output_status(cmd).await?;
+    /// Runs the short call `babysit <subcommand> ...` and returns its
+    /// stdout, failing with its stderr when it exits with a failure (see
+    /// [`Self::output_status`]).
+    async fn output(&self, cmd: async_process::Command, subcommand: &str) -> Result<Vec<u8>> {
+        let out = self.output_status(cmd, subcommand).await?;
         if !out.status.success() {
             return Err(ProcessFailed {
-                command: self.program.clone(),
+                command: format!("babysit {subcommand}"),
                 code: out.status.code(),
                 stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
             }
@@ -1512,36 +1676,57 @@ impl CliTransport {
         Ok(out.stdout)
     }
 
-    /// Runs a short call to its end, killed after [`CALL_TIMEOUT`], and
-    /// returns how it exited and what it printed.
-    async fn output_status(&self, mut cmd: async_process::Command) -> Result<std::process::Output> {
+    /// Runs the short call `babysit <subcommand> ...` to its end, stopped
+    /// with its process group after [`CALL_TIMEOUT`], and returns how it
+    /// exited and what it printed. Errors name the subcommand.
+    async fn output_status(
+        &self,
+        mut cmd: async_process::Command,
+        subcommand: &str,
+    ) -> Result<std::process::Output> {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let child = spawn_clean(&mut cmd).with_context(|| format!("spawning {}", self.program))?;
-        let pid = child.id();
-        let run = child.output();
-        let timeout = async {
-            async_io::Timer::after(CALL_TIMEOUT).await;
-        };
-        futures::pin_mut!(run, timeout);
-        let out = match futures::future::select(run, timeout).await {
-            futures::future::Either::Left((out, _)) => {
-                out.with_context(|| format!("running {}", self.program))?
+        let mut child = spawn_clean(&mut cmd)
+            .with_context(|| format!("spawning {} {subcommand}", self.program))?;
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let status = child.status();
+        // Kept until its group is stopped (see `stop_group`).
+        let leader = Arc::new(Mutex::new(GroupLeader::new(child)));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let finished = {
+            let run = async {
+                let (status, read_out, read_err) = futures::join!(
+                    status,
+                    stdout.read_to_end(&mut out),
+                    stderr.read_to_end(&mut err)
+                );
+                read_out?;
+                read_err?;
+                status
+            };
+            let timeout = async_io::Timer::after(CALL_TIMEOUT);
+            futures::pin_mut!(run);
+            match select(run, timeout).await {
+                Either::Left((status, _)) => Some(status),
+                Either::Right(_) => None,
             }
-            // Dropping the output future kills babysit (kill_on_drop);
-            // its group goes too.
-            futures::future::Either::Right(_) => {
-                stop_group(pid);
-                bail!(
-                    "{} timed out after {}s",
-                    self.program,
-                    CALL_TIMEOUT.as_secs()
-                )
-            }
         };
-        Ok(out)
+        let Some(status) = finished else {
+            stop_group(&leader);
+            bail!(
+                "babysit {subcommand} timed out after {}s",
+                CALL_TIMEOUT.as_secs()
+            )
+        };
+        let status = status.with_context(|| format!("running {} {subcommand}", self.program))?;
+        Ok(std::process::Output {
+            status,
+            stdout: out,
+            stderr: err,
+        })
     }
 }
 
@@ -1595,12 +1780,12 @@ fn spawn_clean(cmd: &mut async_process::Command) -> std::io::Result<async_proces
 
 /// Stops the process group of the babysit process it holds when dropped
 /// ([`stop_group`]), unless emptied first.
-struct GroupGuard(Option<u32>);
+struct GroupGuard(Option<Arc<Mutex<GroupLeader>>>);
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {
-        if let Some(pid) = self.0 {
-            stop_group(pid);
+        if let Some(leader) = &self.0 {
+            stop_group(leader);
         }
     }
 }
@@ -1640,7 +1825,7 @@ impl Transport for CliTransport {
     async fn status(&self, session: &SessionRef) -> Result<SessionStatus> {
         let mut c = self.command(&session.host);
         c.args(args::status(session));
-        parse_status(&self.output(c).await?)
+        parse_status(&self.output(c, "status").await?)
     }
 
     fn attach(&self, session: &SessionRef, since: u64) -> Result<Attachment> {
@@ -1685,6 +1870,10 @@ impl Transport for CliTransport {
         self.filterless.set(host, flags);
     }
 
+    fn reset_log_flags(&self, host: &str) {
+        self.filterless.reset(host);
+    }
+
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         let mut c = self.command(&session.host);
         c.args(args::cat(session, path)).stdin(Stdio::null());
@@ -1708,21 +1897,22 @@ impl Transport for CliTransport {
             .stderr(Stdio::piped());
         let mut child =
             spawn_clean(&mut c).with_context(|| format!("spawning {} put", self.program))?;
-        let pid = child.id();
-        // babysit takes the end of its stdin for the end of the file: if
-        // this upload is dropped or cannot read `data`, babysit is stopped
-        // with its group before its stdin closes.
-        let mut group = GroupGuard(Some(pid));
         let mut stdin = child.stdin.take().expect("piped stdin");
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
+        let status = child.status();
+        let leader = Arc::new(Mutex::new(GroupLeader::new(child)));
+        // babysit takes the end of its stdin for the end of the file: if
+        // this upload is dropped or cannot read `data`, babysit is stopped
+        // with its group before its stdin closes.
+        let mut group = GroupGuard(Some(leader.clone()));
         let feed = async move {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 let n = match data.read(&mut buf).await {
                     Ok(n) => n,
                     Err(e) => {
-                        stop_group(pid);
+                        stop_group(&leader);
                         return Err(anyhow!(e).context("reading the file"));
                     }
                 };
@@ -1746,7 +1936,6 @@ impl Transport for CliTransport {
             stderr.read_to_end(&mut err)
         );
         fed?;
-        let status = child.status();
         let timeout = async_io::Timer::after(EXIT_WAIT);
         futures::pin_mut!(status);
         let status = match select(status, timeout).await {
@@ -1784,33 +1973,33 @@ impl Transport for CliTransport {
     async fn screenshot(&self, session: &SessionRef) -> Result<Screen> {
         let mut c = self.command(&session.host);
         c.args(args::screenshot(session));
-        parse_screenshot(&self.output(c).await?)
+        parse_screenshot(&self.output(c, "screenshot").await?)
     }
 
     async fn list(&self, host: &str, scope: SessionScope) -> Result<Vec<SessionInfo>> {
         let mut c = self.command(host);
         c.args(args::list(scope));
-        parse_host_list(&self.output(c).await?, host)
+        parse_host_list(&self.output(c, "list").await?, host)
     }
 
     /// `babysit hosts` of this machine, which lists them on its own.
     async fn hosts(&self, _known: &[String]) -> Result<Vec<RemoteHost>> {
         let mut c = self.base_command();
         c.args(args::hosts());
-        parse_hosts(&self.output(c).await?)
+        parse_hosts(&self.output(c, "hosts").await?)
     }
 
     async fn self_host(&self) -> Result<Option<String>> {
         let mut c = self.base_command();
         c.args(args::tailnet_status());
-        parse_tailnet_self(&self.output(c).await?)
+        parse_tailnet_self(&self.output(c, "tailnet status").await?)
     }
 
     async fn run(&self, spec: &RunSpec) -> Result<SessionRef> {
         let mut c = self.command(&spec.host);
         let cwd = run_cwd(&spec.host, std::env::var("HOME").ok());
         c.args(args::run(spec, cwd.as_deref()));
-        let v: Value = serde_json::from_slice(&self.output(c).await?)?;
+        let v: Value = serde_json::from_slice(&self.output(c, "run").await?)?;
         let id = v
             .get("id")
             .and_then(Value::as_str)
@@ -1821,14 +2010,14 @@ impl Transport for CliTransport {
     async fn kill(&self, session: &SessionRef) -> Result<()> {
         let mut c = self.command(&session.host);
         c.args(args::kill(session));
-        self.output(c).await.map(|_| ())
+        self.output(c, "kill").await.map(|_| ())
     }
 
     async fn send_keyed(&self, session: &SessionRef, key: &str, text: &str) -> Result<KeyedSend> {
         let mut c = self.command(&session.host);
         c.args(args::send_keyed(session, key, text));
         // Every failure babysit decides exits 1 with its outcome on stdout.
-        let out = self.output_status(c).await?;
+        let out = self.output_status(c, "send").await?;
         parse_keyed_send(
             "babysit send",
             out.status.code(),
@@ -1840,13 +2029,13 @@ impl Transport for CliTransport {
     async fn set_title(&self, session: &SessionRef, title: Option<&str>) -> Result<()> {
         let mut c = self.command(&session.host);
         c.args(args::title(session, title));
-        self.output(c).await.map(|_| ())
+        self.output(c, "title").await.map(|_| ())
     }
 
     async fn host_label(&self, host: &str, change: LabelChange) -> Result<Option<String>> {
         let mut c = self.command(host);
         c.args(args::host_label(&change));
-        parse_host_label(&self.output(c).await?)
+        parse_host_label(&self.output(c, "host-label").await?)
     }
 }
 
@@ -2342,5 +2531,112 @@ mod tests {
             assert_eq!(parse_tailnet_self(json).unwrap(), None, "{json:?}");
         }
         assert!(parse_tailnet_self(b"not json").is_err());
+    }
+
+    /// The `babysit log` flags a host rejected are remembered until its
+    /// event stream says `hello` again (reset), or for
+    /// [`LOG_FLAGS_RETRY`] since its last rejection: then the newest are
+    /// tried again.
+    #[test]
+    fn rejected_log_flags_are_forgotten_on_reset_and_after_a_while() {
+        let f = FilterlessHosts::default();
+        assert_eq!(f.get("h"), LogFlags::NEWEST);
+        f.set("h", LogFlags::Filters);
+        f.set("h", LogFlags::SkipPartial);
+        assert_eq!(f.get("h"), LogFlags::Filters);
+        assert_eq!(f.get("other"), LogFlags::NEWEST);
+        f.reset("h");
+        assert_eq!(f.get("h"), LogFlags::NEWEST);
+
+        f.set("h", LogFlags::Plain);
+        std::thread::sleep(LOG_FLAGS_RETRY);
+        assert_eq!(f.get("h"), LogFlags::NEWEST);
+        // A rejection after the while starts afresh, even above what was
+        // remembered.
+        f.set("h", LogFlags::Plain);
+        std::thread::sleep(LOG_FLAGS_RETRY);
+        f.set("h", LogFlags::SkipPartial);
+        assert_eq!(f.get("h"), LogFlags::SkipPartial);
+    }
+
+    /// A transport without filters reads plain logs.
+    #[test]
+    fn the_default_log_flags_are_plain() {
+        struct Plain;
+        impl Transport for Plain {
+            async fn status(&self, _: &SessionRef) -> Result<SessionStatus> {
+                bail!("none")
+            }
+            fn attach(&self, _: &SessionRef, _: u64) -> Result<Attachment> {
+                bail!("none")
+            }
+            fn log(&self, _: &SessionRef, _: u64, _: bool) -> Result<LogStream> {
+                bail!("none")
+            }
+            async fn screenshot(&self, _: &SessionRef) -> Result<Screen> {
+                bail!("none")
+            }
+            async fn list(&self, _: &str, _: SessionScope) -> Result<Vec<SessionInfo>> {
+                bail!("none")
+            }
+            async fn hosts(&self, _: &[String]) -> Result<Vec<RemoteHost>> {
+                bail!("none")
+            }
+            async fn run(&self, _: &RunSpec) -> Result<SessionRef> {
+                bail!("none")
+            }
+            async fn kill(&self, _: &SessionRef) -> Result<()> {
+                bail!("none")
+            }
+        }
+        assert_eq!(Plain.log_flags("local"), LogFlags::Plain);
+        let e = Plain.events("local", SessionScope::RECENT).err().unwrap();
+        assert!(is_unsupported(&e), "{e:#}");
+    }
+
+    /// A babysit process `script` (`sh -c`), leading its own group.
+    #[cfg(unix)]
+    fn leader(script: &str) -> Arc<Mutex<GroupLeader>> {
+        let mut c = async_process::Command::from(babysit_command("sh"));
+        c.args(["-c", script]).stdout(Stdio::null());
+        Arc::new(Mutex::new(GroupLeader::new(spawn_clean(&mut c).unwrap())))
+    }
+
+    /// Waits for `leader` to exit, reaping it.
+    #[cfg(unix)]
+    fn reap(leader: &Arc<Mutex<GroupLeader>>) {
+        let status = leader.lock().unwrap().child.status();
+        futures::executor::block_on(status).unwrap();
+        leader.lock().unwrap().reaped();
+    }
+
+    /// A reaped babysit that left no helper in its group is never
+    /// signalled again (its id may be another group's by then); one that
+    /// left a helper has the helper stopped.
+    #[cfg(unix)]
+    #[test]
+    fn a_reaped_babysit_is_signalled_only_for_its_helper() {
+        let alone = leader("exit 0");
+        reap(&alone);
+        assert!(!alone.lock().unwrap().may_signal());
+        assert!(!alone.lock().unwrap().signal(libc::SIGTERM));
+
+        let helped = leader("sleep 30 & exit 0");
+        let pid = helped.lock().unwrap().id();
+        reap(&helped);
+        assert!(helped.lock().unwrap().may_signal());
+        assert!(group_exists(pid), "the helper is in the group");
+        stop_group(&helped);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while group_exists(pid) {
+            assert!(Instant::now() < deadline, "the helper outlived the stop");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Not reaped yet: its group may be signalled.
+        let running = leader("sleep 30");
+        assert!(running.lock().unwrap().may_signal());
+        stop_group(&running);
+        reap(&running);
     }
 }

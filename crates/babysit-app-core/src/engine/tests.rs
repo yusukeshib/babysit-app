@@ -509,7 +509,10 @@ impl Transport for Fake {
             });
         }
         if !self.events_eof.load(Ordering::SeqCst) {
-            anyhow::bail!("no session events on {host}");
+            // As a transport without events says it.
+            return Err(
+                crate::transport::Unsupported(format!("no session events on {host}")).into(),
+            );
         }
         Ok(LogStream {
             reader: Box::pin(Output {
@@ -6489,7 +6492,8 @@ fn a_process_log_loads_earlier_output_and_keeps_its_end() {
             Body::Process(p) => p,
             _ => unreachable!(),
         };
-        let mut small = crate::tail::LogBuffer::new(80);
+        // Two lines of 40 characters.
+        let mut small = crate::tail::LogBuffer::new(2 * (40 + crate::tail::LOG_LINE_OVERHEAD));
         small.push("a".repeat(40), 0);
         small.push("b".repeat(40), 41);
         p.log = small;
