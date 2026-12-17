@@ -51,6 +51,7 @@ fn view_states() -> Vec<ViewData> {
         },
         touch: false,
         compact: false,
+        narrow: false,
         hide_list: false,
     };
     let issue = Issue {
@@ -129,6 +130,7 @@ fn view_states() -> Vec<ViewData> {
     views.push(ViewData {
         touch: true,
         compact: true,
+        narrow: true,
         ..none.clone()
     });
     views.push(ViewData {

@@ -195,6 +195,9 @@ pub struct WindowView {
     /// window and the list is a drawer (`$.view.compact`), measured at each
     /// frame.
     compact: bool,
+    /// Narrower than [`COMPACT_WIDTH`] on any device (`$.view.narrow`),
+    /// measured at each frame.
+    narrow: bool,
     /// In a compact window, the session list drawer over the session
     /// (`show_list` opens it; opening a session, a tap beside it, a swipe
     /// to the left or the back gesture closes it).
@@ -345,6 +348,7 @@ impl WindowView {
             },
             touch: cfg!(target_os = "ios"),
             compact: false,
+            narrow: false,
             drawer: Drawer::default(),
             stack: Stack::default(),
             shown_sheets: Vec::new(),
@@ -735,6 +739,7 @@ impl WindowView {
             },
             touch: self.touch,
             compact: self.compact,
+            narrow: self.narrow,
             // A compact window shows the list only in its drawer.
             hide_list: self.compact,
         };
@@ -1200,9 +1205,11 @@ impl Render for WindowView {
             window.set_window_title(&title);
             self.title = title;
         }
-        let compact = self.touch && window.viewport_size().width < px(COMPACT_WIDTH);
-        if compact != self.compact {
+        let narrow = window.viewport_size().width < px(COMPACT_WIDTH);
+        let compact = self.touch && narrow;
+        if compact != self.compact || narrow != self.narrow {
             self.compact = compact;
+            self.narrow = narrow;
             self.compose();
         }
         let mut env = self.env(cx);

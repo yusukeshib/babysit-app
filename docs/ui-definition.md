@@ -151,7 +151,8 @@ refused.
   `main` column, into the composer.
 - **Touch screens and narrow windows**: `$.view.touch` is true in the
   iOS app (no hover, no right click), and `$.view.compact` when a touch
-  window is narrower than 700 pt (an iPhone). A compact window shows the
+  window is narrower than 700 pt (an iPhone); `$.view.narrow` when any
+  window, the Mac's too, is narrower than 700 pt. A compact window shows the
   session and `$.view.hide_list` is true: the window shows the node with
   id `sidebar` in a drawer over the whole window instead. `show_list`
   opens it, `hide_list`, opening a session or a swipe to the left closes
@@ -427,7 +428,8 @@ refused.
   `file_pen` for `edit`, `file_plus` for `write`, `search` for `grep`
   and `find`, `folder` for `ls`, and `tool` (a wrench) for any other
   tool; the default definition shows it instead of the tool name in a
-  compact window (`$.view.compact`, an iPhone).
+  narrow window (`$.view.narrow`: narrower than 700 pt on any device,
+  the Mac too).
 - **History**: the window keeps the sessions it showed, as a browser
   does, in memory: every change of the open session is a visit (a click
   in the sidebar, `open_adjacent_session`, a `babysit://` link, a new
