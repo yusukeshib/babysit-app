@@ -178,6 +178,21 @@ pub enum Symbol {
     /// three steps a second, in a box as wide in every step (the default
     /// sidebar's busy sessions).
     Busy,
+    /// A page with lines of text (a file read).
+    FileText,
+    /// A page with a pen (a file edited).
+    FilePen,
+    /// A page with a plus (a file written).
+    FilePlus,
+    /// A folder (a directory listed).
+    Folder,
+}
+
+impl Symbol {
+    /// The symbol named `name` (its snake_case name, as in a definition).
+    pub fn from_name(name: &str) -> Option<Symbol> {
+        serde_json::from_value(serde_json::Value::String(name.into())).ok()
+    }
 }
 
 /// Layout props shared by `row`, `column`, `scroll` and `sheet`.
@@ -454,6 +469,11 @@ pub struct TextProps {
 #[serde(deny_unknown_fields)]
 pub struct IconProps {
     pub symbol: Symbol,
+    /// A symbol's name chosen by the data (`{{ path }}` interpolation,
+    /// e.g. `{{ item.tool_symbol }}`): drawn instead of `symbol` when it
+    /// names one; `symbol` otherwise (e.g. empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
     /// Color role (default: the surrounding text color).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<TextStyle>,

@@ -296,6 +296,14 @@ const LIST_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const SETTINGS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>"#;
 /// Lucide `minus`.
 const MINUS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"#;
+/// Lucide `file-text`.
+const FILE_TEXT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>"#;
+/// Lucide `file-pen`.
+const FILE_PEN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M13.378 15.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/></svg>"#;
+/// Lucide `file-plus`.
+const FILE_PLUS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/></svg>"#;
+/// Lucide `folder`.
+const FOLDER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"#;
 const STOP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>"#;
 
 fn symbol_icon(s: Symbol) -> Icon {
@@ -327,6 +335,10 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::Spinner => Icon::default().data(LOADER_SVG),
         // Its last step, when drawn as a still symbol.
         Symbol::Busy => Icon::default().data(crate::busy::FRAMES[2]),
+        Symbol::FileText => Icon::default().data(FILE_TEXT_SVG),
+        Symbol::FilePen => Icon::default().data(FILE_PEN_SVG),
+        Symbol::FilePlus => Icon::default().data(FILE_PLUS_SVG),
+        Symbol::Folder => Icon::default().data(FOLDER_SVG),
     }
 }
 
@@ -2350,7 +2362,12 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             let color = env.text_color(style, p.tint, cx);
             let size = (size + 2.) * env.scale;
             let d = div().flex_none().flex().items_center();
-            if p.symbol == Symbol::Spinner {
+            let symbol = p
+                .value
+                .as_deref()
+                .and_then(|v| Symbol::from_name(env.text(v).trim()))
+                .unwrap_or(p.symbol);
+            if symbol == Symbol::Spinner {
                 // Turning, as an activity indicator does.
                 d.child(
                     gpui_kit::component::spinner::Spinner::new()
@@ -2359,7 +2376,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         .with_size(px(size)),
                 )
                 .into_any_element()
-            } else if p.symbol == Symbol::Busy {
+            } else if symbol == Symbol::Busy {
                 // One, two, then three dots, stepped by the window's
                 // clock; drawing it asks for the redraw at the next step.
                 let dots = env.busy.dots(cx.background_executor().now());
@@ -2384,7 +2401,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .into_any_element()
             } else if p.pulse {
                 // Breathing, as long as it shows.
-                d.child(icon_el(p.symbol, color, size))
+                d.child(icon_el(symbol, color, size))
                     .with_animation(
                         env.element_id(&format!("{}-pulse", node.id)),
                         Animation::new(PULSE)
@@ -2394,7 +2411,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     )
                     .into_any_element()
             } else {
-                d.child(icon_el(p.symbol, color, size)).into_any_element()
+                d.child(icon_el(symbol, color, size)).into_any_element()
             }
         }
         NodeKind::Progress(p) => {

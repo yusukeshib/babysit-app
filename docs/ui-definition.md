@@ -419,6 +419,15 @@ refused.
   window redraws for it only while it draws one. An `icon` with `"pulse":
   true` fades out and back in for as long as it shows (something under
   way; the default layout's orange connection dots).
+- **Symbols from data**: an `icon`'s `value` (`{{ path }}`
+  interpolation) names a symbol the data chooses, drawn instead of its
+  `symbol` when the text names one (`symbol` otherwise, e.g. for an
+  empty text). A tool item's `tool_symbol` is such a name for pi's
+  built-in tools (`terminal` for `bash`, `file_text` for `read`,
+  `file_pen` for `edit`, `file_plus` for `write`, `search` for `grep`
+  and `find`, `folder` for `ls`), empty for other tools, with
+  `has_tool_symbol`; the default definition shows it instead of the
+  tool name on touch screens (`$.view.touch`).
 - **History**: the window keeps the sessions it showed, as a browser
   does, in memory: every change of the open session is a visit (a click
   in the sidebar, `open_adjacent_session`, a `babysit://` link, a new

@@ -1120,7 +1120,13 @@ impl Checker {
                 }
                 NodeKind::Text(t)
             }
-            "icon" => NodeKind::Icon(self.props(p, &ty, &props)?),
+            "icon" => {
+                let t: IconProps = self.props(p, &ty, &props)?;
+                if let Some(v) = &t.value {
+                    self.template_string(&format!("{p}/value"), v, ctx);
+                }
+                NodeKind::Icon(t)
+            }
             "spans" => {
                 let t: SpansProps = self.props(p, &ty, &props)?;
                 self.list_path(&format!("{p}/value"), &t.value, ctx, false);
