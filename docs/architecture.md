@@ -434,8 +434,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   everything through the first LF (only that LF when a line ends at O),
   so its first line starts at E. Alongside, about 256 KiB of the lines
   that start before O are read (`babysit log`, read-only, leaving out
-  what a transcript does not show and every command response when
-  babysit can, `pi::DECK_SKIP`; sized by the lines kept, see below): the
+  the records a transcript omits when babysit can, `pi::TRANSCRIPT_SKIP`;
+  sized by the lines kept, see below): the
   window, which starts the transcript
   (`Update::Window`). It holds the line through E once that line is
   complete; when it was not yet, the gap up to E is read once the attach
@@ -516,8 +516,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   `driver`, `framing`, the transport) and know no agent: a driver reports
   generic `driver::Event`s, which `update::Update` is made from. What is
   pi's lives in `pi`: which lines a transcript leaves out
-  (`pi::TRANSCRIPT_SKIP`, which the engine gets from the backend for a
-  read-only pi transcript; `pi::DECK_SKIP` for a deck transcript;
+  (`pi::TRANSCRIPT_SKIP`, the records a transcript omits as duplicates
+  of what it shows, which the engine gets from the backend for every pi
+  transcript, and `pi::omitted` for lines read without it;
   `pi::DIALOG_SCAN_SKIP` for the dialog scan), the status commands,
   command ids, dialogs, and parsing lines (`pi::reducer`). The generic
   code is given the skip list and hands lines to its caller, and the
@@ -748,8 +749,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   above), `--until` and `--skip-json` only (0.30.0), or none (older). A process's Log view is never filtered. The transcript is
   rebuilt from what it was built from: the raw lines read so far, which
   the engine keeps as bytes (not parsed), and the notices and the
-  session's end. Only what a rebuild needs is kept: not the lines the
-  reducer ignores (`agent_end`, `turn_start`, `turn_end`), nor the
+  session's end. Only what a rebuild needs is kept: not the records a
+  transcript omits (`pi::omitted`: `agent_end`, `turn_end`, `toolResult`
+  messages, other clients' `get_messages` answers), nor the
   `message_update` lines of a message without tool calls once its
   `message_end` is kept (which replaces the item with the whole message);
   beyond 4 MiB of lines the oldest go (in batches, down to 3 MiB) and the
@@ -761,12 +763,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   transcript kept for switching back is cut back to 4 MiB. Notices,
   connection states and reported dialogs are placed by output offset (not
   by a count of lines), so dropping or loading lines never moves them or
-  changes their keys. A deck transcript reads earlier output without
-  command responses, so the failed responses to its own commands (error
-  notices) among the lines that went are kept apart (at most 64 KiB) and
-  put back when that output is loaded again; the status line those
-  responses set (`get_state`, `get_session_stats`) carries over the
-  rebuild, and dialogs still pending whose request went stay pending. Its
+  changes their keys. Command responses are read with earlier output as
+  any line (another client's too), so their rows and error notices come
+  back when that output is loaded again; the status line those responses
+  set (`get_state`, `get_session_stats`) carries over the rebuild, and
+  dialogs still pending whose request went stay pending. Its
   dialogs keep the expiry they had (when the app saw them is not in the
   output). Items are keyed by the offset of the line that made
   them, so they keep their keys (and expanded blocks) across the rebuild,
@@ -1182,8 +1183,9 @@ Code support.
   session's stdin is Claude's, which takes one user message per line.
   pi's detection comes first: a command line that runs pi is pi's.
 - Control path: `KeyedSend`. Its output is read by the read-only driver,
-  leaving out `stream_event` (partial messages) and `rate_limit_event`
-  when babysit can (the reducer ignores them otherwise); a prompt is a
+  leaving out `stream_event` (partial messages, which the complete
+  `assistant` lines repeat) when babysit can (the reducer ignores them
+  otherwise; `rate_limit_event` is shown as a raw row); a prompt is a
   stream-json user message (`{"type":"user","message":{"role":"user",
   "content":[{"type":"text","text":…}]}}`) sent through the outbox with
   `babysit send --key`, and leaves the outbox once written. A babysit

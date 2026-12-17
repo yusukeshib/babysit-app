@@ -27,17 +27,18 @@ use serde_json::Value;
 
 pub use self::reducer::ClaudeState;
 
-/// The line types the reducer ignores, which the generic reading of output
-/// ([`crate::tail`]) is given to leave out when babysit can
-/// ([`TRANSCRIPT_SKIP`]): partial messages (`--include-partial-messages`,
-/// whose content the complete `assistant` lines repeat) and rate limit
-/// events.
-pub const IGNORED: &[&str] = &["stream_event", "rate_limit_event"];
+/// The line types a Claude transcript omits: the only ones it does not
+/// show (`docs/design.md`, Transparency above all), each a duplicate of
+/// what it shows. Partial messages (`--include-partial-messages`): the
+/// complete `assistant` lines repeat their content. The generic reading
+/// of output ([`crate::tail`]) is given them to leave out when babysit can
+/// ([`TRANSCRIPT_SKIP`]); the reducer ignores them otherwise.
+pub const IGNORED: &[&str] = &["stream_event"];
 
 /// The lines a Claude transcript leaves out when it reads the output
 /// ([`crate::transport::LogFilter::skip`]): [`IGNORED`]. A babysit that
 /// cannot leave them out sends them, and the reducer ignores them.
-pub const TRANSCRIPT_SKIP: &[&str] = &["type=stream_event", "type=rate_limit_event"];
+pub const TRANSCRIPT_SKIP: &[&str] = &["type=stream_event"];
 
 /// One line of a Claude session's output.
 #[derive(Debug, Clone, PartialEq)]

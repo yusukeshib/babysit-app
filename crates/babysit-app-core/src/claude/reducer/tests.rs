@@ -63,8 +63,8 @@ fn shape(t: &Transcript) -> Vec<String> {
 /// message in one assistant item until a tool call comes between, tool
 /// items finished by their results (an error when `is_error`), a tool
 /// still running when an error result ends the run interrupted, the
-/// ignored lines left out, another `system` line raw, and the error
-/// result as a notice.
+/// omitted partial messages left out, a rate limit event and another
+/// `system` line raw, and the error result as a notice.
 #[test]
 fn the_fixture_becomes_the_common_transcript() {
     let t = session();
@@ -74,6 +74,7 @@ fn the_fixture_becomes_the_common_transcript() {
             "user: List the files and read README.md",
             "assistant: thinking The user wants the files first. | text I'll list the files first.",
             "tool Bash toolu_01: Done",
+            "raw \"rate_limit_event\"",
             "tool Read toolu_02: Done",
             "assistant: text There are two entries, README.md and src. README.md says: A small example.",
             "user: Delete src",
@@ -133,21 +134,22 @@ fn tool_items_have_their_input_and_result() {
     let raw = t
         .items
         .iter()
-        .find(|i| matches!(i.body, ItemBody::Raw { .. }))
+        .filter(|i| matches!(i.body, ItemBody::Raw { .. }))
+        .nth(1)
         .unwrap()
         .to_value();
     assert_eq!(raw["type"], "system");
     assert_eq!(raw["record"]["subtype"], "compact_boundary");
 }
 
-/// What a babysit that leaves out the ignored lines (`TRANSCRIPT_SKIP`)
+/// What a babysit that leaves out the omitted lines (`TRANSCRIPT_SKIP`)
 /// sends gives the same transcript.
 #[test]
 fn the_ignored_lines_change_nothing() {
     let all = session();
     let kept: Vec<&str> = SESSION
         .lines()
-        .filter(|l| !l.contains("\"type\":\"stream_event\"") && !l.contains("rate_limit_event"))
+        .filter(|l| !l.contains("\"type\":\"stream_event\""))
         .collect();
     assert!(kept.len() < SESSION.lines().count());
     assert_eq!(transcript(&kept).items, all.items);

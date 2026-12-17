@@ -1499,10 +1499,11 @@
           {
             "id": "raw-head",
             "type": "row",
-            "gap": 6,
+            "gap": 8,
             "children": [
-              { "id": "raw-type", "type": "text", "text": "{{ item.type }}", "style": "code_tertiary" },
-              { "id": "raw-count", "type": "text", "text": "× {{ item.count }}", "style": "code_tertiary", "visible": "item.grouped" }
+              { "id": "raw-type", "type": "text", "text": "{{ item.label }}", "style": "code_secondary" },
+              { "id": "raw-count", "type": "text", "text": "× {{ item.count }}", "style": "code_secondary", "visible": "item.grouped" },
+              { "id": "raw-preview", "type": "text", "text": "{{ item.preview }}", "style": "secondary", "truncate": true, "grow": true }
             ]
           },
           { "id": "raw-json", "type": "raw_json", "value": "item.record", "max_lines": 40, "visible": "!item.grouped" },

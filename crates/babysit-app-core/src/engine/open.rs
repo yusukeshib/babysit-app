@@ -1322,8 +1322,8 @@ impl Engine {
                     Body::Replay(r) | Body::Deck { replay: r, .. },
                 ) => {
                     let had_row = r.from.is_some();
-                    let (line, facts) = line.as_ref().expect("parsed above");
-                    let pushed = r.push_line(bytes, *start, *end, facts.keep, line.agent());
+                    let (_, facts) = line.as_ref().expect("parsed above");
+                    let pushed = r.push_line(bytes, *start, *end, facts.keep);
                     if pushed.trimmed {
                         trimmed = Some(had_row);
                     }
@@ -1652,30 +1652,15 @@ impl Engine {
             return self.done(reply, Ok(json!({})));
         }
         let session = open.session.clone();
-        // A deck transcript leaves out every command response, as its live
-        // lines do (other clients'); a read-only one shows them.
-        let deck = matches!(open.body, Body::Deck { .. });
-        let agent = open.transcript.agent();
-        let skip = if deck {
-            agent.controlled_skip()
-        } else {
-            agent.transcript_skip()
-        };
+        // Only the records a transcript omits are left out, as its live
+        // lines leave them out.
+        let skip = open.transcript.agent().transcript_skip();
         // Answered by the task, or first by a new window that drops it
         // (see `apply_updates`).
         let slot = Rc::new(RefCell::new(Some(reply)));
         let answer = slot.clone();
         let task = self.spawn_task(|weak| async move {
-            let r = fetch_earlier(&transport, &session, until, TRANSCRIPT_STEP_BYTES, skip)
-                .await
-                .map(|(frames, from)| {
-                    let frames = if deck {
-                        agent.without_responses(frames)
-                    } else {
-                        frames
-                    };
-                    (frames, from)
-                });
+            let r = fetch_earlier(&transport, &session, until, TRANSCRIPT_STEP_BYTES, skip).await;
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
             let Some(reply) = answer.borrow_mut().take() else {
@@ -1812,7 +1797,7 @@ impl Engine {
         let (Body::Replay(replay) | Body::Deck { replay, .. }) = body else {
             return;
         };
-        replay.history.prepend(&frames, from);
+        replay.history.prepend(&frames);
         replay.from = (from > 0).then_some(from);
         replay.loaded = replay.history.bytes.len();
         // Before `track_dialogs` stamps the dialogs it does not know.
@@ -2409,19 +2394,14 @@ pub(super) struct Pushed {
     pub(super) trimmed: bool,
 }
 
-/// The most bytes of failed command responses a [`History`] keeps from
-/// the lines that went for its bound ([`History::responses`]).
-const KEPT_RESPONSES_MAX_BYTES: usize = 64 * 1024;
-
 /// What a transcript built from the output was built from
 /// ([`Replay::history`]), in order, to rebuild it with earlier output in
 /// front.
 ///
 /// Only what a rebuild needs is kept, as the agent says of each line
-/// ([`Keep`]): for pi, lines the reducer ignores (`agent_end`,
-/// `turn_start`, `turn_end`) are not, nor, in a deck transcript, the live
-/// lines pi's [`crate::pi::deck_history_skips`] names (they give the same
-/// items; its window and earlier output are read without them), and the
+/// ([`Keep`]): the records a transcript omits are not (for pi,
+/// [`crate::pi::omitted`]: its window and earlier output are read without
+/// them), and the
 /// `message_update` lines of a message go once its `message_end` is kept
 /// (that replaces the item its `message_start` made with the whole
 /// message, so the rebuilt transcript is the same) unless it calls tools:
@@ -2454,16 +2434,6 @@ pub(super) struct History {
     /// last line read (kept or not), or where reading starts. The other
     /// updates are placed here.
     next: u64,
-    /// The failed command responses among the lines that went for the
-    /// bound (offset and bytes, in order, all before the first line): a
-    /// deck transcript reads earlier output again without any command
-    /// response (pi's [`crate::pi::DECK_SKIP`]), so the error notices of
-    /// this client's own commands would go from it for good. Put back in
-    /// place when that output is loaded again ([`Self::prepend`]). At most
-    /// [`KEPT_RESPONSES_MAX_BYTES`] (the oldest go). A successful response
-    /// changes only the status line (`get_state`, `get_session_stats`),
-    /// which a rebuild carries over instead ([`rebuilt_keeping_status`]).
-    responses: Vec<(u64, u64, Vec<u8>)>,
     /// The `message_update` lines (indices) of the message whose
     /// `message_start` was kept last, until its `message_end` (`None` once
     /// it calls a tool).
@@ -2565,8 +2535,8 @@ impl History {
     /// What the mirror of its transcript keeps ([`super::mirror`]), in
     /// order: its lines, each with where it starts and ends, and the
     /// dialogs reported apart from the output, each before the first line
-    /// that starts at or after its offset. Notices, connection states and
-    /// the failed responses kept from lines that went are left out.
+    /// that starts at or after its offset. Notices and connection states
+    /// are left out.
     pub(super) fn sources(&self) -> Vec<HistorySource<'_>> {
         let mut out = Vec::new();
         let mut others = self.others.iter().peekable();
@@ -2621,29 +2591,12 @@ impl History {
     /// Drops the first lines until at most `max` bytes are left (keeping
     /// one line at least): where the first line kept starts, when any
     /// went. The other updates stay where they are (by offset): those of
-    /// the lines that went come first. The failed command responses among
-    /// the lines that went (lines of `agent`'s format) are kept apart
-    /// ([`Self::responses`]).
-    fn drop_front(&mut self, max: usize, agent: AgentId) -> Option<u64> {
+    /// the lines that went come first.
+    fn drop_front(&mut self, max: usize) -> Option<u64> {
         let k = self.first_within(max);
         if k == 0 {
             return None;
         }
-        for i in 0..k {
-            let line = &self.bytes[self.span(i)];
-            let line = &line[..line.len() - 1];
-            if agent.is_failed_response(line) {
-                let (start, end) = (self.starts[i], self.ends[i]);
-                self.responses.push((start, end, line.to_vec()));
-            }
-        }
-        let mut kept: usize = self.responses.iter().map(|(_, _, b)| b.len()).sum();
-        let mut gone = 0;
-        while kept > KEPT_RESPONSES_MAX_BYTES {
-            kept -= self.responses[gone].2.len();
-            gone += 1;
-        }
-        self.responses.drain(..gone);
         let cut = self.pos[k];
         self.bytes.drain(..cut);
         self.starts.drain(..k);
@@ -2672,27 +2625,13 @@ impl History {
     }
 
     /// Puts the lines of `frames` (earlier output, from byte `from`) in
-    /// front, with the failed command responses kept from that output
-    /// ([`Self::responses`]) in place, unless `frames` has them.
-    fn prepend(&mut self, frames: &[Frame], from: u64) {
-        let back = self
-            .responses
-            .partition_point(|(start, _, _)| *start < from);
-        let mut lines: Vec<(u64, u64, &[u8])> = frames
-            .iter()
-            .map(|f| (f.start, f.end, f.bytes.as_slice()))
-            .collect();
-        for (start, end, bytes) in &self.responses[back..] {
-            if let Err(i) = lines.binary_search_by_key(start, |(s, _, _)| *s) {
-                lines.insert(i, (*start, *end, bytes));
-            }
-        }
+    /// front.
+    fn prepend(&mut self, frames: &[Frame]) {
         let mut earlier = History::default();
-        for (start, end, bytes) in &lines {
-            earlier.add(bytes, *start, *end);
+        for f in frames {
+            earlier.add(&f.bytes, f.start, f.end);
         }
-        let n = lines.len();
-        self.responses.truncate(back);
+        let n = frames.len();
         let shift = earlier.bytes.len();
         earlier.bytes.append(&mut self.bytes);
         earlier.starts.append(&mut self.starts);
@@ -2710,9 +2649,8 @@ impl History {
     }
 
     /// Applies every update to `t`, in order, each with the key source it
-    /// had: the failed responses kept from before the first line, then the
-    /// lines, each other update before the first line that starts at or
-    /// after its offset.
+    /// had: the lines, each other update before the first line that starts
+    /// at or after its offset.
     pub(super) fn replay(&self, t: &mut Transcript) {
         let mut others = self.others.iter().peekable();
         let mut apply_others = |t: &mut Transcript, upto: u64| {
@@ -2721,9 +2659,8 @@ impl History {
                 o.update.apply_to(t);
             }
         };
-        let kept = self.responses.iter().map(|(s, _, b)| (b.as_slice(), *s));
         let lines = history_lines(&self.bytes).zip(self.starts.iter().copied());
-        for (line, start) in kept.chain(lines) {
+        for (line, start) in lines {
             apply_others(t, start);
             apply_frame(t, line, start);
         }
@@ -2732,17 +2669,10 @@ impl History {
 }
 
 impl Replay {
-    /// Keeps a line read (of `agent`'s format) for a rebuild, as `keep`
-    /// asks, within [`HISTORY_MAX_BYTES`] (see [`Self::push_line_within`]).
-    fn push_line(
-        &mut self,
-        bytes: &[u8],
-        start: u64,
-        end: u64,
-        keep: Keep,
-        agent: AgentId,
-    ) -> Pushed {
-        self.push_line_within(bytes, start, end, keep, agent, HISTORY_MAX_BYTES)
+    /// Keeps a line read for a rebuild, as `keep` asks, within
+    /// [`HISTORY_MAX_BYTES`] (see [`Self::push_line_within`]).
+    fn push_line(&mut self, bytes: &[u8], start: u64, end: u64, keep: Keep) -> Pushed {
+        self.push_line_within(bytes, start, end, keep, HISTORY_MAX_BYTES)
     }
 
     /// [`Self::push_line`] keeping at most `max` bytes of lines more than
@@ -2762,19 +2692,15 @@ impl Replay {
         start: u64,
         end: u64,
         keep: Keep,
-        agent: AgentId,
         max: usize,
     ) -> Pushed {
         let kept = self.history.push_line(bytes, start, end, keep);
         let trimmed = self.history.bytes.len() > max.saturating_add(self.loaded)
-            && self
-                .history
-                .drop_front(max * 3 / 4, agent)
-                .is_some_and(|first| {
-                    self.from = Some(first);
-                    self.loaded = 0;
-                    true
-                });
+            && self.history.drop_front(max * 3 / 4).is_some_and(|first| {
+                self.from = Some(first);
+                self.loaded = 0;
+                true
+            });
         Pushed { kept, trimmed }
     }
 
@@ -2787,7 +2713,7 @@ impl Replay {
             return false;
         }
         let had_row = self.from.is_some();
-        let Some(first) = self.history.drop_front(max, t.agent()) else {
+        let Some(first) = self.history.drop_front(max) else {
             return false;
         };
         self.from = Some(first);
@@ -2821,7 +2747,7 @@ impl Replay {
             .collect();
         self.history = History::starting_at(from);
         for f in frames {
-            let keep = agent.parse(&f.bytes).keep(true);
+            let keep = agent.parse(&f.bytes).keep();
             let _ = self.history.push_line(&f.bytes, f.start, f.end, keep);
         }
         self.history.others = others;
@@ -3085,30 +3011,29 @@ mod tests {
             let bytes = rec(r.clone());
             let line = AgentId::Pi.parse(&bytes);
             let end = start + bytes.len() as u64 + 1;
-            let pushed = replay.push_line(&bytes, start, end, line.keep(false), AgentId::Pi);
+            let pushed = replay.push_line(&bytes, start, end, line.keep());
             assert!(!pushed.trimmed);
             kept.push(pushed.kept);
             plain.set_source(line_source(start));
             line.apply(&mut plain);
             start += bytes.len() as u64 + 1;
         }
-        // agent_start, message_start, message_end, agent_settled; the
+        // agent_start, turn_start, message_start, message_end,
+        // agent_settled (`turn_end` and `agent_end` are omitted); the
         // `message_update` lines were kept until the `message_end`.
-        assert_eq!(replay.history.starts.len(), 4);
+        assert_eq!(replay.history.starts.len(), 5);
         assert_eq!(
             kept,
-            [
-                true, false, true, true, true, true, true, false, false, true
-            ]
+            [true, true, true, true, true, true, true, false, false, true]
         );
         assert_eq!(rebuild(&replay).to_value(), plain.to_value());
     }
 
-    /// A deck transcript's history leaves out the `toolResult` messages
-    /// (pi's [`crate::pi::deck_history_skips`]), and its rebuild shows the
-    /// same; a read-only one keeps them.
+    /// A history leaves out the records a transcript omits (pi's
+    /// [`crate::pi::omitted`], e.g. the `toolResult` messages), and its
+    /// rebuild shows the same as the live transcript.
     #[test]
-    fn a_deck_history_leaves_out_tool_result_messages() {
+    fn a_history_leaves_out_omitted_records() {
         let result = json!({"content": [{"type": "text", "text": "ok"}], "details": {}});
         let tool_result = json!({"role": "toolResult", "toolCallId": "c1", "toolName": "job",
             "content": [{"type": "text", "text": "ok"}], "isError": false, "timestamp": 3});
@@ -3125,31 +3050,21 @@ mod tests {
             json!({"type": "message_end", "message": tool_result}),
             json!({"type": "agent_settled", "aborted": false}),
         ];
-        for deck in [true, false] {
-            let mut replay = Replay::default();
-            let mut plain = replay_from(0, AgentId::Pi);
-            let mut start = 0u64;
-            let mut kept = Vec::new();
-            for r in &records {
-                let bytes = rec(r.clone());
-                let line = AgentId::Pi.parse(&bytes);
-                let end = start + bytes.len() as u64 + 1;
-                kept.push(
-                    replay
-                        .push_line(&bytes, start, end, line.keep(deck), AgentId::Pi)
-                        .kept,
-                );
-                plain.set_source(line_source(start));
-                line.apply(&mut plain);
-                start = end;
-            }
-            assert_eq!(kept, [true, true, true, true, !deck, !deck, true]);
-            assert_eq!(
-                rebuild(&replay).to_value(),
-                plain.to_value(),
-                "deck: {deck}"
-            );
+        let mut replay = Replay::default();
+        let mut plain = replay_from(0, AgentId::Pi);
+        let mut start = 0u64;
+        let mut kept = Vec::new();
+        for r in &records {
+            let bytes = rec(r.clone());
+            let line = AgentId::Pi.parse(&bytes);
+            let end = start + bytes.len() as u64 + 1;
+            kept.push(replay.push_line(&bytes, start, end, line.keep()).kept);
+            plain.set_source(line_source(start));
+            line.apply(&mut plain);
+            start = end;
         }
+        assert_eq!(kept, [true, true, true, true, false, false, true]);
+        assert_eq!(rebuild(&replay).to_value(), plain.to_value());
     }
 
     /// An empty history of output that starts later places the updates
@@ -3169,14 +3084,14 @@ mod tests {
             },
         );
         let end = from + late.len() as u64 + 1;
-        assert!(h.push_line(&late, from, end, AgentId::Pi.parse(&late).keep(false)));
+        assert!(h.push_line(&late, from, end, AgentId::Pi.parse(&late).keep()));
         let frame = Frame {
             bytes: early,
             start: 0,
             end: from,
             marker: false,
         };
-        h.prepend(&[frame], 0);
+        h.prepend(&[frame]);
         let mut t = replay_from(0, AgentId::Pi);
         h.replay(&mut t);
         let texts: Vec<String> = t.items.iter().map(|i| i.to_value().to_string()).collect();
@@ -3198,14 +3113,8 @@ mod tests {
                 "message": {"role": "user", "content": format!("{i} {}", "x".repeat(100))}}));
             starts.push(start);
             let end = start + bytes.len() as u64 + 1;
-            let _ = replay.push_line_within(
-                &bytes,
-                start,
-                end,
-                AgentId::Pi.parse(&bytes).keep(false),
-                AgentId::Pi,
-                2000,
-            );
+            let _ =
+                replay.push_line_within(&bytes, start, end, AgentId::Pi.parse(&bytes).keep(), 2000);
             start += bytes.len() as u64 + 1;
         }
         assert!(replay.history.bytes.len() <= 2000);
@@ -3255,7 +3164,7 @@ mod tests {
             let end = start + bytes.len() as u64 + 1;
             let trimmed = self
                 .replay
-                .push_line_within(&bytes, start, end, line.keep(false), AgentId::Pi, self.max)
+                .push_line_within(&bytes, start, end, line.keep(), self.max)
                 .trimmed;
             for t in [&mut self.t, &mut self.plain] {
                 t.set_source(line_source(start));
@@ -3297,7 +3206,7 @@ mod tests {
                 .filter(|f| f.start < until && keep(f))
                 .cloned()
                 .collect();
-            self.replay.history.prepend(&frames, 0);
+            self.replay.history.prepend(&frames);
             self.replay.from = None;
             self.replay.loaded = self.replay.history.bytes.len();
             rebuild_shown(
@@ -3346,47 +3255,41 @@ mod tests {
         assert_eq!(live.t.to_value(), live.plain.to_value());
     }
 
-    /// A failed command response that went for the bound is kept: a deck
-    /// transcript reads the output again without responses, and its error
-    /// notice comes back in place; output read again with it (a read-only
-    /// replay) shows it once. The status line from a successful response
-    /// that went stays.
+    /// A command response that went for the bound comes back with the
+    /// output read again, as every response is read (only the records a
+    /// transcript omits are left out): its row and its error notice show
+    /// once. The status line from a successful response that went stays.
     #[test]
-    fn a_failed_response_that_went_comes_back_in_place() {
+    fn a_response_that_went_comes_back_in_place() {
         let pad = "x".repeat(200);
         let response = |cmd: &str, ok: bool| {
             json!({"type": "response", "id": "babysit-app-1-1", "command": cmd, "success": ok,
                 "error": (!ok).then_some("nope"), "data": ok.then(|| json!({"model": "m"}))})
         };
-        for deck in [true, false] {
-            let mut live = Live::new(1500);
-            live.line(user(&format!("a {pad}")));
-            live.line(response("get_state", true));
-            live.line(response("prompt", false));
-            live.line(user(&format!("b {pad}")));
-            for i in 0..10 {
-                live.line(user(&format!("{i} {pad}")));
-            }
-            assert!(live.trims > 0);
-            assert_eq!(live.replay.history.responses.len(), 1);
-            assert_eq!(
-                live.t.pi().state,
-                Some(json!({"model": "m"})),
-                "carried over"
-            );
-            assert!(
-                live.t
-                    .items
-                    .iter()
-                    .any(|i| i.to_value()["text"] == "prompt failed: nope"),
-                "{:#?}",
-                live.t.items
-            );
-            live.load_all(|f| !deck || !f.bytes.starts_with(b"{\"type\":\"response\""));
-            assert!(live.keys_unique(), "{:#?}", live.t.items);
-            assert!(live.replay.history.responses.is_empty());
-            assert_eq!(live.t.to_value(), live.plain.to_value(), "deck: {deck}");
+        let mut live = Live::new(1500);
+        live.line(user(&format!("a {pad}")));
+        live.line(response("get_state", true));
+        live.line(response("prompt", false));
+        live.line(user(&format!("b {pad}")));
+        for i in 0..10 {
+            live.line(user(&format!("{i} {pad}")));
         }
+        assert!(live.trims > 0);
+        assert_eq!(
+            live.t.pi().state,
+            Some(json!({"model": "m"})),
+            "carried over"
+        );
+        live.load_all(|_| true);
+        assert!(live.keys_unique(), "{:#?}", live.t.items);
+        let notices = live
+            .t
+            .items
+            .iter()
+            .filter(|i| i.to_value()["text"] == "prompt failed: nope")
+            .count();
+        assert_eq!(notices, 1, "{:#?}", live.t.items);
+        assert_eq!(live.t.to_value(), live.plain.to_value());
     }
 
     /// A dialog still pending whose request went for the bound stays

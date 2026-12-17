@@ -20,6 +20,17 @@ Decide details from these.
   shown: nothing is dropped or hidden because it looks redundant, for any
   tool. Presentation (font, color, collapsing) may change how it reads,
   never whether it can be seen. This principle wins over the others.
+  Records that change nothing else in the transcript (pi's `turn_start`,
+  command responses, `queue_update`, extension entries such as `usage`,
+  Claude's `rate_limit_event`) are rows of their own, headed by their
+  type in gray, grouped while consecutive and of one type. The one
+  exception is a record that repeats what the transcript already shows,
+  omitted explicitly in one list per agent (`pi::TRANSCRIPT_SKIP`:
+  `agent_end`, `turn_end`, `toolResult` messages, other clients'
+  `get_messages` answers; `claude::TRANSCRIPT_SKIP`: `stream_event`).
+- **Color by visibility in the agent.** What the agent's own interface
+  shows (messages, tool calls) is headed in purple; what it does not
+  (`display: false` messages, the records above) in gray.
 - **Content first.** The agents' activity is the content; the window chrome
   stays quiet.
 - **Places have roles.** The sidebar is where to look, the content pane is

@@ -349,7 +349,7 @@ pub(super) fn read(
                 let line_end = read_u64(r.payload.get(8..)?)?;
                 let bytes = r.payload.get(16..)?;
                 let line = agent.parse(bytes);
-                let _ = history.push_line(bytes, start, line_end, line.keep(kind == Kind::Deck));
+                let _ = history.push_line(bytes, start, line_end, line.keep());
                 t.set_source(line_source(start));
                 line.apply(&mut t);
                 end = Some(line_end);
@@ -1222,12 +1222,7 @@ mod tests {
     fn window_history(frames: &[Frame], from: u64) -> History {
         let mut h = History::starting_at(from);
         for f in frames {
-            let _ = h.push_line(
-                &f.bytes,
-                f.start,
-                f.end,
-                AgentId::Pi.parse(&f.bytes).keep(true),
-            );
+            let _ = h.push_line(&f.bytes, f.start, f.end, AgentId::Pi.parse(&f.bytes).keep());
         }
         h
     }
@@ -1452,12 +1447,7 @@ mod tests {
     fn history_of(frames: &[Frame], from: u64) -> History {
         let mut h = History::starting_at(from);
         for f in frames {
-            assert!(h.push_line(
-                &f.bytes,
-                f.start,
-                f.end,
-                AgentId::Pi.parse(&f.bytes).keep(false)
-            ));
+            assert!(h.push_line(&f.bytes, f.start, f.end, AgentId::Pi.parse(&f.bytes).keep()));
         }
         h
     }
@@ -1496,12 +1486,7 @@ mod tests {
             let f = frame(v, start);
             start = f.end;
             apply_to(live, &f);
-            if h.push_line(
-                &f.bytes,
-                f.start,
-                f.end,
-                AgentId::Pi.parse(&f.bytes).keep(false),
-            ) {
+            if h.push_line(&f.bytes, f.start, f.end, AgentId::Pi.parse(&f.bytes).keep()) {
                 rec.frame(&f.bytes, f.start, f.end);
                 if rec.outgrew(h) {
                     rec.rebase(h, 0);

@@ -12,7 +12,7 @@
 //!    drop everything through the first LF; the attach's first line
 //!    starts at E ([`Lines::at_end`]). Every byte read advances the
 //!    offset. Alongside, about [`TRANSCRIPT_STEP_BYTES`] of the lines that
-//!    start before O are read ([`read_window`], leaving out [`DECK_SKIP`]
+//!    start before O are read ([`read_window`], leaving out [`TRANSCRIPT_SKIP`]
 //!    when the host's babysit can: earlier while no line starts in what
 //!    was read, and while the lines kept hold less than that step):
 //!    the window, which starts the transcript
@@ -79,7 +79,7 @@
 //! send. The responses to what it sends come through here: see
 //! [`SyncState::expect_response`].)
 //!
-//! What is pi's here: the lines a transcript leaves out ([`DECK_SKIP`],
+//! What is pi's here: the lines a transcript leaves out ([`TRANSCRIPT_SKIP`],
 //! [`DIALOG_SCAN_SKIP`]), the status commands, the command ids and
 //! dialogs. Reading the window, following from an offset, skip markers,
 //! reconnecting and resuming are the generic [`crate::tail`],
@@ -113,7 +113,7 @@ use crate::driver::{
 use crate::framing::{Frame, Framer};
 use crate::pi::reducer::{dialog_mark, scan_dialogs};
 use crate::pi::rpc::{Kind, Line, command, id_text, is_compaction, read_response, response_head};
-use crate::pi::{DECK_SKIP, DIALOG_SCAN_SKIP};
+use crate::pi::{DIALOG_SCAN_SKIP, TRANSCRIPT_SKIP};
 use crate::tail::{Earlier, TRANSCRIPT_STEP_BYTES, read_earlier, read_window};
 use crate::transport::{LogFilter, SessionRef, SessionStatus, Transport};
 use crate::update::Update;
@@ -397,7 +397,7 @@ impl SyncState {
     /// generated `<prefix>-<n>` below the next one, or an id a caller gave
     /// and that was not answered yet. Generated ids need no record, so
     /// nothing grows with the commands sent.
-    fn is_ours(&self, id: &str) -> bool {
+    pub(crate) fn is_ours(&self, id: &str) -> bool {
         let generated = id
             .strip_prefix(self.prefix.as_str())
             .and_then(|rest| rest.strip_prefix('-'))
@@ -559,13 +559,15 @@ impl SyncState {
 
     /// Classifies one framed line read from the session: the line, parsed,
     /// when the transcript applies it. A long line that starts as another
-    /// client's response (a response another window asked for can be
-    /// megabytes) is skipped from its first keys, without parsing it.
+    /// client's answer to `get_messages` (the whole conversation, which a
+    /// transcript omits, see [`crate::pi::TRANSCRIPT_SKIP`]) is skipped
+    /// from its first keys, without parsing it.
     pub fn on_frame(&mut self, bytes: &[u8]) -> Option<Line> {
         if bytes.len() >= BIG_LINE
             && response_head(bytes)
                 .flatten()
                 .is_some_and(|id| !self.is_ours(id))
+            && head_has(bytes, br#""command":"get_messages""#)
         {
             self.skipped += 1;
             return None;
@@ -573,8 +575,9 @@ impl SyncState {
         self.on_line(Line::parse(bytes))
     }
 
-    /// Classifies one line read from the session: `None` for another
-    /// client's response, which the transcript does not show.
+    /// Classifies one line read from the session: every line is the
+    /// transcript's (another client's response too; the records it omits
+    /// are left out by the reducer, see [`crate::pi::omitted`]).
     pub fn on_line(&mut self, line: Line) -> Option<Line> {
         if let Line::Json(r) = &line
             && let Kind::Response(resp) = &r.kind
@@ -598,7 +601,7 @@ impl SyncState {
                 }
             }
             match &resp.id {
-                Some(_) if !ours => return None, // another client's
+                Some(_) if !ours => return Some(line), // another client's
                 Some(_) => {
                     // Whether a run is active, for the dialogs before the
                     // window (step 4).
@@ -693,18 +696,17 @@ pub async fn scan_before<T: Transport>(
     Ok(chunks.into_iter().rev().flatten().collect())
 }
 
-/// `frames` without command responses (see [`DECK_SKIP`], for a host whose
-/// babysit leaves out nothing).
-pub fn without_responses(frames: Vec<Frame>) -> Vec<Frame> {
-    frames
-        .into_iter()
-        .filter(|f| !read_response(&f.bytes).is_response())
-        .collect()
-}
-
-/// Lines at least this long are checked for another client's response
-/// before they are parsed (see [`SyncState::on_frame`]).
+/// Lines at least this long are checked for another client's answer to
+/// `get_messages` before they are parsed (see [`SyncState::on_frame`]).
 const BIG_LINE: usize = 64 * 1024;
+
+/// Whether the first KiB of `bytes` holds `needle` (a response has its
+/// `command` before its `data`).
+fn head_has(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes[..bytes.len().min(1024)]
+        .windows(needle.len())
+        .any(|w| w == needle)
+}
 
 /// How [`run_session_from`] starts.
 #[derive(Debug, Clone, Default)]
@@ -851,7 +853,7 @@ impl<'a, T: Transport> Opening<'a, T> {
             if at == 0 {
                 return Ok(Earlier::default());
             }
-            let read = read_window(transport, &s, at, TRANSCRIPT_STEP_BYTES, DECK_SKIP);
+            let read = read_window(transport, &s, at, TRANSCRIPT_STEP_BYTES, TRANSCRIPT_SKIP);
             within(read, timer).await
         }
         .boxed_local();
@@ -994,10 +996,13 @@ impl<'a, T: Transport> Opening<'a, T> {
             let (t, s, from) = (self.transport, self.session.clone(), w.end);
             let timer = self.timing.sleep(WINDOW_READ_TIMEOUT);
             self.gap_until = first;
-            self.gap = Some(
-                async move { within(read_earlier(t, &s, from, first, DECK_SKIP), timer).await }
+            self.gap =
+                Some(
+                    async move {
+                        within(read_earlier(t, &s, from, first, TRANSCRIPT_SKIP), timer).await
+                    }
                     .boxed_local(),
-            );
+                );
             return false;
         }
         self.sent = true;
@@ -1173,7 +1178,7 @@ impl Lines {
     ) -> Option<Update> {
         let (frames, from) = match read {
             // Without command responses on a host that leaves out nothing.
-            Ok(w) => (without_responses(w.frames), w.from),
+            Ok(w) => (w.frames, w.from),
             Err(e) => {
                 // The transcript starts at the attach; scrolling up reads
                 // the output before it again.
@@ -1627,10 +1632,25 @@ mod tests {
             .collect()
     }
 
-    /// Every line is applied but other clients' responses, before the
+    /// Whether `l`, a response, answers one of our commands; every line is
+    /// the transcript's, ours or not.
+    fn ours(s: &mut SyncState, l: Line) -> bool {
+        let id = match &l {
+            Line::Json(r) => match &r.kind {
+                Kind::Response(resp) => resp.id.clone(),
+                _ => None,
+            },
+            Line::Text(_) => None,
+        };
+        let ours = id.as_deref().is_some_and(|id| s.is_ours(id));
+        assert!(s.on_line(l).is_some(), "every line is the transcript's");
+        ours
+    }
+
+    /// Every line is applied, other clients' responses too, before the
     /// window was sent too (the driver holds them meanwhile).
     #[test]
-    fn every_line_is_applied_but_other_clients_responses() {
+    fn every_line_is_applied() {
         let mut s = SyncState::with_prefix("c");
         let cmds = s.start_commands();
         assert_eq!(types_of(&cmds), ["get_state", "get_session_stats"]);
@@ -1644,12 +1664,10 @@ mod tests {
             ))
             .is_some()
         );
-        assert_eq!(
-            s.on_line(line(
-                json!({"id":"other-9","type":"response","command":"prompt","success":true})
-            )),
-            None
-        );
+        assert!(!ours(
+            &mut s,
+            line(json!({"id":"other-9","type":"response","command":"prompt","success":true}))
+        ));
         assert_eq!(s.window_sent(Vec::new()), None, "the scan is not read yet");
         assert!(s.is_synced());
     }
@@ -1797,30 +1815,24 @@ mod tests {
         }
         assert!(s.given.is_empty());
         let answer = |id: &str| line(response(id, "get_state", json!({})));
-        assert_eq!(s.on_line(answer("other-9")), None);
-        assert_eq!(s.on_line(answer("c-10001")), None, "not sent yet");
-        assert_eq!(s.on_line(answer("c-0")), None);
-        assert_eq!(s.on_line(answer("cx-1")), None);
-        assert!(s.on_line(answer("c-1")).is_some());
-        assert!(s.on_line(answer("c-10000")).is_some());
+        assert!(!ours(&mut s, answer("other-9")));
+        assert!(!ours(&mut s, answer("c-10001")), "not sent yet");
+        assert!(!ours(&mut s, answer("c-0")));
+        assert!(!ours(&mut s, answer("cx-1")));
+        assert!(ours(&mut s, answer("c-1")));
+        assert!(ours(&mut s, answer("c-10000")));
         // An id a caller gave is ours until answered.
         let mut cmd = command::clear_queue();
         cmd["id"] = json!("mine-clear-queue-1");
         s.prepare(cmd).unwrap();
-        assert!(s.on_line(answer("mine-clear-queue-1")).is_some());
+        assert!(ours(&mut s, answer("mine-clear-queue-1")));
         assert!(s.given.is_empty());
-        assert_eq!(s.on_line(answer("mine-clear-queue-1")), None);
+        assert!(!ours(&mut s, answer("mine-clear-queue-1")));
         // So is one sent another way (the outbox), also before the window.
         let mut s = SyncState::with_prefix("c");
         s.expect_response("out-1");
-        assert!(
-            s.on_line(line(response("out-1", "prompt", json!({}))))
-                .is_some()
-        );
-        assert_eq!(
-            s.on_line(line(response("out-1", "prompt", json!({})))),
-            None
-        );
+        assert!(ours(&mut s, line(response("out-1", "prompt", json!({})))));
+        assert!(!ours(&mut s, line(response("out-1", "prompt", json!({})))));
     }
 
     /// A caller's id may be any JSON value: a number is recognised by its
@@ -1842,10 +1854,10 @@ mod tests {
         };
         assert!(matches!(&r.kind, Kind::Response(resp) if resp.id.as_deref() == Some("42")));
         // Answered: another response with that id is another client's.
-        assert_eq!(s.on_line(line(answer)), None);
+        assert!(!ours(&mut s, line(answer)));
         let other = json!({"id": 7, "type": "response", "command": "get_state",
             "success": true});
-        assert_eq!(s.on_line(line(other)), None);
+        assert!(!ours(&mut s, line(other)));
     }
 
     /// A command that is not a JSON object is refused, not written (and
@@ -1871,15 +1883,15 @@ mod tests {
         s.resync();
         assert!(s.given.is_empty());
         let answer = |id: &str| line(response(id, "prompt", json!({})));
-        assert_eq!(s.on_line(answer("out-1")), None);
+        assert!(!ours(&mut s, answer("out-1")));
         for i in 0..MAX_GIVEN_IDS + 10 {
             s.expect_response(&format!("k-{i}"));
         }
         // Given twice counts once.
         s.expect_response(&format!("k-{}", MAX_GIVEN_IDS + 9));
         assert_eq!(s.given.len(), MAX_GIVEN_IDS);
-        assert_eq!(s.on_line(answer("k-9")), None, "forgotten");
-        assert!(s.on_line(answer("k-10")).is_some());
+        assert!(!ours(&mut s, answer("k-9")), "forgotten");
+        assert!(ours(&mut s, answer("k-10")));
         assert_eq!(s.given.len(), MAX_GIVEN_IDS - 1);
     }
 
@@ -3093,10 +3105,12 @@ mod tests {
             .to_owned();
         let ours = response(&id, "get_state", json!({"x": big})).to_string();
         assert!(s.on_frame(ours.as_bytes()).is_some());
-        // A short one is parsed (and ignored as another client's), and a
-        // long line that is not a response is applied.
+        // Another client's long answer to any other command is parsed and
+        // shown; so is a short one, and a long line that is not a response.
+        let other_long = response("other-3", "get_state", json!({"x": big})).to_string();
+        assert!(s.on_frame(other_long.as_bytes()).is_some());
         let short = response("other-2", "get_state", json!({})).to_string();
-        assert_eq!(s.on_frame(short.as_bytes()), None);
+        assert!(s.on_frame(short.as_bytes()).is_some());
         let long = json!({"type": "message_update", "text": big}).to_string();
         assert!(s.on_frame(long.as_bytes()).is_some());
         assert_eq!(s.skipped, 1);
@@ -3424,14 +3438,16 @@ mod tests {
         assert_eq!(h.since(1), o, "at the window's end");
     }
 
-    /// A deck window leaves out every command response, as the live lines
-    /// leave out other clients': on a host whose babysit leaves out
-    /// nothing too.
+    /// A deck window keeps every command response (another client's too),
+    /// as the live lines do; it leaves out only what a transcript omits
+    /// (`agent_end`), on a host whose babysit leaves out nothing too (the
+    /// reducer ignores it then).
     #[test]
-    fn a_deck_window_leaves_out_responses() {
+    fn a_deck_window_keeps_responses() {
         let lines = [
             json!({"type": "agent_start"}),
             response("other-1", "get_state", json!({})),
+            json!({"type": "agent_end", "messages": []}),
             json!({"type": "agent_settled", "aborted": false}),
         ];
         for filters in [true, false] {
@@ -3444,7 +3460,11 @@ mod tests {
                 Update::Window { frames, .. } => Some(frames.len()),
                 _ => None,
             });
-            assert_eq!(frames, Some(2), "filters: {filters}");
+            assert_eq!(
+                frames,
+                Some(if filters { 3 } else { 4 }),
+                "filters: {filters}"
+            );
         }
     }
 
@@ -3498,7 +3518,7 @@ mod tests {
         let mut expected = Vec::new();
         for line in output.split_inclusive(|&b| b == b'\n') {
             let text = &line[..line.len() - 1];
-            if pos >= from && !crate::tail::testing::skipped(text, DECK_SKIP) {
+            if pos >= from && !crate::tail::testing::skipped(text, TRANSCRIPT_SKIP) {
                 expected.push(pos);
             }
             pos += line.len() as u64;

@@ -490,7 +490,12 @@ refused.
   `type` on such a kind, and about a template that an earlier one always
   takes the items of (the same kind or `*`, no `type` or the same one,
   and no `when`). Items without a template show as
-  a collapsed raw-JSON row, so new pi record types stay visible.
+  a collapsed raw-JSON row, so new pi record types stay visible. A `raw`
+  item (records shown as they are: unknown ones, and those that change
+  nothing else, such as `turn_start` or a command response) has `label`
+  (its type; an `entry_appended`'s entry type, e.g. `usage`), `preview`
+  (one line of its fields but the type), `count`, `grouped`, `record`
+  and `records`.
 - **Actions** (a name, or an object with `name` and arguments):
   `send_prompt`, `abort`, `dequeue`, `send_rpc`, `set_model` and
   `set_thinking` (an option of `$.current.model_settings`: its `value`,

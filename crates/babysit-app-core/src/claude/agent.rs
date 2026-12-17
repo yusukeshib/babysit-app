@@ -142,12 +142,11 @@ mod tests {
     fn line_facts() {
         let facts = |v: Value| AgentId::Claude.parse(v.to_string().as_bytes()).facts(true);
         assert_eq!(facts(json!({"type": "stream_event"})).keep, Keep::Skip);
-        assert_eq!(facts(json!({"type": "rate_limit_event"})).keep, Keep::Skip);
+        assert_eq!(facts(json!({"type": "rate_limit_event"})).keep, Keep::Line);
         let result = facts(json!({"type": "result", "subtype": "success"}));
         assert!(result.run_settled);
         assert_eq!(result.keep, Keep::Line);
         assert_eq!(result.response, None);
         assert!(!facts(json!({"type": "assistant"})).run_settled);
-        assert!(!AgentId::Claude.is_failed_response(br#"{"type":"result","is_error":true}"#));
     }
 }

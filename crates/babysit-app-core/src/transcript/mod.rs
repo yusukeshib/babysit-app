@@ -126,11 +126,15 @@ pub enum ItemBody {
         followed_at: Option<u64>,
         elapsed: u64,
     },
-    /// Records shown as JSON. Consecutive unknown records of the same type
-    /// are grouped: `records` holds all of them, in order.
+    /// Records shown as they are (as JSON). Consecutive ones of the same
+    /// label ([`raw_label`]) for the same reason are grouped: `records`
+    /// holds all of them, in order.
     Raw {
         records: Vec<Value>,
         reason: String,
+        /// The last record's one-line preview ([`raw_preview`]), made when
+        /// it was added, not on every data build.
+        preview: String,
     },
     Text {
         text: String,
@@ -429,30 +433,43 @@ impl Transcript {
     /// A record shown as JSON, with why.
     pub(crate) fn push_raw(&mut self, record: Value, reason: impl Into<String>) {
         self.push(ItemBody::Raw {
+            preview: raw_preview(&record, RAW_PREVIEW_CHARS),
             records: vec![record],
             reason: reason.into(),
         });
     }
 
-    /// A record of a type the transcript's reducer does not know: it joins
-    /// the previous item when that holds unknown records of the same
-    /// `type`.
+    /// A record of a type the transcript's reducer does not know.
     pub(crate) fn push_unknown(&mut self, record: Value) {
-        const REASON: &str = "unknown record type";
-        let ty = record.get("type").cloned();
+        self.push_event(record, "unknown record type");
+    }
+
+    /// A record the transcript shows as it is (`reason` says why): every
+    /// record is shown, also one that changes nothing else in the
+    /// transcript (e.g. pi's `turn_start`). It joins the previous item when
+    /// that holds records of the same label ([`raw_label`]) for the same
+    /// reason.
+    pub(crate) fn push_event(&mut self, record: Value, why: &str) {
+        let label = raw_label(&record);
         if let Some(Item {
-            body: ItemBody::Raw { records, reason },
+            body:
+                ItemBody::Raw {
+                    records,
+                    reason,
+                    preview,
+                },
             rev,
             ..
         }) = self.items.last_mut()
-            && reason == REASON
-            && records.last().and_then(|r| r.get("type")).cloned() == ty
+            && reason == why
+            && records.last().map(raw_label) == Some(label)
         {
+            *preview = raw_preview(&record, RAW_PREVIEW_CHARS);
             records.push(record);
             *rev = next_rev();
             return;
         }
-        self.push_raw(record, REASON);
+        self.push_raw(record, why);
     }
 
     pub fn push_notice(&mut self, level: NoticeLevel, text: impl Into<String>) {
@@ -503,6 +520,46 @@ pub fn one_line(s: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// What a record shown as it is is headed with: its `type`, or for an
+/// `entry_appended` the type of its entry (e.g. `usage`), as a message is
+/// headed with its role.
+pub(crate) fn raw_label(record: &Value) -> String {
+    let ty = record.get("type").and_then(Value::as_str);
+    if ty == Some("entry_appended")
+        && let Some(entry) = record
+            .get("entry")
+            .and_then(|e| e.get("type"))
+            .and_then(Value::as_str)
+    {
+        return entry.to_owned();
+    }
+    ty.map_or_else(|| "record".to_owned(), str::to_owned)
+}
+
+/// The most characters of a raw row's preview ([`raw_preview`]).
+const RAW_PREVIEW_CHARS: usize = 300;
+
+/// A one-line preview of a record shown as it is: its fields but `type`
+/// (for an `entry_appended`, its entry's), as compact JSON, at most
+/// `max` characters. Empty when there are none.
+pub(crate) fn raw_preview(record: &Value, max: usize) -> String {
+    let body = match record.get("type").and_then(Value::as_str) {
+        Some("entry_appended") if record.get("entry").is_some_and(Value::is_object) => {
+            &record["entry"]
+        }
+        _ => record,
+    };
+    let Value::Object(fields) = body else {
+        return one_line(&body.to_string(), max);
+    };
+    let mut rest = fields.clone();
+    rest.remove("type");
+    if rest.is_empty() {
+        return String::new();
+    }
+    one_line(&Value::Object(rest).to_string(), max)
 }
 
 /// Bits of an item key that count the items of one key source (see

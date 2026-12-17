@@ -9,9 +9,10 @@
 //!   `$.session.can_*` flags) and what the engine sends it;
 //! - the control path ([`ControlPath`]): how a controlled session is
 //!   followed and written to;
-//! - reading: the lines its transcript leaves out when the generic reading
-//!   of output ([`crate::tail`]) can ([`AgentId::transcript_skip`],
-//!   [`AgentId::controlled_skip`]);
+//! - reading: the records its transcript omits (duplicates of what it
+//!   shows, the only records it does not show), left out by the generic
+//!   reading of output ([`crate::tail`]) when it can
+//!   ([`AgentId::transcript_skip`]);
 //! - parsing ([`AgentLine`]): each line parsed once, with what the engine
 //!   needs to know about it ([`LineFacts`]) and how it changes the
 //!   transcript ([`AgentLine::apply`]);
@@ -50,7 +51,6 @@ use serde_json::Value;
 pub use self::detect::detect;
 use crate::claude::ClaudeState;
 use crate::driver::EndSignal;
-use crate::framing::Frame;
 pub use crate::pi::reducer::{DialogScan, OpenDialog};
 pub use crate::pi::rpc::DialogAnswer;
 use crate::pi::state::{ExtensionData, FooterData, PiState, QueueData};
@@ -336,9 +336,9 @@ impl AgentLine {
     }
 
     /// What a transcript's history keeps of it ([`LineFacts::keep`]).
-    pub fn keep(&self, controlled: bool) -> Keep {
+    pub fn keep(&self) -> Keep {
         match self {
-            AgentLine::Pi(line) => crate::pi::agent::keep(line, controlled),
+            AgentLine::Pi(line) => crate::pi::agent::keep(line),
             AgentLine::Claude(line) => crate::claude::agent::keep(line),
         }
     }
@@ -393,33 +393,13 @@ impl AgentId {
         }
     }
 
-    /// The lines a read-only transcript leaves out when it reads the output
-    /// ([`crate::transport::LogFilter::skip`]); also a controlled one on the
-    /// [`ControlPath::KeyedSend`] path, which is read the same way.
+    /// The records a transcript omits, left out when it reads the output
+    /// ([`crate::transport::LogFilter::skip`]), controlled or not: the
+    /// only records it does not show, each a duplicate of what it shows.
     pub fn transcript_skip(self) -> &'static [&'static str] {
         match self {
             AgentId::Pi => crate::pi::TRANSCRIPT_SKIP,
             AgentId::Claude => crate::claude::TRANSCRIPT_SKIP,
-        }
-    }
-
-    /// The lines an attached transcript leaves out when it reads earlier
-    /// output (its live lines leave out other clients' answers).
-    pub fn controlled_skip(self) -> &'static [&'static str] {
-        match self {
-            AgentId::Pi => crate::pi::DECK_SKIP,
-            AgentId::Claude => crate::claude::TRANSCRIPT_SKIP,
-        }
-    }
-
-    /// Earlier output of an attached transcript, without what
-    /// [`Self::controlled_skip`] could not leave out (a babysit that leaves
-    /// out nothing).
-    pub fn without_responses(self, frames: Vec<Frame>) -> Vec<Frame> {
-        match self {
-            AgentId::Pi => crate::pi::sync::without_responses(frames),
-            // Claude answers no command.
-            AgentId::Claude => frames,
         }
     }
 
@@ -428,16 +408,6 @@ impl AgentId {
         match self {
             AgentId::Pi => AgentLine::Pi(crate::pi::rpc::Line::parse(bytes)),
             AgentId::Claude => AgentLine::Claude(crate::claude::Line::parse(bytes)),
-        }
-    }
-
-    /// Whether `line` is the answer to a command that failed (it shows as
-    /// an error notice): a controlled transcript reads earlier output
-    /// without answers, so its history keeps those of the lines that went.
-    pub fn is_failed_response(self, line: &[u8]) -> bool {
-        match self {
-            AgentId::Pi => crate::pi::agent::is_failed_response(line),
-            AgentId::Claude => false,
         }
     }
 
