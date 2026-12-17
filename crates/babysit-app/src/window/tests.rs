@@ -635,6 +635,38 @@ fn collapsible_state_is_per_session(cx: &mut TestAppContext) {
     view.read_with(cx, |v, _| assert!(v.expanded.is_empty()));
 }
 
+/// A remembered collapsible's toggle goes to the engine for the session
+/// shown, and comes back in its data when the session is shown again.
+#[gpui_kit::test]
+fn remembered_collapsible_comes_back_with_its_session(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let open = |cx: &mut VisualTestContext, id: &str| {
+        action(
+            cx,
+            &view,
+            json!({"name": "open_session", "host": "local", "session": id}),
+            None,
+        );
+        settle(cx, &view, id, |v, _| v.data()["session"]["id"] == id);
+    };
+    open(cx, "s1");
+    view.update(cx, |v, cx| {
+        v.remember_collapsible("children".into(), false, cx)
+    });
+    settle(cx, &view, "the saved toggle", |v, _| {
+        v.data()["session"]["collapsibles"]["children"] == false
+    });
+    open(cx, "s2");
+    view.read_with(cx, |v, _| {
+        assert!(v.data()["session"]["collapsibles"]["children"].is_null())
+    });
+    open(cx, "s1");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.data()["session"]["collapsibles"]["children"], false)
+    });
+}
+
 /// Text typed in the composer and not sent stays with its session: another
 /// session starts with its own (empty at first), and going back gives the
 /// first one's text back.

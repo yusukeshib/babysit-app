@@ -430,6 +430,7 @@
                 "type": "collapsible",
                 "gap": 2,
                 "open": "!$.view.touch",
+                "remember": true,
                 "visible": "$.children",
                 "children": [
                   { "id": "children-head", "type": "text", "text": "{{ $.children_summary }}", "style": "caption" },

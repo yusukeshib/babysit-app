@@ -108,6 +108,8 @@ pub struct Toggle {
     open: bool,
     /// The JSON pointer of the target node (the chevron's partner), if any.
     target: Option<String>,
+    /// The node id under which the session keeps the toggle (`remember`).
+    remember: Option<String>,
 }
 
 impl Toggle {
@@ -126,6 +128,7 @@ impl Toggle {
         if let Some(view) = env.view.clone() {
             let key = self.key.clone();
             let open = self.open;
+            let remember = self.remember.clone();
             let list_item = env.list_item.clone();
             d = d.on_click(move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
                 // A drag (or double click) on the target selects its text.
@@ -133,7 +136,10 @@ impl Toggle {
                     return;
                 }
                 let _ = view.update(cx, |v, cx| {
-                    v.set_expanded(key.clone(), !open, list_item.clone(), cx)
+                    v.set_expanded(key.clone(), !open, list_item.clone(), cx);
+                    if let Some(node) = &remember {
+                        v.remember_collapsible(node.clone(), !open, cx);
+                    }
                 });
             });
         }
@@ -974,6 +980,7 @@ fn collapsible(
     key: SharedString,
     open: bool,
     target: Option<String>,
+    remember: Option<String>,
     props: &babysit_app_core::ui::CollapsibleProps,
     header: impl FnOnce(Rc<Toggle>) -> AnyElement,
     body: impl FnOnce(bool) -> Vec<AnyElement>,
@@ -991,6 +998,7 @@ fn collapsible(
         key: key.clone(),
         open,
         target,
+        remember,
     });
     // The chevron's button spans the header's height and the space up to
     // the header, so it meets a leading target.
@@ -1057,6 +1065,7 @@ fn untemplated(item: &Value, env: &Env, cx: &App) -> AnyElement {
     collapsible(
         key,
         open,
+        None,
         None,
         &props,
         // The label is the target (as a definition's leading element).
@@ -2492,10 +2501,18 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
         }
         NodeKind::Collapsible(p) => {
             let key = env.element_id(&node.id);
+            // One the session keeps (`remember`, in the layout): its
+            // toggle as saved, unless toggled here since.
+            let remember = (p.remember && env.list_item.is_none()).then(|| node.id.clone());
             let open = env
                 .expanded
                 .get(&key)
                 .copied()
+                .or_else(|| {
+                    remember
+                        .as_ref()
+                        .and_then(|id| env.data["session"]["collapsibles"][id.as_str()].as_bool())
+                })
                 // A phone screen is too small for transcript blocks open
                 // by default (an edit's diff): on a touch screen every
                 // block in a list starts closed and opens on a tap. One in
@@ -2516,6 +2533,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 key,
                 open,
                 target,
+                remember,
                 p,
                 |toggle| match head {
                     Some(h) => {

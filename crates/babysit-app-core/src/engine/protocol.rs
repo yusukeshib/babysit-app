@@ -226,6 +226,15 @@ pub enum Action {
     ToggleHost {
         host: String,
     },
+    /// Keep a collapsible of session `host`/`id`'s page (a layout one
+    /// with `remember`, by its node id `key`) open or closed: saved in the
+    /// state file, shown in `$.session.collapsibles` while it is open.
+    SetCollapsible {
+        host: String,
+        id: String,
+        key: String,
+        open: bool,
+    },
     /// Follow `host` besides the transport's own hosts, and ask it for
     /// more (`babysit hosts`); saved in the state file. Trimmed; where the
     /// transport has no `local` (iOS), only tailnet hosts, and a bare
@@ -332,6 +341,7 @@ impl Action {
             | Action::ToggleFilter { .. }
             | Action::ResetFilter
             | Action::ToggleHost { .. }
+            | Action::SetCollapsible { .. }
             | Action::HideHost { .. }
             | Action::ShowHost { .. }
             | Action::ShowQuietRecords { .. }

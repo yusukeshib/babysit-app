@@ -17,7 +17,7 @@ cargo run --release -p babysit-app -- --host ts://yusuke-t4-3 --session 084946d1
 `--host` takes what babysit takes: `local` (default), an SSH destination, or
 `ts://<name>`. The `babysit` binary comes from `$PATH`, or from
 `BABYSIT_APP_BABYSIT`. Settings live in `~/.config/babysit-app` (`state.json` for the
-filter, collapsed hosts and the session opened last, which reopens at the
+filter, collapsed hosts, collapsibles toggled per session and the session opened last, which reopens at the
 next start unless `--session` is given; `window.json` for the window's
 position and size and the sidebar's width; `settings.json` for what babysit > Settings… (⌘,) changes: the
 text size (⌘+ / ⌘-) and the fonts; `ui.json` for a custom UI

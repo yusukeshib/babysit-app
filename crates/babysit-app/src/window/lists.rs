@@ -297,6 +297,21 @@ impl WindowView {
         cx.notify();
     }
 
+    /// Has the engine keep collapsible `node` (one with `remember`) of the
+    /// session shown open or closed, in the state file.
+    pub fn remember_collapsible(&mut self, node: String, open: bool, cx: &mut Context<Self>) {
+        let Some(session) = self.current_session() else {
+            return;
+        };
+        let action = babysit_app_core::engine::Action::SetCollapsible {
+            host: session.host,
+            id: session.id,
+            key: node,
+            open,
+        };
+        self.send_action(action, Then::Nothing, cx);
+    }
+
     /// The first item of virtual list `list` was drawn: runs its
     /// `on_reach_start` action, unless the engine has not answered the one
     /// before.

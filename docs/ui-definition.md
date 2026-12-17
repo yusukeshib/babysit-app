@@ -254,7 +254,11 @@ refused.
   is kept per item key, so it survives new output. On a touch screen a
   collapsible in a list item starts closed whatever its `open` says; one
   in the layout (the running children) follows `open` there too, and its
-  toggle is kept per session.
+  toggle is kept per session. A layout collapsible with `"remember":
+  true` (the running children) keeps that toggle in `state.json` (the
+  engine's `set_collapsible`, sent by the window on a toggle), so the
+  session's page shows it so again after other sessions and restarts;
+  `$.session.collapsibles` maps its node id to the saved open state.
 - **Runs and links**: a `spans` node (`{"type": "spans", "value":
   "$.current.footer.spans", "style": "numeric"}`) draws one line from a
   list of runs `{text, url, tint, quiet}`, cut at the end: a run with a
@@ -716,7 +720,8 @@ refused.
   `$.children_summary` counts them by kind, e.g. `4 agents, 1 process
   running` (agents are deck, pi RPC and Claude sessions; a kind with
   none is left out; empty without children). The default definition puts them in
-  a collapsible headed by it, open by default, with each
+  a collapsible headed by it, open by default (`remember`: the user's
+  toggle is saved per session), with each
   child's id as a link to it), `$.log` (a process's Log view: `lines`,
   first a `log_earlier` row while they do not start at the output's start
   (`loading`, `more`, `kept_all`; the default log list loads it with
