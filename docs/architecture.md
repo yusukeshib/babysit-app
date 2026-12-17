@@ -439,7 +439,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   starts the transcript at E with a notice (scrolling up reads it again);
   when only the gap after it cannot be read, the window shows, followed by
   a notice that the output from its end to E is missing (the dialogs
-  asked in the window are in it).
+  asked in the window are in it). A window or gap read that has not
+  finished after 30 s (a `babysit log` that hangs) fails the same way,
+  and its `babysit log` is stopped.
   The header says connecting until the window was applied and an attach
   works (`Update::Synced`); the window shows as soon as it is read (the
   composer takes prompts into the outbox meanwhile, see The outbox). Every attach until one has worked starts
@@ -481,6 +483,17 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   random per-client prefix, because every client of a session sees every
   response; another client's responses are not shown, and a long line
   that starts as one is skipped from its first keys without parsing it.
+  A response's id may be any JSON value (another client's may be a
+  number): it is read as its text, so such a response is told as one
+  (not shown as a record that could not be parsed). One test tells a
+  response in raw output lines everywhere (`pi::rpc::read_response`:
+  from its first keys, else by parsing a line that could be one). The
+  ids the outbox and the definition's commands give are the driver's
+  until answered, at most 1024 of them (the oldest forgotten first);
+  when the driver starts over at the end of the output they are
+  forgotten (their answers may be in what it skips), and the outbox
+  gives those of its prompts still on their way again. A raw command
+  that is not a JSON object is refused, not sent.
 - **Agent formats**: reading the end of the output, loading earlier
   output, following and attaching from an offset, skip markers and their
   filters, the `babysit log` flag levels, resuming from an offset,
@@ -584,7 +597,9 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   pi answered `get_state` (whether a run is active; `Update::Dialogs`). pi says nothing when a
   dialog is answered or resolved, so the transcript decides by rules: a
   dialog asked inside a run (after its `agent_start`) closes when that run
-  settles (pi settles a run only once nothing of it waits); one asked
+  settles (pi settles a run only once nothing of it waits; a `get_state`
+  answer that says pi no longer streams settles the run too, as an
+  `agent_settled` the transcript did not read would); one asked
   outside a run (an extension command's, which never settles a run) does
   not; any closes when the session ends; one with a `timeout` is `timed
   out` once pi's own message timestamps show that much time passing after
@@ -796,14 +811,17 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   above the list's errors.
 - **Status line**: the deck driver sends `get_state` and
   `get_session_stats` when an attach starts (until one has worked), `get_session_stats` after each
-  assistant `message_end`, and `get_state` and `get_session_stats` after
+  assistant `message_end` and each compaction (its `compaction_end` and
+  the `compactionSummary` message), and `get_state` and `get_session_stats` after
   each `agent_settled`; never on a timer. At most one of each is
   unanswered at a time: what more lines ask for meanwhile is sent once it
   is answered, so catching up on a backlog asks once, not once per
   message. The reducer keeps the last
   stats and state and what the transcript tells (`pi::stats::Observed`:
   the context tokens of the latest assistant message that counts,
-  unknown after a compaction, and its model), and `pi::stats` formats
+  unknown after a compaction, and its model; a compaction also makes
+  the context of the stats answered before it unknown, so the line shows
+  `?` until pi answers again, as pi's footer does), and `pi::stats` formats
   them as pi 1.9.0's footer does, without its token totals and cache hit
   rate (`$246.322 54.6%/1.0M`, model • thinking), for every kind of
   session alike. A read-only session's replay applies every response its
@@ -1218,6 +1236,8 @@ was not found (or that the full list could not be read). Any other open of
 a session missing from its host's list (`open_session`) is looked up the
 same way before it falls back to a read-only Log.
 
-Links with another action or without a
-`session` are ignored with a warning on stderr. Try one with
+Links with another action, without a
+`session`, or with a host that is empty, starts with `-` (it would be
+read as an option of `babysit` or `ssh`) or holds whitespace or control
+characters are ignored with a warning on stderr. Try one with
 `open 'babysit://open?host=local&session=<id>'`.

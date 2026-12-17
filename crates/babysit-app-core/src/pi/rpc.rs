@@ -26,6 +26,22 @@ impl Line {
             _ => Line::Text(String::from_utf8_lossy(bytes).into_owned()),
         }
     }
+
+    /// The command response the line is, if it is one.
+    pub fn response(&self) -> Option<&Response> {
+        match self {
+            Line::Json(r) => match &r.kind {
+                Kind::Response(resp) => Some(resp),
+                _ => None,
+            },
+            Line::Text(_) => None,
+        }
+    }
+
+    /// Whether the line is a command response.
+    pub fn is_response(&self) -> bool {
+        self.response().is_some()
+    }
 }
 
 /// A JSON record: the raw value plus its typed interpretation.
@@ -139,7 +155,9 @@ impl Kind {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Response {
-    #[serde(default)]
+    /// The command's id as text ([`id_text`]): pi answers with the id the
+    /// command had, which another client may have made a number.
+    #[serde(default, deserialize_with = "response_id")]
     pub id: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
@@ -150,6 +168,175 @@ pub struct Response {
     pub data: Option<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// A command id as text: a string as it is, any other JSON value (a
+/// number another client chose) as its JSON text; `None` for `null`. The
+/// same text names the id of a command and of its response.
+pub fn id_text(id: &Value) -> Option<String> {
+    match id {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// [`Response::id`]: any JSON value, as [`id_text`].
+fn response_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(id_text(&Value::deserialize(d)?))
+}
+
+/// A `compaction_end` event of a compaction that happened (not aborted,
+/// with a result): the context the status line shows is unknown from here
+/// until pi tells it again.
+pub fn is_compaction(raw: &Value) -> bool {
+    raw.get("type").and_then(Value::as_str) == Some("compaction_end")
+        && raw.get("aborted").and_then(Value::as_bool) != Some(true)
+        && raw.get("result").is_some_and(Value::is_object)
+}
+
+/// One framed line of pi's output (without its LF), read only as far as
+/// it takes to tell whether it is a command response ([`read_response`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Framed<'a> {
+    /// A command response, told from its first keys ([`response_head`]):
+    /// not parsed, since a response can be megabytes.
+    Response,
+    /// Not a response, told from its text (it has no `"response"` string
+    /// at all): not parsed.
+    Other(&'a [u8]),
+    /// Parsed to tell: a response when its kind is [`Kind::Response`].
+    Parsed(Line),
+}
+
+impl Framed<'_> {
+    /// Whether the line is a command response.
+    pub fn is_response(&self) -> bool {
+        match self {
+            Framed::Response => true,
+            Framed::Other(_) => false,
+            Framed::Parsed(line) => line.is_response(),
+        }
+    }
+
+    /// The line parsed; `None` for a response told from its first keys.
+    pub fn into_line(self) -> Option<Line> {
+        match self {
+            Framed::Response => None,
+            Framed::Other(bytes) => Some(Line::parse(bytes)),
+            Framed::Parsed(line) => Some(line),
+        }
+    }
+}
+
+/// Whether `bytes`, one framed line of pi's output (without its LF), is a
+/// command response: from its first keys when they say so
+/// ([`response_head`]), never parsing a response told that way; otherwise
+/// by parsing it, unless it has no `"response"` string at all. The one
+/// test of a response for every reader of raw output lines: the earlier
+/// output a deck transcript reads, the dialog scan before its window, and
+/// the failed answers a controlled transcript's history keeps.
+pub fn read_response(bytes: &[u8]) -> Framed<'_> {
+    const RESPONSE: &[u8] = b"\"response\"";
+    if response_head(bytes).is_some() {
+        Framed::Response
+    } else if !bytes.windows(RESPONSE.len()).any(|w| w == RESPONSE) {
+        Framed::Other(bytes)
+    } else {
+        Framed::Parsed(Line::parse(bytes))
+    }
+}
+
+/// What the first keys of a line that starts as a pi response say
+/// (`{"id":"...","type":"response",...`, pi writes `id` and `type`
+/// first), read from the keys with plain values before its first nested
+/// value: `Some` when its `type` is `response`, with its `id` when one
+/// came before (a string, or an integer as [`id_text`] writes it). `None`
+/// when those keys do not say so, or an escape would need decoding: the
+/// line is then parsed to tell.
+pub fn response_head(bytes: &[u8]) -> Option<Option<&str>> {
+    /// How far into the line the keys are looked for.
+    const HEAD: usize = 1024;
+    fn ws(head: &[u8], i: &mut usize) {
+        while head.get(*i).is_some_and(u8::is_ascii_whitespace) {
+            *i += 1;
+        }
+    }
+    /// A JSON string without escapes, after its opening quote.
+    fn string<'a>(head: &'a [u8], i: &mut usize) -> Option<&'a [u8]> {
+        let start = *i;
+        loop {
+            match head.get(*i)? {
+                b'"' => break,
+                b'\\' => return None,
+                _ => *i += 1,
+            }
+        }
+        let s = &head[start..*i];
+        *i += 1;
+        Some(s)
+    }
+    let head = &bytes[..bytes.len().min(HEAD)];
+    let mut i = 0;
+    let (mut id, mut response) = (None, false);
+    ws(head, &mut i);
+    (head.get(i) == Some(&b'{')).then_some(())?;
+    i += 1;
+    loop {
+        ws(head, &mut i);
+        (head.get(i) == Some(&b'"')).then_some(())?;
+        i += 1;
+        let key = string(head, &mut i)?;
+        ws(head, &mut i);
+        (head.get(i) == Some(&b':')).then_some(())?;
+        i += 1;
+        ws(head, &mut i);
+        match head.get(i)? {
+            b'"' => {
+                i += 1;
+                let value = string(head, &mut i)?;
+                match key {
+                    b"id" => id = Some(value),
+                    b"type" => response = value == b"response",
+                    _ => {}
+                }
+            }
+            // A nested value: the keys of interest come before it.
+            b'{' | b'[' => break,
+            // A number, true, false or null.
+            _ => {
+                let start = i;
+                while !matches!(head.get(i)?, b',' | b'}') {
+                    i += 1;
+                }
+                let value = head[start..i].trim_ascii_end();
+                // An integer id reads as its JSON text; any other is
+                // left to the parse.
+                let digits = value.strip_prefix(b"-").unwrap_or(value);
+                if key == b"id" {
+                    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+                        return None;
+                    }
+                    id = Some(value);
+                }
+            }
+        }
+        if response && id.is_some() {
+            break;
+        }
+        ws(head, &mut i);
+        match head.get(i)? {
+            b',' => i += 1,
+            _ => break,
+        }
+    }
+    if !response {
+        return None;
+    }
+    match id {
+        Some(id) => Some(Some(std::str::from_utf8(id).ok()?)),
+        None => Some(None),
+    }
 }
 
 /// An `AgentMessage`. Content blocks are parsed one by one; unknown blocks
@@ -475,6 +662,91 @@ mod tests {
         };
         assert_eq!(b[0], ContentBlock::Text { text: "hi".into() });
         assert!(matches!(b[1], ContentBlock::Other(_)));
+    }
+
+    /// A response's id may be any JSON value (another client's command
+    /// may have a number): it is read as text, and the line is a response,
+    /// not a malformed record.
+    #[test]
+    fn response_ids_of_any_json_type() {
+        let id = |raw: &str| match Line::parse(raw.as_bytes()) {
+            Line::Json(r) => match r.kind {
+                Kind::Response(resp) => resp.id,
+                other => panic!("{raw}: {other:?}"),
+            },
+            other => panic!("{raw}: {other:?}"),
+        };
+        let resp = |id: &str| format!(r#"{{"type":"response","success":true,"id":{id}}}"#);
+        assert_eq!(id(&resp(r#""a-1""#)), Some("a-1".into()));
+        assert_eq!(id(&resp("42")), Some("42".into()));
+        assert_eq!(id(&resp("-3")), Some("-3".into()));
+        assert_eq!(id(&resp("1.5")), Some("1.5".into()));
+        assert_eq!(id(&resp("true")), Some("true".into()));
+        assert_eq!(id(&resp(r#"{"k":1}"#)), Some(r#"{"k":1}"#.into()));
+        assert_eq!(id(&resp("null")), None);
+        assert_eq!(id(r#"{"type":"response","success":true}"#), None);
+    }
+
+    #[test]
+    fn response_heads_are_read_from_the_first_keys() {
+        let head = |s: &str| response_head(s.as_bytes()).map(|id| id.map(str::to_owned));
+        let some = |id: &str| Some(Some(id.to_owned()));
+        assert_eq!(
+            head(r#"{"id":"a-1","type":"response","data":{}}"#),
+            some("a-1")
+        );
+        assert_eq!(
+            head(r#"{ "type" : "response", "id" : "a-2" }"#),
+            some("a-2")
+        );
+        assert_eq!(
+            head(r#"{"success":true,"type":"response","id":"a-3"}"#),
+            some("a-3")
+        );
+        // An integer id reads as its text, as the parse reads it.
+        assert_eq!(head(r#"{"id":42,"type":"response"}"#), some("42"));
+        assert_eq!(head(r#"{"id": -7 ,"type":"response"}"#), some("-7"));
+        // A response whose id does not come before its first nested
+        // value, or that has none.
+        assert_eq!(
+            head(r#"{"type":"response","data":{"id":"x"},"id":"a-4"}"#),
+            Some(None)
+        );
+        assert_eq!(
+            head(r#"{"type":"response","command":"x","success":true}"#),
+            Some(None)
+        );
+        // Not a response, escaped, another kind of id, or not JSON:
+        // parsed instead.
+        assert_eq!(head(r#"{"id":"a-5","type":"message_update"}"#), None);
+        assert_eq!(head(r#"{"id":"a\"6","type":"response"}"#), None);
+        assert_eq!(head(r#"{"id":1.5,"type":"response"}"#), None);
+        assert_eq!(head("fake-pi: ready"), None);
+        assert_eq!(head(r#"{"id":"a-7","#), None);
+    }
+
+    /// One test of a response for every reader of raw lines: from the
+    /// first keys, else parsed only when the text could be one.
+    #[test]
+    fn responses_are_read_alike() {
+        fn read(s: &str) -> Framed<'_> {
+            read_response(s.as_bytes())
+        }
+        assert_eq!(
+            read(r#"{"id":"a","type":"response","data":{"x":1}}"#),
+            Framed::Response
+        );
+        // The keys come after a nested value: parsed.
+        let late = read(r#"{"data":{},"type":"response","success":true}"#);
+        assert!(matches!(late, Framed::Parsed(_)) && late.is_response());
+        // Mentions `"response"` but is not one.
+        let mention =
+            read(r#"{"type":"message_end","message":{"role":"user","content":"response"}}"#);
+        assert!(matches!(mention, Framed::Parsed(_)) && !mention.is_response());
+        let plain = read(r#"{"type":"agent_start"}"#);
+        assert!(matches!(plain, Framed::Other(_)) && !plain.is_response());
+        assert!(plain.into_line().is_some_and(|l| !l.is_response()));
+        assert_eq!(read(r#"{"id":"a","type":"response"}"#).into_line(), None);
     }
 
     #[test]

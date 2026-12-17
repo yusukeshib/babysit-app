@@ -6,6 +6,9 @@
 //! Optional raw fields ([`DataUses`]) are left out (not `null`) unless the
 //! client's definition reads them.
 
+use std::borrow::Cow;
+use std::time::{Duration, Instant};
+
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -129,7 +132,7 @@ pub struct ToolItemData<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     args: Option<&'a Value>,
     /// The arguments as pretty JSON, or the streamed argument text.
-    args_text: String,
+    args_text: Cow<'a, str>,
     /// One line from the arguments: the `description`, else the
     /// command, path, ...
     summary: String,
@@ -211,7 +214,7 @@ pub struct ToolItemData<'a> {
     /// block until the user collapses it.
     has_diff: bool,
     /// edit: the changes as `- old` / `+ new` lines.
-    diff_text: String,
+    diff_text: &'a str,
     /// What the block shows while collapsed, per tool mostly as pi's
     /// terminal interface does (bash: the last 5 output lines, write: the
     /// first 10 content lines, find / ls: the first 20 result lines, read,
@@ -528,10 +531,13 @@ impl Item {
 
 impl ToolItem {
     fn data(&self, key: u64, uses: DataUses) -> ToolItemData<'_> {
-        let args_text = if self.args.is_null() {
-            self.args_stream.clone()
+        let args = self.args();
+        // Made once per arguments, not on every view of the item.
+        let derived = self.derived();
+        let args_text = if args.is_null() {
+            Cow::Owned(cap_lines(&self.args_stream, 200, 20_000))
         } else {
-            serde_json::to_string_pretty(&self.args).unwrap_or_default()
+            Cow::Borrowed(derived.args_text.as_str())
         };
         let result_text = self
             .result
@@ -573,20 +579,19 @@ impl ToolItem {
             text: summary,
             is_code: summary_is_code,
             file,
-        } = tool_summary(&self.args, &self.args_stream);
-        let diff = edit_diff(&self.args);
-        let preview = tool_preview(&self.tool_name, &self.args, &result_text, self.is_error);
+        } = tool_summary(args, &self.args_stream);
+        let preview = tool_preview(&self.tool_name, args, &result_text, self.is_error);
         ToolItemData {
             key,
             kind: ToolKind,
             tool_call_id: &self.tool_call_id,
             tool_name: &self.tool_name,
-            args: uses.args.then_some(&self.args),
-            args_text: cap_lines(&args_text, 200, 20_000),
+            args: uses.args.then_some(args),
+            args_text,
             summary,
             summary_is_code,
             file,
-            description: tool_description(&self.args).unwrap_or(""),
+            description: tool_description(args).unwrap_or(""),
             links: &self.links,
             has_links: !self.links.is_empty(),
             summary_url: match self.links.as_slice() {
@@ -620,8 +625,8 @@ impl ToolItem {
             kind_shell: tool_kind == "shell",
             kind_file: tool_kind == "file",
             kind_other: tool_kind == "other",
-            has_diff: !diff.is_empty(),
-            diff_text: cap_lines(&diff, 200, 20_000),
+            has_diff: derived.has_diff,
+            diff_text: &derived.diff_text,
             has_preview: !preview.text.is_empty() || !preview.hint.is_empty(),
             preview_text: preview.text,
             preview_hint_above: if preview.tail {
@@ -814,12 +819,18 @@ pub fn result_is_code(name: &str) -> bool {
     !matches!(name, "edit" | "write")
 }
 
+/// How long [`edit_diff`] may take to compare an edit call's lines, all
+/// its edits together.
+pub const EDIT_DIFF_TIMEOUT: Duration = Duration::from_millis(100);
+
 /// An edit call's changes as a diff of lines: `- ` a line only the old
 /// text has, `+ ` one only the new text has, `  ` (two spaces) one both
 /// have (as context), a blank line between edits. In each run of changed
 /// lines the removed ones come before the added ones. Empty for other
 /// calls. Reads `edits: [{oldText, newText}]` or top-level `oldText` /
-/// `newText`.
+/// `newText`. Edits whose lines take longer than [`EDIT_DIFF_TIMEOUT`] to
+/// compare in all get a coarser diff (still every line, but fewer of them
+/// matched as unchanged) instead of holding up the view.
 pub fn edit_diff(args: &Value) -> String {
     let pair = |e: &Value| {
         let old = e.get("oldText").or_else(|| e.get("old_string"))?.as_str()?;
@@ -830,11 +841,14 @@ pub fn edit_diff(args: &Value) -> String {
         Some(a) => a.iter().filter_map(pair).collect(),
         None => pair(args).into_iter().collect(),
     };
+    let deadline = Instant::now() + EDIT_DIFF_TIMEOUT;
     edits
         .iter()
         .map(|(old, new)| {
             let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
-            similar::TextDiff::from_slices(&old, &new)
+            similar::TextDiff::configure()
+                .deadline(deadline)
+                .diff_slices(&old, &new)
                 .iter_all_changes()
                 .map(|c| {
                     let mark = match c.tag() {

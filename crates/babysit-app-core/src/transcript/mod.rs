@@ -156,8 +156,13 @@ pub struct ToolItem {
     /// Argument JSON text as streamed (`toolcall_delta`).
     pub args_stream: String,
     /// Final arguments (`toolcall_end`, the final message, or the execution
-    /// events); `Null` while only streamed text is known.
-    pub args: Value,
+    /// events); `Null` while only streamed text is known. Changed only by
+    /// [`ToolItem::set_args`], so what derives from them is made once
+    /// per arguments ([`ArgsDerived`]).
+    args: Value,
+    /// What the item's data derives from `args`, made when first needed
+    /// after they last changed.
+    derived: ArgsCache,
     pub phase: ToolPhase,
     pub partial: Option<Value>,
     pub result: Option<Value>,
@@ -166,6 +171,106 @@ pub struct ToolItem {
     /// The links of the latest result (partial or final) that carried
     /// `details.links` (see [`result_links`]).
     pub links: Vec<ToolLink>,
+}
+
+impl ToolItem {
+    /// A tool item without a result yet.
+    pub fn new(
+        tool_call_id: String,
+        tool_name: String,
+        block: Option<(u64, usize)>,
+        args: Value,
+        phase: ToolPhase,
+    ) -> Self {
+        Self {
+            tool_call_id,
+            tool_name,
+            block,
+            args_stream: String::new(),
+            args,
+            derived: ArgsCache::default(),
+            phase,
+            partial: None,
+            result: None,
+            is_error: false,
+            duration_ms: None,
+            links: Vec::new(),
+        }
+    }
+
+    /// The final arguments (`Null` while only streamed text is known).
+    pub fn args(&self) -> &Value {
+        &self.args
+    }
+
+    /// Sets the final arguments; what derives from them is made again
+    /// when next needed (unless they are the same).
+    pub fn set_args(&mut self, args: Value) {
+        if args != self.args {
+            self.args = args;
+            self.derived = ArgsCache::default();
+        }
+    }
+
+    /// What the item's data derives from its arguments (see
+    /// [`ArgsDerived`]): made once per arguments, not on every view of the
+    /// item (a running tool's item changes with every partial result).
+    pub(crate) fn derived(&self) -> &ArgsDerived {
+        self.derived
+            .0
+            .get_or_init(|| std::sync::Arc::new(ArgsDerived::of(&self.args)))
+    }
+}
+
+/// What a tool item's data derives from its final arguments alone: the
+/// arguments as pretty JSON and an edit's diff, each capped as the data
+/// shows them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ArgsDerived {
+    /// `args` as pretty JSON, capped (empty for `Null`).
+    pub(crate) args_text: String,
+    /// An edit's changes ([`data::edit_diff`]), capped; empty for others.
+    pub(crate) diff_text: String,
+    /// There is a diff.
+    pub(crate) has_diff: bool,
+}
+
+impl ArgsDerived {
+    fn of(args: &Value) -> Self {
+        let pretty = if args.is_null() {
+            String::new()
+        } else {
+            serde_json::to_string_pretty(args).unwrap_or_default()
+        };
+        let diff = data::edit_diff(args);
+        Self {
+            args_text: data::cap_lines(&pretty, 200, 20_000),
+            diff_text: data::cap_lines(&diff, 200, 20_000),
+            has_diff: !diff.is_empty(),
+        }
+    }
+}
+
+/// A tool item's [`ArgsDerived`], once made. Bookkeeping: equal whatever it
+/// holds (it derives from the arguments, which are compared), and shared
+/// by the item's clones.
+#[derive(Clone, Default)]
+struct ArgsCache(std::sync::OnceLock<std::sync::Arc<ArgsDerived>>);
+
+impl PartialEq for ArgsCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for ArgsCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "ArgsCache(made)"
+        } else {
+            "ArgsCache(empty)"
+        })
+    }
 }
 
 /// A link a tool result carries in `details.links`: `{text, url}`.

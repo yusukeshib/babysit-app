@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::agent::{
     AgentCommand, Capabilities, CommandResponse, Encoded, Keep, LineFacts, RawKind, Unsupported,
 };
-use crate::pi::rpc::{Kind, Line, Response, StreamingBehavior, command};
+use crate::pi::rpc::{Framed, Kind, Line, Response, StreamingBehavior, command, read_response};
 
 /// `$.session.kind_label` of pi sessions (controlled or not: the header
 /// looks the same whether the app controls the session or only reads it).
@@ -47,7 +47,8 @@ pub fn model_of_value(value: &str) -> Option<(&str, &str)> {
 /// steer says `streamingBehavior: "steer"`, which pi reads only while a
 /// run streams. A dialog answer (`extension_ui_response`) has the
 /// request's id, and pi does not answer it. A model value that is not
-/// one of pi's ([`model_value`]) is refused.
+/// one of pi's ([`model_value`]), and a raw command that is not a JSON
+/// object (pi reads only objects), are refused.
 pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupported> {
     let mut value = match cmd {
         AgentCommand::Prompt { text, steer } => {
@@ -61,7 +62,13 @@ pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupp
                 expects_response: false,
             });
         }
-        AgentCommand::Raw(v) => v.clone(),
+        AgentCommand::Raw(v) if v.is_object() => v.clone(),
+        AgentCommand::Raw(v) => {
+            return Err(Unsupported(format!(
+                "a pi command is a JSON object, not `{}`",
+                crate::transcript::one_line(&v.to_string(), 60)
+            )));
+        }
         AgentCommand::SetModel { value } => {
             let (provider, model) = model_of_value(value)
                 .ok_or_else(|| Unsupported(format!("`{value}` is not a pi model")))?;
@@ -69,8 +76,8 @@ pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupp
         }
         AgentCommand::SetThinking { value } => command::set_thinking_level(value),
     };
-    if let Some(id) = id {
-        value["id"] = json!(id);
+    if let (Some(id), Some(obj)) = (id, value.as_object_mut()) {
+        obj.insert("id".to_owned(), json!(id));
     }
     let expects_response = !matches!(describe(&value), RawKind::DialogAnswer { .. });
     Ok(Encoded {
@@ -170,11 +177,16 @@ fn response(r: &Response) -> CommandResponse {
     }
 }
 
-/// Whether `line` is a pi command response that failed.
+/// Whether `line` is a pi command response that failed (a response is
+/// told as everywhere, by [`read_response`]).
 pub fn is_failed_response(line: &[u8]) -> bool {
-    const RESPONSE: &[u8] = b"\"response\"";
-    line.windows(RESPONSE.len()).any(|w| w == RESPONSE)
-        && matches!(Line::parse(line), Line::Json(r) if matches!(&r.kind, Kind::Response(resp) if !resp.success))
+    let parsed = match read_response(line) {
+        Framed::Other(_) => return false,
+        // Told from its first keys: whether it failed takes the parse.
+        Framed::Response => Line::parse(line),
+        Framed::Parsed(parsed) => parsed,
+    };
+    parsed.response().is_some_and(|r| !r.success)
 }
 
 /// The steering and follow-up texts a `clear_queue` took, from its
@@ -260,6 +272,15 @@ mod tests {
         }
         let raw = json!({"type": "get_state"});
         assert_eq!(encoded(AgentCommand::Raw(&raw), None).value, raw);
+        // A raw command that is not an object is refused, with an id too.
+        for raw in [json!("get_state"), json!([1]), json!(null), json!(2)] {
+            for id in [None, Some("k-1")] {
+                assert!(
+                    AgentId::Pi.encode(AgentCommand::Raw(&raw), id).is_err(),
+                    "{raw} {id:?}"
+                );
+            }
+        }
     }
 
     /// A raw command is described by its `type`.
@@ -331,6 +352,13 @@ mod tests {
             !AgentId::Pi
                 .is_failed_response(br#"{"type":"response","command":"prompt","success":true}"#)
         );
+        // Told from its first keys, then parsed for `success`.
+        assert!(AgentId::Pi.is_failed_response(
+            br#"{"id":"k-1","type":"response","command":"prompt","success":false,"error":"x"}"#
+        ));
+        assert!(!AgentId::Pi.is_failed_response(
+            br#"{"type":"message_end","message":{"role":"user","content":"\"response\""}}"#
+        ));
     }
 
     /// A model option's value is `<provider>/<modelId>`, split at the first

@@ -221,19 +221,13 @@ impl Transcript {
     /// A `tool_use` block: a tool item, running until its result.
     fn claude_tool_use(&mut self, block: &Value) {
         let id = block["id"].as_str().unwrap_or("").to_owned();
-        let idx = self.push(ItemBody::Tool(Box::new(ToolItem {
-            tool_call_id: id.clone(),
-            tool_name: block["name"].as_str().unwrap_or("").to_owned(),
-            block: None,
-            args_stream: String::new(),
-            args: block.get("input").cloned().unwrap_or(Value::Null),
-            phase: ToolPhase::Running,
-            partial: None,
-            result: None,
-            is_error: false,
-            duration_ms: None,
-            links: Vec::new(),
-        })));
+        let idx = self.push(ItemBody::Tool(Box::new(ToolItem::new(
+            id.clone(),
+            block["name"].as_str().unwrap_or("").to_owned(),
+            None,
+            block.get("input").cloned().unwrap_or(Value::Null),
+            ToolPhase::Running,
+        ))));
         if !id.is_empty() {
             self.claude_mut().tools.insert(id, idx);
         }
@@ -266,19 +260,13 @@ impl Transcript {
                 )
             });
         let idx = idx.unwrap_or_else(|| {
-            self.push(ItemBody::Tool(Box::new(ToolItem {
-                tool_call_id: id.to_owned(),
-                tool_name: String::new(),
-                block: None,
-                args_stream: String::new(),
-                args: Value::Null,
-                phase: ToolPhase::Running,
-                partial: None,
-                result: None,
-                is_error: false,
-                duration_ms: None,
-                links: Vec::new(),
-            })))
+            self.push(ItemBody::Tool(Box::new(ToolItem::new(
+                id.to_owned(),
+                String::new(),
+                None,
+                Value::Null,
+                ToolPhase::Running,
+            ))))
         });
         self.touch(idx);
         if let ItemBody::Tool(t) = &mut self.items[idx].body {
