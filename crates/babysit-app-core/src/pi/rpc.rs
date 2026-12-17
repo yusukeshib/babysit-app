@@ -260,9 +260,8 @@ impl Framed<'_> {
 /// command response: from its first keys when they say so
 /// ([`response_head`]), never parsing a response told that way; otherwise
 /// by parsing it, unless it has no `"response"` string at all. The one
-/// test of a response for every reader of raw output lines: the earlier
-/// output a deck transcript reads, the dialog scan before its window, and
-/// the failed answers a controlled transcript's history keeps.
+/// test of a response for every reader of raw output lines (the dialog
+/// scan before a window).
 pub fn read_response(bytes: &[u8]) -> Framed<'_> {
     const RESPONSE: &[u8] = b"\"response\"";
     if response_head(bytes).is_some() {

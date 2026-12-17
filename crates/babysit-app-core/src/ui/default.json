@@ -1003,6 +1003,25 @@
             ]
           },
           {
+            "id": "settings-quiet",
+            "type": "column",
+            "gap": 8,
+            "children": [
+              {
+                "id": "settings-quiet-row",
+                "type": "row",
+                "gap": 8,
+                "align": "center",
+                "children": [
+                  { "id": "settings-quiet-label", "type": "text", "text": "Records the Agent Does Not Display", "grow": true, "truncate": true },
+                  { "id": "settings-quiet-show", "type": "button", "label": "Show", "variant": "tinted", "visible": "!$.current.quiet_shown", "action": "show_quiet_records" },
+                  { "id": "settings-quiet-hide", "type": "button", "label": "Hide", "variant": "tinted", "visible": "$.current.quiet_shown", "action": "hide_quiet_records" }
+                ]
+              },
+              { "id": "settings-quiet-help", "type": "text", "text": "Gray rows in transcripts: messages the agent keeps from its own view (display: false) and records it does not show, such as turn starts, command responses and usage entries. Unknown records always show.", "style": "secondary" }
+            ]
+          },
+          {
             "id": "settings-hidden-hosts",
             "type": "column",
             "gap": 8,
@@ -1499,10 +1518,11 @@
           {
             "id": "raw-head",
             "type": "row",
-            "gap": 6,
+            "gap": 8,
             "children": [
-              { "id": "raw-type", "type": "text", "text": "{{ item.type }}", "style": "code_tertiary" },
-              { "id": "raw-count", "type": "text", "text": "× {{ item.count }}", "style": "code_tertiary", "visible": "item.grouped" }
+              { "id": "raw-type", "type": "text", "text": "{{ item.label }}", "style": "code_secondary" },
+              { "id": "raw-count", "type": "text", "text": "× {{ item.count }}", "style": "code_secondary", "visible": "item.grouped" },
+              { "id": "raw-preview", "type": "text", "text": "{{ item.preview }}", "style": "secondary", "truncate": true, "grow": true }
             ]
           },
           { "id": "raw-json", "type": "raw_json", "value": "item.record", "max_lines": 40, "visible": "!item.grouped" },

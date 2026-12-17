@@ -849,7 +849,9 @@ fn open_live_and_resume_by_offset() {
                 .items
                 .iter()
                 .filter(|i| match &i.body {
-                    ItemBody::Raw { .. } => true,
+                    // Rows of records pi does not show (`turn_start`,
+                    // responses, ...) are whole records, not garbled.
+                    ItemBody::Raw { .. } => !i.quiet(),
                     ItemBody::Text { text } => text != "fake-pi: ready",
                     _ => false,
                 })

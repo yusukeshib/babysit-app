@@ -455,6 +455,10 @@ impl Engine {
                 self.show_host(&host);
                 Ok(())
             }
+            Action::ShowQuietRecords { shown } => {
+                self.show_quiet_records(shown);
+                Ok(())
+            }
             Action::Reconnect => {
                 self.reconnect();
                 Ok(())

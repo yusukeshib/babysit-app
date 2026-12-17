@@ -1342,16 +1342,34 @@ fn feeding_records_updates_the_data_model() {
     assert_eq!(d["session"]["running"], true);
     assert_eq!(d["session"]["offset"], 123);
     assert_eq!(d["current"]["streaming"], true);
-    let items: Vec<&Value> = d["current"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i["kind"] != "notice")
-        .collect();
+    let content = |d: &Value| -> Vec<Value> {
+        d["current"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] != "notice")
+            .cloned()
+            .collect()
+    };
+    // `agent_start` (pi does not show it) is left out by default.
+    assert_eq!(d["current"]["quiet_shown"], false);
+    let items = content(&d);
     assert_eq!(items[0]["text"], "hello");
     assert_eq!(items[1]["kind"], "assistant");
     assert_eq!(items[1]["text"], "Hi there");
     assert_eq!(items[1]["placeholder"], true);
+    // Shown on the user's word: every record is there.
+    deck.act(json!({"name": "show_quiet_records", "shown": true}))
+        .unwrap();
+    let d = deck.wait_data("quiet rows", |d| d["current"]["quiet_shown"] == true);
+    let items = content(&d);
+    assert_eq!(items[0]["text"], "hello");
+    assert_eq!(items[1]["label"], "agent_start", "every record is shown");
+    assert_eq!(items[2]["kind"], "assistant");
+    deck.act(json!({"name": "show_quiet_records", "shown": false}))
+        .unwrap();
+    let d = deck.wait_data("no quiet rows", |d| d["current"]["quiet_shown"] == false);
+    assert_eq!(content(&d).len(), 2);
 }
 
 /// Resolves an action of the built-in definition like the window does
@@ -3427,8 +3445,13 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         step(&deck, &mut rx, &mut client, move |e| {
             e.prepend_history(earlier, 0)
         });
+        // The records a transcript omits change nothing, not even the key
+        // source: the history does not keep them.
         let mut parsed = Transcript::new();
-        for f in &frames {
+        for f in frames
+            .iter()
+            .filter(|f| !crate::pi::omitted(&Line::parse(&f.bytes)))
+        {
             Update::Frame {
                 bytes: f.bytes.clone(),
                 start: f.start,
@@ -6644,9 +6667,6 @@ fn outbox_prompts_are_expected_again_when_the_driver_starts_over() {
         .unwrap();
     let d = deck.wait_data("the entry", |d| !outbox(d).is_empty());
     let key = outbox(&d)[0]["key"].as_str().unwrap().to_owned();
-    let answer = json!({"id": key, "type": "response", "command": "prompt",
-        "success": true})
-    .to_string();
     let (forgot, expected) = deck.h.with(move |e| {
         let Some(Body::Deck { controller, .. }) = e.open.as_ref().map(|o| &o.body) else {
             panic!("a deck session")
@@ -6654,13 +6674,9 @@ fn outbox_prompts_are_expected_again_when_the_driver_starts_over() {
         let crate::agent::Controller::Pi(sync) = controller.clone();
         // What the driver does when it starts over, then reports.
         sync.borrow_mut().resync();
-        let mut forgetful = sync.borrow().clone();
-        let forgot = forgetful.on_line(Line::parse(answer.as_bytes())).is_none();
+        let forgot = !sync.borrow().is_ours(&key);
         e.apply_updates(vec![Update::State(ConnState::Connecting)]);
-        let expected = sync
-            .borrow_mut()
-            .on_line(Line::parse(answer.as_bytes()))
-            .is_some();
+        let expected = sync.borrow().is_ours(&key);
         (forgot, expected)
     });
     assert!(forgot, "forgotten on starting over");
@@ -7841,9 +7857,9 @@ fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset(
 }
 
 /// A deck transcript's mirror records only the lines its history keeps:
-/// not those the reducer ignores (`turn_start`, `turn_end`, `agent_end`)
-/// nor the `toolResult` messages (they give the same items). After a
-/// restart it shows the same transcript.
+/// not the records a transcript omits (`turn_end`, `agent_end`, the
+/// `toolResult` messages: they repeat what it shows), but every other
+/// (`turn_start`). After a restart it shows the same transcript.
 #[test]
 fn a_deck_mirror_records_only_what_its_history_keeps() {
     let dir = scratch_store("mirror-kept");
@@ -7883,8 +7899,8 @@ fn a_deck_mirror_records_only_what_its_history_keeps() {
     stop(deck, &dir);
     let file = std::fs::read(mirror_file(&dir, "local", "s1")).unwrap();
     let has = |s: &str| file.windows(s.len()).any(|w| w == s.as_bytes());
-    assert!(has("first answer") && has("tool_execution_end"));
-    for s in ["turn_start", "turn_end", "agent_end", "toolResult"] {
+    assert!(has("first answer") && has("tool_execution_end") && has("turn_start"));
+    for s in ["turn_end", "agent_end", "toolResult"] {
         assert!(!has(s), "{s} recorded");
     }
 

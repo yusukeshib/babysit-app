@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::agent::{
     AgentCommand, Capabilities, CommandResponse, Encoded, Keep, LineFacts, RawKind, Unsupported,
 };
-use crate::pi::rpc::{Framed, Kind, Line, Response, StreamingBehavior, command, read_response};
+use crate::pi::rpc::{Kind, Line, Response, StreamingBehavior, command};
 
 /// `$.session.kind_label` of pi sessions (controlled or not: the header
 /// looks the same whether the app controls the session or only reads it).
@@ -112,13 +112,12 @@ pub fn command_name(cmd: &Value) -> String {
 }
 
 /// What the engine needs to know about `line`: what a rebuild needs of it
-/// (the reducer ignores `agent_end`, `turn_start` and `turn_end`; a
-/// controlled transcript's history leaves out the `toolResult` messages,
-/// see [`crate::pi::deck_history_skips`]; a message's `message_update`s go
-/// at its `message_end` unless it calls tools), its command response on a
-/// controlled session, and whether a run settled.
+/// (not the records a transcript omits, see [`crate::pi::omitted`]; a
+/// message's `message_update`s go at its `message_end` unless it calls
+/// tools), its command response on a controlled session, and whether a
+/// run settled.
 pub fn facts(line: &Line, controlled: bool) -> LineFacts {
-    let keep = keep(line, controlled);
+    let keep = keep(line);
     let Line::Json(r) = line else {
         return LineFacts {
             keep,
@@ -138,23 +137,17 @@ pub fn facts(line: &Line, controlled: bool) -> LineFacts {
 }
 
 /// What a transcript's history keeps of `line` (see [`facts`]).
-pub fn keep(line: &Line, controlled: bool) -> Keep {
+pub fn keep(line: &Line) -> Keep {
     let Line::Json(r) = line else {
         return Keep::Line;
     };
     match &r.kind {
-        _ if controlled && crate::pi::deck_history_skips(line) => Keep::Skip,
-        Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd => Keep::Skip,
+        _ if crate::pi::omitted(line) => Keep::Skip,
         Kind::MessageStart(_) => Keep::MessageStart,
         Kind::MessageUpdate(ev) => Keep::MessageUpdate {
             needed: ev.kind.starts_with("toolcall"),
         },
         Kind::MessageEnd(_) => Keep::MessageEnd,
-        // The options pi offers are asked for again on every attachment
-        // and are only of use while the session runs (see
-        // `crate::agent::ModelSettingsData`): a rebuild keeps those of the
-        // transcript it replaces (`PiState::keep_status_of`).
-        Kind::Response(r) if is_options_command(r.command.as_deref()) => Keep::Skip,
         _ => Keep::Line,
     }
 }
@@ -175,18 +168,6 @@ fn response(r: &Response) -> CommandResponse {
         error: r.error.clone(),
         data: r.data.clone(),
     }
-}
-
-/// Whether `line` is a pi command response that failed (a response is
-/// told as everywhere, by [`read_response`]).
-pub fn is_failed_response(line: &[u8]) -> bool {
-    let parsed = match read_response(line) {
-        Framed::Other(_) => return false,
-        // Told from its first keys: whether it failed takes the parse.
-        Framed::Response => Line::parse(line),
-        Framed::Parsed(parsed) => parsed,
-    };
-    parsed.response().is_some_and(|r| !r.success)
 }
 
 /// The steering and follow-up texts a `clear_queue` took, from its
@@ -327,11 +308,14 @@ mod tests {
         );
         assert_eq!(facts(resp, false).response, None);
         assert!(facts(json!({"type": "agent_settled"}), false).run_settled);
+        // The omitted records go; every other is kept.
         assert_eq!(facts(json!({"type": "turn_end"}), false).keep, Keep::Skip);
+        assert_eq!(facts(json!({"type": "agent_end"}), false).keep, Keep::Skip);
+        assert_eq!(facts(json!({"type": "turn_start"}), false).keep, Keep::Line);
         let tool_result = json!({"type": "message_end",
             "message": {"role": "toolResult", "content": []}});
         assert_eq!(facts(tool_result.clone(), true).keep, Keep::Skip);
-        assert_eq!(facts(tool_result, false).keep, Keep::MessageEnd);
+        assert_eq!(facts(tool_result, false).keep, Keep::Skip);
         let update = |kind: &str| {
             json!({"type": "message_update",
             "assistantMessageEvent": {"type": kind, "contentIndex": 0}})
@@ -344,21 +328,6 @@ mod tests {
             facts(update("text_delta"), false).keep,
             Keep::MessageUpdate { needed: false }
         );
-        assert!(
-            AgentId::Pi
-                .is_failed_response(br#"{"type":"response","command":"prompt","success":false}"#)
-        );
-        assert!(
-            !AgentId::Pi
-                .is_failed_response(br#"{"type":"response","command":"prompt","success":true}"#)
-        );
-        // Told from its first keys, then parsed for `success`.
-        assert!(AgentId::Pi.is_failed_response(
-            br#"{"id":"k-1","type":"response","command":"prompt","success":false,"error":"x"}"#
-        ));
-        assert!(!AgentId::Pi.is_failed_response(
-            br#"{"type":"message_end","message":{"role":"user","content":"\"response\""}}"#
-        ));
     }
 
     /// A model option's value is `<provider>/<modelId>`, split at the first

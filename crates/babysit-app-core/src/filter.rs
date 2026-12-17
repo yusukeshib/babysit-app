@@ -449,6 +449,11 @@ pub struct SavedState {
     /// the filter: Reset Filter keeps them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_hosts: Vec<String>,
+    /// Transcripts show the rows of what the agent's own interface does
+    /// not display ([`crate::transcript::Item::quiet`]); off (they are
+    /// left out) by default.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub show_quiet_records: bool,
 }
 
 /// A process's view as saved in the state file.
@@ -496,6 +501,7 @@ impl SavedState {
             "hosts",
             "process_view",
             "hidden_hosts",
+            "show_quiet_records",
         ];
         known.extend(Self::RETIRED_FIELDS);
         let mut dropped = unknown_keys(&fields, &known, "");
@@ -518,6 +524,13 @@ impl SavedState {
                 .unwrap_or_default(),
             hidden_hosts: field(&fields, "hidden_hosts", "hidden_hosts", &mut dropped)
                 .unwrap_or_default(),
+            show_quiet_records: field(
+                &fields,
+                "show_quiet_records",
+                "show_quiet_records",
+                &mut dropped,
+            )
+            .unwrap_or_default(),
         };
         Ok((state, dropped))
     }

@@ -119,6 +119,9 @@ pub(super) struct SessionList {
     /// Offline; persisted), in the order they were hidden (see
     /// [`Self::hides_host`]).
     pub(super) hidden_hosts: Vec<String>,
+    /// Transcripts show the rows of what the agent's interface does not
+    /// display (persisted; see [`crate::transcript::Item::quiet`]).
+    pub(super) quiet_shown: bool,
     /// `babysit hosts` has answered once: `hosts` is the host set.
     pub(super) hosts_read: bool,
     /// This machine's tailnet host (`ts://<name>`), once babysit has told
@@ -203,6 +206,7 @@ impl SessionList {
             hosts: Vec::new(),
             offline_hosts: BTreeSet::new(),
             hidden_hosts: state.hidden_hosts,
+            quiet_shown: state.show_quiet_records,
             hosts_read: false,
             this_host: None,
             list_error: None,
@@ -475,6 +479,7 @@ impl SessionList {
             hosts: self.configured_hosts.clone(),
             process_view: self.process_view,
             hidden_hosts: self.hidden_hosts.clone(),
+            show_quiet_records: self.quiet_shown,
         };
         // Whole or not at all: a crash or a full disk while writing leaves
         // the old file, never a part.
@@ -962,6 +967,17 @@ impl Engine {
         self.list.hidden_hosts.retain(|h| h != host);
         if self.list.hidden_hosts.len() != before {
             self.save_state();
+        }
+    }
+
+    /// Shows or leaves out the rows of what the agent's interface does not
+    /// display, in every transcript ([`crate::transcript::Item::quiet`]).
+    /// Saved.
+    pub(super) fn show_quiet_records(&mut self, shown: bool) {
+        if self.list.quiet_shown != shown {
+            self.list.quiet_shown = shown;
+            self.save_state();
+            self.mark();
         }
     }
 

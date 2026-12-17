@@ -311,8 +311,9 @@ pub struct DialogChoice<'a> {
     index: usize,
 }
 
-/// Records shown as JSON: consecutive unknown records of one type are
-/// grouped.
+/// Records shown as they are: those the transcript shows no other way
+/// (unknown ones, and those such as `turn_start` that change nothing else
+/// in it). Consecutive records of one label for one reason are grouped.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RawItem<'a> {
     key: u64,
@@ -320,6 +321,12 @@ pub struct RawItem<'a> {
     /// The record type.
     #[serde(rename = "type")]
     record_type: &'a Value,
+    /// What it is headed with: the record type, or for an
+    /// `entry_appended` its entry's type (e.g. `usage`).
+    label: String,
+    /// The last record's fields but its type, as one line of compact
+    /// JSON (empty when there are none).
+    preview: &'a str,
     /// Why it is shown raw.
     reason: &'a str,
     /// How many records, whether more than one, all of them and the
@@ -508,12 +515,19 @@ impl Item {
                     record: raw,
                 })
             }
-            ItemBody::Raw { records, reason } => {
+            ItemBody::Raw {
+                records,
+                reason,
+                preview,
+                ..
+            } => {
                 let last = records.last().unwrap_or(&NULL);
                 ItemData::Raw(RawItem {
                     key,
                     kind: RawKind,
                     record_type: last.get("type").unwrap_or(&NULL),
+                    label: super::raw_label(last),
+                    preview,
                     reason,
                     count: records.len(),
                     grouped: records.len() > 1,

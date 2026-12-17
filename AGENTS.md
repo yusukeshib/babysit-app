@@ -4,6 +4,35 @@ Guidance for coding agents working on babysit-app. Build, test and release
 steps are in [docs/development.md](docs/development.md); the UI definition
 format is in [docs/ui-definition.md](docs/ui-definition.md).
 
+## Transparency above all
+
+The app's first principle ([docs/design.md](docs/design.md#principles)):
+the user must be able to see everything that happens. Every message,
+event and record the agents and their tools send is shown, including
+messages sent for the model only (`display: false`), extension entries
+(`entry_appended`) and events the app does not know.
+
+- Never drop, filter or hide something because it looks redundant,
+  internal, noisy or unknown. Do not propose it either.
+- Presentation (font, color, collapsing, grouping) may change how
+  something reads, never whether it can be seen.
+- When this conflicts with another principle or a request for a cleaner
+  view, transparency wins; ask the user before going against it.
+- The one exception the user chose, as a compromise to revisit: the gray
+  rows (`Item::quiet`) are hidden by default behind a Settings choice
+  ([docs/design.md](docs/design.md#principles)). Do not widen it: unknown
+  records and anything the agent displays always show.
+
+## babysit is not pi's
+
+babysit runs and records any command, not only pi or coding agents; its
+features (`--skip-json`, `send --key`, ...) are generic. Everything that
+knows pi or another agent (what its records mean, which are duplicates,
+how to show them) belongs in this app
+([docs/architecture.md](docs/architecture.md#decisions)). Never solve an
+app problem by teaching babysit an agent's format; ask the user before
+proposing any babysit change for the app.
+
 ## Seeing what the app shows
 
 An agent cannot capture the screen (`screencapture` has no permission), so

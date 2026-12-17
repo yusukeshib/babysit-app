@@ -857,6 +857,9 @@ fn message_body(msg: &Message, raw: &Value, streaming: bool) -> ItemBody {
     }
 }
 
+/// Why a record pi's terminal interface does not show is shown as it is.
+const NOT_SHOWN_BY_PI: &str = "not shown by pi's terminal interface";
+
 /// Applies one line to the transcript.
 pub fn apply(t: &mut Transcript, line: &Line) {
     let record = match line {
@@ -866,6 +869,25 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         }
         Line::Json(r) => r,
     };
+    // Records that change no item of the transcript (pi's terminal
+    // interface does not show them) are still shown as they are, so
+    // nothing that happens is hidden; but the ones a transcript omits,
+    // duplicates of what it shows (see `TRANSCRIPT_SKIP`), wherever they
+    // were read. (`agent_end` and `turn_end` change nothing; a
+    // `toolResult` message adds to its tool item what that lacks.)
+    if !crate::pi::omitted(line)
+        && matches!(
+            record.kind,
+            Kind::Response(_)
+                | Kind::AgentStart
+                | Kind::AgentSettled { .. }
+                | Kind::TurnStart
+                | Kind::ThinkingLevelChanged { .. }
+                | Kind::QueueUpdate(_)
+        )
+    {
+        t.push_quiet(record.raw.clone(), NOT_SHOWN_BY_PI);
+    }
     match &record.kind {
         Kind::Response(r) => {
             if r.command.as_deref() == Some("get_session_stats") {
@@ -956,7 +978,13 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             if is_compaction(&record.raw) {
                 t.compacted();
             }
-            t.push_unknown(record.raw.clone())
+            // An entry appended to the session file (an extension's
+            // `usage`, ...): pi's terminal interface does not show it.
+            if record.raw["type"] == "entry_appended" {
+                t.push_quiet(record.raw.clone(), NOT_SHOWN_BY_PI);
+            } else {
+                t.push_unknown(record.raw.clone());
+            }
         }
         Kind::Malformed { error } => {
             t.push_raw(record.raw.clone(), format!("could not parse: {error}"))

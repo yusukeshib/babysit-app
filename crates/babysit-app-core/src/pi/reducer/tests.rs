@@ -56,11 +56,86 @@ fn tools(t: &Transcript) -> Vec<Value> {
         .collect()
 }
 
+/// The kinds of the items but the rows of records pi's terminal interface
+/// does not show (`turn_start`, command responses, ...; see
+/// `every_record_is_shown`).
 fn kinds(t: &Transcript) -> Vec<String> {
-    t.items
-        .iter()
+    content(t)
         .map(|i| i.to_value()["kind"].as_str().unwrap().to_owned())
         .collect()
+}
+
+/// The items but the rows of records pi's terminal interface does not
+/// show.
+fn content(t: &Transcript) -> impl Iterator<Item = &Item> {
+    t.items.iter().filter(|i| !is_event_row(i))
+}
+
+fn is_event_row(i: &Item) -> bool {
+    let row = matches!(&i.body, ItemBody::Raw { reason, .. } if reason == NOT_SHOWN_BY_PI);
+    assert_eq!(row, matches!(i.body, ItemBody::Raw { .. }) && i.quiet());
+    row
+}
+
+/// Every record is shown: those that change no item (pi's terminal
+/// interface does not show them) as rows of their own, grouped while
+/// consecutive and of one label; only the records a transcript omits
+/// (`TRANSCRIPT_SKIP`, duplicates of what it shows) are not.
+#[test]
+fn every_record_is_shown() {
+    let mut t = Transcript::new();
+    for r in [
+        json!({"type": "agent_start"}),
+        json!({"type": "turn_start"}),
+        json!({"type": "turn_start"}),
+        json!({"type": "response", "id": "x", "command": "get_state", "success": true,
+            "data": {}}),
+        json!({"type": "thinking_level_changed", "level": "high"}),
+        json!({"type": "queue_update", "steering": [], "followUp": []}),
+        json!({"type": "entry_appended", "entry": {"type": "usage", "kind": "cache_warm"}}),
+        json!({"type": "turn_end", "message": {"role": "assistant", "content": []},
+            "toolResults": []}),
+        json!({"type": "agent_end", "messages": []}),
+        json!({"type": "response", "id": "y", "command": "get_messages", "success": true,
+            "data": {"messages": []}}),
+        json!({"type": "agent_settled", "aborted": false}),
+    ] {
+        apply(&mut t, &line(r));
+    }
+    // The preview as JSON: its key order follows serde_json's features.
+    let json = |s: &str| serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
+    let rows: Vec<(String, u64, Value)> = t
+        .items
+        .iter()
+        .map(|i| {
+            let v = i.to_value();
+            (
+                v["label"].as_str().unwrap().to_owned(),
+                v["count"].as_u64().unwrap(),
+                json(v["preview"].as_str().unwrap()),
+            )
+        })
+        .collect();
+    let row = |label: &str, count: u64, preview: &str| (label.to_owned(), count, json(preview));
+    assert_eq!(
+        rows,
+        [
+            row("agent_start", 1, ""),
+            row("turn_start", 2, ""),
+            row(
+                "response",
+                1,
+                r#"{"command":"get_state","data":{},"id":"x","success":true}"#
+            ),
+            row("thinking_level_changed", 1, r#"{"level":"high"}"#),
+            row("queue_update", 1, r#"{"followUp":[],"steering":[]}"#),
+            row("usage", 1, r#"{"kind":"cache_warm"}"#),
+            row("agent_settled", 1, r#"{"aborted":false}"#),
+        ]
+    );
+    // All are what pi's terminal interface does not show: the user may
+    // leave them out.
+    assert!(t.items.iter().all(Item::quiet), "{:#?}", t.items);
 }
 
 #[test]
@@ -380,6 +455,8 @@ fn model_only_custom_messages_are_shown_dimmed() {
         "{:#?}",
         t.items
     );
+    let quiet: Vec<bool> = t.items.iter().map(Item::quiet).collect();
+    assert_eq!(quiet, [true, false, true]);
 }
 
 #[test]
@@ -396,6 +473,8 @@ fn unknown_malformed_and_text_lines_are_shown() {
         apply(&mut t, &Line::parse(raw));
     }
     assert_eq!(kinds(&t), vec!["raw", "raw", "raw", "text", "raw"]);
+    // Never left out, whatever the user chose.
+    assert!(!t.items.iter().any(Item::quiet));
     // Consecutive unknown records of one type are grouped; none is lost.
     let first = t.items[0].to_value();
     assert_eq!(first["type"], "future_event");
@@ -556,7 +635,7 @@ fn queue_updates_replace_the_queue() {
             json!({"type": "queue_update", "steering": ["go left", "and\nthen right"], "followUp": ["sum up"]}),
         ),
     );
-    assert!(t.items.is_empty(), "queue updates are state, not items");
+    assert!(kinds(&t).is_empty(), "queue updates are state, not items");
     let q = &t.to_value()["queue"];
     assert_eq!(q["pending"], true);
     assert_eq!(q["steering_text"], "go left\nand…");
@@ -1627,7 +1706,7 @@ fn message_start_after_its_updates_takes_over_the_placeholder() {
         text_delta("lo"),
     ]);
     assert_eq!(assistant_states(&t), [("Hello".to_owned(), true)]);
-    assert_eq!(t.items[0].to_value()["placeholder"], false);
+    assert_eq!(content(&t).next().unwrap().to_value()["placeholder"], false);
     let t = replay_values(&[
         json!({"type": "agent_start"}),
         text_delta("Hel"),
@@ -1728,7 +1807,7 @@ fn mid_run_window_then_stream_leaves_one_streaming_message() {
 fn streaming_tool_call_only_message_shows_no_lone_ellipsis() {
     let mut t = replay_values(&[json!({"type": "agent_start"}), assistant_start()]);
     // Before any content: shown streaming (`…`).
-    assert_eq!(t.items[0].to_value()["has_content"], true);
+    assert_eq!(content(&t).next().unwrap().to_value()["has_content"], true);
     for r in [
         json!({"type": "message_update", "assistantMessageEvent":
             {"type": "toolcall_start", "contentIndex": 0, "id": "c1", "toolName": "bash"}}),
@@ -1737,7 +1816,7 @@ fn streaming_tool_call_only_message_shows_no_lone_ellipsis() {
     ] {
         apply(&mut t, &line(r));
     }
-    let a = t.items[0].to_value();
+    let a = content(&t).next().unwrap().to_value();
     assert_eq!(a["streaming"], true);
     // The tool item below shows the progress; the message has nothing else.
     assert_eq!(a["has_content"], false);
@@ -1750,7 +1829,7 @@ fn streaming_tool_call_only_message_shows_no_lone_ellipsis() {
         json!({"type": "message_update", "assistantMessageEvent":
             {"type": "toolcall_start", "contentIndex": 1, "id": "c1", "toolName": "bash"}}),
     ]);
-    assert_eq!(t.items[0].to_value()["has_content"], true);
+    assert_eq!(content(&t).next().unwrap().to_value()["has_content"], true);
 }
 
 /// Recorded (pi 1.9.0, its text scrubbed: letters replaced, structure,
@@ -1762,7 +1841,7 @@ const TOOL_RESULTS_FIXTURE: &[u8] =
     include_bytes!("../../../tests/fixtures/pi-session-tool-results.jsonl");
 
 /// The skip rules of the `toolResult` messages in
-/// [`crate::pi::TRANSCRIPT_SKIP`] and [`crate::pi::DECK_SKIP`].
+/// [`crate::pi::TRANSCRIPT_SKIP`].
 const TOOL_RESULT_RULES: &[&str] = &[
     "type=message_start,message.role=toolResult",
     "type=message_end,message.role=toolResult",
@@ -1777,7 +1856,6 @@ const TOOL_RESULT_RULES: &[&str] = &[
 fn tool_result_messages_add_nothing_to_the_items() {
     for rule in TOOL_RESULT_RULES {
         assert!(crate::pi::TRANSCRIPT_SKIP.contains(rule));
-        assert!(crate::pi::DECK_SKIP.contains(rule));
     }
     for (name, fixture) in [
         ("pi-session", FIXTURE),
@@ -1894,7 +1972,7 @@ fn model_settings_come_from_pis_answers() {
             ],
         })
     );
-    assert!(t.items.is_empty(), "answers make no items");
+    assert!(kinds(&t).is_empty(), "answers make no items");
 
     // A level reported by pi (any client's change) shows at once.
     apply(
@@ -1904,7 +1982,7 @@ fn model_settings_come_from_pis_answers() {
     let s = t.model_settings();
     assert_eq!(s.thinking.as_ref().unwrap().label, "thinking off");
     assert!(s.thinking_levels[0].checked);
-    assert!(t.items.is_empty(), "no raw record for it");
+    assert!(kinds(&t).is_empty(), "no raw record for it");
 
     // An accepted model change shows at once; the levels known were the
     // old model's, and a model without reasoning has none.
@@ -1934,7 +2012,7 @@ fn failed_option_answers_are_silent_and_refused_changes_are_notices() {
             ),
         );
     }
-    assert!(t.items.is_empty());
+    assert!(kinds(&t).is_empty());
     assert_eq!(t.pi().models, None);
     apply(
         &mut t,
@@ -1950,16 +2028,15 @@ fn failed_option_answers_are_silent_and_refused_changes_are_notices() {
 /// asked for again on every attachment); a rebuild keeps those of the
 /// transcript it replaces, the levels only for the same model.
 #[test]
-fn option_answers_are_skipped_by_the_history_and_kept_by_rebuilds() {
+fn option_answers_are_kept_by_the_history_and_rebuilds() {
     use crate::agent::Keep;
     let models = resp("get_available_models", json!({"models": []}));
     let levels = resp("get_available_thinking_levels", json!({"levels": []}));
     let state = resp("get_state", json!({}));
-    for controlled in [false, true] {
-        assert_eq!(crate::pi::agent::keep(&models, controlled), Keep::Skip);
-        assert_eq!(crate::pi::agent::keep(&levels, controlled), Keep::Skip);
-        assert_eq!(crate::pi::agent::keep(&state, controlled), Keep::Line);
-    }
+    // Shown and kept, as every record a transcript does not omit.
+    assert_eq!(crate::pi::agent::keep(&models), Keep::Line);
+    assert_eq!(crate::pi::agent::keep(&levels), Keep::Line);
+    assert_eq!(crate::pi::agent::keep(&state), Keep::Line);
 
     let opus = model("anthropic", "claude-opus-5-5", None, true);
     let mut old = Transcript::new();
@@ -2152,7 +2229,7 @@ fn an_answer_marks_only_a_pending_dialog() {
         &line(json!({"type": "agent_settled", "aborted": false})),
     );
     assert!(!t.extension_ui_responded("d1", &json!({"confirmed": true})));
-    assert_eq!(t.items[0].to_value()["response"], "closed");
+    assert_eq!(content(&t).next().unwrap().to_value()["response"], "closed");
     apply(
         &mut t,
         &line(
