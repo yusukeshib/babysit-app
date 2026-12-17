@@ -18,6 +18,8 @@ mod interpret;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]
+mod ios_files;
+#[cfg(target_os = "ios")]
 mod ios_forward;
 #[cfg(target_os = "ios")]
 mod ios_network;

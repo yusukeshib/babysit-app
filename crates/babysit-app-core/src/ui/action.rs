@@ -519,6 +519,15 @@ pub enum ActionSpec {
         /// The text, trimmed (nothing to copy is an error).
         text: Text,
     },
+    /// Choose files to attach to the prompt being written: a file picker
+    /// (the Files app's on iOS, an Open panel on the Mac) whose files go
+    /// into the textarea `value` as files dropped on a `drop_files`
+    /// container do (uploaded first to a session on another host). Nothing
+    /// goes in while that textarea is hidden or disabled.
+    AttachFiles {
+        /// Id of the textarea of `layout` the files go into.
+        value: String,
+    },
     /// Load the output before what the open transcript shows
     /// (its `earlier` row), e.g. as the transcript list's
     /// `on_reach_start`. Does nothing when there is none, or while it
@@ -942,6 +951,7 @@ impl ActionSpec {
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
             ActionSpec::DismissToast { .. } => "dismiss_toast",
             ActionSpec::CopyText { .. } => "copy_text",
+            ActionSpec::AttachFiles { .. } => "attach_files",
             ActionSpec::LoadEarlier { .. } => "load_earlier",
         }
     }
@@ -1155,6 +1165,9 @@ pub enum LocalAction {
     DismissToast { key: String },
     /// Put `text` on the clipboard.
     CopyText { text: String },
+    /// Choose files with a file picker and put them into the textarea
+    /// `input` as dropped files.
+    AttachFiles { input: String },
     /// Show the session shown before the current one (the window's
     /// history).
     GoBack,
@@ -1462,6 +1475,9 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::CopyText { text } => Local(LocalAction::CopyText {
             text: text.text(scope).ok_or("copy_text: `text` is empty")?,
         }),
+        ActionSpec::AttachFiles { value } => Local(LocalAction::AttachFiles {
+            input: value.clone(),
+        }),
         ActionSpec::DismissToast { .. } => Local(LocalAction::DismissToast {
             key: from_item("no `key` (needs one or a toast item)")?,
         }),
@@ -1610,6 +1626,7 @@ mod tests {
                 "dismiss_update",
                 "dismiss_toast",
                 "copy_text",
+                "attach_files",
                 "load_earlier",
             ]
         );
@@ -1680,6 +1697,10 @@ mod tests {
         assert_eq!(
             args("send_prompt"),
             [("input".into(), false, ArgKind::Plain)]
+        );
+        assert_eq!(
+            args("attach_files"),
+            [("value".into(), true, ArgKind::Plain)]
         );
         assert_eq!(args("send_rpc"), [("rpc".into(), true, ArgKind::Json)]);
         assert_eq!(args("new_session"), [("host".into(), true, ArgKind::Text)]);
@@ -2051,6 +2072,17 @@ mod tests {
             ),
             LocalAction::CopyText {
                 text: r#"{"host":"ts://m","id":"a"}"#.into()
+            }
+        );
+        // attach_files: the textarea named, as written (no session needed).
+        assert_eq!(
+            local(
+                json!({"name": "attach_files", "value": "input"}),
+                scope,
+                None
+            ),
+            LocalAction::AttachFiles {
+                input: "input".into()
             }
         );
         assert_eq!(
