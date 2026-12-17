@@ -1434,32 +1434,6 @@
       }
     },
     {
-      "name": "system-message",
-      "match": { "kind": "message", "type": "system" },
-      "layout": { "id": "system", "type": "text", "text": "system prompt", "style": "tertiary" }
-    },
-    {
-      "name": "custom-message",
-      "match": { "kind": "message", "type": "custom" },
-      "layout": {
-        "id": "custom",
-        "type": "collapsible",
-        "gap": 6,
-        "children": [
-          {
-            "id": "custom-head",
-            "type": "row",
-            "gap": 8,
-            "children": [
-              { "id": "custom-role", "type": "text", "text": "{{ item.role }}", "style": "code", "tint": "purple" },
-              { "id": "custom-preview", "type": "text", "text": "{{ item.text }}", "style": "body", "truncate": true, "grow": true }
-            ]
-          },
-          { "id": "custom-text", "type": "text", "text": "{{ item.text }}", "style": "body" }
-        ]
-      }
-    },
-    {
       "name": "message",
       "match": { "kind": "message" },
       "layout": {
@@ -1472,11 +1446,11 @@
             "type": "row",
             "gap": 8,
             "children": [
-              { "id": "message-role", "type": "text", "text": "{{ item.role }}", "style": "code_tertiary" },
-              { "id": "message-preview", "type": "text", "text": "{{ item.text }}", "style": "code_tertiary", "truncate": true, "grow": true }
+              { "id": "message-role", "type": "text", "text": "{{ item.role }}", "style": "code", "tint": "purple" },
+              { "id": "message-preview", "type": "text", "text": "{{ item.text }}", "style": "body", "truncate": true, "grow": true }
             ]
           },
-          { "id": "message-text", "type": "text", "text": "{{ item.text }}", "style": "code_secondary" }
+          { "id": "message-text", "type": "text", "text": "{{ item.text }}", "style": "body" }
         ]
       }
     },
