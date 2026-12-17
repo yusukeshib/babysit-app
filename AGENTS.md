@@ -4,6 +4,21 @@ Guidance for coding agents working on babysit-app. Build, test and release
 steps are in [docs/development.md](docs/development.md); the UI definition
 format is in [docs/ui-definition.md](docs/ui-definition.md).
 
+## Transparency above all
+
+The app's first principle ([docs/design.md](docs/design.md#principles)):
+the user must be able to see everything that happens. Every message,
+event and record the agents and their tools send is shown, including
+messages sent for the model only (`display: false`), extension entries
+(`entry_appended`) and events the app does not know.
+
+- Never drop, filter or hide something because it looks redundant,
+  internal, noisy or unknown. Do not propose it either.
+- Presentation (font, color, collapsing, grouping) may change how
+  something reads, never whether it can be seen.
+- When this conflicts with another principle or a request for a cleaner
+  view, transparency wins; ask the user before going against it.
+
 ## Seeing what the app shows
 
 An agent cannot capture the screen (`screencapture` has no permission), so

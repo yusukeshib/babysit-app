@@ -3,6 +3,12 @@
 A Mac and iOS app for watching and steering coding agents: every
 [babysit](https://github.com/yusukeshib/babysit) session on every host.
 
+Transparency comes first: the app shows everything the agents and their
+tools send, so you can see all that happens. Nothing is dropped or hidden
+because it looks redundant, internal or unknown; presentation may change
+how something reads, never whether it can be seen. See
+[Design](docs/design.md#principles).
+
 ## Install
 
 - Mac: download `babysit-app-<version>-arm64.dmg` from the
