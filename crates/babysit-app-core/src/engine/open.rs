@@ -2835,13 +2835,15 @@ impl Replay {
 /// the transcript it replaces, knows and the output does not: the dialogs'
 /// expiry (see [`Transcript::carry_dialog_stamps`]), and the dialogs the
 /// app answered (`answered`, by request id; pi says nothing when a dialog
-/// is answered).
+/// is answered). Items equal to `old`'s keep their revisions
+/// ([`Transcript::keep_revs_of`]): only what changed is published again.
 fn rebuilt(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript {
     let mut t = replay_from(replay.from.unwrap_or(0), old.agent());
     replay.history.replay(&mut t);
     t.carry_dialog_stamps(old);
     let pending = t.pending_dialogs();
     mark_answered(&mut t, &pending, answered);
+    t.keep_revs_of(old);
     t
 }
 
@@ -3473,5 +3475,32 @@ mod tests {
         );
         assert_eq!(live.t.to_value(), rebuild(&live.replay).to_value());
         assert!(!live.replay.trim(1500, &mut live.t, &Answered::default()));
+    }
+
+    /// Loading earlier output rebuilds the transcript, but the items shown
+    /// before keep their revisions: only the earlier ones are published.
+    #[test]
+    fn loading_earlier_output_keeps_the_revisions_of_items_shown() {
+        let pad = "x".repeat(200);
+        let mut live = Live::new(1500);
+        for i in 0..12 {
+            live.line(user(&format!("{i} {pad}")));
+        }
+        assert!(live.replay.from.is_some());
+        let before: HashMap<u64, u64> = live.t.items.iter().map(|i| (i.key, i.rev())).collect();
+        live.load_all(|_| true);
+        let mut kept = 0;
+        for item in &live.t.items {
+            match before.get(&item.key) {
+                Some(rev) => {
+                    assert_eq!(item.rev(), *rev, "item {} kept its revision", item.key);
+                    kept += 1;
+                }
+                None => assert!(!before.values().any(|r| *r == item.rev())),
+            }
+        }
+        assert_eq!(kept, before.len());
+        assert!(live.t.items.len() > kept);
+        assert_eq!(live.t.to_value(), rebuild(&live.replay).to_value());
     }
 }

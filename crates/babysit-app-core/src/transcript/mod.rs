@@ -358,6 +358,23 @@ impl Transcript {
         self.agent.keep_status_of(&old.agent);
     }
 
+    /// Gives each item equal to an item of `old` (same key and content;
+    /// a rebuild from the same lines keys them the same) `old`'s
+    /// [`Item::rev`], so a rebuilt transcript publishes only the items that
+    /// changed: loading earlier output rebuilds every item, and without
+    /// this every row (images included) would be built and sent again.
+    pub(crate) fn keep_revs_of(&mut self, old: &Transcript) {
+        let old: std::collections::HashMap<u64, &Item> =
+            old.items.iter().map(|i| (i.key, i)).collect();
+        for item in &mut self.items {
+            if let Some(o) = old.get(&item.key)
+                && o.body == item.body
+            {
+                item.rev = o.rev;
+            }
+        }
+    }
+
     /// Sets what the keys of the next new items derive from: `source`
     /// (shifted left by [`SUB_BITS`]) plus a count of the items created from
     /// it. Callers use an odd `2 * offset + 1` for the line starting at
