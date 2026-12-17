@@ -186,6 +186,8 @@ pub enum Symbol {
     FilePlus,
     /// A folder (a directory listed).
     Folder,
+    /// A wrench (any other tool).
+    Tool,
 }
 
 impl Symbol {

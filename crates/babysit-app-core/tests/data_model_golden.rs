@@ -53,7 +53,7 @@
 //! activity (a row of `$.sessions` has `activity` and `busy` after
 //! `running`: null and false, as the recorded list has no `activity`;
 //! nothing else changed), and for tool icons (a tool item has
-//! `tool_symbol` and `has_tool_symbol` after `kind_other`; nothing else
+//! `tool_symbol` after `kind_other`; nothing else
 //! changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
