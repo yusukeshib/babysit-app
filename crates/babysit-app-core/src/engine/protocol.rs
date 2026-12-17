@@ -258,6 +258,13 @@ pub enum Action {
     ShowHost {
         host: String,
     },
+    /// Show (`shown: true`) or leave out the rows of what the agent's
+    /// interface does not display in every transcript (`$.current.items`;
+    /// see [`crate::transcript::Item::quiet`]). Saved in the state file
+    /// (`show_quiet_records`); left out by default.
+    ShowQuietRecords {
+        shown: bool,
+    },
     /// Connect again at once: restart every host's list watcher (its
     /// events stream and backoff) and the open session's connection.
     Reconnect,
@@ -327,6 +334,7 @@ impl Action {
             | Action::ToggleHost { .. }
             | Action::HideHost { .. }
             | Action::ShowHost { .. }
+            | Action::ShowQuietRecords { .. }
             | Action::AddHost { .. }
             | Action::Reconnect
             | Action::NetworkChanged

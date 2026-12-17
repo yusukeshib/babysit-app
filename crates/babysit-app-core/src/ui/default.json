@@ -1003,6 +1003,25 @@
             ]
           },
           {
+            "id": "settings-quiet",
+            "type": "column",
+            "gap": 8,
+            "children": [
+              {
+                "id": "settings-quiet-row",
+                "type": "row",
+                "gap": 8,
+                "align": "center",
+                "children": [
+                  { "id": "settings-quiet-label", "type": "text", "text": "Records the Agent Does Not Display", "grow": true, "truncate": true },
+                  { "id": "settings-quiet-show", "type": "button", "label": "Show", "variant": "tinted", "visible": "!$.current.quiet_shown", "action": "show_quiet_records" },
+                  { "id": "settings-quiet-hide", "type": "button", "label": "Hide", "variant": "tinted", "visible": "$.current.quiet_shown", "action": "hide_quiet_records" }
+                ]
+              },
+              { "id": "settings-quiet-help", "type": "text", "text": "Gray rows in transcripts: messages the agent keeps from its own view (display: false) and records it does not show, such as turn starts, command responses and usage entries. Unknown records always show.", "style": "secondary" }
+            ]
+          },
+          {
             "id": "settings-hidden-hosts",
             "type": "column",
             "gap": 8,

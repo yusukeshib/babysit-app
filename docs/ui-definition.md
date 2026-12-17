@@ -496,6 +496,12 @@ refused.
   (its type; an `entry_appended`'s entry type, e.g. `usage`), `preview`
   (one line of its fields but the type), `count`, `grouped`, `record`
   and `records`.
+- **Gray rows**: `$.current.items` leaves out what the agent's interface
+  does not display (`display: false` messages and the records pi's
+  terminal does not show, never unknown ones) unless
+  `$.current.quiet_shown`; the actions `show_quiet_records` and
+  `hide_quiet_records` set it for every transcript (saved, off by
+  default).
 - **Actions** (a name, or an object with `name` and arguments):
   `send_prompt`, `abort`, `dequeue`, `send_rpc`, `set_model` and
   `set_thinking` (an option of `$.current.model_settings`: its `value`,

@@ -18,6 +18,10 @@ messages sent for the model only (`display: false`), extension entries
   something reads, never whether it can be seen.
 - When this conflicts with another principle or a request for a cleaner
   view, transparency wins; ask the user before going against it.
+- The one exception the user chose, as a compromise to revisit: the gray
+  rows (`Item::quiet`) are hidden by default behind a Settings choice
+  ([docs/design.md](docs/design.md#principles)). Do not widen it: unknown
+  records and anything the agent displays always show.
 
 ## babysit is not pi's
 

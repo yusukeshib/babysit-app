@@ -72,6 +72,21 @@ impl Item {
     pub fn rev(&self) -> u64 {
         self.rev
     }
+
+    /// What the agent's own interface does not display: a message the
+    /// agent marks `display: false`, and the rows of records it does not
+    /// show ([`Transcript::push_quiet`]). Drawn in gray, and left out of
+    /// `$.current.items` unless the user shows them (Settings, Show
+    /// Records the Agent Does Not Display). Never an unknown record.
+    pub fn quiet(&self) -> bool {
+        match &self.body {
+            ItemBody::Raw { quiet, .. } => *quiet,
+            ItemBody::Message { raw, .. } => {
+                raw.get("display").and_then(Value::as_bool) == Some(false)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,6 +147,8 @@ pub enum ItemBody {
     Raw {
         records: Vec<Value>,
         reason: String,
+        /// Records the agent's interface does not show ([`Item::quiet`]).
+        quiet: bool,
         /// The last record's one-line preview ([`raw_preview`]), made when
         /// it was added, not on every data build.
         preview: String,
@@ -436,12 +453,21 @@ impl Transcript {
             preview: raw_preview(&record, RAW_PREVIEW_CHARS),
             records: vec![record],
             reason: reason.into(),
+            quiet: false,
         });
     }
 
-    /// A record of a type the transcript's reducer does not know.
+    /// A record of a type the transcript's reducer does not know: always
+    /// shown.
     pub(crate) fn push_unknown(&mut self, record: Value) {
-        self.push_event(record, "unknown record type");
+        self.push_event(record, "unknown record type", false);
+    }
+
+    /// A record the agent's interface does not show, known to change
+    /// nothing else in the transcript (e.g. pi's `turn_start`): a gray row
+    /// the user can hide ([`Item::quiet`]).
+    pub(crate) fn push_quiet(&mut self, record: Value, why: &str) {
+        self.push_event(record, why, true);
     }
 
     /// A record the transcript shows as it is (`reason` says why): every
@@ -449,19 +475,21 @@ impl Transcript {
     /// transcript (e.g. pi's `turn_start`). It joins the previous item when
     /// that holds records of the same label ([`raw_label`]) for the same
     /// reason.
-    pub(crate) fn push_event(&mut self, record: Value, why: &str) {
+    fn push_event(&mut self, record: Value, why: &str, is_quiet: bool) {
         let label = raw_label(&record);
         if let Some(Item {
             body:
                 ItemBody::Raw {
                     records,
                     reason,
+                    quiet,
                     preview,
                 },
             rev,
             ..
         }) = self.items.last_mut()
             && reason == why
+            && *quiet == is_quiet
             && records.last().map(raw_label) == Some(label)
         {
             *preview = raw_preview(&record, RAW_PREVIEW_CHARS);
@@ -469,7 +497,12 @@ impl Transcript {
             *rev = next_rev();
             return;
         }
-        self.push_raw(record, why);
+        self.push(ItemBody::Raw {
+            preview: raw_preview(&record, RAW_PREVIEW_CHARS),
+            records: vec![record],
+            reason: why.to_owned(),
+            quiet: is_quiet,
+        });
     }
 
     pub fn push_notice(&mut self, level: NoticeLevel, text: impl Into<String>) {

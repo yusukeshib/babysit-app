@@ -72,7 +72,9 @@ fn content(t: &Transcript) -> impl Iterator<Item = &Item> {
 }
 
 fn is_event_row(i: &Item) -> bool {
-    matches!(&i.body, ItemBody::Raw { reason, .. } if reason == NOT_SHOWN_BY_PI)
+    let row = matches!(&i.body, ItemBody::Raw { reason, .. } if reason == NOT_SHOWN_BY_PI);
+    assert_eq!(row, matches!(i.body, ItemBody::Raw { .. }) && i.quiet());
+    row
 }
 
 /// Every record is shown: those that change no item (pi's terminal
@@ -100,7 +102,9 @@ fn every_record_is_shown() {
     ] {
         apply(&mut t, &line(r));
     }
-    let rows: Vec<(String, u64, String)> = t
+    // The preview as JSON: its key order follows serde_json's features.
+    let json = |s: &str| serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
+    let rows: Vec<(String, u64, Value)> = t
         .items
         .iter()
         .map(|i| {
@@ -108,12 +112,11 @@ fn every_record_is_shown() {
             (
                 v["label"].as_str().unwrap().to_owned(),
                 v["count"].as_u64().unwrap(),
-                v["preview"].as_str().unwrap().to_owned(),
+                json(v["preview"].as_str().unwrap()),
             )
         })
         .collect();
-    let row =
-        |label: &str, count: u64, preview: &str| (label.to_owned(), count, preview.to_owned());
+    let row = |label: &str, count: u64, preview: &str| (label.to_owned(), count, json(preview));
     assert_eq!(
         rows,
         [
@@ -130,6 +133,9 @@ fn every_record_is_shown() {
             row("agent_settled", 1, r#"{"aborted":false}"#),
         ]
     );
+    // All are what pi's terminal interface does not show: the user may
+    // leave them out.
+    assert!(t.items.iter().all(Item::quiet), "{:#?}", t.items);
 }
 
 #[test]
@@ -449,6 +455,8 @@ fn model_only_custom_messages_are_shown_dimmed() {
         "{:#?}",
         t.items
     );
+    let quiet: Vec<bool> = t.items.iter().map(Item::quiet).collect();
+    assert_eq!(quiet, [true, false, true]);
 }
 
 #[test]
@@ -465,6 +473,8 @@ fn unknown_malformed_and_text_lines_are_shown() {
         apply(&mut t, &Line::parse(raw));
     }
     assert_eq!(kinds(&t), vec!["raw", "raw", "raw", "text", "raw"]);
+    // Never left out, whatever the user chose.
+    assert!(!t.items.iter().any(Item::quiet));
     // Consecutive unknown records of one type are grouped; none is lost.
     let first = t.items[0].to_value();
     assert_eq!(first["type"], "future_event");

@@ -1342,17 +1342,34 @@ fn feeding_records_updates_the_data_model() {
     assert_eq!(d["session"]["running"], true);
     assert_eq!(d["session"]["offset"], 123);
     assert_eq!(d["current"]["streaming"], true);
-    let items: Vec<&Value> = d["current"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i["kind"] != "notice")
-        .collect();
+    let content = |d: &Value| -> Vec<Value> {
+        d["current"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] != "notice")
+            .cloned()
+            .collect()
+    };
+    // `agent_start` (pi does not show it) is left out by default.
+    assert_eq!(d["current"]["quiet_shown"], false);
+    let items = content(&d);
+    assert_eq!(items[0]["text"], "hello");
+    assert_eq!(items[1]["kind"], "assistant");
+    assert_eq!(items[1]["text"], "Hi there");
+    assert_eq!(items[1]["placeholder"], true);
+    // Shown on the user's word: every record is there.
+    deck.act(json!({"name": "show_quiet_records", "shown": true}))
+        .unwrap();
+    let d = deck.wait_data("quiet rows", |d| d["current"]["quiet_shown"] == true);
+    let items = content(&d);
     assert_eq!(items[0]["text"], "hello");
     assert_eq!(items[1]["label"], "agent_start", "every record is shown");
     assert_eq!(items[2]["kind"], "assistant");
-    assert_eq!(items[2]["text"], "Hi there");
-    assert_eq!(items[2]["placeholder"], true);
+    deck.act(json!({"name": "show_quiet_records", "shown": false}))
+        .unwrap();
+    let d = deck.wait_data("no quiet rows", |d| d["current"]["quiet_shown"] == false);
+    assert_eq!(content(&d).len(), 2);
 }
 
 /// Resolves an action of the built-in definition like the window does
@@ -6650,9 +6667,6 @@ fn outbox_prompts_are_expected_again_when_the_driver_starts_over() {
         .unwrap();
     let d = deck.wait_data("the entry", |d| !outbox(d).is_empty());
     let key = outbox(&d)[0]["key"].as_str().unwrap().to_owned();
-    let answer = json!({"id": key, "type": "response", "command": "prompt",
-        "success": true})
-    .to_string();
     let (forgot, expected) = deck.h.with(move |e| {
         let Some(Body::Deck { controller, .. }) = e.open.as_ref().map(|o| &o.body) else {
             panic!("a deck session")

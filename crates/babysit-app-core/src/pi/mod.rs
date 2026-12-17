@@ -40,18 +40,19 @@ pub mod sync;
 /// - The answers to `get_messages` (another client's): the whole
 ///   conversation, again. A failed one would add only a notice.
 /// - The `toolResult` messages (`message_start` and `message_end`, by
-/// their dotted `message.role`, babysit 0.34.0; an older babysit never
-/// matches the dotted key and sends them): each repeats the result of its
-/// tool's `tool_execution_end` (its content, details and `isError`; the
-/// tool item takes the first result it gets, and `tool_execution_end`
-/// also has the duration), images included, so the tool item is the
-/// same without them (`pi::reducer` tests compare recorded sessions with
-/// and without). What goes is the time of those `message_start`s: a
-/// dialog's timeout is judged by the times of pi's other messages only,
-/// so a dialog with a timeout may show as pending a little longer (until
-/// the next assistant or user message, or the run settling). A window
-/// that starts between a tool's `tool_execution_end` and its result
-/// message has no orphan tool item for that message either.
+///   their dotted `message.role`, babysit 0.34.0; an older babysit never
+///   matches the dotted key and sends them): each repeats the result of
+///   its tool's `tool_execution_end` (its content, details and `isError`;
+///   the tool item takes the first result it gets, and
+///   `tool_execution_end` also has the duration), images included, so the
+///   tool item is the same without them (`pi::reducer` tests compare
+///   recorded sessions with and without). What goes is the time of those
+///   `message_start`s: a dialog's timeout is judged by the times of pi's
+///   other messages only, so a dialog with a timeout may show as pending
+///   a little longer (until the next assistant or user message, or the
+///   run settling). A window that starts between a tool's
+///   `tool_execution_end` and its result message has no orphan tool item
+///   for that message either.
 pub const TRANSCRIPT_SKIP: &[&str] = &[
     "type=agent_end",
     "type=turn_end",

@@ -368,6 +368,13 @@ impl Connection {
 
 const_str!(EarlierKey = "earlier");
 
+/// `$.current.items` has a row for `item`: every item but what the
+/// agent's interface does not display ([`crate::transcript::Item::quiet`])
+/// while the user leaves that out (`quiet_shown` false, the default).
+pub(super) fn shows(item: &crate::transcript::Item, quiet_shown: bool) -> bool {
+    quiet_shown || !item.quiet()
+}
+
 /// `$.current`: the open session's transcript.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CurrentData<'a> {
@@ -385,6 +392,10 @@ pub struct CurrentData<'a> {
     /// by loading earlier output (negative when only the `earlier` row
     /// went): clients keep their scroll position with it.
     prepended: i64,
+    /// `items` has the rows of what the agent's interface does not
+    /// display (a `display: false` message, records it does not show):
+    /// the user's choice (`show_quiet_records`), off by default.
+    quiet_shown: bool,
 }
 
 /// A row of `$.current.items`.
@@ -782,6 +793,7 @@ impl Engine {
             streaming: t.streaming,
             agent: t.agent_sections(),
             prepended,
+            quiet_shown: self.list.quiet_shown,
         })
     }
 
@@ -800,10 +812,16 @@ impl Engine {
             });
         earlier
             .into_iter()
-            .chain(open.shown_transcript().items.iter().map(|i| RowId::Item {
-                key: i.key,
-                rev: i.rev(),
-            }))
+            .chain(
+                open.shown_transcript()
+                    .items
+                    .iter()
+                    .filter(|i| shows(i, self.list.quiet_shown))
+                    .map(|i| RowId::Item {
+                        key: i.key,
+                        rev: i.rev(),
+                    }),
+            )
             .collect()
     }
 
@@ -815,13 +833,19 @@ impl Engine {
                 kind: EarlierKey,
                 loading,
             }),
-            RowId::Item { .. } => {
+            RowId::Item { key, .. } => {
                 let open = self.open.as_ref().expect("items of the open session");
                 let offset = usize::from(
                     open.replay()
                         .is_some_and(|r| r.from.is_some() && r.stored.is_none()),
                 );
-                Row::Item(open.shown_transcript().items[index - offset].data(self.uses))
+                // Rows leave items out (see `shows`), never add any: the
+                // item is at the row's index or after it.
+                let item = open.shown_transcript().items[index - offset..]
+                    .iter()
+                    .find(|i| i.key == key)
+                    .expect("a row's item");
+                Row::Item(item.data(self.uses))
             }
         };
         to_value(row)

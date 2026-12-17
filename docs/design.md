@@ -22,7 +22,8 @@ Decide details from these.
   never whether it can be seen. This principle wins over the others.
   Records that change nothing else in the transcript (pi's `turn_start`,
   command responses, `queue_update`, extension entries such as `usage`,
-  Claude's `rate_limit_event`) are rows of their own, headed by their
+  and records the app does not know, such as Claude's
+  `rate_limit_event`) are rows of their own, headed by their
   type in gray, grouped while consecutive and of one type. The one
   exception is a record that repeats what the transcript already shows,
   omitted explicitly in one list per agent (`pi::TRANSCRIPT_SKIP`:
@@ -31,6 +32,14 @@ Decide details from these.
 - **Color by visibility in the agent.** What the agent's own interface
   shows (messages, tool calls) is headed in purple; what it does not
   (`display: false` messages, the records above) in gray.
+- **A known compromise: gray rows are hidden by default.** Showing them
+  all made transcripts hard to read, so Settings has Records the Agent
+  Does Not Display (Show / Hide), off by default and saved
+  (`show_quiet_records`). It leaves out only the gray rows
+  (`Item::quiet`: `display: false` messages and the records pi's terminal
+  does not show); unknown records, records that could not be parsed and
+  everything the agent displays always show. Nothing marks where rows
+  were left out. This goes against transparency and is to be revisited.
 - **Content first.** The agents' activity is the content; the window chrome
   stays quiet.
 - **Places have roles.** The sidebar is where to look, the content pane is

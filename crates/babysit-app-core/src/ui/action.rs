@@ -482,6 +482,13 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
     },
+    /// Show the rows of what the agent's interface does not display (a
+    /// `display: false` message, records it does not show) in every
+    /// transcript: `$.current.quiet_shown`. Persisted.
+    ShowQuietRecords {},
+    /// Leave those rows out again (the default; see
+    /// `show_quiet_records`). Persisted.
+    HideQuietRecords {},
     /// Switch the open session's view to `value`: transcript, log or screen
     /// (log and screen are for process sessions).
     SetView {
@@ -928,6 +935,8 @@ impl ActionSpec {
             ActionSpec::RenameHost { .. } => "rename_host",
             ActionSpec::HideHost { .. } => "hide_host",
             ActionSpec::ShowHost { .. } => "show_host",
+            ActionSpec::ShowQuietRecords {} => "show_quiet_records",
+            ActionSpec::HideQuietRecords {} => "hide_quiet_records",
             ActionSpec::SetView { .. } => "set_view",
             ActionSpec::ApplyUpdate { .. } => "apply_update",
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
@@ -1492,6 +1501,8 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::ShowHost { .. } => Engine(Action::ShowHost {
             host: from_item("no host (needs `host` or a host item)")?,
         }),
+        ActionSpec::ShowQuietRecords {} => Engine(Action::ShowQuietRecords { shown: true }),
+        ActionSpec::HideQuietRecords {} => Engine(Action::ShowQuietRecords { shown: false }),
         ActionSpec::LoadEarlier {} => {
             if !cx.header.can_load_earlier {
                 return Ok(Resolved::Nothing);
@@ -1592,6 +1603,8 @@ mod tests {
                 "rename_host",
                 "hide_host",
                 "show_host",
+                "show_quiet_records",
+                "hide_quiet_records",
                 "set_view",
                 "apply_update",
                 "dismiss_update",

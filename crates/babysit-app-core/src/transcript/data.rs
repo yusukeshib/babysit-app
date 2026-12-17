@@ -519,6 +519,7 @@ impl Item {
                 records,
                 reason,
                 preview,
+                ..
             } => {
                 let last = records.last().unwrap_or(&NULL);
                 ItemData::Raw(RawItem {

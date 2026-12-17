@@ -1191,7 +1191,12 @@ impl Engine {
             return;
         }
         // Within the bound: earlier output loaded may have taken it past.
-        replay.trim(HISTORY_MAX_BYTES, &mut open.transcript, &self.answered);
+        replay.trim(
+            HISTORY_MAX_BYTES,
+            &mut open.transcript,
+            &self.answered,
+            self.list.quiet_shown,
+        );
         let cached = Cached {
             transcript: std::mem::take(&mut open.transcript),
             history: std::mem::take(&mut replay.history),
@@ -1517,7 +1522,14 @@ impl Engine {
             if let Some(had_row) = trimmed
                 && let Body::Replay(r) | Body::Deck { replay: r, .. } = &mut *body
             {
-                rebuild_shown(r, transcript, &self.answered, had_row, true);
+                rebuild_shown(
+                    r,
+                    transcript,
+                    &self.answered,
+                    had_row,
+                    true,
+                    self.list.quiet_shown,
+                );
                 if let Some(rec) = self.mirrors.rec.as_mut() {
                     rec.rebase(&r.history, r.from.unwrap_or(0));
                 }
@@ -1802,7 +1814,14 @@ impl Engine {
         replay.loaded = replay.history.bytes.len();
         // Before `track_dialogs` stamps the dialogs it does not know.
         // `$.current.items` had the `earlier` row first.
-        rebuild_shown(replay, transcript, &self.answered, true, false);
+        rebuild_shown(
+            replay,
+            transcript,
+            &self.answered,
+            true,
+            false,
+            self.list.quiet_shown,
+        );
         // Its mirror gets the newest lines it lacks (see
         // `Recorder::prepended`).
         if let Some(rec) = self.mirrors.rec.as_mut() {
@@ -2708,7 +2727,13 @@ impl Replay {
     /// went, the transcript starts at the first line kept (`from`) and `t`,
     /// the transcript shown, is rebuilt from what is kept (see
     /// [`rebuild_shown`]). True when lines went.
-    fn trim(&mut self, max: usize, t: &mut Transcript, answered: &Answered) -> bool {
+    fn trim(
+        &mut self,
+        max: usize,
+        t: &mut Transcript,
+        answered: &Answered,
+        quiet_shown: bool,
+    ) -> bool {
         if self.history.bytes.len() <= max {
             return false;
         }
@@ -2718,7 +2743,7 @@ impl Replay {
         };
         self.from = Some(first);
         self.loaded = 0;
-        rebuild_shown(self, t, answered, had_row, true);
+        rebuild_shown(self, t, answered, had_row, true, quiet_shown);
         true
     }
 
@@ -2792,14 +2817,23 @@ fn rebuilt_keeping_status(replay: &Replay, old: &Transcript, answered: &Answered
 /// dialogs still pending whose request went with them stay pending: they
 /// are kept as reported, before the first line (as the dialogs restored on
 /// resuming are), until the output that asked them is loaded again.
+/// `quiet_shown`: the rows of `$.current.items` (see [`super::data::shows`]).
 fn rebuild_shown(
     replay: &mut Replay,
     t: &mut Transcript,
     answered: &Answered,
     had_row: bool,
     keep_pending: bool,
+    quiet_shown: bool,
 ) {
-    let old_keys: Vec<u64> = t.items.iter().map(|i| i.key).collect();
+    let rows_of = |t: &Transcript| -> Vec<u64> {
+        t.items
+            .iter()
+            .filter(|i| super::data::shows(i, quiet_shown))
+            .map(|i| i.key)
+            .collect()
+    };
+    let old_keys = rows_of(t);
     let mut new = rebuilt_keeping_status(replay, t, answered);
     let shown = if keep_pending {
         new.pending_dialogs()
@@ -2830,18 +2864,18 @@ fn rebuild_shown(
     }
     let new_first = i64::from(replay.from.is_some());
     let old_first = i64::from(had_row);
-    let new_index: HashMap<u64, usize> = new
-        .items
+    let new_keys = rows_of(&new);
+    let new_index: HashMap<u64, usize> = new_keys
         .iter()
         .enumerate()
-        .map(|(i, item)| (item.key, i))
+        .map(|(i, key)| (*key, i))
         .collect();
     let row = |i: usize| i64::try_from(i).unwrap_or(i64::MAX);
     let shift = old_keys
         .iter()
         .enumerate()
         .find_map(|(i, k)| Some(row(*new_index.get(k)?) + new_first - (row(i) + old_first)))
-        .unwrap_or(row(new.items.len()) + new_first - (row(old_keys.len()) + old_first));
+        .unwrap_or(row(new_keys.len()) + new_first - (row(old_keys.len()) + old_first));
     replay.prepended += shift;
     *t = new;
 }
@@ -3178,6 +3212,7 @@ mod tests {
                     &Answered::default(),
                     had_row,
                     true,
+                    true,
                 );
             }
             self.start += bytes.len() as u64 + 1;
@@ -3215,6 +3250,7 @@ mod tests {
                 &Answered::default(),
                 true,
                 false,
+                true,
             );
         }
 
@@ -3370,14 +3406,21 @@ mod tests {
         }
         live.load_all(|_| true);
         assert!(live.replay.history.bytes.len() > 1500);
-        assert!(live.replay.trim(1500, &mut live.t, &Answered::default()));
+        assert!(
+            live.replay
+                .trim(1500, &mut live.t, &Answered::default(), true)
+        );
         assert!(live.replay.history.bytes.len() <= 1500);
         assert_eq!(
             live.replay.history.starts.first().copied(),
             live.replay.from
         );
         assert_eq!(live.t.to_value(), rebuild(&live.replay).to_value());
-        assert!(!live.replay.trim(1500, &mut live.t, &Answered::default()));
+        assert!(
+            !live
+                .replay
+                .trim(1500, &mut live.t, &Answered::default(), true)
+        );
     }
 
     /// Loading earlier output rebuilds the transcript, but the items shown

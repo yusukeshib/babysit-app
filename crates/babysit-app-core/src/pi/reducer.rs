@@ -886,7 +886,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                 | Kind::QueueUpdate(_)
         )
     {
-        t.push_event(record.raw.clone(), NOT_SHOWN_BY_PI);
+        t.push_quiet(record.raw.clone(), NOT_SHOWN_BY_PI);
     }
     match &record.kind {
         Kind::Response(r) => {
@@ -978,7 +978,13 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             if is_compaction(&record.raw) {
                 t.compacted();
             }
-            t.push_unknown(record.raw.clone())
+            // An entry appended to the session file (an extension's
+            // `usage`, ...): pi's terminal interface does not show it.
+            if record.raw["type"] == "entry_appended" {
+                t.push_quiet(record.raw.clone(), NOT_SHOWN_BY_PI);
+            } else {
+                t.push_unknown(record.raw.clone());
+            }
         }
         Kind::Malformed { error } => {
             t.push_raw(record.raw.clone(), format!("could not parse: {error}"))
