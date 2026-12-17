@@ -120,6 +120,12 @@ pub struct MessageItem<'a> {
     /// Sent for the model only (`display: false`), which pi's terminal
     /// interface does not show: the app shows it dimmed.
     model_only: bool,
+    /// The icon symbol of the role (`info` for `system`, `terminal` for
+    /// `bashExecution`, `extension` for `custom`, `summary` for
+    /// `compactionSummary` and `branchSummary`); `message` (a speech
+    /// bubble) for any other role. The default definition shows it instead
+    /// of the role in a narrow session column, as a tool's `tool_symbol`.
+    role_symbol: &'static str,
     /// The record.
     record: &'a Value,
 }
@@ -458,6 +464,7 @@ impl Item {
                 role,
                 text,
                 model_only: raw.get("display").and_then(Value::as_bool) == Some(false),
+                role_symbol: role_symbol(role),
                 record: raw,
             }),
             ItemBody::Tool(t) => ItemData::Tool(Box::new(t.data(key, uses))),
@@ -849,6 +856,17 @@ pub fn tool_symbol(name: &str) -> &'static str {
         "grep" | "find" => "search",
         "ls" => "folder",
         _ => "tool",
+    }
+}
+
+/// See `MessageItem::role_symbol`.
+pub fn role_symbol(role: &str) -> &'static str {
+    match role {
+        "system" => "info",
+        "bashExecution" => "terminal",
+        "custom" => "extension",
+        "compactionSummary" | "branchSummary" => "summary",
+        _ => "message",
     }
 }
 
