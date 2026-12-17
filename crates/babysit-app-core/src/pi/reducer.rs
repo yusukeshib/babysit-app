@@ -940,6 +940,9 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             if m.role == "toolResult" {
                 return; // shown through its tool item
             }
+            if m.is_hidden() {
+                return; // not shown, as in pi's terminal interface
+            }
             t.message_start(m, &record.raw["message"]);
         }
         Kind::MessageUpdate(ev) => {
@@ -947,6 +950,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                 t.push_raw(record.raw.clone(), format!("could not parse: {e}"));
             }
         }
+        Kind::MessageEnd(m) if m.is_hidden() => {}
         Kind::MessageEnd(m) => t.message_end(m, &record.raw["message"]),
         Kind::ToolExecutionStart(x) => t.tool_event(x, ExecPhase::Start),
         Kind::ToolExecutionUpdate(x) => t.tool_event(x, ExecPhase::Update),

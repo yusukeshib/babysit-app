@@ -357,6 +357,11 @@ impl Message {
     pub fn error_message(&self) -> Option<&str> {
         self.extra.get("errorMessage").and_then(Value::as_str)
     }
+    /// An extension's custom message sent with `display: false`: context
+    /// for the model that pi's terminal interface does not show.
+    pub fn is_hidden(&self) -> bool {
+        self.role == "custom" && self.extra.get("display").and_then(Value::as_bool) == Some(false)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
