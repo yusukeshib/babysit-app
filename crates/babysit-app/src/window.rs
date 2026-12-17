@@ -195,6 +195,10 @@ pub struct WindowView {
     /// window and the list is a drawer (`$.view.compact`), measured at each
     /// frame.
     compact: bool,
+    /// The session column (node `main`) is narrower than
+    /// [`NARROW_WIDTH`] on any device (`$.view.narrow`), measured as it
+    /// is drawn.
+    narrow: bool,
     /// In a compact window, the session list drawer over the session
     /// (`show_list` opens it; opening a session, a tap beside it, a swipe
     /// to the left or the back gesture closes it).
@@ -260,6 +264,8 @@ pub struct WindowView {
 /// A touch window narrower than this shows the list and the session one
 /// at a time (an iPhone, an iPad in a narrow split view).
 const COMPACT_WIDTH: f32 = 700.;
+/// Below this width the session column is narrow (`$.view.narrow`).
+const NARROW_WIDTH: f32 = 600.;
 
 /// How long the window's bounds stay unchanged before they are saved.
 const SAVE_BOUNDS_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
@@ -345,6 +351,7 @@ impl WindowView {
             },
             touch: cfg!(target_os = "ios"),
             compact: false,
+            narrow: false,
             drawer: Drawer::default(),
             stack: Stack::default(),
             shown_sheets: Vec::new(),
@@ -735,6 +742,7 @@ impl WindowView {
             },
             touch: self.touch,
             compact: self.compact,
+            narrow: self.narrow,
             // A compact window shows the list only in its drawer.
             hide_list: self.compact,
         };
@@ -943,6 +951,17 @@ impl WindowView {
 
     /// The pointer went down at `x` on the right edge of the resizable
     /// container `id`, which is `width` wide.
+    /// The session column was drawn `width` wide: `$.view.narrow`
+    /// follows it, redrawing when it changes.
+    pub fn measure_main(&mut self, width: f32, cx: &mut Context<Self>) {
+        let narrow = width < NARROW_WIDTH;
+        if narrow != self.narrow {
+            self.narrow = narrow;
+            self.compose();
+            cx.notify();
+        }
+    }
+
     pub fn press_resize_edge(&mut self, id: String, x: Pixels, width: f32) {
         self.resizing = Some(Resize {
             id,

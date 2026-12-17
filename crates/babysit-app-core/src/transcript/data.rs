@@ -213,6 +213,12 @@ pub struct ToolItemData<'a> {
     kind_shell: bool,
     kind_file: bool,
     kind_other: bool,
+    /// The icon symbol of a pi built-in tool (`terminal` for `bash`,
+    /// `file_text` for `read`, `file_pen` for `edit`, `file_plus` for
+    /// `write`, `search` for `grep` and `find`, `folder` for `ls`);
+    /// `tool` (a wrench) for any other tool. The default definition shows
+    /// it instead of the tool name on touch screens.
+    tool_symbol: &'static str,
     /// There is a diff (an edit). The default definition opens such a
     /// block until the user collapses it.
     has_diff: bool,
@@ -629,6 +635,7 @@ impl ToolItem {
             kind_shell: tool_kind == "shell",
             kind_file: tool_kind == "file",
             kind_other: tool_kind == "other",
+            tool_symbol: tool_symbol(&self.tool_name),
             has_diff: derived.has_diff,
             diff_text: &derived.diff_text,
             has_preview: !preview.text.is_empty() || !preview.hint.is_empty(),
@@ -815,6 +822,19 @@ pub fn tool_kind(name: &str) -> &'static str {
         "bash" => "shell",
         "read" | "edit" | "write" | "grep" | "find" | "ls" => "file",
         _ => "other",
+    }
+}
+
+/// See `ToolItemData::tool_symbol`.
+pub fn tool_symbol(name: &str) -> &'static str {
+    match name {
+        "bash" => "terminal",
+        "read" => "file_text",
+        "edit" => "file_pen",
+        "write" => "file_plus",
+        "grep" | "find" => "search",
+        "ls" => "folder",
+        _ => "tool",
     }
 }
 

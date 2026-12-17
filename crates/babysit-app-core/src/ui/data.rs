@@ -157,6 +157,10 @@ pub struct ViewData {
     /// session (narrower than 700 pt): the session fills it and the list
     /// is a drawer over it.
     pub compact: bool,
+    /// The session column (the node with id `main`) is drawn narrower
+    /// than 600 pt, on any device (the Mac too): the default definition
+    /// shows tools as icons instead of names.
+    pub narrow: bool,
     /// Hide the session list in the layout: `compact` (the window shows it
     /// in its drawer, `show_list` / `hide_list`). False elsewhere, so a
     /// definition read without `$.view` shows both.
