@@ -605,9 +605,12 @@ pub mod command {
     }
     /// The answer to dialog `request_id` (its id is the request's).
     pub fn extension_ui_response(request_id: &str, answer: &Answer) -> Value {
-        let (field, value) = answer.field();
         let mut v = json!({"type": "extension_ui_response", "id": request_id});
-        v[field] = value;
+        match answer {
+            Answer::Value(value) => v["value"] = json!(value),
+            Answer::Confirmed(c) => v["confirmed"] = json!(c),
+            Answer::Cancelled => v["cancelled"] = json!(true),
+        }
         v
     }
 }

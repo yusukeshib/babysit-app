@@ -796,7 +796,7 @@ impl Engine {
         (open.conn.control
             && open.conn.is_live()
             && dialogs
-            && open.transcript.has_pending_dialog())
+            && open.transcript.has_pending_request())
         .then_some(&open.session)
     }
 

@@ -48,7 +48,7 @@
 //!    dialog shows as pending until it times out, is answered here or the
 //!    session ends. (The engine also keeps the dialogs a session left
 //!    pending, see
-//!    [`RequestScan::restore`](crate::pi::reducer::RequestScan::restore).)
+//!    [`RequestScan::restore`](crate::agent::RequestScan::restore).)
 //! 5. A `message_update` for a run already streaming creates a placeholder
 //!    (see the reducer).
 //! 6. When the attach ends while the session still runs, attach again from

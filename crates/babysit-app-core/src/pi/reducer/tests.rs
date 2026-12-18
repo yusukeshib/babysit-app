@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::request::PendingRequest;
 use crate::framing::Framer;
 use crate::transcript::data::{cap_lines, edit_diff, format_duration, result_is_code, tool_kind};
 use crate::transcript::{SUB_BITS, SUB_MASK, one_line};
@@ -1485,26 +1486,26 @@ fn dialogs_close_and_expire() {
     assert_eq!(state(&t, "d"), Some(true), "only 2 s after d");
     // Seen by the app at 10 000 (its clock): d's 5 s less the 2 s known
     // to have passed.
-    t.stamp_dialogs(10_000);
-    assert_eq!(t.expire_dialogs(12_999), Some(13_000));
+    t.stamp_requests(10_000);
+    assert_eq!(t.expire_requests(12_999), Some(13_000));
     // Seen later again: the bound stays.
-    t.stamp_dialogs(20_000);
-    assert_eq!(t.expire_dialogs(13_000), None, "only e is left");
+    t.stamp_requests(20_000);
+    assert_eq!(t.expire_requests(13_000), None, "only e is left");
     assert_eq!(value(&t, "d")["response"], "timed out");
 
     // A dialog arriving live expires by the app's clock, whatever pi's
     // clock says (one message far ahead or behind proves nothing).
     apply(&mut t, &request("f", json!({"timeout": 5000})));
-    t.stamp_dialogs(100_000);
+    t.stamp_requests(100_000);
     apply(&mut t, &message_at(u64::MAX / 2));
     apply(&mut t, &message_at(1));
-    assert_eq!(t.expire_dialogs(104_999), Some(105_000));
+    assert_eq!(t.expire_requests(104_999), Some(105_000));
     assert_eq!(state(&t, "f"), Some(true));
-    assert_eq!(t.expire_dialogs(105_000), None);
+    assert_eq!(t.expire_requests(105_000), None);
 
     t.session_ended();
     assert_eq!(value(&t, "e")["response"], "closed");
-    assert!(!t.has_pending_dialog());
+    assert!(!t.has_pending_request());
 }
 
 /// Keys never repeat, also past the items one key source counts (a deck
@@ -1647,11 +1648,11 @@ fn scan_dialogs_of_earlier_output() {
     assert_eq!(t.pending_requests(), scan.open);
     // Seen now: 5 s less the 1 s pi's messages showed (the app's own
     // bound for `open` holds).
-    t.stamp_dialogs(10_000);
-    assert_eq!(t.expire_dialogs(2_999), Some(3_000));
-    assert_eq!(t.expire_dialogs(3_000), None);
+    t.stamp_requests(10_000);
+    assert_eq!(t.expire_requests(2_999), Some(3_000));
+    assert_eq!(t.expire_requests(3_000), None);
     assert!(
-        t.has_pending_dialog(),
+        t.has_pending_request(),
         "the command's dialog has no timeout"
     );
 

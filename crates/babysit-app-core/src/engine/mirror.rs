@@ -388,7 +388,7 @@ pub(super) fn read(
         Source::Deck { transcript, .. } | Source::Replay { transcript, .. } => transcript,
     };
     let stamps: HashMap<&str, u64> = stamps.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    t.restore_dialog_stamps(&stamps);
+    t.restore_request_stamps(&stamps);
     Some(Mirrored {
         started_at,
         len: len as u64,
@@ -729,7 +729,7 @@ impl Recorder {
             return None;
         }
         let stamps: Vec<(&str, u64)> = transcript
-            .dialog_stamps()
+            .request_stamps()
             .into_iter()
             .filter(|(id, _)| !self.stamped.contains(*id))
             .collect();
@@ -952,7 +952,7 @@ impl Engine {
                     stamps.insert(d.id(), at);
                 }
             }
-            t.restore_dialog_stamps(&stamps);
+            t.restore_request_stamps(&stamps);
         }
         for d in t.pending_requests() {
             if let Some((id, response)) = self.answered.get_key_value(d.id()) {
@@ -1298,7 +1298,7 @@ mod tests {
         };
         rec.frame(&text.bytes, text.start, text.end);
         apply_to(&mut live, &text);
-        live.stamp_dialogs(5_000);
+        live.stamp_requests(5_000);
         // The offset covers a line left out after it too.
         let (Op::Append { at, bytes, .. }, _) = rec.take(&live, text.end + 40).unwrap() else {
             panic!("an append");

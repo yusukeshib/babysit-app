@@ -16,7 +16,7 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// A request which may still wait for its answer: found in the output
 /// before a session's window ([`RequestScan`]), or kept by the engine from
@@ -106,16 +106,6 @@ impl Answer {
         match method {
             "confirm" => "`confirmed` (true or false) or `cancelled`",
             _ => "`value` (text) or `cancelled`",
-        }
-    }
-
-    /// The answer as a field (`value`, `confirmed` or `cancelled`) and its
-    /// value, as pi's `extension_ui_response` carries it.
-    pub fn field(&self) -> (&'static str, Value) {
-        match self {
-            Answer::Value(v) => ("value", json!(v)),
-            Answer::Confirmed(c) => ("confirmed", json!(c)),
-            Answer::Cancelled => ("cancelled", json!(true)),
         }
     }
 }

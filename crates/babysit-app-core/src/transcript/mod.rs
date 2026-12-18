@@ -7,12 +7,15 @@
 //! agent state ([`AgentState`]), from which the backend makes the
 //! `$.current` sections ([`crate::agent::AgentData`]).
 //!
-//! Extension dialogs ([`ItemBody::Request`]) are items like any
-//! other here; their lifecycle (when they close, time out or are
-//! answered) is pi's and lives with its reducer (see [`crate::agent`]).
+//! Requests the agent waits on the user for ([`ItemBody::Request`], e.g.
+//! pi's extension dialogs) are items like any other here; their common
+//! lifecycle (pending, expired, answered, kept) is in [`request`], and
+//! what is the agent's (which records are requests, when its runs close
+//! them) stays with its backend.
 
 pub mod data;
 pub mod preview;
+pub mod request;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -112,32 +115,39 @@ pub enum ItemBody {
     },
     /// A tool call and its execution.
     Tool(Box<ToolItem>),
-    /// An extension dialog (`select`, `confirm`, `input`, `editor`). pi
-    /// waits for an `extension_ui_response` with `request_id`.
+    /// A request the agent waits on the user for (`select`, `confirm`,
+    /// `input`, `editor`; pi's extension dialogs), answered with
+    /// `request_id` (see [`request`]).
     Request {
         request_id: String,
         method: String,
+        /// Milliseconds after which the agent resolves it on its own
+        /// ([`request::RequestHead::timeout`]).
+        timeout: Option<u64>,
+        /// The agent's request record.
         raw: Value,
         /// How it ended, once it has: how we answered (`cancelled`,
         /// `confirmed: true`, `answered: <value>`), `closed` (its run
-        /// settled or the session ended, so pi no longer waits) or `timed
-        /// out`. `None` while it is pending.
+        /// settled or the session ended, so the agent no longer waits) or
+        /// `timed out`. `None` while it is pending.
         response: Option<String>,
-        /// Asked inside a run (after its `agent_start`, before its
-        /// `agent_settled`): that run settles only once pi no longer waits
-        /// for it. A dialog of an extension command (which runs outside any
-        /// run) is not.
+        /// Asked inside a run: that run ends only once the agent no longer
+        /// waits for it (pi: after its `agent_start`, before its
+        /// `agent_settled`). One asked outside any run (pi: an extension
+        /// command's) is not.
         in_run: bool,
-        /// A dialog with a `timeout`: the latest time (milliseconds since
-        /// the epoch, by the app's clock) at which pi has resolved it on its
-        /// own: its timeout, less the time known to have passed since it
-        /// (`elapsed`), after the app saw it ([`Transcript::stamp_dialogs`]).
-        /// pi's own timestamps are never compared with the app's clock.
+        /// A request with a timeout: the latest time (milliseconds since
+        /// the epoch, by the app's clock) at which the agent has resolved
+        /// it on its own: its timeout, less the time known to have passed
+        /// since it (`elapsed`), after the app saw it
+        /// ([`Transcript::stamp_requests`]). The agent's own timestamps are
+        /// never compared with the app's clock.
         expires_at: Option<u64>,
-        /// The `timestamp` of the first `message_start` after it (pi's
-        /// clock), and the time (milliseconds) known to have passed since
-        /// it: the latest such timestamp less the first. A dialog whose
-        /// `elapsed` reaches its timeout has timed out.
+        /// The agent's time (its clock) of the first record after it that
+        /// has one, and the time (milliseconds) known to have passed since
+        /// it: the latest such time less the first (pi: the `timestamp`s
+        /// of `message_start`s). A request whose `elapsed` reaches its
+        /// timeout has timed out.
         followed_at: Option<u64>,
         elapsed: u64,
     },
@@ -533,11 +543,12 @@ impl Transcript {
         }
     }
 
-    /// The session is gone: settle, and what its agent keeps of a session
-    /// that runs goes (for pi: nothing is queued any more, and no dialog
-    /// waits).
+    /// The session is gone: settle, no request waits any more, and what
+    /// its agent keeps of a session that runs goes (for pi: nothing is
+    /// queued any more).
     pub fn session_ended(&mut self) {
         self.settle();
+        self.close_requests(|_| true);
         crate::agent::session_ended(self);
     }
 }

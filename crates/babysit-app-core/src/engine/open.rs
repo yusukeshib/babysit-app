@@ -2091,8 +2091,8 @@ impl Engine {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        open.transcript.stamp_dialogs(now);
-        let next = open.transcript.expire_dialogs(now);
+        open.transcript.stamp_requests(now);
+        let next = open.transcript.expire_requests(now);
         if open.expiry.as_ref().map(|(at, _)| *at) == next {
             return;
         }
@@ -2843,14 +2843,14 @@ impl Replay {
 
 /// The transcript `replay` was built from, rebuilt, keeping what `old`,
 /// the transcript it replaces, knows and the output does not: the dialogs'
-/// expiry (see [`Transcript::carry_dialog_stamps`]), and the dialogs the
+/// expiry (see [`Transcript::carry_request_stamps`]), and the dialogs the
 /// app answered (`answered`, by request id; pi says nothing when a dialog
 /// is answered). Items equal to `old`'s keep their revisions
 /// ([`Transcript::keep_revs_of`]): only what changed is published again.
 fn rebuilt(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript {
     let mut t = replay_from(replay.from.unwrap_or(0), old.agent());
     replay.history.replay(&mut t);
-    t.carry_dialog_stamps(old);
+    t.carry_request_stamps(old);
     let pending = t.pending_requests();
     mark_answered(&mut t, &pending, answered);
     t.keep_revs_of(old);

@@ -62,6 +62,7 @@ use crate::pi::state::{PiData, PiState};
 pub use crate::pi::sync::Command;
 use crate::pi::sync::{Start, SyncState};
 use crate::transcript::Transcript;
+use crate::transcript::request::RequestHead;
 use crate::transport::{SessionRef, Transport};
 use crate::update::Update;
 use crate::wake::Wake;
@@ -438,6 +439,26 @@ impl AgentId {
         }
     }
 
+    /// What request record `record` asks, when it is one of the agent's
+    /// requests (see [`crate::transcript::request`]).
+    pub fn request_head(self, record: &Value) -> Option<RequestHead> {
+        match self {
+            AgentId::Pi => crate::pi::reducer::request_head(record),
+            // No requests yet (permission prompts are a follow-up).
+            AgentId::Claude => None,
+        }
+    }
+
+    /// The answer a written answer command `cmd` (an
+    /// [`AgentCommand::Answer`] as encoded, or a raw one) gives, when it
+    /// can be read.
+    pub fn answer_of(self, cmd: &Value) -> Option<Answer> {
+        match self {
+            AgentId::Pi => crate::pi::agent::answer_of(cmd),
+            AgentId::Claude => None,
+        }
+    }
+
     /// The texts an accepted [`AgentCommand::ClearQueue`] took: steering,
     /// then follow-up messages.
     pub fn queue_taken(self, resp: &CommandResponse) -> (Vec<String>, Vec<String>) {
@@ -538,7 +559,7 @@ impl AgentState {
 pub(crate) fn session_ended(t: &mut Transcript) {
     match t.agent() {
         AgentId::Pi => t.pi_session_ended(),
-        // Nothing beyond the settling: no queue, no dialogs.
+        // Nothing beyond the settling: no queue.
         AgentId::Claude => {}
     }
 }
