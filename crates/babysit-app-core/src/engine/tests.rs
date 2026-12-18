@@ -9444,3 +9444,39 @@ fn model_and_thinking_change_to_the_options_pi_offers() {
     assert_eq!(e, "thinking level `max` is not offered: not sent");
     assert_eq!(fake.log(|l| l.writes.len()), before + 2);
 }
+
+/// A Claude interrupt whose keyed send fails is refused with why, as a
+/// warning notice: nothing written (`Unwritten`, `Unsupported`: an error)
+/// or perhaps written (`Maybe`: it says so). It is never queued: no
+/// outbox entry, and one keyed call each.
+#[test]
+fn a_failed_claude_interrupt_is_a_warning_not_an_outbox_entry() {
+    let fake = claude_fake();
+    let deck = Deck::new(&fake);
+    deck.open("local", "c1");
+    deck.wait_data("the transcript", |d| has_text(d, "first answer"));
+    let cases = [
+        (SendHow::Unwritten, "input closed"),
+        (SendHow::Unsupported, "worker too old"),
+        (SendHow::Maybe, "may have been written: timed out"),
+    ];
+    for (n, (how, why)) in cases.into_iter().enumerate() {
+        fake.script(&[how]);
+        let err = deck.act(json!({"name": "abort"})).unwrap_err();
+        assert!(err.contains(why), "{how:?}: {err}");
+        let d = deck.wait_data("the warning", |d| {
+            d["deck"]["notices"].as_array().is_some_and(|ns| {
+                ns.iter().any(|x| {
+                    x["text"].as_str().is_some_and(|t| t.contains(why)) && x["level"] == "warning"
+                })
+            })
+        });
+        assert!(outbox(&d).is_empty(), "{how:?}: never queued");
+        let calls = fake.keyed_calls();
+        assert_eq!(calls.len(), n + 1, "{how:?}: one keyed call");
+        let sent: Value = serde_json::from_str(&calls[n].1).unwrap();
+        assert_eq!(sent["request"], json!({"subtype": "interrupt"}));
+    }
+    // Only the `Maybe` send wrote anything.
+    assert_eq!(fake.log(|l| l.writes.len()), 1);
+}
