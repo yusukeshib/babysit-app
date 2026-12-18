@@ -9446,8 +9446,9 @@ fn model_and_thinking_change_to_the_options_pi_offers() {
 }
 
 /// A Claude interrupt whose keyed send fails is refused with why, as a
-/// warning notice: nothing written (`Unwritten`, `Unsupported`: an error)
-/// or perhaps written (`Maybe`: it says so). It is never queued: no
+/// warning notice (`Unwritten`, `Unsupported`: nothing written). One that
+/// was perhaps written (`Maybe`) is not refused, as it may take effect, but
+/// a warning says it may not have been written. It is never queued: no
 /// outbox entry, and one keyed call each.
 #[test]
 fn a_failed_claude_interrupt_is_a_warning_not_an_outbox_entry() {
@@ -9458,12 +9459,19 @@ fn a_failed_claude_interrupt_is_a_warning_not_an_outbox_entry() {
     let cases = [
         (SendHow::Unwritten, "input closed"),
         (SendHow::Unsupported, "worker too old"),
-        (SendHow::Maybe, "may have been written: timed out"),
+        (SendHow::Maybe, "interrupt may not have been written: timed out"),
     ];
     for (n, (how, why)) in cases.into_iter().enumerate() {
         fake.script(&[how]);
-        let err = deck.act(json!({"name": "abort"})).unwrap_err();
-        assert!(err.contains(why), "{how:?}: {err}");
+        let r = deck.act(json!({"name": "abort"}));
+        match how {
+            SendHow::Maybe => assert!(r.is_ok(), "{how:?}: not refused: {r:?}"),
+            _ => {
+                let err = r.unwrap_err();
+                assert!(err.contains(why), "{how:?}: {err}");
+                assert!(err.contains("not sent"), "{how:?}: {err}");
+            }
+        }
         let d = deck.wait_data("the warning", |d| {
             d["deck"]["notices"].as_array().is_some_and(|ns| {
                 ns.iter().any(|x| {

@@ -2138,11 +2138,19 @@ impl Engine {
                     return Err(format!("no transport: {ty} not sent"));
                 };
                 let (tx, rx) = oneshot::channel();
-                self.spawn_task(|_| async move {
+                self.spawn_task(|weak| async move {
                     let r = match transport.send_keyed(&session, &key, &line).await {
                         Ok(KeyedSend::Sent { .. }) => Ok(()),
+                        // Perhaps written: not a refusal (it may take
+                        // effect), so it succeeds with a warning that says so.
                         Ok(KeyedSend::Maybe { error }) => {
-                            Err(format!("may have been written: {error}"))
+                            if let Some(e) = weak.upgrade() {
+                                e.borrow_mut().notify(
+                                    NoticeLevel::Warning,
+                                    format!("{ty} may not have been written: {error}"),
+                                );
+                            }
+                            Ok(())
                         }
                         Ok(KeyedSend::Unwritten { error } | KeyedSend::Unsupported { error }) => {
                             Err(error)
