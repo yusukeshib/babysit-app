@@ -32,13 +32,15 @@
 //! e.g. [`crate::pi::agent`]; the Claude Code example's in
 //! [`crate::claude`]).
 //!
-//! Still pi-only: extension dialogs (their items, their lifecycle in the
-//! engine, the store, mirrors and the outbox, gated by
-//! [`Capabilities::dialogs`]; [`OpenDialog`], [`DialogScan`] and
-//! [`DialogAnswer`] are pi's types), and the attached driver of a
-//! controlled session ([`run_attached`], pi's [`crate::pi::sync`]).
+//! Requests the agent waits on the user for (pi's extension dialogs) run
+//! through the neutral seam of [`request`] ([`PendingRequest`],
+//! [`RequestScan`], [`Answer`], [`AgentCommand::Answer`], items of kind
+//! `request`), gated by [`Capabilities::dialogs`]. Still pi-only: the
+//! attached driver of a controlled session ([`run_attached`], pi's
+//! [`crate::pi::sync`]).
 
 pub mod detect;
+pub mod request;
 pub mod status;
 
 use std::cell::RefCell;
@@ -51,12 +53,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use self::detect::detect;
+pub use self::request::{Answer, PendingRequest, RequestScan};
 use self::status::{FooterData, StatsData};
 use crate::claude::ClaudeData;
 use crate::claude::ClaudeState;
 use crate::driver::EndSignal;
-pub use crate::pi::reducer::{DialogScan, OpenDialog};
-pub use crate::pi::rpc::DialogAnswer;
 use crate::pi::state::{PiData, PiState};
 pub use crate::pi::sync::Command;
 use crate::pi::sync::{Start, SyncState};
@@ -225,9 +226,9 @@ pub enum AgentCommand<'a> {
     /// [`AgentId::queue_taken`]).
     ClearQueue,
     /// The answer to an extension dialog (pi-only, see the module docs).
-    DialogAnswer {
+    Answer {
         request_id: &'a str,
-        answer: &'a DialogAnswer,
+        answer: &'a Answer,
     },
     /// A command already in the agent's format (the definition's
     /// `send_rpc`).

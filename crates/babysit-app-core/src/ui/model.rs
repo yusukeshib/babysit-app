@@ -896,7 +896,7 @@ pub struct Shortcut {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TemplateMatch {
-    /// Item kind: user, assistant, message, tool, extension_ui, raw, text,
+    /// Item kind: user, assistant, message, tool, request, raw, text,
     /// notice (transcript items), session (`$.sessions` rows), or `*`.
     pub kind: String,
     /// For `raw` items: the record `type`. For `message` items: the role.

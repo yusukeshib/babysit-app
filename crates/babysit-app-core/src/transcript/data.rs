@@ -32,7 +32,7 @@ const_str!(UserKind = "user");
 const_str!(AssistantKind = "assistant");
 const_str!(MessageKind = "message");
 const_str!(ToolKind = "tool");
-const_str!(ExtensionUiKind = "extension_ui");
+const_str!(RequestItemKind = "request");
 const_str!(RawKind = "raw");
 const_str!(TextKind = "text");
 const_str!(NoticeKind = "notice");
@@ -49,7 +49,7 @@ pub enum ItemData<'a> {
     Assistant(AssistantItem<'a>),
     Message(MessageItem<'a>),
     Tool(Box<ToolItemData<'a>>),
-    ExtensionUi(ExtensionUiItem<'a>),
+    Request(RequestItem<'a>),
     Raw(RawItem<'a>),
     Text(TextItem<'a>),
     Notice(NoticeItem<'a>),
@@ -265,11 +265,12 @@ pub enum ToolResultData<'a> {
     Images { content: Vec<&'a Value> },
 }
 
-/// A dialog an extension asked for (`extension_ui_request`).
+/// A request the agent waits on the user for (kind `request`): pi's
+/// extension dialogs (`extension_ui_request`); see [`crate::agent::request`].
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ExtensionUiItem<'a> {
+pub struct RequestItem<'a> {
     key: u64,
-    kind: ExtensionUiKind,
+    kind: RequestItemKind,
     /// The request id the response must carry.
     request_id: &'a str,
     /// select, confirm, input, editor, ...
@@ -468,7 +469,7 @@ impl Item {
                 record: raw,
             }),
             ItemBody::Tool(t) => ItemData::Tool(Box::new(t.data(key, uses))),
-            ItemBody::ExtensionDialog {
+            ItemBody::Request {
                 request_id,
                 method,
                 raw,
@@ -499,9 +500,9 @@ impl Item {
                 } else {
                     Vec::new()
                 };
-                ItemData::ExtensionUi(ExtensionUiItem {
+                ItemData::Request(RequestItem {
                     key,
-                    kind: ExtensionUiKind,
+                    kind: RequestItemKind,
                     request_id,
                     method,
                     title: field("title"),

@@ -7,7 +7,7 @@
 //! agent state ([`AgentState`]), from which the backend makes the
 //! `$.current` sections ([`crate::agent::AgentData`]).
 //!
-//! Extension dialogs ([`ItemBody::ExtensionDialog`]) are items like any
+//! Extension dialogs ([`ItemBody::Request`]) are items like any
 //! other here; their lifecycle (when they close, time out or are
 //! answered) is pi's and lives with its reducer (see [`crate::agent`]).
 
@@ -114,7 +114,7 @@ pub enum ItemBody {
     Tool(Box<ToolItem>),
     /// An extension dialog (`select`, `confirm`, `input`, `editor`). pi
     /// waits for an `extension_ui_response` with `request_id`.
-    ExtensionDialog {
+    Request {
         request_id: String,
         method: String,
         raw: Value,

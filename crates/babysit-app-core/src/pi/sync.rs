@@ -48,7 +48,7 @@
 //!    dialog shows as pending until it times out, is answered here or the
 //!    session ends. (The engine also keeps the dialogs a session left
 //!    pending, see
-//!    [`DialogScan::restore`](crate::pi::reducer::DialogScan::restore).)
+//!    [`RequestScan::restore`](crate::pi::reducer::RequestScan::restore).)
 //! 5. A `message_update` for a run already streaming creates a placeholder
 //!    (see the reducer).
 //! 6. When the attach ends while the session still runs, attach again from
@@ -1613,7 +1613,7 @@ async fn drive<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pi::reducer::DialogScan;
+    use crate::agent::RequestScan;
     use serde_json::json;
 
     fn line(v: Value) -> Line {
@@ -2653,7 +2653,7 @@ mod tests {
         h.sync();
         assert_eq!(h.count(|u| matches!(u, Update::Synced)), 1);
         // Nothing before byte 0 to scan: the dialogs follow.
-        assert!(h.seen.contains(&Update::Dialogs(DialogScan::default())));
+        assert!(h.seen.contains(&Update::Dialogs(RequestScan::default())));
     }
 
     /// A babysit that cannot leave out lines (older than 0.30.0) reads the
@@ -3055,7 +3055,7 @@ mod tests {
             h.output(1, response(&state, "get_state", json!({})));
             assert_eq!(h.count(|u| matches!(u, Update::Synced)), 1, "{:?}", h.seen);
             // As on a first open, the dialogs before the window follow.
-            assert!(h.seen.contains(&Update::Dialogs(DialogScan::default())));
+            assert!(h.seen.contains(&Update::Dialogs(RequestScan::default())));
         }
     }
 

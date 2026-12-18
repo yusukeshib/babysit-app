@@ -8,7 +8,7 @@
 //! [`Update::apply_to`] applies one to a transcript; a line is parsed in
 //! the transcript's agent's format (see [`crate::transcript`]).
 
-use crate::agent::DialogScan;
+use crate::agent::RequestScan;
 use crate::driver::{ConnState, Event as DriverEvent, NoticeLevel, exit_text};
 use crate::framing::Frame;
 use crate::transcript::Transcript;
@@ -52,7 +52,7 @@ pub enum Update {
     /// Dialogs asked before the window that pi may still wait for (see
     /// step 4 above; sent once, possibly empty); added unless the
     /// transcript shows them already.
-    Dialogs(DialogScan),
+    Dialogs(RequestScan),
     /// A line as read (a [`crate::framing::Frame`]'s bytes, from offset
     /// `start` of the output to `end`, after its LF), parsed when applied;
     /// the engine keeps the bytes to rebuild the transcript when earlier
@@ -101,7 +101,7 @@ impl Update {
     /// output.
     pub fn apply_to(&self, t: &mut Transcript) {
         match self {
-            Update::Dialogs(scan) => t.add_open_dialogs(&scan.open),
+            Update::Dialogs(scan) => t.add_open_requests(&scan.open),
             Update::Frame { bytes, start, .. } => {
                 t.set_source(line_source(*start));
                 t.apply_line(bytes);

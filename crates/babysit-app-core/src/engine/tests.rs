@@ -19,7 +19,7 @@ use super::open::Body;
 use super::{
     Action, Engine, EngineHandle, Event, Method, Reply, SessionHeader, StateFile, View, patch,
 };
-use crate::agent::{DialogAnswer, DialogScan, OpenDialog};
+use crate::agent::{Answer, PendingRequest, RequestScan};
 use crate::driver::{ConnState, NoticeLevel};
 use crate::pi::rpc::Line;
 use crate::screen::{Screen, parse_screenshot};
@@ -1409,7 +1409,7 @@ fn dialog_item(d: &Value, request_id: &str) -> Value {
         .as_array()
         .unwrap()
         .iter()
-        .find(|i| i["kind"] == "extension_ui" && i["request_id"] == request_id)
+        .find(|i| i["kind"] == "request" && i["request_id"] == request_id)
         .cloned()
         .unwrap_or_else(|| panic!("dialog {request_id}"))
 }
@@ -1617,8 +1617,9 @@ fn dialogs_close_when_pi_no_longer_waits() {
 
 /// A dialog request found before a window (or kept): `in_run` says
 /// whether it was asked inside a run.
-fn earlier_dialog(id: &str, in_run: bool) -> OpenDialog {
-    OpenDialog {
+fn earlier_dialog(id: &str, in_run: bool) -> PendingRequest {
+    PendingRequest {
+        id: id.into(),
         record: json!({"type": "extension_ui_request", "id": id, "method": "confirm",
             "title": "Go?"}),
         in_run,
@@ -1655,10 +1656,10 @@ fn synced() -> Vec<Update> {
 
 /// What the scan of the output before a window found: `open` dialogs,
 /// `asked` (and those open), a run `settled`.
-fn scanned(open: Vec<OpenDialog>, asked: &[&str], settled: bool) -> Update {
+fn scanned(open: Vec<PendingRequest>, asked: &[&str], settled: bool) -> Update {
     let mut all: HashSet<String> = asked.iter().map(|s| s.to_string()).collect();
     all.extend(open.iter().map(|d| d.id().to_owned()));
-    Update::Dialogs(DialogScan {
+    Update::Dialogs(RequestScan {
         open,
         asked: all,
         settled,
@@ -1716,7 +1717,7 @@ fn dialogs_from_before_the_window_and_sessions_left_waiting() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|i| i["kind"] == "extension_ui")
+        .filter(|i| i["kind"] == "request")
         .count();
     assert_eq!(dialogs, 2);
     // Answered elsewhere (its run settled): nothing needs attention.
@@ -1741,7 +1742,7 @@ fn dialogs_left_pending_come_back() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|i| i["kind"] == "extension_ui")
+            .filter(|i| i["kind"] == "request")
             .map(|i| {
                 (
                     i["request_id"].as_str().unwrap().to_owned(),
@@ -1960,11 +1961,7 @@ fn a_dialog_takes_one_answer_at_a_time() {
         let mut replies = Vec::new();
         for value in ["a", "b"] {
             let (tx, rx) = oneshot::channel();
-            e.answer_dialog(
-                "q".into(),
-                DialogAnswer::Value(value.into()),
-                Reply { id: 0, tx },
-            );
+            e.answer_dialog("q".into(), Answer::Value(value.into()), Reply { id: 0, tx });
             replies.push(rx);
         }
         let second = replies.pop().unwrap();
@@ -5387,7 +5384,7 @@ fn load_earlier_keeps_dialog_expiries() {
     let deck = Deck::new(&fake);
     deck.open("local", "sub");
     let d = deck.wait_data("the dialog", |d| {
-        d["session"]["status"] == "live" && items(d).iter().any(|i| i["kind"] == "extension_ui")
+        d["session"]["status"] == "live" && items(d).iter().any(|i| i["kind"] == "request")
     });
     assert_eq!(dialog_item(&d, "q")["pending"], true);
     let d = deck.wait_data("the timeout", |d| dialog_item(d, "q")["pending"] == false);
@@ -5427,7 +5424,7 @@ fn a_replay_from_inside_a_run_closes_its_dialogs() {
     let deck = Deck::new(&fake);
     deck.open("local", "sub");
     let d = deck.wait_data("the dialog", |d| {
-        d["session"]["status"] == "live" && items(d).iter().any(|i| i["kind"] == "extension_ui")
+        d["session"]["status"] == "live" && items(d).iter().any(|i| i["kind"] == "request")
     });
     assert_eq!(items(&d)[0]["kind"], "earlier");
     assert_eq!(dialog_item(&d, "q")["response"], "closed");
@@ -6317,7 +6314,7 @@ fn a_kept_transcript_is_as_old_as_when_it_was_left() {
             from: 0,
         },
         Update::Synced,
-        Update::Dialogs(DialogScan::default()),
+        Update::Dialogs(RequestScan::default()),
     ]);
     let left = deck.h.with(|e| {
         let at = e.clock - 600;
@@ -6595,7 +6592,7 @@ fn a_new_window_replaces_the_deck_transcript() {
         Update::Synced,
         message(json!({"role": "user", "content": "before the restart"})),
         dialog_request("old", "confirm", json!({})),
-        Update::Dialogs(DialogScan::default()),
+        Update::Dialogs(RequestScan::default()),
     ]);
     let frame = |v: Value, start: u64| {
         let bytes = v.to_string().into_bytes();
@@ -6626,7 +6623,10 @@ fn a_new_window_replaces_the_deck_transcript() {
     assert!(text.contains("after") && text.contains("loading the transcript again"));
     assert_eq!(d["current"]["items"][0]["kind"], "notice", "notices first");
     assert_eq!(d["session"]["status"], "connecting");
-    deck.inject(vec![Update::Synced, Update::Dialogs(DialogScan::default())]);
+    deck.inject(vec![
+        Update::Synced,
+        Update::Dialogs(RequestScan::default()),
+    ]);
     let d = deck.data();
     assert_eq!(d["session"]["status"], "live");
     assert_eq!(dialog_item(&d, "old")["pending"], true, "kept and restored");

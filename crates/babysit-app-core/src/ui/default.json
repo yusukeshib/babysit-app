@@ -1382,8 +1382,8 @@
       }
     },
     {
-      "name": "extension-dialog",
-      "match": { "kind": "extension_ui" },
+      "name": "dialog",
+      "match": { "kind": "request" },
       "layout": {
         "id": "ext",
         "type": "column",

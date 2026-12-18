@@ -101,7 +101,7 @@ use serde_json::{Value, json};
 use super::open::Body;
 use super::{Engine, Reply};
 use crate::agent::{
-    AgentCommand, AgentId, Command, CommandResponse, ControlPath, DialogAnswer, Encoded, RawKind,
+    AgentCommand, AgentId, Answer, Command, CommandResponse, ControlPath, Encoded, RawKind,
     client_prefix,
 };
 use crate::driver::{ConnState, NoticeLevel, exit_text};
@@ -457,12 +457,12 @@ fn line_of(rpc: &Value) -> String {
 }
 
 /// How an answer shows in the outbox.
-fn answer_text(answer: &DialogAnswer) -> String {
+fn answer_text(answer: &Answer) -> String {
     match answer {
-        DialogAnswer::Value(v) => format!("answer: {v}"),
-        DialogAnswer::Confirmed(true) => "answer: confirm".into(),
-        DialogAnswer::Confirmed(false) => "answer: deny".into(),
-        DialogAnswer::Cancelled => "answer: cancel".into(),
+        Answer::Value(v) => format!("answer: {v}"),
+        Answer::Confirmed(true) => "answer: confirm".into(),
+        Answer::Confirmed(false) => "answer: deny".into(),
+        Answer::Cancelled => "answer: cancel".into(),
     }
 }
 
@@ -585,10 +585,10 @@ impl Engine {
     pub(super) fn queue_answer(
         &mut self,
         request_id: &str,
-        answer: &DialogAnswer,
+        answer: &Answer,
         reply: Reply,
     ) -> Result<(), Reply> {
-        let cmd = AgentCommand::DialogAnswer { request_id, answer };
+        let cmd = AgentCommand::Answer { request_id, answer };
         let Ok((_, encoded)) = self.encode(cmd, None) else {
             // The live path says why.
             return Err(reply);
@@ -984,7 +984,7 @@ impl Engine {
             return None;
         };
         let waits = match self.open.as_ref().filter(|o| o.session == e.session) {
-            Some(open) => open.transcript.dialog(request_id).is_none_or(|(_, p)| p),
+            Some(open) => open.transcript.request(request_id).is_none_or(|(_, p)| p),
             None => self
                 .waiting
                 .get(&e.session)
@@ -1093,7 +1093,7 @@ impl Engine {
             EntryKind::Answer { request_id } => {
                 self.answering.remove(&request_id);
                 if let Some(o) = self.open.as_mut().filter(|_| open) {
-                    o.transcript.extension_ui_responded(&request_id, &rpc);
+                    o.transcript.request_answered(&request_id, &rpc);
                 }
                 self.answered.insert(request_id, rpc);
                 self.outbox.entries.remove(i);

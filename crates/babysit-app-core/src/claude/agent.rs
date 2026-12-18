@@ -40,7 +40,7 @@ pub fn encode(cmd: AgentCommand<'_>) -> Result<Encoded, Unsupported> {
         }),
         AgentCommand::Abort => refused("interrupts"),
         AgentCommand::ClearQueue => refused("queue commands"),
-        AgentCommand::DialogAnswer { .. } => refused("dialog answers"),
+        AgentCommand::Answer { .. } => refused("dialog answers"),
         AgentCommand::Raw(_) => refused("raw commands"),
         AgentCommand::SetModel { .. } => refused("model changes"),
         AgentCommand::SetThinking { .. } => refused("effort changes"),

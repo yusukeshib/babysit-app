@@ -9,7 +9,7 @@
 //! is pi's here is how its lines change it.
 //!
 //! Extension dialogs are pi's too: when a dialog item closes, times out or
-//! shows as answered ([`OpenDialog`], [`DialogScan`], [`scan_dialogs`]).
+//! shows as answered ([`PendingRequest`], [`RequestScan`], [`scan_dialogs`]).
 //!
 //! Tool calls: a tool item ([`ItemBody::Tool`]) is created as soon as the
 //! assistant starts streaming a tool-call block (`toolcall_start`), or from
@@ -17,7 +17,8 @@
 //! `tool_execution_*` events and the `toolResult` message, all correlated by
 //! `toolCallId`. The assistant message keeps its tool-call blocks too.
 
-use std::collections::{HashMap, HashSet};
+use crate::agent::request::{PendingRequest, RequestScan};
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
@@ -155,7 +156,7 @@ impl Transcript {
     /// waits for them).
     fn close_dialogs(&mut self, which: impl Fn(bool) -> bool) {
         for item in &mut self.items {
-            if let ItemBody::ExtensionDialog {
+            if let ItemBody::Request {
                 response, in_run, ..
             } = &mut item.body
                 && response.is_none()
@@ -172,7 +173,7 @@ impl Transcript {
     /// one whose timeout passed that way has timed out.
     fn dialogs_followed_at(&mut self, at: u64) {
         for item in &mut self.items {
-            if let ItemBody::ExtensionDialog {
+            if let ItemBody::Request {
                 raw,
                 response: response @ None,
                 followed_at,
@@ -199,7 +200,7 @@ impl Transcript {
     /// whatever pi's clock says.
     pub fn stamp_dialogs(&mut self, now: u64) {
         for item in &mut self.items {
-            if let ItemBody::ExtensionDialog {
+            if let ItemBody::Request {
                 raw,
                 response: None,
                 expires_at: expires_at @ None,
@@ -230,7 +231,7 @@ impl Transcript {
         self.items
             .iter()
             .filter_map(|i| match &i.body {
-                ItemBody::ExtensionDialog {
+                ItemBody::Request {
                     request_id,
                     expires_at: Some(at),
                     ..
@@ -246,7 +247,7 @@ impl Transcript {
     /// [`Transcript::carry_dialog_stamps`]).
     pub fn restore_dialog_stamps(&mut self, stamps: &HashMap<&str, u64>) {
         for item in &mut self.items {
-            if let ItemBody::ExtensionDialog {
+            if let ItemBody::Request {
                 request_id,
                 response: None,
                 expires_at: expires_at @ None,
@@ -266,7 +267,7 @@ impl Transcript {
     pub fn expire_dialogs(&mut self, now: u64) -> Option<u64> {
         let mut next: Option<u64> = None;
         for item in &mut self.items {
-            if let ItemBody::ExtensionDialog {
+            if let ItemBody::Request {
                 response: response @ None,
                 expires_at: Some(at),
                 ..
@@ -287,13 +288,13 @@ impl Transcript {
     pub fn has_pending_dialog(&self) -> bool {
         self.items
             .iter()
-            .any(|i| matches!(i.body, ItemBody::ExtensionDialog { response: None, .. }))
+            .any(|i| matches!(i.body, ItemBody::Request { response: None, .. }))
     }
 
     /// The dialog `request_id`: its method and whether it is pending.
-    pub fn dialog(&self, request_id: &str) -> Option<(&str, bool)> {
+    pub fn request(&self, request_id: &str) -> Option<(&str, bool)> {
         self.items.iter().rev().find_map(|i| match &i.body {
-            ItemBody::ExtensionDialog {
+            ItemBody::Request {
                 request_id: id,
                 method,
                 response,
@@ -307,16 +308,16 @@ impl Transcript {
     /// window (see
     /// [`scan_dialogs`]), or kept from an earlier visit, that the
     /// transcript does not show yet.
-    pub fn add_open_dialogs(&mut self, dialogs: &[OpenDialog]) {
+    pub fn add_open_requests(&mut self, dialogs: &[PendingRequest]) {
         for d in dialogs {
             let record = Record::from_value(d.record.clone());
             let Kind::ExtensionUiRequest(req) = &record.kind else {
                 continue;
             };
-            if !req.is_dialog() || self.dialog(&req.id).is_some() {
+            if !req.is_dialog() || self.request(&req.id).is_some() {
                 continue;
             }
-            self.push(ItemBody::ExtensionDialog {
+            self.push(ItemBody::Request {
                 request_id: req.id.clone(),
                 method: req.method.clone(),
                 raw: d.record.clone(),
@@ -330,19 +331,21 @@ impl Transcript {
     }
 
     /// The pending dialogs, to show again when the session is opened again
-    /// (see [`DialogScan::restore`]).
-    pub fn pending_dialogs(&self) -> Vec<OpenDialog> {
+    /// (see [`RequestScan::restore`]).
+    pub fn pending_requests(&self) -> Vec<PendingRequest> {
         self.items
             .iter()
             .filter_map(|i| match &i.body {
-                ItemBody::ExtensionDialog {
+                ItemBody::Request {
+                    request_id,
                     raw,
                     response: None,
                     in_run,
                     expires_at,
                     elapsed,
                     ..
-                } => Some(OpenDialog {
+                } => Some(PendingRequest {
+                    id: request_id.clone(),
                     record: raw.clone(),
                     in_run: *in_run,
                     elapsed: *elapsed,
@@ -356,7 +359,7 @@ impl Transcript {
     /// Records that we answered an extension dialog. Returns false when no
     /// such dialog waits: one that already ended (answered, closed or timed
     /// out) keeps how it ended.
-    pub fn extension_ui_responded(&mut self, request_id: &str, response: &Value) -> bool {
+    pub fn request_answered(&mut self, request_id: &str, response: &Value) -> bool {
         let how = if response.get("cancelled").and_then(Value::as_bool) == Some(true) {
             "cancelled".to_owned()
         } else if let Some(c) = response.get("confirmed").and_then(Value::as_bool) {
@@ -370,7 +373,7 @@ impl Transcript {
             "answered".to_owned()
         };
         for item in self.items.iter_mut().rev() {
-            if let ItemBody::ExtensionDialog {
+            if let ItemBody::Request {
                 request_id: id,
                 response: response @ None,
                 ..
@@ -774,7 +777,7 @@ impl Transcript {
                 );
             }
             _ if req.is_dialog() => {
-                self.push(ItemBody::ExtensionDialog {
+                self.push(ItemBody::Request {
                     request_id: req.id.clone(),
                     method: req.method.clone(),
                     raw: raw.clone(),
@@ -1007,65 +1010,6 @@ fn message_time(raw: &Value) -> Option<u64> {
     raw.get("message")?.get("timestamp")?.as_u64()
 }
 
-/// A dialog request which may still wait for its answer: found in the
-/// output before a deck session's window (see [`scan_dialogs`]), or kept by
-/// the engine
-/// from an earlier visit ([`Transcript::pending_dialogs`]).
-#[derive(Debug, Clone, PartialEq)]
-pub struct OpenDialog {
-    /// The `extension_ui_request` record.
-    pub record: Value,
-    /// See [`ItemBody::ExtensionDialog`]'s `in_run`.
-    pub in_run: bool,
-    /// See [`ItemBody::ExtensionDialog`]'s `elapsed`.
-    pub elapsed: u64,
-    /// See [`ItemBody::ExtensionDialog`]'s `expires_at` (the app's clock;
-    /// `None` until the app saw it).
-    pub expires_at: Option<u64>,
-}
-
-impl OpenDialog {
-    /// The request id.
-    pub fn id(&self) -> &str {
-        self.record.get("id").and_then(Value::as_str).unwrap_or("")
-    }
-}
-
-/// What some output (the end of the output before a deck session's window,
-/// the window and what was read since, until it is reported) says about
-/// dialogs.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct DialogScan {
-    /// The dialogs it leaves open.
-    pub open: Vec<OpenDialog>,
-    /// The ids of every dialog asked in it, open or not.
-    pub asked: HashSet<String>,
-    /// A run settled in it.
-    pub settled: bool,
-}
-
-impl DialogScan {
-    /// Adds `kept`, dialogs left pending in an earlier visit of the
-    /// session, before the open ones, unless this output decides them
-    /// (one it asked is open only when it says so) or closes them: they
-    /// were asked before any of it, so a run settling in it is theirs
-    /// when they were asked in a run.
-    pub fn restore(&mut self, kept: Vec<OpenDialog>) {
-        let mut earlier = Vec::new();
-        for d in kept {
-            if !self.asked.contains(d.id()) {
-                if !(d.in_run && self.settled) {
-                    earlier.push(d);
-                }
-            } else if let Some(open) = self.open.iter_mut().find(|o| o.id() == d.id()) {
-                // The app's own bound, from when it first saw it, holds.
-                open.expires_at = open.expires_at.or(d.expires_at);
-            }
-        }
-        self.open.splice(0..0, earlier);
-    }
-}
-
 /// What of `line` decides which dialogs [`scan_dialogs`] leaves open: a
 /// dialog request, `agent_start`, `agent_settled`, or a `message_start`
 /// with its time (its message left out). `None` for any other line.
@@ -1096,7 +1040,7 @@ pub fn dialog_mark(line: &Line) -> Option<Line> {
 /// `isStreaming`). Whether the first lines are inside a run is known from
 /// the first `agent_start` (no) or `agent_settled` (yes) in them, or, with
 /// neither, from `streaming`.
-pub fn scan_dialogs<'a>(lines: impl IntoIterator<Item = &'a Line>, streaming: bool) -> DialogScan {
+pub fn scan_dialogs<'a>(lines: impl IntoIterator<Item = &'a Line>, streaming: bool) -> RequestScan {
     let marks: Vec<Line> = lines.into_iter().filter_map(dialog_mark).collect();
     let mut t = Transcript::new();
     t.streaming = marks
@@ -1110,7 +1054,7 @@ pub fn scan_dialogs<'a>(lines: impl IntoIterator<Item = &'a Line>, streaming: bo
             Line::Text(_) => None,
         })
         .unwrap_or(streaming);
-    let mut scan = DialogScan::default();
+    let mut scan = RequestScan::default();
     for mark in &marks {
         if let Line::Json(r) = mark {
             match &r.kind {
@@ -1123,7 +1067,7 @@ pub fn scan_dialogs<'a>(lines: impl IntoIterator<Item = &'a Line>, streaming: bo
         }
         apply(&mut t, mark);
     }
-    scan.open = t.pending_dialogs();
+    scan.open = t.pending_requests();
     scan
 }
 

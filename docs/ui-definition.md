@@ -84,8 +84,11 @@ refused.
   (every list item in `$` has one today); the window gives such an item
   no field. A reloaded definition's `submit` and `disabled` apply to the
   fields there already; their text stays.
-- **Extension dialogs**: an `extension_ui` item is a dialog pi waits for
-  (`select`, `confirm`, `input`, `editor`), with a flag per method
+- **Requests (dialogs)**: a `request` item is a request the agent waits
+  on the user for, whichever agent asks (pi's extension dialogs today;
+  earlier versions named the kind `extension_ui` and the default
+  definition's template `extension-dialog`, now `dialog`): `select`,
+  `confirm`, `input` or `editor`, with a flag per method
   (`is_select`, `is_confirm`, `is_input`, `is_editor`, and `is_text` for
   input or editor), `choices` (select: `{request_id, value, index}` per
   option), `pending`, and `response`: how it ended (`cancelled`,

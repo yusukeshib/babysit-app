@@ -25,8 +25,8 @@ use super::mirror::{self, Mirrored, Recorder, Source};
 use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
 use crate::agent::{
-    AgentCommand, AgentId, Command, CommandResponse, ControlPath, Controller, DialogAnswer,
-    DialogScan, Keep, LineFacts, OpenDialog, RawKind, SessionClass, client_prefix, run_attached,
+    AgentCommand, AgentId, Answer, Command, CommandResponse, ControlPath, Controller, Keep,
+    LineFacts, PendingRequest, RawKind, RequestScan, SessionClass, client_prefix, run_attached,
 };
 use crate::driver::{ConnState, NoticeLevel};
 use crate::filter::SavedView;
@@ -1434,7 +1434,7 @@ impl Engine {
                     // before it, or the transcript of the session before
                     // it restarted): those dialogs that are pending are
                     // kept and restored with the ones the scan reports.
-                    let pending = transcript.pending_dialogs();
+                    let pending = transcript.pending_requests();
                     if conn.control && !pending.is_empty() {
                         let kept = self.waiting.entry(session.clone()).or_default();
                         for d in pending {
@@ -1458,13 +1458,13 @@ impl Engine {
                     // apart (left before they were reported) join them.
                     if let Some(kept) = self.waiting.remove(&*session) {
                         if let Body::Deck { replay, .. } = &mut *body {
-                            let restored = Update::Dialogs(DialogScan {
+                            let restored = Update::Dialogs(RequestScan {
                                 open: kept.clone(),
-                                ..DialogScan::default()
+                                ..RequestScan::default()
                             });
                             replay.history.push_other(transcript.source(), restored);
                         }
-                        transcript.add_open_dialogs(&kept);
+                        transcript.add_open_requests(&kept);
                         mark_answered(transcript, &kept, &self.answered);
                         if let Some(rec) = self.mirrors.rec.as_mut() {
                             rec.dialogs(&kept);
@@ -1486,7 +1486,7 @@ impl Engine {
                         let source = transcript.source();
                         r.history.push_other(source, Update::Dialogs(scan.clone()));
                     }
-                    transcript.add_open_dialogs(&scan.open);
+                    transcript.add_open_requests(&scan.open);
                     // Those the app answered already (e.g. before it
                     // opened another session).
                     mark_answered(transcript, &scan.open, &self.answered);
@@ -1956,11 +1956,15 @@ impl Engine {
     /// being answered (its answer not sent yet) or of a method that does
     /// not take `answer` is refused (a warning notice), as the live path
     /// refuses any command when the session is not connected.
-    pub(super) fn answer_dialog(&mut self, request_id: String, answer: DialogAnswer, reply: Reply) {
+    pub(super) fn answer_dialog(&mut self, request_id: String, answer: Answer, reply: Reply) {
         if let Some(text) = self.unsupported(|c| c.dialogs, "dialog answers") {
             return self.done(reply, Err(text));
         }
-        let refused = match self.open.as_ref().map(|o| o.transcript.dialog(&request_id)) {
+        let refused = match self
+            .open
+            .as_ref()
+            .map(|o| o.transcript.request(&request_id))
+        {
             None => None, // `submit` says why
             Some(None) => Some(format!("no dialog {request_id}: answer not sent")),
             Some(Some(_)) if self.answering.contains(&request_id) => Some(format!(
@@ -1971,7 +1975,7 @@ impl Engine {
             )),
             Some(Some((method, true))) if !answer.fits(method) => Some(format!(
                 "a {method} dialog takes {}: answer not sent",
-                DialogAnswer::expected(method)
+                Answer::expected(method)
             )),
             Some(Some(_)) => None,
         };
@@ -1982,7 +1986,7 @@ impl Engine {
         let Err(reply) = self.queue_answer(&request_id, &answer, reply) else {
             return;
         };
-        let dialog_answer = AgentCommand::DialogAnswer {
+        let dialog_answer = AgentCommand::Answer {
             request_id: &request_id,
             answer: &answer,
         };
@@ -2013,14 +2017,14 @@ impl Engine {
         let session = open.session.clone();
         // Kept ones not restored yet (left before the dialogs were
         // reported) stay kept.
-        let mut pending: Vec<OpenDialog> = self
+        let mut pending: Vec<PendingRequest> = self
             .waiting
             .remove(&session)
             .unwrap_or_default()
             .into_iter()
-            .filter(|d| open.transcript.dialog(d.id()).is_none())
+            .filter(|d| open.transcript.request(d.id()).is_none())
             .collect();
-        pending.extend(open.transcript.pending_dialogs());
+        pending.extend(open.transcript.pending_requests());
         if pending.is_empty() {
             self.waiting.remove(&session);
         } else {
@@ -2266,7 +2270,7 @@ impl Engine {
                         // Kept answered when the transcript is rebuilt
                         // (`answered`).
                         if let Some(o) = open {
-                            o.transcript.extension_ui_responded(&id, &cmd);
+                            o.transcript.request_answered(&id, &cmd);
                         }
                         e.answered.insert(id, cmd.clone());
                     }
@@ -2466,7 +2470,7 @@ pub(super) enum HistorySource<'a> {
     /// A line's bytes, from offset `.1` to `.2` (after its LF).
     Line(&'a [u8], u64, u64),
     /// Dialogs reported apart from the output.
-    Dialogs(&'a [OpenDialog]),
+    Dialogs(&'a [PendingRequest]),
 }
 
 /// An update of [`History`] that is not a line.
@@ -2792,7 +2796,7 @@ fn rebuilt(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript
     let mut t = replay_from(replay.from.unwrap_or(0), old.agent());
     replay.history.replay(&mut t);
     t.carry_dialog_stamps(old);
-    let pending = t.pending_dialogs();
+    let pending = t.pending_requests();
     mark_answered(&mut t, &pending, answered);
     t.keep_revs_of(old);
     t
@@ -2836,12 +2840,12 @@ fn rebuild_shown(
     let old_keys = rows_of(t);
     let mut new = rebuilt_keeping_status(replay, t, answered);
     let shown = if keep_pending {
-        new.pending_dialogs()
+        new.pending_requests()
     } else {
-        t.pending_dialogs()
+        t.pending_requests()
     };
-    let lost: Vec<OpenDialog> = t
-        .pending_dialogs()
+    let lost: Vec<PendingRequest> = t
+        .pending_requests()
         .into_iter()
         .filter(|d| !shown.iter().any(|s| s.id() == d.id()))
         .collect();
@@ -2854,9 +2858,9 @@ fn rebuild_shown(
             HistoryOther {
                 at: from,
                 source: gap_source(from),
-                update: Update::Dialogs(DialogScan {
+                update: Update::Dialogs(RequestScan {
                     open: lost,
-                    ..DialogScan::default()
+                    ..RequestScan::default()
                 }),
             },
         );
@@ -2955,10 +2959,10 @@ fn history_lines(history: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// Shows the dialogs of `dialogs` that the app answered (`answered`, by
 /// request id) as answered.
-fn mark_answered(t: &mut Transcript, dialogs: &[OpenDialog], answered: &Answered) {
+fn mark_answered(t: &mut Transcript, dialogs: &[PendingRequest], answered: &Answered) {
     for d in dialogs {
         if let Some((id, response)) = answered.get_key_value(d.id()) {
-            t.extension_ui_responded(id, response);
+            t.request_answered(id, response);
         }
     }
 }
@@ -3342,7 +3346,7 @@ mod tests {
             live.line(user(&format!("{i} {pad}")));
         }
         assert!(live.trims > 0);
-        let pending = |t: &Transcript| t.pending_dialogs().len();
+        let pending = |t: &Transcript| t.pending_requests().len();
         assert_eq!(pending(&live.t), 1);
         live.load_all(|_| true);
         assert_eq!(pending(&live.t), 1);
@@ -3351,7 +3355,7 @@ mod tests {
             .t
             .items
             .iter()
-            .filter(|i| matches!(i.body, crate::transcript::ItemBody::ExtensionDialog { .. }))
+            .filter(|i| matches!(i.body, crate::transcript::ItemBody::Request { .. }))
             .count();
         assert_eq!(dialogs, 1, "{:#?}", live.t.items);
     }

@@ -14,8 +14,9 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use babysit_app_core::agent::Answer;
 use babysit_app_core::driver::ConnState;
-use babysit_app_core::pi::rpc::{DialogAnswer, Kind, Line, command};
+use babysit_app_core::pi::rpc::{Kind, Line, command};
 use babysit_app_core::pi::sync::{Command, run_session};
 use babysit_app_core::screen::Screen;
 use babysit_app_core::transcript::{ItemBody, Transcript};
@@ -347,7 +348,7 @@ fn dialogs(t: &Transcript) -> Vec<(String, String, bool)> {
     t.items
         .iter()
         .filter_map(|i| match &i.body {
-            ItemBody::ExtensionDialog {
+            ItemBody::Request {
                 request_id,
                 method,
                 response,
@@ -419,10 +420,10 @@ fn dialogs_asked_before_attaching_are_answered() {
                     answered = true;
                     for (id, method, _) in dialogs(&run.transcript) {
                         let answer = match method.as_str() {
-                            "confirm" => DialogAnswer::Confirmed(true),
-                            "select" => DialogAnswer::Value("Block".into()),
-                            "input" => DialogAnswer::Value("Ada".into()),
-                            _ => DialogAnswer::Value("draft\nmore".into()),
+                            "confirm" => Answer::Confirmed(true),
+                            "select" => Answer::Value("Block".into()),
+                            "input" => Answer::Value("Ada".into()),
+                            _ => Answer::Value("draft\nmore".into()),
                         };
                         send.push(command::extension_ui_response(&id, &answer));
                     }
@@ -552,7 +553,7 @@ fn dialogs_asked_before_large_responses_are_found() {
                         answered = true;
                         send.push(command::extension_ui_response(
                             "ask-confirm-0",
-                            &DialogAnswer::Confirmed(false),
+                            &Answer::Confirmed(false),
                         ));
                     }
                     fake_answers(run).len() == 1

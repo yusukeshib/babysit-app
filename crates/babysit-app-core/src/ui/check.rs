@@ -2011,7 +2011,7 @@ mod tests {
                     {{"id": "l", "type": "virtual_list", "items": "$.current.items"}},
                     {{"id": "composer", "type": "textarea"}}
                 ]}}, "templates": [
-                    {{"name": "d", "match": {{"kind": "extension_ui"}}, "layout": {template}}}
+                    {{"name": "d", "match": {{"kind": "request"}}, "layout": {template}}}
                 ]}}"#
             )
         };

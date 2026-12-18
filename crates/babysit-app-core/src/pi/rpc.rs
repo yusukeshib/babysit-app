@@ -6,6 +6,7 @@
 //! produce an error. They surface as [`Kind::Unknown`] / [`Kind::Malformed`]
 //! (rendered as raw JSON) or land in `extra` maps.
 
+use crate::agent::request::Answer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -546,47 +547,6 @@ impl ExtensionUiRequest {
     }
 }
 
-/// An answer to an extension dialog, as an `extension_ui_response` carries
-/// it: `value` (select, input, editor), `confirmed` (confirm) or
-/// `cancelled` (any dialog).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DialogAnswer {
-    Value(String),
-    Confirmed(bool),
-    Cancelled,
-}
-
-impl DialogAnswer {
-    /// Whether a dialog of `method` takes this answer: `value` for select,
-    /// input and editor, `confirmed` for confirm, `cancelled` for all.
-    pub fn fits(&self, method: &str) -> bool {
-        match self {
-            DialogAnswer::Cancelled => true,
-            DialogAnswer::Confirmed(_) => method == "confirm",
-            DialogAnswer::Value(_) => matches!(method, "select" | "input" | "editor"),
-        }
-    }
-
-    /// What a dialog of `method` takes (for messages).
-    pub fn expected(method: &str) -> &'static str {
-        match method {
-            "confirm" => "`confirmed` (true or false) or `cancelled`",
-            _ => "`value` (text) or `cancelled`",
-        }
-    }
-
-    /// The answer as an `extension_ui_response` field (`value`,
-    /// `confirmed` or `cancelled`) and its value.
-    pub fn field(&self) -> (&'static str, Value) {
-        match self {
-            DialogAnswer::Value(v) => ("value", json!(v)),
-            DialogAnswer::Confirmed(c) => ("confirmed", json!(c)),
-            DialogAnswer::Cancelled => ("cancelled", json!(true)),
-        }
-    }
-}
-
 /// A content block that has no field of its own in a transcript item (an
 /// image, a block of an unknown type) as JSON (`null` for the others).
 pub fn block_value(b: &ContentBlock) -> Value {
@@ -641,10 +601,10 @@ pub mod command {
         json!({"type": "set_thinking_level", "level": level})
     }
     pub fn extension_ui_cancel(request_id: &str) -> Value {
-        extension_ui_response(request_id, &DialogAnswer::Cancelled)
+        extension_ui_response(request_id, &Answer::Cancelled)
     }
     /// The answer to dialog `request_id` (its id is the request's).
-    pub fn extension_ui_response(request_id: &str, answer: &DialogAnswer) -> Value {
+    pub fn extension_ui_response(request_id: &str, answer: &Answer) -> Value {
         let (field, value) = answer.field();
         let mut v = json!({"type": "extension_ui_response", "id": request_id});
         v[field] = value;

@@ -55,7 +55,7 @@ pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupp
         }
         AgentCommand::Abort => command::abort(),
         AgentCommand::ClearQueue => command::clear_queue(),
-        AgentCommand::DialogAnswer { request_id, answer } => {
+        AgentCommand::Answer { request_id, answer } => {
             return Ok(Encoded {
                 value: command::extension_ui_response(request_id, answer),
                 expects_response: false,
@@ -189,7 +189,7 @@ pub fn queue_taken(resp: &CommandResponse) -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{AgentId, DialogAnswer};
+    use crate::agent::{AgentId, Answer};
 
     fn encoded(cmd: AgentCommand<'_>, id: Option<&str>) -> Encoded {
         AgentId::Pi
@@ -236,12 +236,12 @@ mod tests {
             json!({"type": "clear_queue", "id": "c-1"})
         );
         for answer in [
-            DialogAnswer::Value("x".into()),
-            DialogAnswer::Confirmed(false),
-            DialogAnswer::Cancelled,
+            Answer::Value("x".into()),
+            Answer::Confirmed(false),
+            Answer::Cancelled,
         ] {
             let e = encoded(
-                AgentCommand::DialogAnswer {
+                AgentCommand::Answer {
                     request_id: "q1",
                     answer: &answer,
                 },

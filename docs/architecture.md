@@ -1231,11 +1231,17 @@ not officially documented (its lines show raw). The app's prompts show in
 the transcript only when the session runs with
 `--replay-user-messages`: otherwise Claude does not print them.
 
-Still pi's, behind the seam but not generalised: extension dialogs (their
-items, the engine's `answered`, `answering` and `waiting`, `dialogs.json`,
-the mirrors' dialog records and the outbox's answers use pi's
-`OpenDialog`, `DialogScan` and `DialogAnswer`, which `agent` re-exports;
-gated by `Capabilities::dialogs`), and the attached driver (`pi::sync`,
+Requests the agent waits on the user for go through a neutral seam
+(`agent::request`): the transcript item `request` (`ItemBody::Request`),
+the engine's `answered`, `answering` and `waiting`, `dialogs.json`, the
+mirrors' dialog records and the outbox's answers use `PendingRequest`,
+`RequestScan` and `Answer`, and `AgentCommand::Answer` is encoded by the
+backend; gated by `Capabilities::dialogs`. pi maps its extension dialogs
+into it (`pi::reducer` makes the items and scans its output for open
+ones). `dialogs.json` keeps the format earlier versions wrote; a request
+whose id is not its record's `id` also has `id`. Claude's permission
+prompts (`control_request` `can_use_tool`) fit the same shape as a
+`confirm`; they are not read yet. Still pi's: the attached driver (`pi::sync`,
 whose state the engine keeps as an `agent::Controller`), including the
 status commands and the probe that proves an attachment. The common
 transcript keeps pi's shapes where they are its content: tool results and
