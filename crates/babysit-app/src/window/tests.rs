@@ -1711,7 +1711,7 @@ fn abort_key_follows_can_abort(cx: &mut TestAppContext) {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["pi_rpc"] == true)
+        .find(|r| r["subagent"] == true)
         .cloned()
         .expect("a pi subagent row");
     action(cx, &view, json!("open_session"), Some(sub.clone()));

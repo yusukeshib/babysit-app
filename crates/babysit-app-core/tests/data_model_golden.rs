@@ -67,7 +67,12 @@
 //! nothing else changed), and for the agent-neutral `$.current` (pi's
 //! `state`, `extension` and `queue` moved under `$.current.pi`, after
 //! `model_settings`, and `$.current.claude` null after it; nothing else
-//! changed).
+//! changed), and for the session kinds as roles (`agent`, `subagent`,
+//! `process` instead of `deck`, `pi_rpc`, `claude`, `process`: in
+//! `session_kind`, `$.session.kind`, `$.deck.confirm_stop.kind` and the
+//! filter's `kinds`; the flags of the rows of `$.sessions` and of
+//! `$.filter` renamed the same way, `claude` ones gone; the default
+//! filter's kinds `agent` and `subagent`; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

@@ -433,7 +433,7 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
     },
-    /// Restore the default filter (deck, pi_rpc and claude, running only,
+    /// Restore the default filter (agent and subagent, running only,
     /// every host).
     ResetFilter {},
     /// Open or close the sidebar section of host `value` (default: the

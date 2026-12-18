@@ -156,9 +156,8 @@
                 "active": "!$.filter.is_default",
                 "items": [
                   { "header": "Show" },
-                  { "label": "pi Sessions", "checked": "$.filter.kind_deck", "action": { "name": "toggle_filter", "field": "kinds", "value": "deck" } },
-                  { "label": "pi Subagents", "checked": "$.filter.kind_pi_rpc", "action": { "name": "toggle_filter", "field": "kinds", "value": "pi_rpc" } },
-                  { "label": "Claude Sessions", "checked": "$.filter.kind_claude", "action": { "name": "toggle_filter", "field": "kinds", "value": "claude" } },
+                  { "label": "Agents", "checked": "$.filter.kind_agent", "action": { "name": "toggle_filter", "field": "kinds", "value": "agent" } },
+                  { "label": "Subagents", "checked": "$.filter.kind_subagent", "action": { "name": "toggle_filter", "field": "kinds", "value": "subagent" } },
                   { "label": "Processes", "checked": "$.filter.kind_process", "action": { "name": "toggle_filter", "field": "kinds", "value": "process" } },
                   { "separator": true },
                   { "label": "Running Only", "checked": "$.filter.running_only", "action": { "name": "toggle_filter", "field": "running_only" } },
@@ -466,9 +465,8 @@
                         "padding_x": 4,
                         "gap": 6,
                         "children": [
-                          { "id": "child-agent", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.deck" },
-                          { "id": "child-subagent", "type": "icon", "symbol": "subagent", "style": "secondary", "visible": "item.pi_rpc" },
-                          { "id": "child-claude", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.claude" },
+                          { "id": "child-agent", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.agent" },
+                          { "id": "child-subagent", "type": "icon", "symbol": "subagent", "style": "secondary", "visible": "item.subagent" },
                           { "id": "child-process", "type": "icon", "symbol": "terminal", "style": "secondary", "visible": "item.process" },
                           { "id": "child-label", "type": "text", "text": "{{ item.label }}", "style": "body", "truncate": true, "grow": true },
                           { "id": "child-id", "type": "text", "text": "{{ item.short_id }}", "style": "caption", "url": "{{ item.url }}" },
@@ -1187,9 +1185,8 @@
             "type": "row",
             "align": "center",
             "children": [
-              { "id": "session-agent", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.deck" },
-              { "id": "session-subagent", "type": "icon", "symbol": "subagent", "style": "secondary", "visible": "item.pi_rpc" },
-              { "id": "session-claude", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.claude" },
+              { "id": "session-agent", "type": "icon", "symbol": "agent", "style": "secondary", "visible": "item.agent" },
+              { "id": "session-subagent", "type": "icon", "symbol": "subagent", "style": "secondary", "visible": "item.subagent" },
               { "id": "session-process", "type": "icon", "symbol": "terminal", "style": "secondary", "visible": "item.process" }
             ]
           },

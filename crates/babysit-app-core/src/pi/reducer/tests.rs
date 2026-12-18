@@ -603,8 +603,14 @@ fn extension_dialogs_and_fire_and_forget_requests() {
     );
 
     let v = t.to_value();
-    assert_eq!(v["pi"]["extension"]["status_text"], "Turn 3 running... · ok");
-    assert_eq!(v["pi"]["extension"]["widgets_above_text"], "--- W ---\nLine 1");
+    assert_eq!(
+        v["pi"]["extension"]["status_text"],
+        "Turn 3 running... · ok"
+    );
+    assert_eq!(
+        v["pi"]["extension"]["widgets_above_text"],
+        "--- W ---\nLine 1"
+    );
     assert_eq!(v["pi"]["extension"]["title"], "pi - proj");
     assert_eq!(v["pi"]["extension"]["visible"], true);
 
@@ -1398,7 +1404,10 @@ fn footer_line_orders_stats_statuses_and_one_line_widgets_like_pi() {
     );
     // Escapes are not shown elsewhere either; the one-line widget is on
     // the footer only.
-    assert_eq!(v["pi"]["extension"]["status_text"], "first · links: one two");
+    assert_eq!(
+        v["pi"]["extension"]["status_text"],
+        "first · links: one two"
+    );
     assert_eq!(v["pi"]["extension"]["widgets_below_text"], "x\ny");
 
     // pi's stats come first; the context usage is tinted at pi's thresholds.

@@ -26,7 +26,7 @@ pub enum FilterField {
     Query,
     /// A comma-separated list of hosts (`all`: every host).
     Hosts,
-    /// A comma-separated list of session kinds (deck, pi_rpc, claude, process).
+    /// A comma-separated list of session kinds (agent, subagent, process).
     Kinds,
     /// true or false.
     RunningOnly,
@@ -99,13 +99,13 @@ pub struct HostState {
 }
 
 impl Default for Filter {
-    /// Agents' sessions (pi RPC sessions, deck and others, and Claude
-    /// sessions), running only, on every host.
+    /// Agents' sessions (agents and subagents, pi's and Claude's),
+    /// running only, on every host.
     fn default() -> Self {
         Self {
             query: String::new(),
             hosts: Vec::new(),
-            kinds: vec![SessionKind::Deck, SessionKind::PiRpc, SessionKind::Claude],
+            kinds: vec![SessionKind::Agent, SessionKind::Subagent],
             running_only: true,
             online_only: false,
             active_only: false,
@@ -130,10 +130,11 @@ fn parse_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// A session kind named in a filter value.
-pub fn parse_kind(s: &str) -> Result<SessionKind, String> {
-    SessionKind::parse(s)
-        .ok_or_else(|| format!("unknown session kind `{s}` (deck, pi_rpc, claude, process)"))
+/// The session kinds a name in a filter value stands for: one, or more
+/// for a name of an earlier version (see [`SessionKind::parse_names`]).
+pub fn parse_kind(s: &str) -> Result<&'static [SessionKind], String> {
+    SessionKind::parse_names(s)
+        .ok_or_else(|| format!("unknown session kind `{s}` (agent, subagent, process)"))
 }
 
 impl Filter {
@@ -253,10 +254,11 @@ impl Filter {
             }
             FilterField::Hosts => self.hosts = parse_list(value),
             FilterField::Kinds => {
-                self.kinds = parse_list(value)
+                let kinds = parse_list(value)
                     .iter()
                     .map(|k| parse_kind(k))
                     .collect::<Result<Vec<_>, _>>()?;
+                self.kinds = kinds.concat();
             }
         }
         self.normalize();
@@ -273,11 +275,13 @@ impl Filter {
             (FilterField::OnlineOnly, _) => self.online_only = !self.online_only,
             (FilterField::ActiveOnly, _) => self.active_only = !self.active_only,
             (FilterField::Kinds, Some(v)) => {
-                let k = parse_kind(v)?;
-                if let Some(i) = self.kinds.iter().position(|x| *x == k) {
-                    self.kinds.remove(i);
+                // A name of several kinds (an earlier version's) toggles
+                // them together: off when all are shown, else on.
+                let ks = parse_kind(v)?;
+                if ks.iter().all(|k| self.kinds.contains(k)) {
+                    self.kinds.retain(|k| !ks.contains(k));
                 } else {
-                    self.kinds.push(k);
+                    self.kinds.extend_from_slice(ks);
                 }
             }
             (FilterField::Hosts, Some(v)) => {
@@ -362,9 +366,8 @@ impl Filter {
             running_only: self.running_only,
             online_only: self.online_only,
             active_only: self.active_only,
-            kind_deck: has(SessionKind::Deck),
-            kind_pi_rpc: has(SessionKind::PiRpc),
-            kind_claude: has(SessionKind::Claude),
+            kind_agent: has(SessionKind::Agent),
+            kind_subagent: has(SessionKind::Subagent),
             kind_process: has(SessionKind::Process),
             host_choice,
             host_choices: choices,
@@ -389,7 +392,7 @@ pub struct FilterData<'a> {
     query: &'a str,
     /// Hosts shown (empty: every host).
     hosts: &'a [String],
-    /// Kinds shown: deck, pi_rpc, claude, process.
+    /// Kinds shown: agent, subagent, process.
     kinds: &'a [SessionKind],
     /// Only running sessions.
     running_only: bool,
@@ -398,16 +401,15 @@ pub struct FilterData<'a> {
     /// Only hosts with a running session of a kind shown.
     active_only: bool,
     /// One flag per kind in `kinds`.
-    kind_deck: bool,
-    kind_pi_rpc: bool,
-    kind_claude: bool,
+    kind_agent: bool,
+    kind_subagent: bool,
     kind_process: bool,
     /// `all`, the one host shown, or `N hosts`.
     host_choice: String,
     /// Options for a host select: `all`, `local`, then every known host.
     host_choices: Vec<String>,
-    /// The filter equals the default (deck, pi_rpc and claude, running
-    /// only, every host).
+    /// The filter equals the default (agent and subagent, running only,
+    /// every host).
     is_default: bool,
     /// Rows shown, rows listed, rows hidden by the filter. Rows loaded
     /// only: the ended sessions not read yet (with Running Only on, only
@@ -650,13 +652,19 @@ impl Filter {
             None => {}
             Some(None) => dropped.push("filter.kinds: not an array".to_owned()),
             Some(Some(kinds)) => {
+                // Names of earlier versions are migrated (`deck`: agent,
+                // `pi_rpc`: subagent, `claude`: both).
                 f.kinds = kinds
                     .iter()
-                    .filter_map(|k| {
-                        serde_json::from_value(k.clone())
-                            .map_err(|e| dropped.push(format!("filter.kinds: {e}")))
-                            .ok()
+                    .filter_map(|k| match k.as_str().map(SessionKind::parse_names) {
+                        Some(Some(ks)) => Some(ks),
+                        _ => {
+                            dropped.push(format!("filter.kinds: unknown session kind {k}"));
+                            None
+                        }
                     })
+                    .flatten()
+                    .copied()
                     .collect();
             }
         }
@@ -896,7 +904,7 @@ mod tests {
         assert_eq!(f.query, "abc");
         assert!(!f.running_only);
         assert_eq!(f.hosts, ["ts://a", "local"]);
-        assert_eq!(f.kinds, [SessionKind::Deck, SessionKind::Process]);
+        assert_eq!(f.kinds, [SessionKind::Agent, SessionKind::Process]);
         f.set(Hosts, "all").unwrap();
         assert!(f.hosts.is_empty());
         assert!(f.set(RunningOnly, "maybe").is_err());
@@ -917,7 +925,7 @@ mod tests {
         f.toggle(Kinds, Some("deck")).unwrap();
         assert_eq!(f.kinds, [SessionKind::Process]);
         f.toggle(Kinds, Some("pi_rpc")).unwrap();
-        assert_eq!(f.kinds, [SessionKind::PiRpc, SessionKind::Process]);
+        assert_eq!(f.kinds, [SessionKind::Subagent, SessionKind::Process]);
         f.toggle(Hosts, Some("ts://b")).unwrap();
         f.toggle(Hosts, Some("local")).unwrap();
         f.toggle(Hosts, Some("ts://b")).unwrap();
@@ -952,12 +960,22 @@ mod tests {
         f.toggle(Hosts, Some(" ts://b ")).unwrap();
         assert_eq!(f.hosts, ["ts://b"]);
         f.set(Kinds, "process, deck, process").unwrap();
-        assert_eq!(f.kinds, [SessionKind::Deck, SessionKind::Process]);
+        assert_eq!(f.kinds, [SessionKind::Agent, SessionKind::Process]);
+        // An earlier version's name of two kinds toggles both: on, as one
+        // was off; then off.
         f.toggle(Kinds, Some("claude")).unwrap();
         assert_eq!(
             f.kinds,
-            [SessionKind::Deck, SessionKind::Claude, SessionKind::Process]
+            [
+                SessionKind::Agent,
+                SessionKind::Subagent,
+                SessionKind::Process
+            ]
         );
+        f.toggle(Kinds, Some("claude")).unwrap();
+        assert_eq!(f.kinds, [SessionKind::Process]);
+        f.set(Kinds, "agent,subagent").unwrap();
+        assert_eq!(f.kinds, Filter::default().kinds);
 
         // A state file written by hand (or by an older version) that lists
         // a host or kind twice: one toggle removes it.
@@ -969,11 +987,11 @@ mod tests {
         assert!(dropped.is_empty(), "{dropped:?}");
         let mut f = state.filter;
         assert_eq!(f.hosts, ["ts://a", "local"]);
-        assert_eq!(f.kinds, [SessionKind::Deck, SessionKind::Process]);
+        assert_eq!(f.kinds, [SessionKind::Agent, SessionKind::Process]);
         f.toggle(Hosts, Some("ts://a")).unwrap();
         f.toggle(Kinds, Some("process")).unwrap();
         assert_eq!(f.hosts, ["local"]);
-        assert_eq!(f.kinds, [SessionKind::Deck]);
+        assert_eq!(f.kinds, [SessionKind::Agent]);
         let (state, _) = SavedState::parse(
             r#"{"filter": {"hosts": ["local", "all"],
             "kinds": ["claude", "pi_rpc", "deck"]}}"#,
@@ -991,11 +1009,10 @@ mod tests {
         labels.set("ts://c", Some("Cloud"));
         let hosts = ["local".into(), "ts://a".into(), "ts://c".into()];
         let v = f.to_value(&list, &hosts, &labels, |_| false, shown);
-        assert_eq!(v["kind_deck"], true);
-        assert_eq!(v["kind_pi_rpc"], true);
-        assert_eq!(v["kind_claude"], true);
+        assert_eq!(v["kind_agent"], true);
+        assert_eq!(v["kind_subagent"], true);
         assert_eq!(v["kind_process"], false);
-        assert_eq!(v["kinds"], json!(["deck", "pi_rpc", "claude"]));
+        assert_eq!(v["kinds"], json!(["agent", "subagent"]));
         assert_eq!(v["running_only"], true);
         assert_eq!(v["online_only"], false);
         assert_eq!(v["active_only"], false);
@@ -1093,11 +1110,16 @@ mod tests {
         assert!(grouped.to_json().contains(r#""group_by": "kind""#));
         let host = parse(r#"{"group_by": "host"}"#).unwrap();
         assert_eq!(host, SavedState::default());
-        // A filter saved before Claude sessions keeps its kinds as saved
-        // (it no longer equals the default, which shows them).
+        // A filter saved with the kinds named after the agent (earlier
+        // versions) is migrated to the roles: pi's agents and subagents
+        // are the default's kinds now.
         let old = parse(r#"{"filter": {"kinds": ["deck", "pi_rpc"]}}"#).unwrap();
-        assert_eq!(old.filter.kinds, [SessionKind::Deck, SessionKind::PiRpc]);
-        assert_ne!(old.filter, Filter::default());
+        assert_eq!(
+            old.filter.kinds,
+            [SessionKind::Agent, SessionKind::Subagent]
+        );
+        assert_eq!(old.filter, Filter::default());
+        assert!(old.to_json().contains(r#""agent""#));
         // A filter saved with a namespace prefix (earlier versions) loads
         // the rest as saved; the namespace is ignored without a word, and
         // is not written again.
@@ -1107,14 +1129,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.filter.query, "q");
-        assert_eq!(old.filter.kinds, [SessionKind::Deck]);
+        assert_eq!(old.filter.kinds, [SessionKind::Agent]);
         assert!(!old.filter.running_only);
         assert_eq!(old.collapsed_hosts, ["ts://a"]);
         assert!(!old.to_json().contains("namespace"));
         let empty = parse(r#"{"filter": {"namespace": ""}}"#).unwrap();
         assert_eq!(empty.filter, Filter::default());
+        // Kinds of earlier versions are migrated: `claude` was both an
+        // agent and a subagent.
         let claude = parse(r#"{"filter": {"kinds": ["claude"]}}"#).unwrap();
-        assert_eq!(claude.filter.kinds, [SessionKind::Claude]);
+        assert_eq!(
+            claude.filter.kinds,
+            [SessionKind::Agent, SessionKind::Subagent]
+        );
+        let (s, dropped) =
+            SavedState::parse(r#"{"filter": {"kinds": ["process", "pi_rpc", "robot", 3]}}"#)
+                .unwrap();
+        assert_eq!(
+            s.filter.kinds,
+            [SessionKind::Subagent, SessionKind::Process]
+        );
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        assert!(!s.to_json().contains("pi_rpc"));
         assert!(SavedState::parse("nope").is_err());
         assert!(SavedState::parse("[]").is_err());
     }
@@ -1136,7 +1172,7 @@ mod tests {
         let (s, dropped) = SavedState::parse(text).unwrap();
         assert!(dropped.is_empty(), "{dropped:?}");
         assert_eq!(s.filter.query, "q");
-        assert_eq!(s.filter.kinds, [SessionKind::Deck]);
+        assert_eq!(s.filter.kinds, [SessionKind::Agent]);
         assert!(!s.filter.running_only);
         assert_eq!(s.collapsed_hosts, ["ts://a"]);
         assert_eq!(
@@ -1164,7 +1200,7 @@ mod tests {
         }"#;
         let (s, dropped) = SavedState::parse(text).unwrap();
         assert_eq!(s.filter.query, "q");
-        assert_eq!(s.filter.kinds, [SessionKind::Deck]);
+        assert_eq!(s.filter.kinds, [SessionKind::Agent]);
         assert!(s.filter.running_only, "the default");
         assert_eq!(s.collapsed_hosts, ["ts://a"]);
         assert_eq!(s.group_by, GroupBy::Host, "the default");

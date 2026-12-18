@@ -51,12 +51,12 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use self::detect::detect;
+use self::status::{FooterData, StatsData};
+use crate::claude::ClaudeData;
 use crate::claude::ClaudeState;
 use crate::driver::EndSignal;
 pub use crate::pi::reducer::{DialogScan, OpenDialog};
 pub use crate::pi::rpc::DialogAnswer;
-use self::status::{FooterData, StatsData};
-use crate::claude::ClaudeData;
 use crate::pi::state::{PiData, PiState};
 pub use crate::pi::sync::Command;
 use crate::pi::sync::{Start, SyncState};

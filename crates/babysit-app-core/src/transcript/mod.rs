@@ -20,7 +20,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::agent::{AgentId, AgentData, AgentState};
+use crate::agent::{AgentData, AgentId, AgentState};
 use crate::driver::NoticeLevel;
 
 /// Item revisions, unique in the process (across transcripts).

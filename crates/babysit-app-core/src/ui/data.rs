@@ -87,8 +87,8 @@ pub struct DataModel {
     /// when it names some) a `host` item, then that host's sessions that
     /// pass `$.filter`, by kind, then in `$.sort_by` order. Children nest
     /// under visible parents (`depth`), except in or below a cycle. By type: per type of
-    /// session that the filter's kinds show (agents: deck and claude,
-    /// subagents: pi_rpc, processes: process) a `group` item, then its
+    /// session that the filter's kinds show (agents: agent, subagents:
+    /// subagent, processes: process) a `group` item, then its
     /// sessions that pass `$.filter` on those hosts, in `$.sort_by` order. A
     /// section's sessions are left out while it is closed. Kept current
     /// from each host's `babysit events` (or `babysit list` every 5 s

@@ -81,7 +81,7 @@ pub struct SessionData {
     /// The host as the app names it: the name the user gave it, else its
     /// own (`This Mac`, node name, ...; see `$.host_items`).
     host_label: String,
-    /// The agent's name: `pi` (deck and pi_rpc sessions alike: the header
+    /// The agent's name: `pi` (agents and subagents alike: the header
     /// looks the same whether the app controls the session or only reads
     /// it; the composer area says which), `Claude`, or `process`.
     kind_label: &'static str,
@@ -125,7 +125,7 @@ pub struct SessionData {
     /// Connected, and the agent offers more than one thinking level
     /// (`$.current.model_settings.thinking_levels`; `set_thinking`).
     can_set_thinking: bool,
-    /// deck, pi_rpc, claude or process (empty when none is open).
+    /// agent, subagent or process (empty when none is open).
     kind: &'static str,
     /// A session the app controls (a deck session, or a Claude session
     /// babysit runs directly with stream-json input) that has not ended:
@@ -134,15 +134,15 @@ pub struct SessionData {
     /// (killed, dead): such a session is replayed from its output, never
     /// `connected`, and shows no composer.
     writable: bool,
-    /// The app only reads this session (kinds pi_rpc and process, and a
-    /// Claude session it does not control).
+    /// The app only reads this session (a subagent, a process, or an
+    /// agent it does not control).
     read_only: bool,
     /// The open session is a process (Log and Screen views).
     is_process: bool,
     /// The open session is a Claude session (kind claude), controlled or
     /// not: the texts that would name pi name Claude instead.
     is_claude: bool,
-    /// transcript (deck, pi_rpc, claude), log or screen (process).
+    /// transcript (agent, subagent), log or screen (process).
     view: View,
     /// One flag per view.
     view_transcript: bool,
@@ -549,7 +549,7 @@ pub struct ConfirmStopData<'a> {
     id: &'a str,
     /// The session's title, else its id.
     label: &'a str,
-    /// deck, pi_rpc, claude or process.
+    /// agent, subagent or process.
     kind: SessionKind,
     /// The app only reads it (pi or Claude Code behind a wrapper, a
     /// process).

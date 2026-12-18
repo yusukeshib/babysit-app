@@ -234,7 +234,7 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
     }));
     // Every session, a closed host section.
     for (field, value) in [
-        (FilterField::Kinds, "deck,pi_rpc,process"),
+        (FilterField::Kinds, "agent,subagent,process"),
         (FilterField::RunningOnly, "false"),
     ] {
         act(
@@ -285,7 +285,7 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
     .unwrap();
 
     // A read-only pi session with earlier output.
-    let pi = running_row(&states[1], "pi_rpc");
+    let pi = running_row(&states[1], "subagent");
     act(
         &h,
         Action::OpenSession {

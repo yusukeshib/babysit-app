@@ -1213,7 +1213,7 @@ fn new_session_runs_pi_and_opens_it() {
     );
     let d = deck.data();
     assert_eq!(d["session"]["id"], new1.as_str());
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["deck"]["busy"], Value::Null);
     // No notice: the session opening says it started.
     assert_eq!(d["deck"]["notices"][0], Value::Null);
@@ -1275,7 +1275,7 @@ fn stop_session_kills_the_named_session() {
     let d = deck.data();
     let running = sessions(&d)
         .iter()
-        .find(|r| r["running"] == true && r["session_kind"] == "deck")
+        .find(|r| r["running"] == true && r["session_kind"] == "agent")
         .cloned()
         .unwrap();
     let r_ref = item_ref(&running);
@@ -1290,7 +1290,7 @@ fn stop_session_kills_the_named_session() {
     assert!(fake.log(|l| l.kills.is_empty()), "the first call only asks");
     let d = deck.data();
     assert_eq!(d["deck"]["confirm_stop"]["id"], r_ref.id.as_str());
-    assert_eq!(d["deck"]["confirm_stop"]["kind"], "deck");
+    assert_eq!(d["deck"]["confirm_stop"]["kind"], "agent");
     assert_eq!(d["deck"]["confirm_stop"]["read_only"], false);
     assert_eq!(d["deck"]["confirm_stop"]["owned_elsewhere"], false);
     // The reply comes once it is killed.
@@ -1309,7 +1309,7 @@ fn stop_session_kills_the_named_session() {
     // Another row.
     let other = sessions(&d)
         .iter()
-        .find(|r| r["id"] != running["id"] && r["session_kind"] == "deck")
+        .find(|r| r["id"] != running["id"] && r["session_kind"] == "agent")
         .cloned()
         .unwrap();
     deck.act(target("stop_session", &other)).unwrap();
@@ -2494,8 +2494,8 @@ fn sidebar_grouped_by_type() {
     by_kind.sort();
     assert_eq!(by_kind, by_host);
     let section = |kind: &Value| match kind.as_str().unwrap() {
-        "deck" | "claude" => 0,
-        "pi_rpc" => 1,
+        "agent" => 0,
+        "subagent" => 1,
         _ => 2,
     };
     let order: Vec<usize> = sessions(&d)
@@ -2565,8 +2565,8 @@ fn the_sidebar_sorts_by_recent_or_label_and_saves_it() {
     assert_eq!(d["sort_by_label"], true);
     // Within each type's section, the rows by label, case-insensitively.
     let section = |kind: &Value| match kind.as_str().unwrap() {
-        "deck" | "claude" => 0,
-        "pi_rpc" => 1,
+        "agent" => 0,
+        "subagent" => 1,
         _ => 2,
     };
     let rows: Vec<(usize, String)> = sessions(&d)
@@ -2618,11 +2618,11 @@ fn read_only_kinds_never_attach_or_write() {
     let d = deck.data();
 
     // A pi RPC session that is not ours: read-only transcript from `log`.
-    let sub = row_by_kind(&d, "pi_rpc", true);
+    let sub = row_by_kind(&d, "subagent", true);
     deck.open(sub["host"].as_str().unwrap(), sub["id"].as_str().unwrap());
     assert_eq!(fake.log(|l| l.logs.clone()), [(item_ref(&sub), 0)]);
     let d = deck.data();
-    assert_eq!(d["session"]["kind"], "pi_rpc");
+    assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["read_only"], true);
     assert_eq!(d["session"]["view"], "transcript");
     deck.inject(vec![
@@ -2790,7 +2790,7 @@ fn backlog_lists_stay_empty_until_caught_up() {
     let fake = Fake::all_kinds();
     let deck = Deck::new(&fake);
     deck.show_all();
-    let sub = row_by_kind(&deck.data(), "pi_rpc", true);
+    let sub = row_by_kind(&deck.data(), "subagent", true);
     deck.open(sub["host"].as_str().unwrap(), sub["id"].as_str().unwrap());
     deck.inject(vec![
         Update::Tail {
@@ -2826,7 +2826,7 @@ fn stop_needs_a_confirming_call() {
     let deck = Deck::new(&fake);
     deck.show_all();
     let d = deck.data();
-    let sub = row_by_kind(&d, "pi_rpc", true);
+    let sub = row_by_kind(&d, "subagent", true);
     let sub_ref = item_ref(&sub);
     deck.open(&sub_ref.host, &sub_ref.id);
 
@@ -2838,7 +2838,7 @@ fn stop_needs_a_confirming_call() {
     assert!(d["session"].get("stop_pending").is_none());
     assert_eq!(d["deck"]["confirm_stop"]["id"], sub_ref.id.as_str());
     assert_eq!(d["session"]["stop_label"], "Confirm Stop");
-    assert_eq!(d["deck"]["confirm_stop"]["kind"], "pi_rpc");
+    assert_eq!(d["deck"]["confirm_stop"]["kind"], "subagent");
     assert_eq!(d["deck"]["confirm_stop"]["read_only"], true);
     assert_eq!(d["deck"]["confirm_stop"]["owned_elsewhere"], true);
     // What the confirmation sheet names.
@@ -3069,7 +3069,7 @@ fn a_state_file_with_color_tags_loads_without_them() {
     let deck = Deck::with_state(&fake, Some(path.clone()));
     let d = deck.data();
     assert_eq!(d["deck"]["notices"][0], Value::Null);
-    assert_eq!(d["filter"]["kinds"], json!(["deck"]));
+    assert_eq!(d["filter"]["kinds"], json!(["agent"]));
     assert_eq!(d["filter"]["running_only"], false);
     assert!(!path.with_file_name("state.json.bad").exists());
     deck.act(json!({"name": "toggle_host", "host": "ts://h2"}))
@@ -3353,7 +3353,7 @@ fn a_state_file_with_unknown_values_keeps_the_others() {
     let deck = Deck::with_state(&fake, Some(path.clone()));
     let d = deck.data();
     assert_eq!(d["deck"]["notices"][0]["level"], "warning");
-    assert_eq!(d["filter"]["kinds"], json!(["deck"]));
+    assert_eq!(d["filter"]["kinds"], json!(["agent"]));
     assert_eq!(d["filter"]["running_only"], false);
     let bad = path.with_file_name("state.json.bad");
     assert_eq!(std::fs::read_to_string(&bad).unwrap(), text);
@@ -3363,7 +3363,7 @@ fn a_state_file_with_unknown_values_keeps_the_others() {
         .unwrap()
         .0;
     assert_eq!(saved.collapsed_hosts, ["ts://h1", "ts://h2"]);
-    assert_eq!(saved.filter.kinds, [crate::sessions::SessionKind::Deck]);
+    assert_eq!(saved.filter.kinds, [crate::sessions::SessionKind::Agent]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -3580,7 +3580,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
             drain(&mut rx, &mut client, &mut rev, &mut n);
             !client.is_null()
         });
-        let sub = row_by_kind(&deck.data(), "pi_rpc", true);
+        let sub = row_by_kind(&deck.data(), "subagent", true);
         deck.open(sub["host"].as_str().unwrap(), sub["id"].as_str().unwrap());
         let frames = Framer::new(0).push(fixture);
         let (early, late) = frames.split_at(frames.len() / 2);
@@ -3818,7 +3818,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     step(&deck, &mut rx, &mut client, |e| e.cancel_pending_stop());
 
     // A read-only transcript replaces the process: no log, no screen.
-    let sub = row_by_kind(&deck.data(), "pi_rpc", true);
+    let sub = row_by_kind(&deck.data(), "subagent", true);
     open(&sub, &mut client, &mut rx);
     let d = deck.data();
     assert_eq!(d["log"]["count"], 0);
@@ -4539,7 +4539,7 @@ fn dead_sessions_are_replayed_not_followed() {
     // Its window, then the rest after it.
     assert_eq!(fake.log(|l| l.follows.clone()), [false, false]);
     assert_eq!(fake.log(|l| l.attaches.len()), 0);
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["exit_state"], "dead");
     assert_eq!(d["session"]["running"], false);
     // The app's kind, but ended: no composer (a note instead), never
@@ -4648,7 +4648,7 @@ fn pi_run_directly_is_controlled_with_or_without_a_parent() {
     assert_eq!(d["session"]["writable"], false);
     deck.open("local", "child");
     let d = deck.wait_data("the transcript", |d| has_text(d, "working"));
-    assert_eq!(d["session"]["kind"], "pi_rpc");
+    assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["writable"], false);
     assert_composer(&d, false);
     let _ = deck.act(json!({"name": "send_prompt", "host": "local", "id": "child", "text": "hi"}));
@@ -4671,7 +4671,7 @@ fn pi_run_directly_is_controlled_with_or_without_a_parent() {
         fake.put_row(row);
         deck.open("local", id);
         let d = deck.data();
-        assert_eq!(d["session"]["kind"], "deck", "{id}");
+        assert_eq!(d["session"]["kind"], "agent", "{id}");
         assert_eq!(d["session"]["read_only"], false, "{id}");
     }
 
@@ -4680,7 +4680,7 @@ fn pi_run_directly_is_controlled_with_or_without_a_parent() {
     fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     deck.open("local", "sub");
     let d = deck.data();
-    assert_eq!(d["session"]["kind"], "pi_rpc");
+    assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["read_only"], false);
     assert_eq!(d["session"]["can_send"], true);
     assert_composer(&d, true);
@@ -4789,7 +4789,7 @@ fn an_observing_engine_never_writes() {
     });
     deck.open("local", "s1");
     let d = deck.data();
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["connected"], false);
     assert!(disabled(&d, "input"));
     // It runs: the composer shows (disabled), as in the window.
@@ -4838,7 +4838,7 @@ fn a_pending_open_reopens_when_its_row_arrives() {
     deck.wait("the log", |f| f.log(|l| l.logs.len()) == 1);
     // The row arrives: a running deck session.
     fake.put_row(row_json("late", None, PI, "running", "running"));
-    deck.wait_data("reopened", |d| d["session"]["kind"] == "deck");
+    deck.wait_data("reopened", |d| d["session"]["kind"] == "agent");
     deck.wait("the attach", |f| {
         f.log(|l| l.attaches.clone()) == [SessionRef::new("local", "late")]
     });
@@ -4911,7 +4911,7 @@ fn a_links_local_host_is_the_host_of_the_session_showing_it() {
     deck.open("ts://h1", "r1");
     open_link(&deck, "local", "r2", Some("ts://h1"));
     let d = wait_open(&deck, "ts://h1", "r2");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     // In the view of a session on this machine, local is this machine.
     open_link(&deck, "local", "s1", Some("local"));
     wait_open(&deck, "local", "s1");
@@ -4962,7 +4962,7 @@ fn a_link_opens_a_hidden_session() {
     assert!(d["sessions"].to_string().contains("ts://h1"));
     open_link(&deck, "local", "r2", Some("ts://h1"));
     let d = wait_open(&deck, "ts://h1", "r2");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
 }
 
 /// Notices stack newest first, three at most, each until dismissed by
@@ -5065,7 +5065,7 @@ fn a_link_to_a_missing_session_says_so() {
         e.set_sessions(rows, true, &Default::default());
     });
     let d = wait_open(&deck, "ts://h1", "late");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
 }
 
 /// `ts://h1/old`: a deck session killed before the `--recent` window, in
@@ -5092,7 +5092,7 @@ fn a_link_opens_a_session_that_ended_before_the_list_window() {
     deck.open("ts://h1", "r1");
     open_link(&deck, "local", "old", Some("ts://h1"));
     let d = wait_open(&deck, "ts://h1", "old");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["writable"], false);
     assert!(
         deck.h
@@ -5140,7 +5140,7 @@ fn opening_a_session_that_ended_before_the_list_window_reads_its_row() {
     deck.act(json!({"name": "open_session", "host": "ts://h1", "id": "old"}))
         .unwrap();
     let d = wait_open(&deck, "ts://h1", "old");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["writable"], false);
 }
 
@@ -5865,7 +5865,7 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
     let read_only = deck.wait_data("the subagent's transcript", |d| {
         d["session"]["status"] == "live" && items(d).len() == items(&controlled).len()
     });
-    assert_eq!(read_only["session"]["kind"], "pi_rpc");
+    assert_eq!(read_only["session"]["kind"], "subagent");
 
     for key in [
         "open",
@@ -6421,7 +6421,7 @@ fn children_are_the_running_sessions_started_from_the_open_one() {
     assert_eq!(rows[0]["process"], true);
     assert_eq!(rows[0]["host_label"], Value::Null);
     assert_eq!(rows[1]["label"], "pi --mode rpc");
-    assert_eq!(rows[1]["pi_rpc"], true);
+    assert_eq!(rows[1]["subagent"], true);
     assert_eq!(rows[1]["host_label"], "h1");
     assert!(rows[0]["duration"].as_str().unwrap().ends_with('m'));
     // The host as the app names it.
@@ -7445,7 +7445,7 @@ fn the_stored_list_shows_at_once_until_the_hosts_list() {
     let attaches = fake.log(|l| l.attaches.len());
     deck.act(json!({"name": "restore_session"})).unwrap();
     let d = deck.data();
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["can_send"], true);
     assert_eq!(d["session"]["connected"], false);
     assert_eq!(d["session"]["stale_text"], "updated 3 min ago");
@@ -8113,7 +8113,7 @@ fn a_replay_mirror_shows_its_transcript_and_reads_on_from_its_end() {
     deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
         .unwrap();
     let live = deck.wait_data("the replay", |d| items_with(d, "answer one") == 1);
-    assert_eq!(live["session"]["kind"], "pi_rpc");
+    assert_eq!(live["session"]["kind"], "subagent");
     stop(deck, &dir);
 
     let deck = with_store(&fake, &dir);
@@ -8184,7 +8184,7 @@ fn an_ended_session_restored_at_launch_keeps_its_row_and_mirror() {
     deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
         .unwrap();
     let live = deck.wait_data("the replay", |d| items_with(d, "answer one") == 1);
-    assert_eq!(live["session"]["kind"], "pi_rpc");
+    assert_eq!(live["session"]["kind"], "subagent");
     stop(deck, &dir);
     let start = Some("2020-01-01T00:00:00Z".to_owned());
     assert_eq!(mirror_started_at(&dir, "local", "r1"), start);
@@ -9076,7 +9076,7 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
     deck.open("local", "c1");
     let d = deck.wait_data("the transcript", |d| has_text(d, "first answer"));
     let s = &d["session"];
-    assert_eq!(s["kind"], "claude");
+    assert_eq!(s["kind"], "subagent");
     assert_eq!(s["kind_label"], "Claude");
     assert_eq!(s["is_claude"], true);
     assert_eq!(s["read_only"], false);
@@ -9180,7 +9180,7 @@ fn a_read_only_claude_session_takes_nothing() {
     deck.open("local", "c2");
     let d = deck.wait_data("the transcript", |d| has_text(d, "first answer"));
     let s = &d["session"];
-    assert_eq!(s["kind"], "claude");
+    assert_eq!(s["kind"], "subagent");
     assert_eq!(s["kind_label"], "Claude");
     assert_eq!(s["read_only"], true);
     assert_eq!(s["writable"], false);
@@ -9200,28 +9200,36 @@ fn a_read_only_claude_session_takes_nothing() {
     assert!(err.contains("not sent"), "{err}");
     assert!(fake.keyed_calls().is_empty());
     assert!(fake.log(|l| l.attaches.is_empty() && l.writes.is_empty()));
-    // Its row says `claude` and read-only; the controlled one's does not.
+    // Its row says `subagent` (it has a parent) and read-only; the
+    // controlled one's does not.
     let d = deck.data();
     let c2 = row(&d, "local", "c2");
-    assert_eq!(c2["session_kind"], "claude");
-    assert_eq!(c2["claude"], true);
+    assert_eq!(c2["session_kind"], "subagent");
+    assert_eq!(c2["subagent"], true);
     assert_eq!(c2["read_only"], true);
     assert_eq!(row(&d, "local", "c1")["read_only"], false);
 }
 
-/// The default filter shows Claude sessions; `claude` toggles them.
+/// The default filter shows Claude sessions: by their role (these have a
+/// parent: subagents), as it shows pi's; `subagent` toggles them, and an
+/// earlier version's `claude` toggles agents and subagents together.
 #[test]
 fn the_default_filter_shows_claude_sessions() {
     let fake = claude_fake();
     let deck = Deck::new(&fake);
     let d = deck.data();
-    assert_eq!(d["filter"]["kind_claude"], true);
-    assert_eq!(row(&d, "local", "c1")["session_kind"], "claude");
+    assert_eq!(d["filter"]["kind_subagent"], true);
+    assert_eq!(row(&d, "local", "c1")["session_kind"], "subagent");
+    deck.act(json!({"name": "toggle_filter", "field": "kinds", "value": "subagent"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["filter"]["kind_subagent"], false);
+    assert!(!sessions(&d).iter().any(|r| r["id"] == "c1"));
     deck.act(json!({"name": "toggle_filter", "field": "kinds", "value": "claude"}))
         .unwrap();
     let d = deck.data();
-    assert_eq!(d["filter"]["kind_claude"], false);
-    assert!(!sessions(&d).iter().any(|r| r["session_kind"] == "claude"));
+    assert_eq!(d["filter"]["kinds"], json!(["agent", "subagent"]));
+    assert!(sessions(&d).iter().any(|r| r["id"] == "c1"));
 }
 
 /// A host whose babysit has no keyed send: a Claude session has no
@@ -9341,7 +9349,7 @@ fn a_claude_session_comes_back_from_its_replay_mirror() {
     let d = deck.data();
     assert_eq!(d["current"]["items"], live["current"]["items"]);
     assert_eq!(d["current"]["stats"], live["current"]["stats"]);
-    assert_eq!(d["session"]["kind"], "claude");
+    assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["can_send"], true);
     deck.wait("the log", |f| f.log(|l| l.logs.len()) > logs);
     assert_eq!(fake.log(|l| l.logs.last().unwrap().clone()), (c1, end - 1));

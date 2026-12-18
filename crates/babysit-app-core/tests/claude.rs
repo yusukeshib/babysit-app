@@ -126,8 +126,8 @@ fn a_claude_session_is_detected_shown_and_prompted() {
             .find(|r| r["id"] == session.id.as_str())
             .unwrap()
             .clone();
-        assert_eq!(row["session_kind"], "claude");
-        assert_eq!(row["claude"], true);
+        assert_eq!(row["session_kind"], "agent");
+        assert_eq!(row["agent"], true);
         assert_eq!(row["read_only"], false);
 
         act(
@@ -138,7 +138,7 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         let d = wait(&h, "the open session", |d| {
             d["session"]["id"] == session.id.as_str() && d["session"]["connected"] == true
         });
-        assert_eq!(d["session"]["kind"], "claude");
+        assert_eq!(d["session"]["kind"], "agent");
         assert_eq!(d["session"]["kind_label"], "Claude");
         assert_eq!(d["session"]["can_send"], true);
         assert_eq!(d["session"]["can_abort"], false);
