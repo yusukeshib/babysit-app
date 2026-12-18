@@ -221,14 +221,22 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   and the kind is its public name, also saved in `state.json`'s filter.
   A pi session's kind says only whether it has a parent; who may write to
   it is the class's access, shown as `read_only`:
-  - `deck`: a top-level pi agent, a `pi --mode rpc` whose row has no
+  - A session's kind is its role, whichever agent it runs: `agent` (an
+    agent session without a parent), `subagent` (one with a parent) or
+    `process`. Which agent runs is `SessionClass::agent` (shown as
+    `$.session.kind_label`). Earlier versions named the kinds after the
+    agent (`deck`, `pi_rpc`, `claude`); those names are still read
+    (`deck` as `agent`, `pi_rpc` as `subagent`, `claude` as both) where
+    kinds are stored or accepted (`state.json`'s filter, `set_filter`,
+    `toggle_filter`) and written in the new names.
+  - A pi `agent`: a top-level pi agent, a `pi --mode rpc` whose row has no
     `parent` (babysit records a session's parent from the
     `BABYSIT_SESSION_ID` it inherits; `list --json` and `events` rows
     carry it, `null` when none), as the app starts it
     (`babysit run -d --no-tty --json --id ID -- pi --mode rpc`) or an
     agent starts one for the user. babysit's namespace does not matter;
     the app neither reads nor sets it.
-  - `pi_rpc`: a pi agent with a `parent`, a child of another session
+  - A pi `subagent`: a pi agent with a `parent`, a child of another session
     (e.g. a pi-babysit subagent).
   - A pi command line runs a `pi` executable with `--mode rpc`, directly,
     as the arguments of a wrapper, or as a command of a shell's `-c`
@@ -246,17 +254,17 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   - Known limit of the parent rule: a pi that does not run under babysit
     has no `BABYSIT_SESSION_ID`, so the sessions it starts have no
     parent, and a `pi --mode rpc` among them shows as a top-level agent
-    (`deck`). The app itself is no babysit session; its babysit calls
+    (`agent`). The app itself is no babysit session; its babysit calls
     drop `BABYSIT_SESSION_ID` and `BABYSIT_NAMESPACE` (in case it was
     started from inside a babysit session), so what it starts is always
     top-level.
-  - `claude`: Claude Code in stream-json mode (the example backend, see
+  - Claude Code in stream-json mode, an `agent` or a `subagent` by the
+    same parent rule (see
     Agent backends): a `claude` executable with `--output-format
     stream-json`, found the same ways. The app controls it only when
     babysit runs `claude` itself (the session's program, not a wrapper
     or a shell) with `--input-format stream-json`; anything else is
-    read-only. One kind for both: `read_only` (of the
-    row and of `$.session`) tells which.
+    read-only. `read_only` (of the row and of `$.session`) tells which.
   - `process`: anything else. Read-only Log and Screen views.
 - **The list** follows one `babysit events --recent 1s --cmd-max 512`
   stream per host (`hello`, a snapshot, then changes): its snapshot holds
@@ -1099,10 +1107,10 @@ backend (`agent`) does. A backend provides:
   `Access::Control` or `Access::ReadOnly`, or a process). The command
   line parsing (the program run directly, through a wrapper, or by a
   shell's `-c` script) is shared; a backend brings the predicates of its
-  program and arguments. The kinds (`deck`, `pi_rpc`, `claude`,
-  `process`) are the public names of the classes; a kind does not always
-  tell the access (`claude` is either), so the engine keeps a session's
-  class (`Connection::class`) and uses its kind only for names (`$`,
+  program and arguments. The kinds (`agent`, `subagent`,
+  `process`) are the public names of the roles; a kind tells neither the
+  agent nor the access, so the engine keeps a session's class
+  (`Connection::class`) and uses its kind only for names (`$`,
   `state.json`'s filter).
 - Capabilities (`Capabilities`): prompts, steering, interrupts, taking
   the queue back, dialogs, raw commands (`send_rpc`), whether the agent
@@ -1134,10 +1142,16 @@ backend (`agent`) does. A backend provides:
 - Transcript state: the transcript (`transcript::Transcript`) holds the
   common items and run state, and the agent's own state (`AgentState`,
   pi's `pi::state::PiState`: the status line's data, extension state,
-  the queue, the reducer's bookkeeping). `$.current.state`, `stats`,
-  `extension`, `footer` and `queue` are the sections the backend makes
-  from it (`AgentSections`); their shape is pi's. `model_settings` is
-  the one section of a common shape (`ModelSettingsData`, see below).
+  the queue, the reducer's bookkeeping). The backend makes `$.current`'s
+  agent sections from it (`AgentData`): the common ones, `stats` and
+  `footer` (the status line, `agent::status`: `StatsData`, `FooterData`
+  and the formatting both agents share) and `model_settings`
+  (`ModelSettingsData`, see below), and one section of the agent's own,
+  null for the others: `$.current.pi` (`PiData`: `state`, `extension`,
+  `queue`) or `$.current.claude` (`ClaudeData`). A definition's
+  agent-specific blocks are conditioned on these sections (the default
+  definition's ids start with `pi-` or `claude-`); everything else in it
+  is common.
 - Model settings: the current model and thinking level, and the options
   the agent offers for them, in `$.current.model_settings`. The app holds
   no models, levels or rules of its own: the options are what the agent
@@ -1171,57 +1185,82 @@ in its format; a mirror is read in the format of its session's agent,
 from its row (the mirror format carries no agent; an outbox entry does,
 as it may be sent without its session open). New Session starts pi only.
 
-### Claude Code, an example backend
+### Claude Code
 
-`claude` (`claude::detect`, `claude::agent`, `claude::reducer`) shows
-that the seam takes a second agent; it is an example, not full Claude
-Code support.
+`claude` (`claude::detect`, `claude::agent`, `claude::reducer`) is the
+second backend, verified against Claude Code 2.1.352 (recorded output in
+`tests/fixtures/claude-real-*.jsonl`, see `claude-real.README.md`).
+Claude's code imports nothing of pi's (`claude::independence` checks it).
 
 - Detection: a `claude` executable (by base name) with `--output-format
   stream-json` (two words or `=`), directly, through a wrapper or in a
   shell's `-c` script, as pi's is found. Controlled only when babysit
   runs `claude` itself with `--input-format stream-json` too: then the
-  session's stdin is Claude's, which takes one user message per line.
+  session's stdin is Claude's, which takes one line per message.
   pi's detection comes first: a command line that runs pi is pi's.
 - Control path: `KeyedSend`. Its output is read by the read-only driver,
   leaving out `stream_event` (partial messages, which the complete
   `assistant` lines repeat) when babysit can (the reducer ignores them
-  otherwise; `rate_limit_event` is shown as a raw row); a prompt is a
-  stream-json user message (`{"type":"user","message":{"role":"user",
-  "content":[{"type":"text","text":…}]}}`) sent through the outbox with
-  `babysit send --key`, and leaves the outbox once written. A babysit
-  without `send --key` fails its prompts (no attachment to fall back
-  to).
-- Capabilities: prompts and a status line (the model of the last
-  `system`/`init`, the cost of the last `result`); its model settings
-  have the model and the effort of the last `system`/`init` (`effort`),
-  without options: changing them needs the control protocol (below). No
-  steering, interrupt, queue, dialogs, raw commands or model and effort
-  changes, which the engine refuses
-  (`$.session.can_abort` and `needs_attention` stay false), and no
-  prompt longer than the outbox takes (100 KiB of JSON).
-- Transcript: `assistant` text and thinking blocks into an assistant
-  item (the lines of one `message.id` into one item while nothing came
-  after it), `tool_use` blocks into tool items finished by the
-  `tool_result` of their id (an error with `is_error`; results in the
-  common content blocks), text in `user` lines (a prompt replayed with
-  `--replay-user-messages`) as user items, `result` ending the run (an
-  error result as an error notice), and anything else raw.
+  otherwise). A prompt is a stream-json user message
+  (`{"type":"user","message":{"role":"user","content":[{"type":"text",
+  "text":…}]}}`) sent through the outbox with `babysit send --key`, and
+  leaves the outbox once written. A babysit without `send --key` fails
+  its prompts (no attachment to fall back to).
+- Steering: a message written while a turn runs is taken into it when
+  the running tool returns; one `result` ends the turn.
+- Interrupt (`abort`, Esc, ⌘.): `{"type":"control_request","request_id":
+  …,"request":{"subtype":"interrupt"}}`, written by a one-off keyed send
+  while the session is live, keyed by its request id; never through the
+  outbox, which keeps entries across restarts: an interrupt written late
+  would end a later run. Claude answers with a success
+  `control_response`, then the running tool's error `tool_result`, the
+  user text `[Request interrupted by user for tool use]` and a `result`
+  with `terminal_reason: aborted_tools` (the notice `interrupted`). An
+  interrupt while idle gets only the `control_response`.
+  Unlike pi's Esc, it does not take back messages written mid-turn:
+  Claude runs them after the interrupt's `result`, so there is no
+  `dequeue` and an abort returns no texts. Claude 2.1.352 advertises
+  interrupt variants that cancel or requeue them, but their format is
+  undocumented; the app does not use them.
+- Status line: the cost of the latest `result` (`total_cost_usd`, the
+  process's so far), with ` (sub)` when `system`/`init` says
+  `apiKeySource: "none"` (a subscription login; API-key logins are not
+  verified); the context in use from the latest main-conversation
+  `assistant` usage, of the window in the result's
+  `modelUsage[<model>].contextWindow`; the model of `init` (and its
+  `effort`, which 2.1.352 does not send). The model settings show them
+  without options: changing them, permission prompts (`can_use_tool`,
+  which the neutral request seam can carry) and raw commands are not
+  implemented, and the engine refuses them; so is a prompt longer than
+  the outbox takes (100 KiB of JSON).
+- Transcript: `system`/`init` starts a run (it is printed right after a
+  prompt is written, at each turn's start). `assistant` text and
+  thinking blocks go into an assistant item (the lines of one
+  `message.id` into one item while nothing came after it), `tool_use`
+  blocks into tool items finished by the `tool_result` of their id (an
+  error with `is_error`). Prompts replayed with `--replay-user-messages`
+  (`isReplay`) are user items; other user text is a user message.
+  `result` ends the run (an interrupt's is the info notice
+  `interrupted`, another error result an error notice). Gray rows:
+  `init`, successful results, hooks that succeeded, tasks, thinking token
+  estimates, `allowed` rate limits and control responses. Anything else
+  shows raw, `system` records labelled `system/<subtype>`.
 
-Limits: it is written from the documented stream-json format, and its
-fixture (`tests/fixtures/claude-session.jsonl`) and fake
-(`tests/fake_claude.py`) are hand-written from it, not captured from a
-real CLI. Interrupts, permission prompts and model or effort changes are
-not implemented: the control protocol they need (`control_request` / `control_response`) is
-not officially documented (its lines show raw). The app's prompts show in
-the transcript only when the session runs with
-`--replay-user-messages`: otherwise Claude does not print them.
+The app's prompts show in the transcript only when the session runs with
+`--replay-user-messages`: otherwise Claude does not print them (verified),
+so agents the app should follow are started with it.
 
-Still pi's, behind the seam but not generalised: extension dialogs (their
-items, the engine's `answered`, `answering` and `waiting`, `dialogs.json`,
-the mirrors' dialog records and the outbox's answers use pi's
-`OpenDialog`, `DialogScan` and `DialogAnswer`, which `agent` re-exports;
-gated by `Capabilities::dialogs`), and the attached driver (`pi::sync`,
+Requests the agent waits on the user for go through a neutral seam
+(`agent::request`): the transcript item `request` (`ItemBody::Request`),
+the engine's `answered`, `answering` and `waiting`, `dialogs.json`, the
+mirrors' dialog records and the outbox's answers use `PendingRequest`,
+`RequestScan` and `Answer`, and `AgentCommand::Answer` is encoded by the
+backend; gated by `Capabilities::dialogs`. pi maps its extension dialogs
+into it (`pi::reducer` makes the items and scans its output for open
+ones). `dialogs.json` keeps the format earlier versions wrote; a request
+whose id is not its record's `id` also has `id`. Claude's permission
+prompts (`control_request` `can_use_tool`) fit the same shape as a
+`confirm`; they are not read yet. Still pi's: the attached driver (`pi::sync`,
 whose state the engine keeps as an `agent::Controller`), including the
 status commands and the probe that proves an attachment. The common
 transcript keeps pi's shapes where they are its content: tool results and

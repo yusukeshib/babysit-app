@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::View;
-use crate::agent::DialogAnswer;
+use crate::agent::Answer;
 use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
 use crate::sessions::{Direction, GroupBy, SessionGroup, SortBy};
@@ -189,7 +189,7 @@ pub enum Action {
         host: String,
         id: String,
         request_id: String,
-        answer: DialogAnswer,
+        answer: Answer,
     },
     /// Cancel the open session's outbox entry `key` (`$.session.outbox`):
     /// a queued or failed one at once, offline too; the reply holds the
@@ -627,7 +627,7 @@ mod tests {
                     host: "local".into(),
                     id: "x".into(),
                     request_id: "r1".into(),
-                    answer: DialogAnswer::Value("Allow".into()),
+                    answer: Answer::Value("Allow".into()),
                 },
             ),
             (
@@ -637,7 +637,7 @@ mod tests {
                     host: "local".into(),
                     id: "x".into(),
                     request_id: "r2".into(),
-                    answer: DialogAnswer::Confirmed(false),
+                    answer: Answer::Confirmed(false),
                 },
             ),
             (
@@ -647,7 +647,7 @@ mod tests {
                     host: "local".into(),
                     id: "x".into(),
                     request_id: "r3".into(),
-                    answer: DialogAnswer::Cancelled,
+                    answer: Answer::Cancelled,
                 },
             ),
             (

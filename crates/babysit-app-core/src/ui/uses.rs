@@ -252,7 +252,7 @@ mod tests {
         assert!(t.args && t.partial && t.result && t.result_images && t.blocks && !t.session_raw);
         assert_eq!(uses(&[("$.current", true)]), t);
         assert_eq!(uses(&[("$.current.items[0]", true)]), t);
-        assert_eq!(uses(&[("$.current.queue", true)]), DataUses::NONE);
+        assert_eq!(uses(&[("$.current.pi.queue", true)]), DataUses::NONE);
         assert!(uses(&[("$.sessions", true)]).session_raw);
         // As a list source or a condition, a list or an item is not shown.
         assert_eq!(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::request::PendingRequest;
 use crate::framing::Framer;
 use crate::transcript::data::{cap_lines, edit_diff, format_duration, result_is_code, tool_kind};
 use crate::transcript::{SUB_BITS, SUB_MASK, one_line};
@@ -292,7 +293,7 @@ fn tools_fixture_queue_while_steering() {
         .position(|l| matches!(l, Line::Json(r) if r.raw["type"] == "queue_update"))
         .unwrap();
     let t = replay(&lines[..=cut]);
-    let q = &t.to_value()["queue"];
+    let q = &t.to_value()["pi"]["queue"];
     assert_eq!(q["pending"], true);
     assert_eq!(
         q["steering_text"],
@@ -534,7 +535,7 @@ fn info_notifications_are_a_replaceable_status_line() {
     apply(&mut t, &info("n4", "later"));
     assert_eq!(
         kinds(&t),
-        vec!["notice", "extension_ui", "notice", "notice", "notice"]
+        vec!["notice", "request", "notice", "notice", "notice"]
     );
     assert_eq!(
         t.items[2].to_value()["text"],
@@ -568,14 +569,7 @@ fn extension_dialogs_and_fire_and_forget_requests() {
     }
     assert_eq!(
         kinds(&t),
-        vec![
-            "extension_ui",
-            "extension_ui",
-            "notice",
-            "notice",
-            "notice",
-            "raw"
-        ]
+        vec!["request", "request", "notice", "notice", "notice", "raw"]
     );
     let select = t.items[0].to_value();
     assert_eq!(select["request_id"], "d1");
@@ -603,10 +597,16 @@ fn extension_dialogs_and_fire_and_forget_requests() {
     );
 
     let v = t.to_value();
-    assert_eq!(v["extension"]["status_text"], "Turn 3 running... · ok");
-    assert_eq!(v["extension"]["widgets_above_text"], "--- W ---\nLine 1");
-    assert_eq!(v["extension"]["title"], "pi - proj");
-    assert_eq!(v["extension"]["visible"], true);
+    assert_eq!(
+        v["pi"]["extension"]["status_text"],
+        "Turn 3 running... · ok"
+    );
+    assert_eq!(
+        v["pi"]["extension"]["widgets_above_text"],
+        "--- W ---\nLine 1"
+    );
+    assert_eq!(v["pi"]["extension"]["title"], "pi - proj");
+    assert_eq!(v["pi"]["extension"]["visible"], true);
 
     // Clearing.
     for v in [
@@ -615,12 +615,12 @@ fn extension_dialogs_and_fire_and_forget_requests() {
     ] {
         apply(&mut t, &line(v));
     }
-    assert_eq!(t.to_value()["extension"]["status_text"], "ok");
-    assert_eq!(t.to_value()["extension"]["widgets_above_text"], "");
+    assert_eq!(t.to_value()["pi"]["extension"]["status_text"], "ok");
+    assert_eq!(t.to_value()["pi"]["extension"]["widgets_above_text"], "");
 
     // Answering a dialog marks it.
-    assert!(t.extension_ui_responded("d1", &crate::pi::rpc::command::extension_ui_cancel("d1")));
-    assert!(!t.extension_ui_responded("nope", &json!({"cancelled": true})));
+    assert!(t.request_answered("d1", &crate::pi::rpc::command::extension_ui_cancel("d1")));
+    assert!(!t.request_answered("nope", &json!({"cancelled": true})));
     let select = t.items[0].to_value();
     assert_eq!(select["response"], "cancelled");
     assert_eq!(select["pending"], false);
@@ -636,7 +636,7 @@ fn queue_updates_replace_the_queue() {
         ),
     );
     assert!(kinds(&t).is_empty(), "queue updates are state, not items");
-    let q = &t.to_value()["queue"];
+    let q = &t.to_value()["pi"]["queue"];
     assert_eq!(q["pending"], true);
     assert_eq!(q["steering_text"], "go left\nand…");
     assert_eq!(q["follow_up"], json!(["sum up"]));
@@ -644,7 +644,7 @@ fn queue_updates_replace_the_queue() {
         &mut t,
         &line(json!({"type": "queue_update", "steering": [], "followUp": []})),
     );
-    assert_eq!(t.to_value()["queue"]["pending"], false);
+    assert_eq!(t.to_value()["pi"]["queue"]["pending"], false);
     // A malformed queue update is shown raw.
     apply(
         &mut t,
@@ -1191,7 +1191,7 @@ fn unchanged_revisions_mean_unchanged_items() {
         });
     }
     check_revisions(&mut t, "dialog answered", |t| {
-        assert!(t.extension_ui_responded("d1", &json!({"cancelled": true})));
+        assert!(t.request_answered("d1", &json!({"cancelled": true})));
     });
     check_revisions(&mut t, "session ended", Transcript::session_ended);
 }
@@ -1398,8 +1398,11 @@ fn footer_line_orders_stats_statuses_and_one_line_widgets_like_pi() {
     );
     // Escapes are not shown elsewhere either; the one-line widget is on
     // the footer only.
-    assert_eq!(v["extension"]["status_text"], "first · links: one two");
-    assert_eq!(v["extension"]["widgets_below_text"], "x\ny");
+    assert_eq!(
+        v["pi"]["extension"]["status_text"],
+        "first · links: one two"
+    );
+    assert_eq!(v["pi"]["extension"]["widgets_below_text"], "x\ny");
 
     // pi's stats come first; the context usage is tinted at pi's thresholds.
     apply(
@@ -1448,7 +1451,7 @@ fn dialogs_close_and_expire() {
     };
     let start = || line(json!({"type": "agent_start"}));
     let settled = || line(json!({"type": "agent_settled", "aborted": false}));
-    let state = |t: &Transcript, id: &str| t.dialog(id).map(|(_, pending)| pending);
+    let state = |t: &Transcript, id: &str| t.request(id).map(|(_, pending)| pending);
     let value = |t: &Transcript, id: &str| {
         t.items
             .iter()
@@ -1483,26 +1486,26 @@ fn dialogs_close_and_expire() {
     assert_eq!(state(&t, "d"), Some(true), "only 2 s after d");
     // Seen by the app at 10 000 (its clock): d's 5 s less the 2 s known
     // to have passed.
-    t.stamp_dialogs(10_000);
-    assert_eq!(t.expire_dialogs(12_999), Some(13_000));
+    t.stamp_requests(10_000);
+    assert_eq!(t.expire_requests(12_999), Some(13_000));
     // Seen later again: the bound stays.
-    t.stamp_dialogs(20_000);
-    assert_eq!(t.expire_dialogs(13_000), None, "only e is left");
+    t.stamp_requests(20_000);
+    assert_eq!(t.expire_requests(13_000), None, "only e is left");
     assert_eq!(value(&t, "d")["response"], "timed out");
 
     // A dialog arriving live expires by the app's clock, whatever pi's
     // clock says (one message far ahead or behind proves nothing).
     apply(&mut t, &request("f", json!({"timeout": 5000})));
-    t.stamp_dialogs(100_000);
+    t.stamp_requests(100_000);
     apply(&mut t, &message_at(u64::MAX / 2));
     apply(&mut t, &message_at(1));
-    assert_eq!(t.expire_dialogs(104_999), Some(105_000));
+    assert_eq!(t.expire_requests(104_999), Some(105_000));
     assert_eq!(state(&t, "f"), Some(true));
-    assert_eq!(t.expire_dialogs(105_000), None);
+    assert_eq!(t.expire_requests(105_000), None);
 
     t.session_ended();
     assert_eq!(value(&t, "e")["response"], "closed");
-    assert!(!t.has_pending_dialog());
+    assert!(!t.has_pending_request());
 }
 
 /// Keys never repeat, also past the items one key source counts (a deck
@@ -1513,7 +1516,7 @@ fn keys_stay_unique_past_one_sources_count() {
     for _ in 0..=SUB_MASK + 2 {
         t.push_notice(NoticeLevel::Info, "n");
     }
-    let keys: HashSet<u64> = t.items.iter().map(|i| i.key).collect();
+    let keys: std::collections::HashSet<u64> = t.items.iter().map(|i| i.key).collect();
     assert_eq!(keys.len(), t.items.len());
     assert_eq!(t.items.last().unwrap().key, SUB_MASK + 2, "counts on");
 }
@@ -1540,7 +1543,7 @@ fn a_replay_that_starts_inside_a_run_closes_its_dialogs() {
         }
         t
     };
-    let pending = |t: &Transcript, id: &str| t.dialog(id).map(|(_, p)| p);
+    let pending = |t: &Transcript, id: &str| t.request(id).map(|(_, p)| p);
 
     let t = from_inside(&[request("a"), settled(), request("b"), start(), settled()]);
     assert_eq!(pending(&t, "a"), Some(false));
@@ -1558,8 +1561,8 @@ fn a_replay_that_starts_inside_a_run_closes_its_dialogs() {
 }
 
 /// [`scan_dialogs`] applies the same rules to the output before a deck
-/// session's window, [`Transcript::add_open_dialogs`] adds each one once, and
-/// [`DialogScan::restore`] adds those kept from an earlier visit unless the
+/// session's window, [`Transcript::add_open_requests`] adds each one once, and
+/// [`RequestScan::restore`] adds those kept from an earlier visit unless the
 /// scan decides or closes them.
 #[test]
 fn scan_dialogs_of_earlier_output() {
@@ -1605,7 +1608,8 @@ fn scan_dialogs_of_earlier_output() {
     // Kept from an earlier visit: one asked outside a run stays, one asked
     // in a run is closed by the run settling in the scan, and the scan
     // decides those it asked (keeping the app's own bound).
-    let kept = |id: &str, in_run: bool, expires_at: Option<u64>| OpenDialog {
+    let kept = |id: &str, in_run: bool, expires_at: Option<u64>| PendingRequest {
+        id: id.into(),
         record: json!({"type": "extension_ui_request", "id": id, "method": "confirm",
             "title": "?"}),
         in_run,
@@ -1622,13 +1626,13 @@ fn scan_dialogs_of_earlier_output() {
     assert_eq!(open, [("command", None), ("open", Some(3_000))]);
 
     let mut t = Transcript::new();
-    t.add_open_dialogs(&scan.open);
-    t.add_open_dialogs(&scan.open);
+    t.add_open_requests(&scan.open);
+    t.add_open_requests(&scan.open);
     let shown: Vec<_> = t
         .items
         .iter()
         .filter_map(|i| match &i.body {
-            ItemBody::ExtensionDialog {
+            ItemBody::Request {
                 request_id, method, ..
             } => Some((request_id.clone(), method.clone())),
             _ => None,
@@ -1641,14 +1645,14 @@ fn scan_dialogs_of_earlier_output() {
             ("open".to_owned(), "input".to_owned())
         ]
     );
-    assert_eq!(t.pending_dialogs(), scan.open);
+    assert_eq!(t.pending_requests(), scan.open);
     // Seen now: 5 s less the 1 s pi's messages showed (the app's own
     // bound for `open` holds).
-    t.stamp_dialogs(10_000);
-    assert_eq!(t.expire_dialogs(2_999), Some(3_000));
-    assert_eq!(t.expire_dialogs(3_000), None);
+    t.stamp_requests(10_000);
+    assert_eq!(t.expire_requests(2_999), Some(3_000));
+    assert_eq!(t.expire_requests(3_000), None);
     assert!(
-        t.has_pending_dialog(),
+        t.has_pending_request(),
         "the command's dialog has no timeout"
     );
 
@@ -2190,11 +2194,11 @@ fn a_state_that_no_longer_streams_settles_the_run() {
     );
     apply(&mut t, &state(true));
     assert!(t.streaming);
-    assert_eq!(t.dialog("inside"), Some(("confirm", true)));
+    assert_eq!(t.request("inside"), Some(("confirm", true)));
     apply(&mut t, &state(false));
     assert!(!t.streaming);
-    assert_eq!(t.dialog("inside"), Some(("confirm", false)));
-    assert_eq!(t.dialog("outside"), Some(("confirm", true)));
+    assert_eq!(t.request("inside"), Some(("confirm", false)));
+    assert_eq!(t.request("outside"), Some(("confirm", true)));
     assert_eq!(tools(&t)[0]["status"], "interrupted");
     assert!(t.items.iter().all(|i| !matches!(
         i.body,
@@ -2208,7 +2212,7 @@ fn a_state_that_no_longer_streams_settles_the_run() {
     let mut t = Transcript::new();
     apply(&mut t, &request("outside"));
     apply(&mut t, &state(false));
-    assert_eq!(t.dialog("outside"), Some(("confirm", true)));
+    assert_eq!(t.request("outside"), Some(("confirm", true)));
 }
 
 /// Our answer marks only a dialog that still waits: one that ended
@@ -2228,7 +2232,7 @@ fn an_answer_marks_only_a_pending_dialog() {
         &mut t,
         &line(json!({"type": "agent_settled", "aborted": false})),
     );
-    assert!(!t.extension_ui_responded("d1", &json!({"confirmed": true})));
+    assert!(!t.request_answered("d1", &json!({"confirmed": true})));
     assert_eq!(content(&t).next().unwrap().to_value()["response"], "closed");
     apply(
         &mut t,
@@ -2237,10 +2241,10 @@ fn an_answer_marks_only_a_pending_dialog() {
             "title": "?"}),
         ),
     );
-    assert!(t.extension_ui_responded("d2", &json!({"confirmed": true})));
-    assert!(!t.extension_ui_responded("d2", &json!({"cancelled": true})));
+    assert!(t.request_answered("d2", &json!({"confirmed": true})));
+    assert!(!t.request_answered("d2", &json!({"cancelled": true})));
     let d2 = t.items.iter().rev().find_map(|i| match &i.body {
-        ItemBody::ExtensionDialog { response, .. } => response.clone(),
+        ItemBody::Request { response, .. } => response.clone(),
         _ => None,
     });
     assert_eq!(d2.as_deref(), Some("confirmed: true"));
@@ -2304,4 +2308,19 @@ fn a_huge_edit_diff_is_bounded_in_time() {
     );
     assert_eq!(diff.lines().filter(|l| l.starts_with("- ")).count(), 20_000);
     assert_eq!(diff.lines().filter(|l| l.starts_with("+ ")).count(), 20_000);
+}
+
+/// The dialog fixture (rendered by the pixel comparison of pi's
+/// rendering) ends with a run that waits on a select and a confirm
+/// dialog.
+#[test]
+fn the_dialog_fixture_leaves_two_dialogs_open() {
+    let mut t = Transcript::new();
+    for l in include_str!("../../../tests/fixtures/pi-session-dialog.jsonl").lines() {
+        apply(&mut t, &Line::parse(l.as_bytes()));
+    }
+    let open: Vec<_> = t.pending_requests().into_iter().map(|d| d.id).collect();
+    assert_eq!(open, ["dlg-select-1", "dlg-confirm-1"]);
+    assert_eq!(t.request("dlg-select-1"), Some(("select", true)));
+    assert_eq!(t.request("dlg-confirm-1"), Some(("confirm", true)));
 }

@@ -1711,7 +1711,7 @@ fn abort_key_follows_can_abort(cx: &mut TestAppContext) {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["pi_rpc"] == true)
+        .find(|r| r["subagent"] == true)
         .cloned()
         .expect("a pi subagent row");
     action(cx, &view, json!("open_session"), Some(sub.clone()));
@@ -2025,7 +2025,7 @@ fn an_ended_deck_session_has_no_composer(cx: &mut TestAppContext) {
     assert_eq!(d["session"]["writable"], false);
     assert_eq!(d["session"]["can_abort"], false);
     assert!(!shown(cx, "input"));
-    assert!(shown(cx, "session-ended") && !shown(cx, "read-only-pi"));
+    assert!(shown(cx, "session-ended") && !shown(cx, "pi-read-only"));
     let writes = fake.log(|l| l.writes.len());
     for key in ["cmd-.", "escape", "alt-up"] {
         cx.simulate_keystrokes(key);
@@ -3692,7 +3692,7 @@ fn a_read_only_session_looks_like_a_deck_session(cx: &mut TestAppContext) {
         "$0.250 25.1%/200k (auto)  anthropic/claude-x • high"
     );
     assert_eq!(
-        sub_data["current"]["extension"]["widgets_above_text"],
+        sub_data["current"]["pi"]["extension"]["widgets_above_text"],
         "widget above"
     );
 

@@ -19,66 +19,17 @@
 //! its model. The cost is left out: a read-only
 //! transcript may hold only part of the session.
 //!
-//! Every number is formatted as pi formats it ([`format_tokens`], one
-//! decimal for percentages, three for the cost). pi adds ` (sub)` to the
+//! Every number is formatted as pi formats it (see
+//! [`crate::agent::status`]: [`format_tokens`], one decimal for
+//! percentages, three for the cost). pi adds ` (sub)` to the
 //! cost while the model's provider is used through a subscription, which
 //! RPC does not tell (pi's `isUsingSubscription` reads its auth store); so
 //! the app adds it only where pi decides it without the auth store: the
 //! `kimi-coding` provider.
 
-use schemars::JsonSchema;
-use serde::Serialize;
 use serde_json::Value;
 
-/// A token count as pi's footer shows it: `999`, `1.2k`, `945k`, `2.6M`,
-/// `645M`.
-pub fn format_tokens(count: u64) -> String {
-    let n = count as f64;
-    if count < 1_000 {
-        count.to_string()
-    } else if count < 10_000 {
-        format!("{}k", js_fixed(n / 1_000.0, 1))
-    } else if count < 1_000_000 {
-        format!("{}k", js_round(n / 1_000.0))
-    } else if count < 10_000_000 {
-        format!("{}M", js_fixed(n / 1_000_000.0, 1))
-    } else {
-        format!("{}M", js_round(n / 1_000_000.0))
-    }
-}
-
-/// JavaScript's `Math.round` (halves round up).
-fn js_round(x: f64) -> i64 {
-    (x + 0.5).floor() as i64
-}
-
-/// JavaScript's `Number.prototype.toFixed`: the exact value of `x` rounded
-/// to `digits` decimals, an exact half away from zero. Rust's formatting
-/// rounds the exact value too, but an exact half to even, so only exact
-/// halves differ. (Rounding `x * 10^digits` instead is wrong: the double
-/// 2.65 is below 2.65, so `(2.65).toFixed(1)` is `2.6`, but `2.65 * 10`
-/// rounds to exactly 26.5.)
-fn js_fixed(x: f64, digits: usize) -> String {
-    let rust = format!("{x:.digits$}");
-    let a = x.abs();
-    // An exact half, k + 1/2 units of the last decimal, has at most
-    // `digits + 1` fractional bits, so its decimal expansion has at most
-    // `digits + 1` digits and is printed exactly with them.
-    let half_bits = (a * 2f64.powi(digits as i32 + 1)).fract() == 0.0;
-    let longer = format!("{a:.prec$}", prec = digits + 1);
-    if !a.is_finite() || !half_bits || !longer.ends_with('5') {
-        return rust;
-    }
-    // `a * scale` is exactly k + 1/2 here.
-    let scale = 10u64.pow(digits as u32);
-    let n = (a * scale as f64).floor() as u64 + 1;
-    let sign = if x < 0.0 { "-" } else { "" };
-    if digits == 0 {
-        format!("{sign}{n}")
-    } else {
-        format!("{sign}{}.{:0digits$}", n / scale, n % scale)
-    }
-}
+use crate::agent::status::{StatsData, context_text, cost_text, format_tokens};
 
 fn num(v: Option<&Value>) -> u64 {
     v.and_then(|v| v.as_f64()).map_or(0, |f| f.max(0.0) as u64)
@@ -142,40 +93,6 @@ impl Observed {
     pub fn compacted(&mut self) {
         self.context_tokens = Some(None);
     }
-}
-
-/// pi's footer status line, from pi's `get_session_stats` and `get_state`
-/// (asked when a deck session opens and after each assistant message and
-/// run; read-only sessions show the latest answers their output holds,
-/// asked by their parent) and the transcript ([`Observed`]), formatted as
-/// pi formats it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
-pub struct StatsData {
-    /// There is a line to show: pi has answered `get_session_stats`, or
-    /// the transcript has an assistant message (else the texts are empty).
-    pub available: bool,
-    /// `$246.322 54.6%/1.0M (auto)`: the cost, context usage / window.
-    pub text: String,
-    /// The context usage / window (`54.6%/1.0M (auto)`), which pi colors
-    /// on its own.
-    pub context_text: String,
-    /// The session's cost (`$246.322`, `$0.000 (sub)` on a subscription);
-    /// empty while pi has not told one.
-    pub cost_text: String,
-    /// `anthropic/claude-opus-5-5 • high`: the provider, model id and
-    /// thinking level.
-    pub model_text: String,
-    /// `text` and `model_text` on one line.
-    pub line: String,
-    /// Context usage in percent; null when unknown (right after a
-    /// compaction, or without the context window).
-    pub context_percent: Option<f64>,
-    /// The context usage rounded to a whole percent (`55%`); empty when
-    /// unknown.
-    pub context_percent_text: String,
-    /// Over 70 % (pi shows it as a warning) / over 90 % (as an error).
-    pub context_warning: bool,
-    pub context_error: bool,
 }
 
 /// `$.current.stats`: the footer's parts and texts. `stats`: the data of
@@ -253,32 +170,7 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
             .map(|m| qualified(observed.provider.as_deref(), m))
             .unwrap_or_else(|| "no-model".to_owned()),
     };
-    let text = [cost_text.as_str(), context_text.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let p = percent.unwrap_or(0.0);
-    StatsData {
-        available: true,
-        line: format!("{text}  {model_text}"),
-        text,
-        context_text,
-        cost_text,
-        model_text,
-        context_percent: percent,
-        context_percent_text: percent.map_or_else(String::new, |p| format!("{}%", js_fixed(p, 0))),
-        context_warning: p > 70.0 && p <= 90.0,
-        context_error: p > 90.0,
-    }
-}
-
-/// The context usage / window as pi shows it (`54.6%/1.0M (auto)`, `?/200k`).
-fn context_text(percent: Option<f64>, window: u64, auto: &str) -> String {
-    match percent {
-        Some(p) => format!("{}%/{}{auto}", js_fixed(p, 1), format_tokens(window)),
-        None => format!("?/{}{auto}", format_tokens(window)),
-    }
+    StatsData::from_parts(cost_text, context_text, percent, model_text)
 }
 
 /// The cost, the context usage text and percent of a `get_session_stats`
@@ -296,7 +188,7 @@ fn from_stats(
     let subscription = provider == Some("kimi-coding");
     let cost_text = if cost != 0.0 || subscription {
         let sub = if subscription { " (sub)" } else { "" };
-        format!("${}{sub}", js_fixed(cost, 3))
+        format!("{}{sub}", cost_text(cost))
     } else {
         String::new()
     };
@@ -388,59 +280,6 @@ mod tests {
             "usage": {"input": 1e30, "output": u64::MAX, "cacheRead": 1, "cacheWrite": 1}}));
         assert_eq!(o.context_tokens, Some(Some(u64::MAX)));
         assert!(data(None, None, &o).available);
-    }
-
-    #[test]
-    fn tokens_like_pi() {
-        let cases = [
-            (0, "0"),
-            (999, "999"),
-            (1_000, "1.0k"),
-            (1_250, "1.3k"),
-            // The doubles of 1.15 and 2.65 are below the half.
-            (1_150, "1.1k"),
-            (1_450, "1.4k"),
-            (2_650, "2.6k"),
-            (9_999, "10.0k"),
-            (10_000, "10k"),
-            (945_000, "945k"),
-            (999_499, "999k"),
-            (999_500, "1000k"),
-            (1_000_000, "1.0M"),
-            (1_150_000, "1.1M"),
-            (1_250_000, "1.3M"),
-            (2_600_000, "2.6M"),
-            (7_640_000, "7.6M"),
-            (10_000_000, "10M"),
-            (645_400_000, "645M"),
-            (645_500_000, "646M"),
-        ];
-        for (n, s) in cases {
-            assert_eq!(format_tokens(n), s, "{n}");
-        }
-    }
-
-    /// As node prints `x.toFixed(digits)`.
-    #[test]
-    fn fixed_like_javascript() {
-        let cases = [
-            (0.125, 2, "0.13"),
-            (0.375, 2, "0.38"),
-            (0.0045, 3, "0.004"),
-            (0.0055, 3, "0.005"),
-            (1.005, 2, "1.00"),
-            (2.65, 1, "2.6"),
-            (2.5, 0, "3"),
-            (0.5, 0, "1"),
-            (-2.5, 0, "-3"),
-            (2.5, 1, "2.5"),
-            (98.75, 1, "98.8"),
-            (246.3215, 3, "246.321"),
-            (0.0, 1, "0.0"),
-        ];
-        for (x, digits, s) in cases {
-            assert_eq!(js_fixed(x, digits), s, "{x} {digits}");
-        }
     }
 
     fn stats() -> Value {

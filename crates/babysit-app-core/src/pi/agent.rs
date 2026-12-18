@@ -5,7 +5,8 @@
 use serde_json::{Value, json};
 
 use crate::agent::{
-    AgentCommand, Capabilities, CommandResponse, Encoded, Keep, LineFacts, RawKind, Unsupported,
+    AgentCommand, Answer, Capabilities, CommandResponse, Encoded, Keep, LineFacts, RawKind,
+    Unsupported,
 };
 use crate::pi::rpc::{Kind, Line, Response, StreamingBehavior, command};
 
@@ -24,7 +25,6 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     dialogs: true,
     raw_commands: true,
     acks_by_id: true,
-    status_line: true,
     set_model: true,
     set_thinking: true,
 };
@@ -56,7 +56,7 @@ pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupp
         }
         AgentCommand::Abort => command::abort(),
         AgentCommand::ClearQueue => command::clear_queue(),
-        AgentCommand::DialogAnswer { request_id, answer } => {
+        AgentCommand::Answer { request_id, answer } => {
             return Ok(Encoded {
                 value: command::extension_ui_response(request_id, answer),
                 expects_response: false,
@@ -100,6 +100,20 @@ pub fn describe(raw: &Value) -> RawKind {
             request_id: text("id"),
         },
         _ => RawKind::Other,
+    }
+}
+
+/// The answer an `extension_ui_response` (`cmd`) carries: `cancelled`
+/// (when true), else `confirmed`, else `value` (its text, or its JSON when
+/// it is not a string); `None` with none of them.
+pub fn answer_of(cmd: &Value) -> Option<Answer> {
+    if cmd.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        Some(Answer::Cancelled)
+    } else if let Some(c) = cmd.get("confirmed").and_then(Value::as_bool) {
+        Some(Answer::Confirmed(c))
+    } else {
+        cmd.get("value")
+            .map(|v| Answer::Value(v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
     }
 }
 
@@ -190,7 +204,7 @@ pub fn queue_taken(resp: &CommandResponse) -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{AgentId, DialogAnswer};
+    use crate::agent::{AgentId, Answer};
 
     fn encoded(cmd: AgentCommand<'_>, id: Option<&str>) -> Encoded {
         AgentId::Pi
@@ -237,12 +251,12 @@ mod tests {
             json!({"type": "clear_queue", "id": "c-1"})
         );
         for answer in [
-            DialogAnswer::Value("x".into()),
-            DialogAnswer::Confirmed(false),
-            DialogAnswer::Cancelled,
+            Answer::Value("x".into()),
+            Answer::Confirmed(false),
+            Answer::Cancelled,
         ] {
             let e = encoded(
-                AgentCommand::DialogAnswer {
+                AgentCommand::Answer {
                     request_id: "q1",
                     answer: &answer,
                 },
@@ -250,7 +264,15 @@ mod tests {
             );
             assert_eq!(e.value, command::extension_ui_response("q1", &answer));
             assert!(!e.expects_response, "pi answers no dialog answer");
+            // Read back as the answer it carries.
+            assert_eq!(AgentId::Pi.answer_of(&e.value), Some(answer));
         }
+        // A value that is not a string reads as its JSON; a response
+        // without an answer reads as none.
+        let odd = json!({"type": "extension_ui_response", "id": "q", "value": 3});
+        assert_eq!(answer_of(&odd), Some(Answer::Value("3".into())));
+        let none = json!({"type": "extension_ui_response", "id": "q", "cancelled": false});
+        assert_eq!(answer_of(&none), None);
         let raw = json!({"type": "get_state"});
         assert_eq!(encoded(AgentCommand::Raw(&raw), None).value, raw);
         // A raw command that is not an object is refused, with an id too.

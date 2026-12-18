@@ -19,7 +19,7 @@ use super::open::Body;
 use super::{
     Action, Engine, EngineHandle, Event, Method, Reply, SessionHeader, StateFile, View, patch,
 };
-use crate::agent::{DialogAnswer, DialogScan, OpenDialog};
+use crate::agent::{Answer, PendingRequest, RequestScan};
 use crate::driver::{ConnState, NoticeLevel};
 use crate::pi::rpc::Line;
 use crate::screen::{Screen, parse_screenshot};
@@ -1213,7 +1213,7 @@ fn new_session_runs_pi_and_opens_it() {
     );
     let d = deck.data();
     assert_eq!(d["session"]["id"], new1.as_str());
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["deck"]["busy"], Value::Null);
     // No notice: the session opening says it started.
     assert_eq!(d["deck"]["notices"][0], Value::Null);
@@ -1275,7 +1275,7 @@ fn stop_session_kills_the_named_session() {
     let d = deck.data();
     let running = sessions(&d)
         .iter()
-        .find(|r| r["running"] == true && r["session_kind"] == "deck")
+        .find(|r| r["running"] == true && r["session_kind"] == "agent")
         .cloned()
         .unwrap();
     let r_ref = item_ref(&running);
@@ -1290,7 +1290,7 @@ fn stop_session_kills_the_named_session() {
     assert!(fake.log(|l| l.kills.is_empty()), "the first call only asks");
     let d = deck.data();
     assert_eq!(d["deck"]["confirm_stop"]["id"], r_ref.id.as_str());
-    assert_eq!(d["deck"]["confirm_stop"]["kind"], "deck");
+    assert_eq!(d["deck"]["confirm_stop"]["kind"], "agent");
     assert_eq!(d["deck"]["confirm_stop"]["read_only"], false);
     assert_eq!(d["deck"]["confirm_stop"]["owned_elsewhere"], false);
     // The reply comes once it is killed.
@@ -1309,7 +1309,7 @@ fn stop_session_kills_the_named_session() {
     // Another row.
     let other = sessions(&d)
         .iter()
-        .find(|r| r["id"] != running["id"] && r["session_kind"] == "deck")
+        .find(|r| r["id"] != running["id"] && r["session_kind"] == "agent")
         .cloned()
         .unwrap();
     deck.act(target("stop_session", &other)).unwrap();
@@ -1409,7 +1409,7 @@ fn dialog_item(d: &Value, request_id: &str) -> Value {
         .as_array()
         .unwrap()
         .iter()
-        .find(|i| i["kind"] == "extension_ui" && i["request_id"] == request_id)
+        .find(|i| i["kind"] == "request" && i["request_id"] == request_id)
         .cloned()
         .unwrap_or_else(|| panic!("dialog {request_id}"))
 }
@@ -1617,8 +1617,9 @@ fn dialogs_close_when_pi_no_longer_waits() {
 
 /// A dialog request found before a window (or kept): `in_run` says
 /// whether it was asked inside a run.
-fn earlier_dialog(id: &str, in_run: bool) -> OpenDialog {
-    OpenDialog {
+fn earlier_dialog(id: &str, in_run: bool) -> PendingRequest {
+    PendingRequest {
+        id: id.into(),
         record: json!({"type": "extension_ui_request", "id": id, "method": "confirm",
             "title": "Go?"}),
         in_run,
@@ -1655,10 +1656,10 @@ fn synced() -> Vec<Update> {
 
 /// What the scan of the output before a window found: `open` dialogs,
 /// `asked` (and those open), a run `settled`.
-fn scanned(open: Vec<OpenDialog>, asked: &[&str], settled: bool) -> Update {
+fn scanned(open: Vec<PendingRequest>, asked: &[&str], settled: bool) -> Update {
     let mut all: HashSet<String> = asked.iter().map(|s| s.to_string()).collect();
     all.extend(open.iter().map(|d| d.id().to_owned()));
-    Update::Dialogs(DialogScan {
+    Update::Dialogs(RequestScan {
         open,
         asked: all,
         settled,
@@ -1716,7 +1717,7 @@ fn dialogs_from_before_the_window_and_sessions_left_waiting() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|i| i["kind"] == "extension_ui")
+        .filter(|i| i["kind"] == "request")
         .count();
     assert_eq!(dialogs, 2);
     // Answered elsewhere (its run settled): nothing needs attention.
@@ -1741,7 +1742,7 @@ fn dialogs_left_pending_come_back() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|i| i["kind"] == "extension_ui")
+            .filter(|i| i["kind"] == "request")
             .map(|i| {
                 (
                     i["request_id"].as_str().unwrap().to_owned(),
@@ -1960,11 +1961,7 @@ fn a_dialog_takes_one_answer_at_a_time() {
         let mut replies = Vec::new();
         for value in ["a", "b"] {
             let (tx, rx) = oneshot::channel();
-            e.answer_dialog(
-                "q".into(),
-                DialogAnswer::Value(value.into()),
-                Reply { id: 0, tx },
-            );
+            e.answer_dialog("q".into(), Answer::Value(value.into()), Reply { id: 0, tx });
             replies.push(rx);
         }
         let second = replies.pop().unwrap();
@@ -2494,8 +2491,8 @@ fn sidebar_grouped_by_type() {
     by_kind.sort();
     assert_eq!(by_kind, by_host);
     let section = |kind: &Value| match kind.as_str().unwrap() {
-        "deck" | "claude" => 0,
-        "pi_rpc" => 1,
+        "agent" => 0,
+        "subagent" => 1,
         _ => 2,
     };
     let order: Vec<usize> = sessions(&d)
@@ -2565,8 +2562,8 @@ fn the_sidebar_sorts_by_recent_or_label_and_saves_it() {
     assert_eq!(d["sort_by_label"], true);
     // Within each type's section, the rows by label, case-insensitively.
     let section = |kind: &Value| match kind.as_str().unwrap() {
-        "deck" | "claude" => 0,
-        "pi_rpc" => 1,
+        "agent" => 0,
+        "subagent" => 1,
         _ => 2,
     };
     let rows: Vec<(usize, String)> = sessions(&d)
@@ -2618,11 +2615,11 @@ fn read_only_kinds_never_attach_or_write() {
     let d = deck.data();
 
     // A pi RPC session that is not ours: read-only transcript from `log`.
-    let sub = row_by_kind(&d, "pi_rpc", true);
+    let sub = row_by_kind(&d, "subagent", true);
     deck.open(sub["host"].as_str().unwrap(), sub["id"].as_str().unwrap());
     assert_eq!(fake.log(|l| l.logs.clone()), [(item_ref(&sub), 0)]);
     let d = deck.data();
-    assert_eq!(d["session"]["kind"], "pi_rpc");
+    assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["read_only"], true);
     assert_eq!(d["session"]["view"], "transcript");
     deck.inject(vec![
@@ -2790,7 +2787,7 @@ fn backlog_lists_stay_empty_until_caught_up() {
     let fake = Fake::all_kinds();
     let deck = Deck::new(&fake);
     deck.show_all();
-    let sub = row_by_kind(&deck.data(), "pi_rpc", true);
+    let sub = row_by_kind(&deck.data(), "subagent", true);
     deck.open(sub["host"].as_str().unwrap(), sub["id"].as_str().unwrap());
     deck.inject(vec![
         Update::Tail {
@@ -2826,7 +2823,7 @@ fn stop_needs_a_confirming_call() {
     let deck = Deck::new(&fake);
     deck.show_all();
     let d = deck.data();
-    let sub = row_by_kind(&d, "pi_rpc", true);
+    let sub = row_by_kind(&d, "subagent", true);
     let sub_ref = item_ref(&sub);
     deck.open(&sub_ref.host, &sub_ref.id);
 
@@ -2838,7 +2835,7 @@ fn stop_needs_a_confirming_call() {
     assert!(d["session"].get("stop_pending").is_none());
     assert_eq!(d["deck"]["confirm_stop"]["id"], sub_ref.id.as_str());
     assert_eq!(d["session"]["stop_label"], "Confirm Stop");
-    assert_eq!(d["deck"]["confirm_stop"]["kind"], "pi_rpc");
+    assert_eq!(d["deck"]["confirm_stop"]["kind"], "subagent");
     assert_eq!(d["deck"]["confirm_stop"]["read_only"], true);
     assert_eq!(d["deck"]["confirm_stop"]["owned_elsewhere"], true);
     // What the confirmation sheet names.
@@ -3069,7 +3066,7 @@ fn a_state_file_with_color_tags_loads_without_them() {
     let deck = Deck::with_state(&fake, Some(path.clone()));
     let d = deck.data();
     assert_eq!(d["deck"]["notices"][0], Value::Null);
-    assert_eq!(d["filter"]["kinds"], json!(["deck"]));
+    assert_eq!(d["filter"]["kinds"], json!(["agent"]));
     assert_eq!(d["filter"]["running_only"], false);
     assert!(!path.with_file_name("state.json.bad").exists());
     deck.act(json!({"name": "toggle_host", "host": "ts://h2"}))
@@ -3353,7 +3350,7 @@ fn a_state_file_with_unknown_values_keeps_the_others() {
     let deck = Deck::with_state(&fake, Some(path.clone()));
     let d = deck.data();
     assert_eq!(d["deck"]["notices"][0]["level"], "warning");
-    assert_eq!(d["filter"]["kinds"], json!(["deck"]));
+    assert_eq!(d["filter"]["kinds"], json!(["agent"]));
     assert_eq!(d["filter"]["running_only"], false);
     let bad = path.with_file_name("state.json.bad");
     assert_eq!(std::fs::read_to_string(&bad).unwrap(), text);
@@ -3363,7 +3360,7 @@ fn a_state_file_with_unknown_values_keeps_the_others() {
         .unwrap()
         .0;
     assert_eq!(saved.collapsed_hosts, ["ts://h1", "ts://h2"]);
-    assert_eq!(saved.filter.kinds, [crate::sessions::SessionKind::Deck]);
+    assert_eq!(saved.filter.kinds, [crate::sessions::SessionKind::Agent]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -3580,7 +3577,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
             drain(&mut rx, &mut client, &mut rev, &mut n);
             !client.is_null()
         });
-        let sub = row_by_kind(&deck.data(), "pi_rpc", true);
+        let sub = row_by_kind(&deck.data(), "subagent", true);
         deck.open(sub["host"].as_str().unwrap(), sub["id"].as_str().unwrap());
         let frames = Framer::new(0).push(fixture);
         let (early, late) = frames.split_at(frames.len() / 2);
@@ -3818,7 +3815,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     step(&deck, &mut rx, &mut client, |e| e.cancel_pending_stop());
 
     // A read-only transcript replaces the process: no log, no screen.
-    let sub = row_by_kind(&deck.data(), "pi_rpc", true);
+    let sub = row_by_kind(&deck.data(), "subagent", true);
     open(&sub, &mut client, &mut rx);
     let d = deck.data();
     assert_eq!(d["log"]["count"], 0);
@@ -4539,7 +4536,7 @@ fn dead_sessions_are_replayed_not_followed() {
     // Its window, then the rest after it.
     assert_eq!(fake.log(|l| l.follows.clone()), [false, false]);
     assert_eq!(fake.log(|l| l.attaches.len()), 0);
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["exit_state"], "dead");
     assert_eq!(d["session"]["running"], false);
     // The app's kind, but ended: no composer (a note instead), never
@@ -4648,7 +4645,7 @@ fn pi_run_directly_is_controlled_with_or_without_a_parent() {
     assert_eq!(d["session"]["writable"], false);
     deck.open("local", "child");
     let d = deck.wait_data("the transcript", |d| has_text(d, "working"));
-    assert_eq!(d["session"]["kind"], "pi_rpc");
+    assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["writable"], false);
     assert_composer(&d, false);
     let _ = deck.act(json!({"name": "send_prompt", "host": "local", "id": "child", "text": "hi"}));
@@ -4671,7 +4668,7 @@ fn pi_run_directly_is_controlled_with_or_without_a_parent() {
         fake.put_row(row);
         deck.open("local", id);
         let d = deck.data();
-        assert_eq!(d["session"]["kind"], "deck", "{id}");
+        assert_eq!(d["session"]["kind"], "agent", "{id}");
         assert_eq!(d["session"]["read_only"], false, "{id}");
     }
 
@@ -4680,7 +4677,7 @@ fn pi_run_directly_is_controlled_with_or_without_a_parent() {
     fake.put_row(row_json("sub", Some("lead"), PI, "running", "running"));
     deck.open("local", "sub");
     let d = deck.data();
-    assert_eq!(d["session"]["kind"], "pi_rpc");
+    assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["read_only"], false);
     assert_eq!(d["session"]["can_send"], true);
     assert_composer(&d, true);
@@ -4789,7 +4786,7 @@ fn an_observing_engine_never_writes() {
     });
     deck.open("local", "s1");
     let d = deck.data();
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["connected"], false);
     assert!(disabled(&d, "input"));
     // It runs: the composer shows (disabled), as in the window.
@@ -4838,7 +4835,7 @@ fn a_pending_open_reopens_when_its_row_arrives() {
     deck.wait("the log", |f| f.log(|l| l.logs.len()) == 1);
     // The row arrives: a running deck session.
     fake.put_row(row_json("late", None, PI, "running", "running"));
-    deck.wait_data("reopened", |d| d["session"]["kind"] == "deck");
+    deck.wait_data("reopened", |d| d["session"]["kind"] == "agent");
     deck.wait("the attach", |f| {
         f.log(|l| l.attaches.clone()) == [SessionRef::new("local", "late")]
     });
@@ -4911,7 +4908,7 @@ fn a_links_local_host_is_the_host_of_the_session_showing_it() {
     deck.open("ts://h1", "r1");
     open_link(&deck, "local", "r2", Some("ts://h1"));
     let d = wait_open(&deck, "ts://h1", "r2");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     // In the view of a session on this machine, local is this machine.
     open_link(&deck, "local", "s1", Some("local"));
     wait_open(&deck, "local", "s1");
@@ -4962,7 +4959,7 @@ fn a_link_opens_a_hidden_session() {
     assert!(d["sessions"].to_string().contains("ts://h1"));
     open_link(&deck, "local", "r2", Some("ts://h1"));
     let d = wait_open(&deck, "ts://h1", "r2");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
 }
 
 /// Notices stack newest first, three at most, each until dismissed by
@@ -5065,7 +5062,7 @@ fn a_link_to_a_missing_session_says_so() {
         e.set_sessions(rows, true, &Default::default());
     });
     let d = wait_open(&deck, "ts://h1", "late");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
 }
 
 /// `ts://h1/old`: a deck session killed before the `--recent` window, in
@@ -5092,7 +5089,7 @@ fn a_link_opens_a_session_that_ended_before_the_list_window() {
     deck.open("ts://h1", "r1");
     open_link(&deck, "local", "old", Some("ts://h1"));
     let d = wait_open(&deck, "ts://h1", "old");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["writable"], false);
     assert!(
         deck.h
@@ -5140,7 +5137,7 @@ fn opening_a_session_that_ended_before_the_list_window_reads_its_row() {
     deck.act(json!({"name": "open_session", "host": "ts://h1", "id": "old"}))
         .unwrap();
     let d = wait_open(&deck, "ts://h1", "old");
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["writable"], false);
 }
 
@@ -5387,7 +5384,7 @@ fn load_earlier_keeps_dialog_expiries() {
     let deck = Deck::new(&fake);
     deck.open("local", "sub");
     let d = deck.wait_data("the dialog", |d| {
-        d["session"]["status"] == "live" && items(d).iter().any(|i| i["kind"] == "extension_ui")
+        d["session"]["status"] == "live" && items(d).iter().any(|i| i["kind"] == "request")
     });
     assert_eq!(dialog_item(&d, "q")["pending"], true);
     let d = deck.wait_data("the timeout", |d| dialog_item(d, "q")["pending"] == false);
@@ -5427,7 +5424,7 @@ fn a_replay_from_inside_a_run_closes_its_dialogs() {
     let deck = Deck::new(&fake);
     deck.open("local", "sub");
     let d = deck.wait_data("the dialog", |d| {
-        d["session"]["status"] == "live" && items(d).iter().any(|i| i["kind"] == "extension_ui")
+        d["session"]["status"] == "live" && items(d).iter().any(|i| i["kind"] == "request")
     });
     assert_eq!(items(&d)[0]["kind"], "earlier");
     assert_eq!(dialog_item(&d, "q")["response"], "closed");
@@ -5865,7 +5862,7 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
     let read_only = deck.wait_data("the subagent's transcript", |d| {
         d["session"]["status"] == "live" && items(d).len() == items(&controlled).len()
     });
-    assert_eq!(read_only["session"]["kind"], "pi_rpc");
+    assert_eq!(read_only["session"]["kind"], "subagent");
 
     for key in [
         "open",
@@ -5893,7 +5890,7 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
         "stats",
         "footer",
         "extension",
-        "queue",
+        "pi-queue",
         "streaming",
         "state",
     ] {
@@ -5928,8 +5925,8 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
             "input",
             "read-only-note",
             "read-only-kind",
-            "read-only-pi-slot",
-            "read-only-pi",
+            "pi-read-only-slot",
+            "pi-read-only",
         ]
     );
     assert_composer(&controlled, true);
@@ -5938,8 +5935,8 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
         "header",
         "header-subtitle",
         "transcript",
-        "extension-widgets-above",
-        "extension-widgets-below",
+        "pi-widgets-above",
+        "pi-widgets-below",
         "status-line",
         "status-spans",
         "status-model",
@@ -6317,7 +6314,7 @@ fn a_kept_transcript_is_as_old_as_when_it_was_left() {
             from: 0,
         },
         Update::Synced,
-        Update::Dialogs(DialogScan::default()),
+        Update::Dialogs(RequestScan::default()),
     ]);
     let left = deck.h.with(|e| {
         let at = e.clock - 600;
@@ -6421,7 +6418,7 @@ fn children_are_the_running_sessions_started_from_the_open_one() {
     assert_eq!(rows[0]["process"], true);
     assert_eq!(rows[0]["host_label"], Value::Null);
     assert_eq!(rows[1]["label"], "pi --mode rpc");
-    assert_eq!(rows[1]["pi_rpc"], true);
+    assert_eq!(rows[1]["subagent"], true);
     assert_eq!(rows[1]["host_label"], "h1");
     assert!(rows[0]["duration"].as_str().unwrap().ends_with('m'));
     // The host as the app names it.
@@ -6595,7 +6592,7 @@ fn a_new_window_replaces_the_deck_transcript() {
         Update::Synced,
         message(json!({"role": "user", "content": "before the restart"})),
         dialog_request("old", "confirm", json!({})),
-        Update::Dialogs(DialogScan::default()),
+        Update::Dialogs(RequestScan::default()),
     ]);
     let frame = |v: Value, start: u64| {
         let bytes = v.to_string().into_bytes();
@@ -6626,7 +6623,10 @@ fn a_new_window_replaces_the_deck_transcript() {
     assert!(text.contains("after") && text.contains("loading the transcript again"));
     assert_eq!(d["current"]["items"][0]["kind"], "notice", "notices first");
     assert_eq!(d["session"]["status"], "connecting");
-    deck.inject(vec![Update::Synced, Update::Dialogs(DialogScan::default())]);
+    deck.inject(vec![
+        Update::Synced,
+        Update::Dialogs(RequestScan::default()),
+    ]);
     let d = deck.data();
     assert_eq!(d["session"]["status"], "live");
     assert_eq!(dialog_item(&d, "old")["pending"], true, "kept and restored");
@@ -7445,7 +7445,7 @@ fn the_stored_list_shows_at_once_until_the_hosts_list() {
     let attaches = fake.log(|l| l.attaches.len());
     deck.act(json!({"name": "restore_session"})).unwrap();
     let d = deck.data();
-    assert_eq!(d["session"]["kind"], "deck");
+    assert_eq!(d["session"]["kind"], "agent");
     assert_eq!(d["session"]["can_send"], true);
     assert_eq!(d["session"]["connected"], false);
     assert_eq!(d["session"]["stale_text"], "updated 3 min ago");
@@ -8113,7 +8113,7 @@ fn a_replay_mirror_shows_its_transcript_and_reads_on_from_its_end() {
     deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
         .unwrap();
     let live = deck.wait_data("the replay", |d| items_with(d, "answer one") == 1);
-    assert_eq!(live["session"]["kind"], "pi_rpc");
+    assert_eq!(live["session"]["kind"], "subagent");
     stop(deck, &dir);
 
     let deck = with_store(&fake, &dir);
@@ -8184,7 +8184,7 @@ fn an_ended_session_restored_at_launch_keeps_its_row_and_mirror() {
     deck.act(json!({"name": "open_session", "host": "local", "id": "r1"}))
         .unwrap();
     let live = deck.wait_data("the replay", |d| items_with(d, "answer one") == 1);
-    assert_eq!(live["session"]["kind"], "pi_rpc");
+    assert_eq!(live["session"]["kind"], "subagent");
     stop(deck, &dir);
     let start = Some("2020-01-01T00:00:00Z".to_owned());
     assert_eq!(mirror_started_at(&dir, "local", "r1"), start);
@@ -9005,7 +9005,7 @@ fn sessions_switched_away_from_come_back_from_their_mirrors() {
     clean(&dir);
 }
 
-// -- Claude sessions (the KeyedSend example backend) --------------------------
+// -- Claude sessions (the KeyedSend backend) ----------------------------------
 
 /// `claude` run directly with stream-json input and output: controlled.
 const CLAUDE: &[&str] = &[
@@ -9066,8 +9066,8 @@ fn claude_fake() -> Fake {
 /// controlled on the KeyedSend path: its output is read as a read-only
 /// transcript's (no attachment, nothing written but prompts), its prompts
 /// go through the outbox and leave it once written (Claude answers none
-/// by an id), and what it has no live path for is refused: interrupts,
-/// taking the queue back, raw commands, dialog answers and prompts too
+/// by an id), an interrupt is a one-off keyed send, and what it has no
+/// path for is refused: taking the queue back, raw commands, dialog answers and prompts too
 /// long for the outbox.
 #[test]
 fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
@@ -9076,9 +9076,9 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
     deck.open("local", "c1");
     let d = deck.wait_data("the transcript", |d| has_text(d, "first answer"));
     let s = &d["session"];
-    assert_eq!(s["kind"], "claude");
+    assert_eq!(s["kind"], "subagent");
     assert_eq!(s["kind_label"], "Claude");
-    assert_eq!(s["is_claude"], true);
+    assert_eq!(s["can_dequeue"], false);
     assert_eq!(s["read_only"], false);
     assert_eq!(s["writable"], true);
     assert_eq!(s["connected"], true);
@@ -9133,10 +9133,19 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
         let err = deck.act(action.clone()).unwrap_err();
         assert!(err.contains(why), "{action}: {err}");
     };
-    refused(
-        json!({"name": "abort"}),
-        "Claude sessions take no interrupts",
-    );
+    // An interrupt is one keyed send of a control request, never an
+    // outbox entry; Claude takes nothing back, so no texts come back.
+    let r = deck.act(json!({"name": "abort"})).unwrap();
+    assert_eq!(r["steering"], json!([]));
+    assert_eq!(r["follow_up"], json!([]));
+    let calls = fake.keyed_calls();
+    assert_eq!(calls.len(), 2);
+    let interrupt: Value = serde_json::from_str(&calls[1].1).unwrap();
+    assert_eq!(interrupt["type"], "control_request");
+    assert_eq!(interrupt["request"], json!({"subtype": "interrupt"}));
+    // Keyed by its request id.
+    assert_eq!(calls[1].0, interrupt["request_id"].as_str().unwrap());
+    assert!(outbox(&deck.data()).is_empty());
     refused(
         json!({"name": "dequeue"}),
         "Claude sessions take no interrupts",
@@ -9163,10 +9172,10 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
         json!({"name": "send_prompt", "text": long}),
         "Claude sessions take no prompts longer than",
     );
-    // Only the prompt was ever written.
+    // Only the prompt and the interrupt were ever written.
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(fake.keyed_calls().len(), 1);
-    assert_eq!(fake.log(|l| l.writes.len()), 1);
+    assert_eq!(fake.keyed_calls().len(), 2);
+    assert_eq!(fake.log(|l| l.writes.len()), 2);
     assert!(outbox(&deck.data()).is_empty());
 }
 
@@ -9180,15 +9189,15 @@ fn a_read_only_claude_session_takes_nothing() {
     deck.open("local", "c2");
     let d = deck.wait_data("the transcript", |d| has_text(d, "first answer"));
     let s = &d["session"];
-    assert_eq!(s["kind"], "claude");
+    assert_eq!(s["kind"], "subagent");
     assert_eq!(s["kind_label"], "Claude");
     assert_eq!(s["read_only"], true);
     assert_eq!(s["writable"], false);
     assert_eq!(s["connected"], false);
     assert_eq!(s["can_send"], false);
     assert_composer(&d, false);
-    assert!(shown(&d, "read-only-claude"));
-    assert!(!shown(&d, "read-only-pi"));
+    assert!(shown(&d, "claude-read-only"));
+    assert!(!shown(&d, "pi-read-only"));
     assert!(!shown(&d, "read-only-process"));
     let err = deck
         .act(json!({"name": "send_prompt", "text": "hello"}))
@@ -9200,28 +9209,36 @@ fn a_read_only_claude_session_takes_nothing() {
     assert!(err.contains("not sent"), "{err}");
     assert!(fake.keyed_calls().is_empty());
     assert!(fake.log(|l| l.attaches.is_empty() && l.writes.is_empty()));
-    // Its row says `claude` and read-only; the controlled one's does not.
+    // Its row says `subagent` (it has a parent) and read-only; the
+    // controlled one's does not.
     let d = deck.data();
     let c2 = row(&d, "local", "c2");
-    assert_eq!(c2["session_kind"], "claude");
-    assert_eq!(c2["claude"], true);
+    assert_eq!(c2["session_kind"], "subagent");
+    assert_eq!(c2["subagent"], true);
     assert_eq!(c2["read_only"], true);
     assert_eq!(row(&d, "local", "c1")["read_only"], false);
 }
 
-/// The default filter shows Claude sessions; `claude` toggles them.
+/// The default filter shows Claude sessions: by their role (these have a
+/// parent: subagents), as it shows pi's; `subagent` toggles them, and an
+/// earlier version's `claude` toggles agents and subagents together.
 #[test]
 fn the_default_filter_shows_claude_sessions() {
     let fake = claude_fake();
     let deck = Deck::new(&fake);
     let d = deck.data();
-    assert_eq!(d["filter"]["kind_claude"], true);
-    assert_eq!(row(&d, "local", "c1")["session_kind"], "claude");
+    assert_eq!(d["filter"]["kind_subagent"], true);
+    assert_eq!(row(&d, "local", "c1")["session_kind"], "subagent");
+    deck.act(json!({"name": "toggle_filter", "field": "kinds", "value": "subagent"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["filter"]["kind_subagent"], false);
+    assert!(!sessions(&d).iter().any(|r| r["id"] == "c1"));
     deck.act(json!({"name": "toggle_filter", "field": "kinds", "value": "claude"}))
         .unwrap();
     let d = deck.data();
-    assert_eq!(d["filter"]["kind_claude"], false);
-    assert!(!sessions(&d).iter().any(|r| r["session_kind"] == "claude"));
+    assert_eq!(d["filter"]["kinds"], json!(["agent", "subagent"]));
+    assert!(sessions(&d).iter().any(|r| r["id"] == "c1"));
 }
 
 /// A host whose babysit has no keyed send: a Claude session has no
@@ -9341,7 +9358,7 @@ fn a_claude_session_comes_back_from_its_replay_mirror() {
     let d = deck.data();
     assert_eq!(d["current"]["items"], live["current"]["items"]);
     assert_eq!(d["current"]["stats"], live["current"]["stats"]);
-    assert_eq!(d["session"]["kind"], "claude");
+    assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["can_send"], true);
     deck.wait("the log", |f| f.log(|l| l.logs.len()) > logs);
     assert_eq!(fake.log(|l| l.logs.last().unwrap().clone()), (c1, end - 1));
@@ -9426,4 +9443,51 @@ fn model_and_thinking_change_to_the_options_pi_offers() {
         .unwrap_err();
     assert_eq!(e, "thinking level `max` is not offered: not sent");
     assert_eq!(fake.log(|l| l.writes.len()), before + 2);
+}
+
+/// A Claude interrupt whose keyed send fails is refused with why, as a
+/// warning notice (`Unwritten`, `Unsupported`: nothing written). One that
+/// was perhaps written (`Maybe`) is not refused, as it may take effect, but
+/// a warning says it may not have been written. It is never queued: no
+/// outbox entry, and one keyed call each.
+#[test]
+fn a_failed_claude_interrupt_is_a_warning_not_an_outbox_entry() {
+    let fake = claude_fake();
+    let deck = Deck::new(&fake);
+    deck.open("local", "c1");
+    deck.wait_data("the transcript", |d| has_text(d, "first answer"));
+    let cases = [
+        (SendHow::Unwritten, "input closed"),
+        (SendHow::Unsupported, "worker too old"),
+        (
+            SendHow::Maybe,
+            "interrupt may not have been written: timed out",
+        ),
+    ];
+    for (n, (how, why)) in cases.into_iter().enumerate() {
+        fake.script(&[how]);
+        let r = deck.act(json!({"name": "abort"}));
+        match how {
+            SendHow::Maybe => assert!(r.is_ok(), "{how:?}: not refused: {r:?}"),
+            _ => {
+                let err = r.unwrap_err();
+                assert!(err.contains(why), "{how:?}: {err}");
+                assert!(err.contains("not sent"), "{how:?}: {err}");
+            }
+        }
+        let d = deck.wait_data("the warning", |d| {
+            d["deck"]["notices"].as_array().is_some_and(|ns| {
+                ns.iter().any(|x| {
+                    x["text"].as_str().is_some_and(|t| t.contains(why)) && x["level"] == "warning"
+                })
+            })
+        });
+        assert!(outbox(&d).is_empty(), "{how:?}: never queued");
+        let calls = fake.keyed_calls();
+        assert_eq!(calls.len(), n + 1, "{how:?}: one keyed call");
+        let sent: Value = serde_json::from_str(&calls[n].1).unwrap();
+        assert_eq!(sent["request"], json!({"subtype": "interrupt"}));
+    }
+    // Only the `Maybe` send wrote anything.
+    assert_eq!(fake.log(|l| l.writes.len()), 1);
 }

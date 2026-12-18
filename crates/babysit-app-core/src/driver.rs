@@ -1,5 +1,5 @@
-//! What the session drivers share, whatever the session runs: the deck
-//! driver ([`crate::pi::sync`]) and the read-only one ([`crate::tail`])
+//! What the session drivers share, whatever the session runs: the attached
+//! driver ([`crate::agent::run_attached`]) and the read-only one ([`crate::tail`])
 //! differ in what they read with and how they apply what they read; how a
 //! stream's end is reported, how they pause before the next one and how a
 //! session's end is read to its last byte is the same.

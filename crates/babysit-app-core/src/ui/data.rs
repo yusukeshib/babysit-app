@@ -5,7 +5,7 @@
 //! a [`Shape`], which [`super::check()`] resolves every `$.` and `item.`
 //! path against. It is made of the types the engine builds `$` from
 //! (`engine::data`, the transcript's `transcript::data` and the agent's
-//! sections (`agent::AgentSections`), the session list's
+//! sections (`agent::AgentData`), the session list's
 //! rows, the filter's and the log's data), so the schema is what the
 //! engine serializes. `view`, which the window adds (the engine never
 //! builds or sees it), is [`ViewData`], which the window serializes; only
@@ -87,8 +87,8 @@ pub struct DataModel {
     /// when it names some) a `host` item, then that host's sessions that
     /// pass `$.filter`, by kind, then in `$.sort_by` order. Children nest
     /// under visible parents (`depth`), except in or below a cycle. By type: per type of
-    /// session that the filter's kinds show (agents: deck and claude,
-    /// subagents: pi_rpc, processes: process) a `group` item, then its
+    /// session that the filter's kinds show (agents: agent, subagents:
+    /// subagent, processes: process) a `group` item, then its
     /// sessions that pass `$.filter` on those hosts, in `$.sort_by` order. A
     /// section's sessions are left out while it is closed. Kept current
     /// from each host's `babysit events` (or `babysit list` every 5 s
@@ -1178,7 +1178,7 @@ mod tests {
             "$.current.prepended",
             "$.current.items[0].tool_name",
             "$.current.items[0].result.content",
-            "$.current.state.model.id",
+            "$.current.pi.state.model.id",
             "$.sessions[0].collapsed",
             "$.sessions[0].raw.cmd",
             "$.deck.notices[0].text",

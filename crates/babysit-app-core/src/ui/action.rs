@@ -19,7 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
 use super::path::{self, Scope};
-use crate::agent::DialogAnswer;
+use crate::agent::Answer;
 use crate::engine::{Action, SessionHeader, View};
 use crate::filter::{FilterField, parse_kind};
 use crate::sessions::{Direction, GroupBy, SessionGroup, SessionKind, SortBy};
@@ -433,7 +433,7 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
     },
-    /// Restore the default filter (deck, pi_rpc and claude, running only,
+    /// Restore the default filter (agent and subagent, running only,
     /// every host).
     ResetFilter {},
     /// Open or close the sidebar section of host `value` (default: the
@@ -1375,9 +1375,9 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         } => {
             let request_id = from_item("no `request_id` (needs one or a dialog item)")?;
             let answer = match (value, confirmed, cancelled) {
-                (None, None, true) => DialogAnswer::Cancelled,
-                (Some(v), None, false) => DialogAnswer::Value(v.raw(scope)),
-                (None, Some(c), false) => DialogAnswer::Confirmed(*c),
+                (None, None, true) => Answer::Cancelled,
+                (Some(v), None, false) => Answer::Value(v.raw(scope)),
+                (None, Some(c), false) => Answer::Confirmed(*c),
                 _ => {
                     return Err(
                         "answer_dialog: give one of `value`, `confirmed` or `cancelled`".into(),
@@ -2718,7 +2718,7 @@ mod tests {
     fn answer_dialog_resolves_per_answer() {
         let data = json!({"session": {"id": "s"}});
         let input = json!({"ext-text": "  two\nlines "});
-        let dialog = json!({"kind": "extension_ui", "request_id": "r1"});
+        let dialog = json!({"kind": "request", "request_id": "r1"});
         let choice = json!({"request_id": "r2", "value": "Allow", "index": 0});
         let current = SessionRef::new("local", "s");
         let answer = |a: Value, item: &Value| {
@@ -2736,28 +2736,28 @@ mod tests {
                 json!({"name": "answer_dialog", "value": "{{ item.value }}"}),
                 &choice
             )),
-            dialog_action("r2", DialogAnswer::Value("Allow".into()))
+            dialog_action("r2", Answer::Value("Allow".into()))
         );
         assert_eq!(
             engine(answer(
                 json!({"name": "answer_dialog", "value": "{{ $.input.ext-text }}"}),
                 &dialog
             )),
-            dialog_action("r1", DialogAnswer::Value("  two\nlines ".into()))
+            dialog_action("r1", Answer::Value("  two\nlines ".into()))
         );
         assert_eq!(
             engine(answer(
                 json!({"name": "answer_dialog", "confirmed": false}),
                 &dialog
             )),
-            dialog_action("r1", DialogAnswer::Confirmed(false))
+            dialog_action("r1", Answer::Confirmed(false))
         );
         assert_eq!(
             engine(answer(
                 json!({"name": "answer_dialog", "request_id": "r9", "cancelled": true}),
                 &dialog
             )),
-            dialog_action("r9", DialogAnswer::Cancelled)
+            dialog_action("r9", Answer::Cancelled)
         );
         // No dialog to name, and not exactly one answer.
         assert!(

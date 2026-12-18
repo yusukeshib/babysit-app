@@ -19,7 +19,7 @@ use super::open::{Body, OpenSession, ProcessView};
 pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
 use super::protocol::{EngineNotice, Status};
 use super::{Connection, Engine, Options, SessionHeader, View};
-use crate::agent::{AgentSections, SessionClass};
+use crate::agent::{AgentData, SessionClass};
 use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::screen::Screen;
 use crate::sessions::{self, SessionKind};
@@ -81,7 +81,7 @@ pub struct SessionData {
     /// The host as the app names it: the name the user gave it, else its
     /// own (`This Mac`, node name, ...; see `$.host_items`).
     host_label: String,
-    /// The agent's name: `pi` (deck and pi_rpc sessions alike: the header
+    /// The agent's name: `pi` (agents and subagents alike: the header
     /// looks the same whether the app controls the session or only reads
     /// it; the composer area says which), `Claude`, or `process`.
     kind_label: &'static str,
@@ -125,7 +125,7 @@ pub struct SessionData {
     /// Connected, and the agent offers more than one thinking level
     /// (`$.current.model_settings.thinking_levels`; `set_thinking`).
     can_set_thinking: bool,
-    /// deck, pi_rpc, claude or process (empty when none is open).
+    /// agent, subagent or process (empty when none is open).
     kind: &'static str,
     /// A session the app controls (a deck session, or a Claude session
     /// babysit runs directly with stream-json input) that has not ended:
@@ -134,15 +134,15 @@ pub struct SessionData {
     /// (killed, dead): such a session is replayed from its output, never
     /// `connected`, and shows no composer.
     writable: bool,
-    /// The app only reads this session (kinds pi_rpc and process, and a
-    /// Claude session it does not control).
+    /// The app only reads this session (a subagent, a process, or an
+    /// agent it does not control).
     read_only: bool,
     /// The open session is a process (Log and Screen views).
     is_process: bool,
-    /// The open session is a Claude session (kind claude), controlled or
-    /// not: the texts that would name pi name Claude instead.
-    is_claude: bool,
-    /// transcript (deck, pi_rpc, claude), log or screen (process).
+    /// Writable, and the agent takes queued messages back without
+    /// interrupting (`dequeue`, pi's Alt+Up).
+    can_dequeue: bool,
+    /// transcript (agent, subagent), log or screen (process).
     view: View,
     /// One flag per view.
     view_transcript: bool,
@@ -243,7 +243,7 @@ impl SessionData {
             writable: false,
             read_only: false,
             is_process: false,
-            is_claude: false,
+            can_dequeue: false,
             view: View::Transcript,
             view_transcript: true,
             view_log: false,
@@ -339,7 +339,7 @@ impl Connection {
             writable,
             read_only: !class.controlled(),
             is_process: class == SessionClass::Process,
-            is_claude: class.agent() == Some(crate::agent::AgentId::Claude),
+            can_dequeue: writable && caps.dequeue,
             view,
             view_transcript: view == View::Transcript,
             view_log: view == View::Log,
@@ -395,9 +395,10 @@ pub struct CurrentData<'a> {
     /// A run is active (between agent_start and agent_settled).
     streaming: bool,
     /// What the transcript's agent shows besides its items: `state`,
-    /// `stats`, `extension`, `footer`, `queue` (see [`AgentSections`]).
+    /// `stats`, `footer`, `model_settings`, and the agent's own `pi` or
+    /// `claude` section (see [`AgentData`]).
     #[serde(flatten)]
-    agent: AgentSections<'a>,
+    agent: AgentData<'a>,
     /// How far the items moved down in `items` since the session opened,
     /// by loading earlier output (negative when only the `earlier` row
     /// went): clients keep their scroll position with it.
@@ -548,7 +549,7 @@ pub struct ConfirmStopData<'a> {
     id: &'a str,
     /// The session's title, else its id.
     label: &'a str,
-    /// deck, pi_rpc, claude or process.
+    /// agent, subagent or process.
     kind: SessionKind,
     /// The app only reads it (pi or Claude Code behind a wrapper, a
     /// process).
@@ -795,7 +796,7 @@ impl Engine {
         (open.conn.control
             && open.conn.is_live()
             && dialogs
-            && open.transcript.has_pending_dialog())
+            && open.transcript.has_pending_request())
         .then_some(&open.session)
     }
 
@@ -812,7 +813,7 @@ impl Engine {
         to_value(CurrentData {
             items: Vec::new(),
             streaming: t.streaming,
-            agent: t.agent_sections(),
+            agent: t.agent_data(),
             prepended,
             quiet_shown: self.list.quiet_shown,
         })

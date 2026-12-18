@@ -86,7 +86,7 @@ use super::Engine;
 use super::open::{HISTORY_CUT_BYTES, History, HistorySource, replay_from};
 use super::stale::Seen;
 use super::store::{dialog_value, parse_dialog};
-use crate::agent::{AgentId, DialogScan, OpenDialog};
+use crate::agent::{AgentId, PendingRequest, RequestScan};
 use crate::transcript::Transcript;
 use crate::transport::SessionRef;
 use crate::update::{Update, line_source};
@@ -356,12 +356,12 @@ pub(super) fn read(
             }
             (Tag::Dialogs, Kind::Deck) => {
                 let open = parse_dialogs(r.payload)?;
-                let scan = DialogScan {
+                let scan = RequestScan {
                     open: open.clone(),
-                    ..DialogScan::default()
+                    ..RequestScan::default()
                 };
                 history.push_other(t.source(), Update::Dialogs(scan));
-                t.add_open_dialogs(&open);
+                t.add_open_requests(&open);
             }
             (Tag::Stamps, _) => stamps.extend(parse_stamps(r.payload)?),
             (Tag::Offset, Kind::Deck) => offset = Some(read_u64(r.payload)?),
@@ -388,7 +388,7 @@ pub(super) fn read(
         Source::Deck { transcript, .. } | Source::Replay { transcript, .. } => transcript,
     };
     let stamps: HashMap<&str, u64> = stamps.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    t.restore_dialog_stamps(&stamps);
+    t.restore_request_stamps(&stamps);
     Some(Mirrored {
         started_at,
         len: len as u64,
@@ -396,7 +396,7 @@ pub(super) fn read(
     })
 }
 
-fn parse_dialogs(payload: &[u8]) -> Option<Vec<OpenDialog>> {
+fn parse_dialogs(payload: &[u8]) -> Option<Vec<PendingRequest>> {
     let v: Value = serde_json::from_slice(payload).ok()?;
     v.as_array()?.iter().map(parse_dialog).collect()
 }
@@ -597,7 +597,7 @@ impl Recorder {
 
     /// Dialogs were added to the deck transcript apart from its lines (the
     /// scan before its window, or kept ones): a new mirror is complete.
-    pub(super) fn dialogs(&mut self, dialogs: &[OpenDialog]) {
+    pub(super) fn dialogs(&mut self, dialogs: &[PendingRequest]) {
         if self.kind != Kind::Deck || matches!(self.state, RecState::Off | RecState::Prelude) {
             return;
         }
@@ -729,7 +729,7 @@ impl Recorder {
             return None;
         }
         let stamps: Vec<(&str, u64)> = transcript
-            .dialog_stamps()
+            .request_stamps()
             .into_iter()
             .filter(|(id, _)| !self.stamped.contains(*id))
             .collect();
@@ -952,11 +952,11 @@ impl Engine {
                     stamps.insert(d.id(), at);
                 }
             }
-            t.restore_dialog_stamps(&stamps);
+            t.restore_request_stamps(&stamps);
         }
-        for d in t.pending_dialogs() {
+        for d in t.pending_requests() {
             if let Some((id, response)) = self.answered.get_key_value(d.id()) {
-                t.extension_ui_responded(id, response);
+                t.request_answered(id, response);
             }
         }
         Some((m, Seen::stored(entry.seen)))
@@ -1270,7 +1270,8 @@ mod tests {
             rec.take(&live, state.end).is_none(),
             "not before its dialogs"
         );
-        let dialog = OpenDialog {
+        let dialog = PendingRequest {
+            id: "q".into(),
             record: json!({"type": "extension_ui_request", "id": "q", "method": "confirm",
                 "title": "ok?"}),
             in_run: true,
@@ -1278,7 +1279,7 @@ mod tests {
             expires_at: None,
         };
         rec.dialogs(std::slice::from_ref(&dialog));
-        live.add_open_dialogs(std::slice::from_ref(&dialog));
+        live.add_open_requests(std::slice::from_ref(&dialog));
         let (
             Op::Write {
                 bytes: mut file, ..
@@ -1297,7 +1298,7 @@ mod tests {
         };
         rec.frame(&text.bytes, text.start, text.end);
         apply_to(&mut live, &text);
-        live.stamp_dialogs(5_000);
+        live.stamp_requests(5_000);
         // The offset covers a line left out after it too.
         let (Op::Append { at, bytes, .. }, _) = rec.take(&live, text.end + 40).unwrap() else {
             panic!("an append");

@@ -114,7 +114,7 @@ use async_executor::{LocalExecutor, Task};
 use futures::channel::oneshot;
 use serde_json::{Value, json};
 
-use crate::agent::OpenDialog;
+use crate::agent::PendingRequest;
 use crate::filter::Filter;
 use crate::transport::{SessionRef, SharedTransport};
 use crate::ui::DataUses;
@@ -239,10 +239,10 @@ pub struct Engine {
     /// waited for the user: those dialogs. Opened again, the session shows
     /// them once its driver reports the dialogs that wait (unless what it
     /// read since closes them, see
-    /// [`DialogScan::restore`](crate::agent::DialogScan::restore)).
+    /// [`RequestScan::restore`](crate::agent::RequestScan::restore)).
     /// Their rows `needs_attention` until then, until each times out, or
     /// until the session ends.
-    waiting: HashMap<SessionRef, Vec<OpenDialog>>,
+    waiting: HashMap<SessionRef, Vec<PendingRequest>>,
     /// The timer that drops the next `waiting` entry when it times out.
     waiting_timer: Option<(u64, Task<()>)>,
     /// What was published, and to whom.

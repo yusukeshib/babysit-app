@@ -104,7 +104,7 @@ mod tests {
             history: History::default(),
             from: None,
             offset,
-            controller: Kept::Pi(crate::pi::sync::SyncState::with_prefix("c")),
+            controller: crate::agent::Controller::new(crate::agent::AgentId::Pi).keep(),
             started_at: None,
             seen: Seen::default(),
         }

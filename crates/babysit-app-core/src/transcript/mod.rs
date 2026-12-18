@@ -1,18 +1,22 @@
 //! The transcript every agent's session shows: its items ([`Item`],
 //! [`ItemBody`]), how they are keyed ([`Transcript::set_source`]) and
 //! revised ([`Item::rev`]), notices, and the transcript as the data model
-//! shows it ([`data`]). Agent-neutral: an agent's reducer (pi's,
-//! [`crate::pi::reducer`]) writes into it, and keeps what only its agent
+//! shows it ([`data`]). Agent-neutral: an agent's reducer (each
+//! backend's, dispatched by [`crate::agent::AgentLine::apply`]) writes into it, and keeps what only its agent
 //! has (pi's status line, extension state and queue) in the transcript's
 //! agent state ([`AgentState`]), from which the backend makes the
-//! `$.current` sections ([`crate::agent::AgentSections`]).
+//! `$.current` sections ([`crate::agent::AgentData`]).
 //!
-//! Extension dialogs ([`ItemBody::ExtensionDialog`]) are items like any
-//! other here; their lifecycle (when they close, time out or are
-//! answered) is pi's and lives with its reducer (see [`crate::agent`]).
+//! Requests the agent waits on the user for ([`ItemBody::Request`], e.g.
+//! pi's extension dialogs) are items like any other here; their common
+//! lifecycle (pending, expired, answered, kept) is in [`request`], and
+//! what is the agent's (which records are requests, when its runs close
+//! them) stays with its backend.
 
+pub mod content;
 pub mod data;
 pub mod preview;
+pub mod request;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,7 +24,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::agent::{AgentId, AgentSections, AgentState};
+use crate::agent::{AgentData, AgentId, AgentState};
 use crate::driver::NoticeLevel;
 
 /// Item revisions, unique in the process (across transcripts).
@@ -112,45 +116,54 @@ pub enum ItemBody {
     },
     /// A tool call and its execution.
     Tool(Box<ToolItem>),
-    /// An extension dialog (`select`, `confirm`, `input`, `editor`). pi
-    /// waits for an `extension_ui_response` with `request_id`.
-    ExtensionDialog {
+    /// A request the agent waits on the user for (`select`, `confirm`,
+    /// `input`, `editor`; pi's extension dialogs), answered with
+    /// `request_id` (see [`request`]).
+    Request {
         request_id: String,
         method: String,
+        /// Milliseconds after which the agent resolves it on its own
+        /// ([`request::RequestHead::timeout`]).
+        timeout: Option<u64>,
+        /// The agent's request record.
         raw: Value,
         /// How it ended, once it has: how we answered (`cancelled`,
         /// `confirmed: true`, `answered: <value>`), `closed` (its run
-        /// settled or the session ended, so pi no longer waits) or `timed
-        /// out`. `None` while it is pending.
+        /// settled or the session ended, so the agent no longer waits) or
+        /// `timed out`. `None` while it is pending.
         response: Option<String>,
-        /// Asked inside a run (after its `agent_start`, before its
-        /// `agent_settled`): that run settles only once pi no longer waits
-        /// for it. A dialog of an extension command (which runs outside any
-        /// run) is not.
+        /// Asked inside a run: that run ends only once the agent no longer
+        /// waits for it (pi: after its `agent_start`, before its
+        /// `agent_settled`). One asked outside any run (pi: an extension
+        /// command's) is not.
         in_run: bool,
-        /// A dialog with a `timeout`: the latest time (milliseconds since
-        /// the epoch, by the app's clock) at which pi has resolved it on its
-        /// own: its timeout, less the time known to have passed since it
-        /// (`elapsed`), after the app saw it ([`Transcript::stamp_dialogs`]).
-        /// pi's own timestamps are never compared with the app's clock.
+        /// A request with a timeout: the latest time (milliseconds since
+        /// the epoch, by the app's clock) at which the agent has resolved
+        /// it on its own: its timeout, less the time known to have passed
+        /// since it (`elapsed`), after the app saw it
+        /// ([`Transcript::stamp_requests`]). The agent's own timestamps are
+        /// never compared with the app's clock.
         expires_at: Option<u64>,
-        /// The `timestamp` of the first `message_start` after it (pi's
-        /// clock), and the time (milliseconds) known to have passed since
-        /// it: the latest such timestamp less the first. A dialog whose
-        /// `elapsed` reaches its timeout has timed out.
+        /// The agent's time (its clock) of the first record after it that
+        /// has one, and the time (milliseconds) known to have passed since
+        /// it: the latest such time less the first (pi: the `timestamp`s
+        /// of `message_start`s). A request whose `elapsed` reaches its
+        /// timeout has timed out.
         followed_at: Option<u64>,
         elapsed: u64,
     },
     /// Records shown as they are (as JSON). Consecutive ones of the same
-    /// label ([`raw_label`]) for the same reason are grouped: `records`
-    /// holds all of them, in order.
+    /// label ([`RawHead::label`]) for the same reason are grouped:
+    /// `records` holds all of them, in order.
     Raw {
         records: Vec<Value>,
         reason: String,
         /// Records the agent's interface does not show ([`Item::quiet`]).
         quiet: bool,
-        /// The last record's one-line preview ([`raw_preview`]), made when
-        /// it was added, not on every data build.
+        /// What every record of it is headed with ([`RawHead::label`]).
+        label: String,
+        /// The last record's one-line preview ([`RawHead::preview`]), made
+        /// when it was added, not on every data build.
         preview: String,
     },
     Text {
@@ -335,8 +348,9 @@ pub enum Block {
 }
 
 impl Transcript {
-    /// An empty transcript of pi's format (the only agent so far; see
-    /// [`Transcript::for_agent`]).
+    /// An empty transcript of the default format ([`AgentState::default`]:
+    /// the one a process's transcript, which holds only notices, and no
+    /// open session use); an agent's is [`Transcript::for_agent`].
     pub fn new() -> Self {
         Self::default()
     }
@@ -363,11 +377,11 @@ impl Transcript {
 
     /// The `$.current` sections the transcript's agent makes from its
     /// state.
-    pub fn agent_sections(&self) -> AgentSections<'_> {
-        self.agent.sections()
+    pub fn agent_data(&self) -> AgentData<'_> {
+        self.agent.data()
     }
 
-    /// `$.current.model_settings` (one of [`Self::agent_sections`]).
+    /// `$.current.model_settings` (one of [`Self::agent_data`]).
     pub fn model_settings(&self) -> crate::agent::ModelSettingsData {
         self.agent.model_settings()
     }
@@ -414,7 +428,7 @@ impl Transcript {
 
     /// The lines applied next start inside the output, where whether a run
     /// is active is not known (a read-only replay of its end). The first run
-    /// boundary tells, as pi's [`crate::pi::reducer::scan_dialogs`] infers
+    /// boundary tells, as pi's reducer (and its `scan_dialogs`) infers
     /// it: an `agent_start`
     /// means none was, an `agent_settled` that one was, so the dialogs
     /// asked before it were that run's and close with it.
@@ -447,42 +461,44 @@ impl Transcript {
         self.items[idx].rev = next_rev();
     }
 
-    /// A record shown as JSON, with why.
-    pub(crate) fn push_raw(&mut self, record: Value, reason: impl Into<String>) {
+    /// A record shown as JSON, headed with `head` (made by the agent's
+    /// reducer, see [`RawHead`]), with why.
+    pub(crate) fn push_raw(&mut self, record: Value, head: RawHead, reason: impl Into<String>) {
         self.push(ItemBody::Raw {
-            preview: raw_preview(&record, RAW_PREVIEW_CHARS),
             records: vec![record],
             reason: reason.into(),
             quiet: false,
+            label: head.label,
+            preview: head.preview,
         });
     }
 
     /// A record of a type the transcript's reducer does not know: always
     /// shown.
-    pub(crate) fn push_unknown(&mut self, record: Value) {
-        self.push_event(record, "unknown record type", false);
+    pub(crate) fn push_unknown(&mut self, record: Value, head: RawHead) {
+        self.push_event(record, head, "unknown record type", false);
     }
 
     /// A record the agent's interface does not show, known to change
     /// nothing else in the transcript (e.g. pi's `turn_start`): a gray row
     /// the user can hide ([`Item::quiet`]).
-    pub(crate) fn push_quiet(&mut self, record: Value, why: &str) {
-        self.push_event(record, why, true);
+    pub(crate) fn push_quiet(&mut self, record: Value, head: RawHead, why: &str) {
+        self.push_event(record, head, why, true);
     }
 
     /// A record the transcript shows as it is (`reason` says why): every
     /// record is shown, also one that changes nothing else in the
     /// transcript (e.g. pi's `turn_start`). It joins the previous item when
-    /// that holds records of the same label ([`raw_label`]) for the same
-    /// reason.
-    fn push_event(&mut self, record: Value, why: &str, is_quiet: bool) {
-        let label = raw_label(&record);
+    /// that holds records of the same label ([`RawHead::label`]) for the
+    /// same reason.
+    fn push_event(&mut self, record: Value, head: RawHead, why: &str, is_quiet: bool) {
         if let Some(Item {
             body:
                 ItemBody::Raw {
                     records,
                     reason,
                     quiet,
+                    label,
                     preview,
                 },
             rev,
@@ -490,18 +506,19 @@ impl Transcript {
         }) = self.items.last_mut()
             && reason == why
             && *quiet == is_quiet
-            && records.last().map(raw_label) == Some(label)
+            && *label == head.label
         {
-            *preview = raw_preview(&record, RAW_PREVIEW_CHARS);
+            *preview = head.preview;
             records.push(record);
             *rev = next_rev();
             return;
         }
         self.push(ItemBody::Raw {
-            preview: raw_preview(&record, RAW_PREVIEW_CHARS),
             records: vec![record],
             reason: why.to_owned(),
             quiet: is_quiet,
+            label: head.label,
+            preview: head.preview,
         });
     }
 
@@ -533,11 +550,12 @@ impl Transcript {
         }
     }
 
-    /// The session is gone: settle, and what its agent keeps of a session
-    /// that runs goes (for pi: nothing is queued any more, and no dialog
-    /// waits).
+    /// The session is gone: settle, no request waits any more, and what
+    /// its agent keeps of a session that runs goes (for pi: nothing is
+    /// queued any more).
     pub fn session_ended(&mut self) {
         self.settle();
+        self.close_requests(|_| true);
         crate::agent::session_ended(self);
     }
 }
@@ -555,35 +573,54 @@ pub fn one_line(s: &str, max: usize) -> String {
     out
 }
 
-/// What a record shown as it is is headed with: its `type`, or for an
-/// `entry_appended` the type of its entry (e.g. `usage`), as a message is
-/// headed with its role.
-pub(crate) fn raw_label(record: &Value) -> String {
-    let ty = record.get("type").and_then(Value::as_str);
-    if ty == Some("entry_appended")
-        && let Some(entry) = record
-            .get("entry")
-            .and_then(|e| e.get("type"))
-            .and_then(Value::as_str)
-    {
-        return entry.to_owned();
-    }
-    ty.map_or_else(|| "record".to_owned(), str::to_owned)
+/// How a record shown as it is ([`ItemBody::Raw`]) is headed, as a
+/// message is headed with its role: a label (consecutive records of one
+/// label for one reason are grouped) and a one-line preview. The agent's
+/// reducer makes it, by its own records' rules (pi heads an
+/// `entry_appended` with its entry; Claude a `system` record with its
+/// subtype), else with [`RawHead::of`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawHead {
+    /// What the record is headed with.
+    pub label: String,
+    /// Its fields but `type`, as compact JSON on one line (see
+    /// [`RawHead::new`]).
+    pub preview: String,
 }
 
-/// The most characters of a raw row's preview ([`raw_preview`]).
+impl RawHead {
+    /// Headed with its `type` (`record` without one), previewing its own
+    /// fields.
+    pub fn of(record: &Value) -> Self {
+        Self::new(record_type(record), record)
+    }
+
+    /// Headed with `label`, previewing `body` (the record, or the part of
+    /// it that says what it is): its fields but `type`, as compact JSON,
+    /// at most [`RAW_PREVIEW_CHARS`] characters (empty when there are
+    /// none; a body that is not an object as it is).
+    pub fn new(label: String, body: &Value) -> Self {
+        Self {
+            label,
+            preview: raw_preview(body, RAW_PREVIEW_CHARS),
+        }
+    }
+}
+
+/// A record's `type`, or `record` without one.
+pub fn record_type(record: &Value) -> String {
+    record
+        .get("type")
+        .and_then(Value::as_str)
+        .map_or_else(|| "record".to_owned(), str::to_owned)
+}
+
+/// The most characters of a raw row's preview ([`RawHead::preview`]).
 const RAW_PREVIEW_CHARS: usize = 300;
 
-/// A one-line preview of a record shown as it is: its fields but `type`
-/// (for an `entry_appended`, its entry's), as compact JSON, at most
-/// `max` characters. Empty when there are none.
-pub(crate) fn raw_preview(record: &Value, max: usize) -> String {
-    let body = match record.get("type").and_then(Value::as_str) {
-        Some("entry_appended") if record.get("entry").is_some_and(Value::is_object) => {
-            &record["entry"]
-        }
-        _ => record,
-    };
+/// A one-line preview of `body`: its fields but `type`, as compact JSON,
+/// at most `max` characters. Empty when there are none.
+fn raw_preview(body: &Value, max: usize) -> String {
     let Value::Object(fields) = body else {
         return one_line(&body.to_string(), max);
     };

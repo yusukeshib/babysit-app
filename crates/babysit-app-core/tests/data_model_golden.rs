@@ -64,7 +64,18 @@
 //! `$.group_by_kind`, `recent` and false; nothing else changed),
 //! and for sessions under their parents' rows (a row of `$.sessions` has
 //! `depth` after `kind`, 0, as the recorded list's parents are not in it;
-//! nothing else changed).
+//! nothing else changed), and for the agent-neutral `$.current` (pi's
+//! `state`, `extension` and `queue` moved under `$.current.pi`, after
+//! `model_settings`, and `$.current.claude` null after it; nothing else
+//! changed), and for the session kinds as roles (`agent`, `subagent`,
+//! `process` instead of `deck`, `pi_rpc`, `claude`, `process`: in
+//! `session_kind`, `$.session.kind`, `$.deck.confirm_stop.kind` and the
+//! filter's `kinds`; the flags of the rows of `$.sessions` and of
+//! `$.filter` renamed the same way, `claude` ones gone; the default
+//! filter's kinds `agent` and `subagent`; nothing else changed), and for
+//! `$.session.is_claude` replaced by `$.session.can_dequeue` (nothing else
+//! changed), and for the item kind `extension_ui` renamed `request`
+//! (nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

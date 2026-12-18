@@ -25,8 +25,8 @@ use super::mirror::{self, Mirrored, Recorder, Source};
 use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
 use crate::agent::{
-    AgentCommand, AgentId, Command, CommandResponse, ControlPath, Controller, DialogAnswer,
-    DialogScan, Keep, LineFacts, OpenDialog, RawKind, SessionClass, client_prefix, run_attached,
+    AgentCommand, AgentId, Answer, Command, CommandResponse, ControlPath, Controller, Keep,
+    LineFacts, PendingRequest, RawKind, RequestScan, SessionClass, client_prefix, run_attached,
 };
 use crate::driver::{ConnState, NoticeLevel};
 use crate::filter::SavedView;
@@ -38,7 +38,9 @@ use crate::tail::{
     run_tail, strip_ansi,
 };
 use crate::transcript::Transcript;
-use crate::transport::{SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _};
+use crate::transport::{
+    KeyedSend, SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _,
+};
 use crate::update::{Update, gap_source, line_source};
 
 /// Who waits for a session's row from its host's full list (see
@@ -1434,7 +1436,7 @@ impl Engine {
                     // before it, or the transcript of the session before
                     // it restarted): those dialogs that are pending are
                     // kept and restored with the ones the scan reports.
-                    let pending = transcript.pending_dialogs();
+                    let pending = transcript.pending_requests();
                     if conn.control && !pending.is_empty() {
                         let kept = self.waiting.entry(session.clone()).or_default();
                         for d in pending {
@@ -1458,13 +1460,13 @@ impl Engine {
                     // apart (left before they were reported) join them.
                     if let Some(kept) = self.waiting.remove(&*session) {
                         if let Body::Deck { replay, .. } = &mut *body {
-                            let restored = Update::Dialogs(DialogScan {
+                            let restored = Update::Dialogs(RequestScan {
                                 open: kept.clone(),
-                                ..DialogScan::default()
+                                ..RequestScan::default()
                             });
                             replay.history.push_other(transcript.source(), restored);
                         }
-                        transcript.add_open_dialogs(&kept);
+                        transcript.add_open_requests(&kept);
                         mark_answered(transcript, &kept, &self.answered);
                         if let Some(rec) = self.mirrors.rec.as_mut() {
                             rec.dialogs(&kept);
@@ -1486,7 +1488,7 @@ impl Engine {
                         let source = transcript.source();
                         r.history.push_other(source, Update::Dialogs(scan.clone()));
                     }
-                    transcript.add_open_dialogs(&scan.open);
+                    transcript.add_open_requests(&scan.open);
                     // Those the app answered already (e.g. before it
                     // opened another session).
                     mark_answered(transcript, &scan.open, &self.answered);
@@ -1956,11 +1958,15 @@ impl Engine {
     /// being answered (its answer not sent yet) or of a method that does
     /// not take `answer` is refused (a warning notice), as the live path
     /// refuses any command when the session is not connected.
-    pub(super) fn answer_dialog(&mut self, request_id: String, answer: DialogAnswer, reply: Reply) {
+    pub(super) fn answer_dialog(&mut self, request_id: String, answer: Answer, reply: Reply) {
         if let Some(text) = self.unsupported(|c| c.dialogs, "dialog answers") {
             return self.done(reply, Err(text));
         }
-        let refused = match self.open.as_ref().map(|o| o.transcript.dialog(&request_id)) {
+        let refused = match self
+            .open
+            .as_ref()
+            .map(|o| o.transcript.request(&request_id))
+        {
             None => None, // `submit` says why
             Some(None) => Some(format!("no dialog {request_id}: answer not sent")),
             Some(Some(_)) if self.answering.contains(&request_id) => Some(format!(
@@ -1971,7 +1977,7 @@ impl Engine {
             )),
             Some(Some((method, true))) if !answer.fits(method) => Some(format!(
                 "a {method} dialog takes {}: answer not sent",
-                DialogAnswer::expected(method)
+                Answer::expected(method)
             )),
             Some(Some(_)) => None,
         };
@@ -1982,7 +1988,7 @@ impl Engine {
         let Err(reply) = self.queue_answer(&request_id, &answer, reply) else {
             return;
         };
-        let dialog_answer = AgentCommand::DialogAnswer {
+        let dialog_answer = AgentCommand::Answer {
             request_id: &request_id,
             answer: &answer,
         };
@@ -2013,14 +2019,14 @@ impl Engine {
         let session = open.session.clone();
         // Kept ones not restored yet (left before the dialogs were
         // reported) stay kept.
-        let mut pending: Vec<OpenDialog> = self
+        let mut pending: Vec<PendingRequest> = self
             .waiting
             .remove(&session)
             .unwrap_or_default()
             .into_iter()
-            .filter(|d| open.transcript.dialog(d.id()).is_none())
+            .filter(|d| open.transcript.request(d.id()).is_none())
             .collect();
-        pending.extend(open.transcript.pending_dialogs());
+        pending.extend(open.transcript.pending_requests());
         if pending.is_empty() {
             self.waiting.remove(&session);
         } else {
@@ -2085,8 +2091,8 @@ impl Engine {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        open.transcript.stamp_dialogs(now);
-        let next = open.transcript.expire_dialogs(now);
+        open.transcript.stamp_requests(now);
+        let next = open.transcript.expire_requests(now);
         if open.expiry.as_ref().map(|(at, _)| *at) == next {
             return;
         }
@@ -2118,11 +2124,47 @@ impl Engine {
         };
         let ty = open.transcript.agent().command_name(cmd);
         let refused = match &open.body {
-            // No live path: its messages go through the outbox only.
-            _ if open.conn.keyed => format!(
-                "{} sessions take messages only through the outbox: {ty} not sent",
-                open.conn.class.label()
-            ),
+            // A one-off keyed send (an interrupt): never queued, as one
+            // written late would end a later run; the key (the command's
+            // `request_id`) keeps babysit's own retry of it idempotent.
+            _ if open.conn.keyed && open.conn.is_live() => {
+                let session = open.session.clone();
+                let key = cmd
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .map_or_else(live_key, str::to_owned);
+                let line = cmd.to_string();
+                let Some(transport) = self.transport.clone() else {
+                    return Err(format!("no transport: {ty} not sent"));
+                };
+                let (tx, rx) = oneshot::channel();
+                self.spawn_task(|weak| async move {
+                    let r = match transport.send_keyed(&session, &key, &line).await {
+                        Ok(KeyedSend::Sent { .. }) => Ok(()),
+                        // Perhaps written: not a refusal (it may take
+                        // effect), so it succeeds with a warning that says so.
+                        Ok(KeyedSend::Maybe { error }) => {
+                            if let Some(e) = weak.upgrade() {
+                                e.borrow_mut().notify(
+                                    NoticeLevel::Warning,
+                                    format!("{ty} may not have been written: {error}"),
+                                );
+                            }
+                            Ok(())
+                        }
+                        Ok(KeyedSend::Unwritten { error } | KeyedSend::Unsupported { error }) => {
+                            Err(error)
+                        }
+                        Err(e) => Err(format!("{e:#}")),
+                    };
+                    let _ = tx.send(r);
+                })
+                .detach();
+                return Ok(rx);
+            }
+            _ if open.conn.keyed => {
+                format!("not connected ({}): {ty} not sent", open.conn.status().1)
+            }
             _ if !open.conn.control => format!("read-only session: {ty} not sent"),
             _ if !open.conn.is_live() => {
                 format!("not connected ({}): {ty} not sent", open.conn.status().1)
@@ -2147,28 +2189,50 @@ impl Engine {
     /// on with the queued messages). Replies with the texts taken (see
     /// [`super::Action::Abort`] and [`super::Action::Dequeue`]).
     pub(super) fn take_queue(&mut self, abort: bool, reply: Reply) {
-        let takes = |c: crate::agent::Capabilities| c.dequeue && (c.abort || !abort);
+        // An agent that takes the queue back is asked to first; one that
+        // only interrupts (Claude: what was written mid-turn stays and runs
+        // after the interrupt) only interrupts, and answers no texts.
+        let takes = |c: crate::agent::Capabilities| {
+            if abort { c.abort } else { c.dequeue }
+        };
         if let Some(text) = self.unsupported(takes, "interrupts") {
             return self.done(reply, Err(text));
         }
+        let dequeue = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.conn.class.capabilities().dequeue);
         let id = clear_queue_id();
-        let (agent, clear) = match self.encode(AgentCommand::ClearQueue, Some(&id)) {
-            Ok((agent, e)) => (agent, e.value),
-            Err(text) => return self.done(reply, Err(text)),
+        let agent = match self.open.as_ref() {
+            Some(o) => o.transcript.agent(),
+            None => return self.done(reply, Err("no session is open: not sent".into())),
         };
-        let clear_name = agent.command_name(&clear);
-        let cleared = self.submit(&clear).map(|written| {
-            let (tx, rx) = oneshot::channel();
-            if let Some(OpenSession {
-                body: Body::Deck { awaiting, .. },
-                ..
-            }) = self.open.as_mut()
-            {
-                awaiting.insert(id.clone(), tx);
+        let clear = if dequeue {
+            match self.encode(AgentCommand::ClearQueue, Some(&id)) {
+                Ok((_, e)) => Some(e.value),
+                Err(text) => return self.done(reply, Err(text)),
             }
-            (written, rx)
+        } else {
+            None
+        };
+        let clear_name = clear
+            .as_ref()
+            .map(|c| agent.command_name(c))
+            .unwrap_or_default();
+        let cleared = clear.map(|clear| {
+            self.submit(&clear).map(|written| {
+                let (tx, rx) = oneshot::channel();
+                if let Some(OpenSession {
+                    body: Body::Deck { awaiting, .. },
+                    ..
+                }) = self.open.as_mut()
+                {
+                    awaiting.insert(id.clone(), tx);
+                }
+                (written, rx)
+            })
         });
-        if !abort && let Err(e) = &cleared {
+        if !abort && let Some(Err(e)) = &cleared {
             return self.done(reply, Err(e.clone()));
         }
         let aborted = abort.then(|| {
@@ -2184,12 +2248,15 @@ impl Engine {
             // Refusals are notices already; failures after that become ones.
             let mut notices = Vec::new();
             let queue = match cleared {
-                Ok((written, rx)) => queue_response(written, rx, agent).await.map_err(|why| {
-                    let text = format!("{clear_name} failed: {why}");
-                    notices.push(text.clone());
-                    text
-                }),
-                Err(e) => Err(e),
+                Some(Ok((written, rx))) => {
+                    queue_response(written, rx, agent).await.map_err(|why| {
+                        let text = format!("{clear_name} failed: {why}");
+                        notices.push(text.clone());
+                        text
+                    })
+                }
+                Some(Err(e)) => Err(e),
+                None => Ok((Vec::new(), Vec::new())),
             };
             let aborted = match aborted {
                 None => Ok(()),
@@ -2266,7 +2333,7 @@ impl Engine {
                         // Kept answered when the transcript is rebuilt
                         // (`answered`).
                         if let Some(o) = open {
-                            o.transcript.extension_ui_responded(&id, &cmd);
+                            o.transcript.request_answered(&id, &cmd);
                         }
                         e.answered.insert(id, cmd.clone());
                     }
@@ -2418,8 +2485,8 @@ pub(super) struct Pushed {
 /// front.
 ///
 /// Only what a rebuild needs is kept, as the agent says of each line
-/// ([`Keep`]): the records a transcript omits are not (for pi,
-/// [`crate::pi::omitted`]: its window and earlier output are read without
+/// ([`Keep`]): the records a transcript omits are not (see
+/// [`crate::agent::AgentId::transcript_skip`]: its window and earlier output are read without
 /// them), and the
 /// `message_update` lines of a message go once its `message_end` is kept
 /// (that replaces the item its `message_start` made with the whole
@@ -2466,7 +2533,7 @@ pub(super) enum HistorySource<'a> {
     /// A line's bytes, from offset `.1` to `.2` (after its LF).
     Line(&'a [u8], u64, u64),
     /// Dialogs reported apart from the output.
-    Dialogs(&'a [OpenDialog]),
+    Dialogs(&'a [PendingRequest]),
 }
 
 /// An update of [`History`] that is not a line.
@@ -2784,15 +2851,15 @@ impl Replay {
 
 /// The transcript `replay` was built from, rebuilt, keeping what `old`,
 /// the transcript it replaces, knows and the output does not: the dialogs'
-/// expiry (see [`Transcript::carry_dialog_stamps`]), and the dialogs the
+/// expiry (see [`Transcript::carry_request_stamps`]), and the dialogs the
 /// app answered (`answered`, by request id; pi says nothing when a dialog
 /// is answered). Items equal to `old`'s keep their revisions
 /// ([`Transcript::keep_revs_of`]): only what changed is published again.
 fn rebuilt(replay: &Replay, old: &Transcript, answered: &Answered) -> Transcript {
     let mut t = replay_from(replay.from.unwrap_or(0), old.agent());
     replay.history.replay(&mut t);
-    t.carry_dialog_stamps(old);
-    let pending = t.pending_dialogs();
+    t.carry_request_stamps(old);
+    let pending = t.pending_requests();
     mark_answered(&mut t, &pending, answered);
     t.keep_revs_of(old);
     t
@@ -2836,12 +2903,12 @@ fn rebuild_shown(
     let old_keys = rows_of(t);
     let mut new = rebuilt_keeping_status(replay, t, answered);
     let shown = if keep_pending {
-        new.pending_dialogs()
+        new.pending_requests()
     } else {
-        t.pending_dialogs()
+        t.pending_requests()
     };
-    let lost: Vec<OpenDialog> = t
-        .pending_dialogs()
+    let lost: Vec<PendingRequest> = t
+        .pending_requests()
         .into_iter()
         .filter(|d| !shown.iter().any(|s| s.id() == d.id()))
         .collect();
@@ -2854,9 +2921,9 @@ fn rebuild_shown(
             HistoryOther {
                 at: from,
                 source: gap_source(from),
-                update: Update::Dialogs(DialogScan {
+                update: Update::Dialogs(RequestScan {
                     open: lost,
-                    ..DialogScan::default()
+                    ..RequestScan::default()
                 }),
             },
         );
@@ -2910,6 +2977,13 @@ const QUEUE_RESPONSE_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(5)
 };
 
+/// A key for a one-off keyed send whose command has no request id.
+fn live_key() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-live-{n}", client_prefix())
+}
+
 /// An id for taking the queue back that no other command (of any client)
 /// has: its answer is matched by it.
 fn clear_queue_id() -> String {
@@ -2955,10 +3029,10 @@ fn history_lines(history: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// Shows the dialogs of `dialogs` that the app answered (`answered`, by
 /// request id) as answered.
-fn mark_answered(t: &mut Transcript, dialogs: &[OpenDialog], answered: &Answered) {
+fn mark_answered(t: &mut Transcript, dialogs: &[PendingRequest], answered: &Answered) {
     for d in dialogs {
         if let Some((id, response)) = answered.get_key_value(d.id()) {
-            t.extension_ui_responded(id, response);
+            t.request_answered(id, response);
         }
     }
 }
@@ -3064,7 +3138,7 @@ mod tests {
     }
 
     /// A history leaves out the records a transcript omits (pi's
-    /// [`crate::pi::omitted`], e.g. the `toolResult` messages), and its
+    /// `TRANSCRIPT_SKIP`, e.g. the `toolResult` messages), and its
     /// rebuild shows the same as the live transcript.
     #[test]
     fn a_history_leaves_out_omitted_records() {
@@ -3342,7 +3416,7 @@ mod tests {
             live.line(user(&format!("{i} {pad}")));
         }
         assert!(live.trims > 0);
-        let pending = |t: &Transcript| t.pending_dialogs().len();
+        let pending = |t: &Transcript| t.pending_requests().len();
         assert_eq!(pending(&live.t), 1);
         live.load_all(|_| true);
         assert_eq!(pending(&live.t), 1);
@@ -3351,7 +3425,7 @@ mod tests {
             .t
             .items
             .iter()
-            .filter(|i| matches!(i.body, crate::transcript::ItemBody::ExtensionDialog { .. }))
+            .filter(|i| matches!(i.body, crate::transcript::ItemBody::Request { .. }))
             .count();
         assert_eq!(dialogs, 1, "{:#?}", live.t.items);
     }

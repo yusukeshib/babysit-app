@@ -2011,7 +2011,7 @@ mod tests {
                     {{"id": "l", "type": "virtual_list", "items": "$.current.items"}},
                     {{"id": "composer", "type": "textarea"}}
                 ]}}, "templates": [
-                    {{"name": "d", "match": {{"kind": "extension_ui"}}, "layout": {template}}}
+                    {{"name": "d", "match": {{"kind": "request"}}, "layout": {template}}}
                 ]}}"#
             )
         };
@@ -2745,8 +2745,8 @@ mod tests {
              "change": {"name": "set_filter", "field": "query", "value": "{{ $.input.q }}"}},
             {"id": "h", "type": "select", "options": "$.filter.host_choices", "default": "{{ $.filter.host_choice }}",
              "change": {"name": "set_filter", "field": "hosts", "value": "{{ $.input.h }}"}},
-            {"id": "k", "type": "pressable", "selected": "$.filter.kind_deck",
-             "action": {"name": "toggle_filter", "field": "kinds", "value": "deck"}},
+            {"id": "k", "type": "pressable", "selected": "$.filter.kind_agent",
+             "action": {"name": "toggle_filter", "field": "kinds", "value": "agent"}},
             {"id": "r", "type": "button", "label": "x", "action": {"name": "toggle_filter", "field": "running_only"}},
             {"id": "z", "type": "button", "label": "x", "action": "reset_filter"},
             {"id": "v", "type": "button", "label": "x", "action": {"name": "set_view", "value": "screen"}},
@@ -2891,7 +2891,7 @@ mod tests {
             &at(7, "/value"),
             e,
             "unknown session kind `robot`",
-            "deck, pi_rpc, claude, process",
+            "agent, subagent, process",
         );
         has(&at(8, "/session"), e, "must be a string", "Session id");
         has(&at(9, ""), e, "needs a string `name`", "send_prompt");

@@ -5,8 +5,8 @@
 //! - [`agent`]: agent backends: what the engine and the view need to know
 //!   about the coding agent a session runs (detection, capabilities,
 //!   parsing, command encoding), dispatched over a closed enum: pi, and
-//!   Claude Code as an example.
-//! - [`claude`]: Claude Code stream-json sessions, an example backend:
+//!   Claude Code.
+//! - [`claude`]: Claude Code stream-json sessions:
 //!   detection ([`claude::detect`]), Claude as a backend
 //!   ([`claude::agent`]) and its transcript reducer ([`claude::reducer`]).
 //! - [`transcript`]: the transcript every agent's session shows (items,
@@ -59,3 +59,6 @@ pub mod update;
 pub mod upload;
 pub mod wake;
 pub mod watch;
+
+#[cfg(test)]
+mod neutral;

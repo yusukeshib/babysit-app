@@ -77,7 +77,7 @@ use super::list::ListSeed;
 use super::mirror;
 use super::stale::Seen;
 use super::{Engine, Reply};
-use crate::agent::OpenDialog;
+use crate::agent::PendingRequest;
 use crate::driver::NoticeLevel;
 use crate::transport::{RemoteHost, SessionInfo, SessionRef};
 
@@ -419,21 +419,38 @@ fn parse_list(v: &Value) -> StoredList {
     StoredList { hosts, lists }
 }
 
-/// A dialog as `dialogs.json` (and a mirror) keeps it.
-pub(super) fn dialog_value(d: &OpenDialog) -> Value {
-    json!({
+/// A request as `dialogs.json` (and a mirror) keeps it: as earlier
+/// versions wrote a pi dialog, whose id is its record's `id`; a request
+/// whose record has its id elsewhere (another agent's) has `id` too.
+pub(super) fn dialog_value(d: &PendingRequest) -> Value {
+    let mut v = json!({
         "record": d.record,
         "in_run": d.in_run,
         "elapsed": d.elapsed,
         "expires_at": d.expires_at,
-    })
+    });
+    if d.record.get("id").and_then(Value::as_str) != Some(d.id.as_str()) {
+        v["id"] = json!(d.id);
+    }
+    v
 }
 
 /// A dialog of `dialogs.json` (or a mirror); `None` when it cannot be
 /// read.
-pub(super) fn parse_dialog(v: &Value) -> Option<OpenDialog> {
-    let d = OpenDialog {
-        record: v.get("record")?.clone(),
+pub(super) fn parse_dialog(v: &Value) -> Option<PendingRequest> {
+    let record = v.get("record")?.clone();
+    // Written by earlier versions (and for pi): the id is the record's.
+    let id = match v.get("id") {
+        Some(id) => id.as_str()?.to_owned(),
+        None => record
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    };
+    let d = PendingRequest {
+        id,
+        record,
         in_run: v.get("in_run")?.as_bool()?,
         elapsed: v.get("elapsed")?.as_u64()?,
         expires_at: match v.get("expires_at")? {
@@ -601,7 +618,7 @@ impl Engine {
             ) else {
                 continue;
             };
-            let dialogs: Vec<OpenDialog> = w
+            let dialogs: Vec<PendingRequest> = w
                 .get("dialogs")
                 .and_then(Value::as_array)
                 .into_iter()
@@ -726,7 +743,7 @@ impl Engine {
             .iter()
             .map(|(id, response)| json!([id, response]))
             .collect();
-        let waiting: BTreeMap<&SessionRef, &Vec<OpenDialog>> = self.waiting.iter().collect();
+        let waiting: BTreeMap<&SessionRef, &Vec<PendingRequest>> = self.waiting.iter().collect();
         let waiting: Vec<Value> = waiting
             .into_iter()
             .map(|(s, dialogs)| {
@@ -853,14 +870,31 @@ mod tests {
 
     #[test]
     fn a_dialog_round_trips_and_bad_ones_are_left_out() {
-        let d = OpenDialog {
+        let d = PendingRequest {
+            id: "q1".into(),
             record: json!({"type": "extension_ui_request", "id": "q1", "method": "confirm"}),
             in_run: true,
             elapsed: 5,
             expires_at: Some(1_000),
         };
         assert_eq!(parse_dialog(&dialog_value(&d)), Some(d.clone()));
-        let none = OpenDialog {
+        // A pi dialog is written as earlier versions wrote it, and what
+        // they wrote is read.
+        let old = json!({"record": {"type": "extension_ui_request", "id": "q1",
+            "method": "confirm"}, "in_run": true, "elapsed": 5, "expires_at": 1000});
+        assert_eq!(dialog_value(&d), old);
+        assert_eq!(parse_dialog(&old), Some(d.clone()));
+        // A request whose id is not its record's `id` (Claude's
+        // `control_request` has `request_id`) keeps it.
+        let claude = PendingRequest {
+            id: "r1".into(),
+            record: json!({"type": "control_request", "request_id": "r1",
+                "request": {"subtype": "can_use_tool"}}),
+            ..d.clone()
+        };
+        assert_eq!(dialog_value(&claude)["id"], "r1");
+        assert_eq!(parse_dialog(&dialog_value(&claude)), Some(claude));
+        let none = PendingRequest {
             expires_at: None,
             ..d
         };

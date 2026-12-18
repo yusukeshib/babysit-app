@@ -19,11 +19,12 @@
 //! - command encoding ([`AgentCommand`] into [`Encoded`]) and reading what
 //!   the agent answers ([`CommandResponse`], [`AgentId::queue_taken`]), and
 //!   what a raw command from the definition is ([`RawKind`]);
-//! - its own transcript state ([`AgentState`]) and the `$.current`
-//!   sections made from it ([`AgentSections`]), among them the model
-//!   settings in a common shape ([`ModelSettingsData`]): the model and
-//!   thinking level, and the options the agent reported for them (the app
-//!   has none of its own).
+//! - its own transcript state ([`AgentState`]) and what `$.current` shows
+//!   of it ([`AgentData`]): the status line in a common shape
+//!   ([`status`]), the model settings in a common shape
+//!   ([`ModelSettingsData`]: the model and thinking level, and the options
+//!   the agent reported for them; the app has none of its own), and the
+//!   agent's own section (`$.current.pi`, `$.current.claude`).
 //!
 //! Dispatch is a closed enum ([`AgentId`]) matched in the functions here:
 //! no trait objects and no generic parameters on the engine. The
@@ -31,13 +32,16 @@
 //! e.g. [`crate::pi::agent`]; the Claude Code example's in
 //! [`crate::claude`]).
 //!
-//! Still pi-only: extension dialogs (their items, their lifecycle in the
-//! engine, the store, mirrors and the outbox, gated by
-//! [`Capabilities::dialogs`]; [`OpenDialog`], [`DialogScan`] and
-//! [`DialogAnswer`] are pi's types), and the attached driver of a
-//! controlled session ([`run_attached`], pi's [`crate::pi::sync`]).
+//! Requests the agent waits on the user for (pi's extension dialogs) run
+//! through the neutral seam of [`request`] ([`PendingRequest`],
+//! [`RequestScan`], [`Answer`], [`AgentCommand::Answer`], items of kind
+//! `request`), gated by [`Capabilities::dialogs`]. Still pi-only: the
+//! attached driver of a controlled session ([`run_attached`], pi's
+//! [`crate::pi::sync`]).
 
 pub mod detect;
+pub mod request;
+pub mod status;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -49,14 +53,16 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use self::detect::detect;
+pub use self::request::{Answer, PendingRequest, RequestScan};
+use self::status::{FooterData, StatsData};
+use crate::claude::ClaudeData;
 use crate::claude::ClaudeState;
 use crate::driver::EndSignal;
-pub use crate::pi::reducer::{DialogScan, OpenDialog};
-pub use crate::pi::rpc::DialogAnswer;
-use crate::pi::state::{ExtensionData, FooterData, PiState, QueueData};
+use crate::pi::state::{PiData, PiState};
 pub use crate::pi::sync::Command;
 use crate::pi::sync::{Start, SyncState};
 use crate::transcript::Transcript;
+use crate::transcript::request::RequestHead;
 use crate::transport::{SessionRef, Transport};
 use crate::update::Update;
 use crate::wake::Wake;
@@ -168,8 +174,6 @@ pub struct Capabilities {
     /// The agent answers a command by its id, so an outbox entry leaves
     /// once that answer accepts it.
     pub acks_by_id: bool,
-    /// The agent reports a status line (`$.current.stats`, `footer`).
-    pub status_line: bool,
     /// The model can be changed (`set_model`, `$.session.can_set_model`)
     /// to one of the options the agent reports
     /// (`$.current.model_settings.models`).
@@ -190,7 +194,6 @@ impl Capabilities {
         dialogs: false,
         raw_commands: false,
         acks_by_id: false,
-        status_line: false,
         set_model: false,
         set_thinking: false,
     };
@@ -224,9 +227,9 @@ pub enum AgentCommand<'a> {
     /// [`AgentId::queue_taken`]).
     ClearQueue,
     /// The answer to an extension dialog (pi-only, see the module docs).
-    DialogAnswer {
+    Answer {
         request_id: &'a str,
-        answer: &'a DialogAnswer,
+        answer: &'a Answer,
     },
     /// A command already in the agent's format (the definition's
     /// `send_rpc`).
@@ -416,7 +419,7 @@ impl AgentId {
     pub fn encode(self, cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupported> {
         match self {
             AgentId::Pi => crate::pi::agent::encode(cmd, id),
-            AgentId::Claude => crate::claude::agent::encode(cmd),
+            AgentId::Claude => crate::claude::agent::encode(cmd, id),
         }
     }
 
@@ -433,6 +436,26 @@ impl AgentId {
         match self {
             AgentId::Pi => crate::pi::agent::command_name(cmd),
             AgentId::Claude => crate::claude::agent::command_name(cmd),
+        }
+    }
+
+    /// What request record `record` asks, when it is one of the agent's
+    /// requests (see [`crate::transcript::request`]).
+    pub fn request_head(self, record: &Value) -> Option<RequestHead> {
+        match self {
+            AgentId::Pi => crate::pi::reducer::request_head(record),
+            // No requests yet (permission prompts are a follow-up).
+            AgentId::Claude => None,
+        }
+    }
+
+    /// The answer a written answer command `cmd` (an
+    /// [`AgentCommand::Answer`] as encoded, or a raw one) gives, when it
+    /// can be read.
+    pub fn answer_of(self, cmd: &Value) -> Option<Answer> {
+        match self {
+            AgentId::Pi => crate::pi::agent::answer_of(cmd),
+            AgentId::Claude => None,
         }
     }
 
@@ -522,11 +545,11 @@ impl AgentState {
         }
     }
 
-    /// The `$.current` sections made from it.
-    pub(crate) fn sections(&self) -> AgentSections<'_> {
+    /// What `$.current` shows of it besides the items.
+    pub(crate) fn data(&self) -> AgentData<'_> {
         match self {
-            AgentState::Pi(p) => p.sections(),
-            AgentState::Claude(c) => c.sections(),
+            AgentState::Pi(p) => p.data(),
+            AgentState::Claude(c) => c.data(),
         }
     }
 }
@@ -536,30 +559,27 @@ impl AgentState {
 pub(crate) fn session_ended(t: &mut Transcript) {
     match t.agent() {
         AgentId::Pi => t.pi_session_ended(),
-        // Nothing beyond the settling: no queue, no dialogs.
+        // Nothing beyond the settling: no queue.
         AgentId::Claude => {}
     }
 }
 
-/// The sections of `$.current` a backend makes from its agent state. Their
-/// shape is pi's; for pi the JSON is the one the transcript always had,
-/// and Claude fills what it has (the status line) and leaves the rest
-/// empty.
+/// What a transcript's agent shows besides its items, flattened into
+/// `$.current`: the common status line and model settings, and each
+/// agent's own section (null for the others).
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct AgentSections<'a> {
-    /// Last `get_state` data from pi.
-    pub state: &'a Value,
-    /// pi's footer status line (tokens, cache, cost, context, model).
-    pub stats: crate::pi::stats::StatsData,
-    /// What extensions set with setStatus / setWidget / setTitle.
-    pub extension: ExtensionData<'a>,
-    /// The status line under the composer: pi's stats, then the
-    /// extensions' statuses (with their links).
+pub struct AgentData<'a> {
+    /// The status line's parts (cost, context, model).
+    pub stats: StatsData,
+    /// The status line under the composer, as spans, composed by the
+    /// backend (pi: its stats, then its extensions' statuses).
     pub footer: FooterData,
-    /// Pending steering and follow-up messages (`queue_update`).
-    pub queue: QueueData<'a>,
     /// The model and thinking level, and the options the agent offers.
     pub model_settings: ModelSettingsData,
+    /// pi's own section; null for other agents.
+    pub pi: Option<PiData<'a>>,
+    /// Claude Code's own section; null for other agents.
+    pub claude: Option<ClaudeData>,
 }
 
 /// `$.current.model_settings`: the session's model and thinking level, and
@@ -734,6 +754,12 @@ pub async fn run_attached<T: Transport>(
             .await
         }
     }
+}
+
+/// The command a session the app starts runs (`New Session`): pi's
+/// (`pi --mode rpc`), the only agent the app starts.
+pub fn new_session_command() -> Vec<String> {
+    crate::pi::detect::pi_command()
 }
 
 /// A prefix for command ids (and outbox keys) that no other client uses:

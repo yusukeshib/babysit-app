@@ -11,76 +11,82 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agent::SessionClass;
 use crate::agent::detect::shell_c;
-use crate::agent::{AgentId, SessionClass};
 use crate::host_labels::HostLabels;
 use crate::transcript::one_line;
 use crate::transport::{Activity, RunSpec, SessionInfo, SessionRef};
 use crate::ui::data::const_str;
 
-/// What a session is, from its list row: the public and persisted name of
-/// its class ([`SessionClass`], which decides how the app opens it). A
-/// kind does not always tell who may write to the session (a `claude`
-/// session may be controlled or only read): the class does.
+/// What a session is, from its list row: its role, the public and
+/// persisted name of its class ([`SessionClass`], which decides how the
+/// app opens it). A kind tells neither which agent a session runs (pi or
+/// Claude: [`SessionClass::agent`], `$.session.kind_label`) nor who may
+/// write to it (the class does).
+///
+/// Earlier versions named kinds after the agent: `deck` (a top-level pi
+/// agent), `pi_rpc` (a pi agent with a parent) and `claude` (any Claude
+/// session). They are still read, as [`SessionKind::parse_names`] maps
+/// them.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SessionKind {
-    /// A top-level pi agent: `pi --mode rpc` without a parent session (how
-    /// the app starts sessions).
-    Deck,
-    /// A pi agent with a parent session (e.g. a subagent pi-babysit runs).
-    PiRpc,
-    /// Claude Code in stream-json mode (`claude -p --output-format
-    /// stream-json`): controlled when babysit runs `claude` itself with
-    /// stream-json input, else read-only (see [`crate::claude::detect`]).
-    Claude,
+    /// An agent's session without a parent session (pi or Claude; how the
+    /// app starts sessions).
+    #[serde(alias = "deck")]
+    Agent,
+    /// An agent's session with a parent session (e.g. a subagent
+    /// pi-babysit or claude-babysit runs).
+    #[serde(alias = "pi_rpc")]
+    Subagent,
     /// Anything else: read-only Log and Screen views.
     Process,
 }
 
 impl SessionKind {
-    pub const ALL: [SessionKind; 4] = [
-        SessionKind::Deck,
-        SessionKind::PiRpc,
-        SessionKind::Claude,
+    pub const ALL: [SessionKind; 3] = [
+        SessionKind::Agent,
+        SessionKind::Subagent,
         SessionKind::Process,
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            SessionKind::Deck => "deck",
-            SessionKind::PiRpc => "pi_rpc",
-            SessionKind::Claude => "claude",
+            SessionKind::Agent => "agent",
+            SessionKind::Subagent => "subagent",
             SessionKind::Process => "process",
         }
     }
 
+    /// The kind named `s` (a current name only).
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.as_str() == s)
     }
+
+    /// The kinds name `s` stands for: a current name, or one of earlier
+    /// versions (`deck`: agent, `pi_rpc`: subagent, `claude`: agent and
+    /// subagent, as a Claude session was either).
+    pub fn parse_names(s: &str) -> Option<&'static [SessionKind]> {
+        Some(match s {
+            "agent" | "deck" => &[SessionKind::Agent],
+            "subagent" | "pi_rpc" => &[SessionKind::Subagent],
+            "claude" => &[SessionKind::Agent, SessionKind::Subagent],
+            "process" => &[SessionKind::Process],
+            _ => return None,
+        })
+    }
 }
 
-/// The public name of a class: a top-level pi agent is `deck`, a child
-/// `pi_rpc`, whoever may write to it; any Claude session is `claude`.
+/// The public name of a class: an agent's session without a parent is
+/// `agent`, one with a parent `subagent`, whichever agent it runs and
+/// whoever may write to it.
 impl From<SessionClass> for SessionKind {
     fn from(class: SessionClass) -> Self {
         match class {
-            SessionClass::Agent {
-                agent: AgentId::Pi,
-                child: false,
-                ..
-            } => SessionKind::Deck,
-            SessionClass::Agent {
-                agent: AgentId::Pi,
-                child: true,
-                ..
-            } => SessionKind::PiRpc,
-            SessionClass::Agent {
-                agent: AgentId::Claude,
-                ..
-            } => SessionKind::Claude,
+            SessionClass::Agent { child: false, .. } => SessionKind::Agent,
+            SessionClass::Agent { child: true, .. } => SessionKind::Subagent,
             SessionClass::Process => SessionKind::Process,
         }
     }
@@ -117,7 +123,7 @@ pub fn new_session_spec(host: &str) -> RunSpec {
     RunSpec {
         host: host.to_owned(),
         id: Some(new_session_id()),
-        command: crate::pi::detect::pi_command(),
+        command: crate::agent::new_session_command(),
     }
 }
 
@@ -204,9 +210,9 @@ impl SortBy {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SessionGroup {
-    /// Top-level agents: deck and Claude sessions.
+    /// Agents without a parent session (agent).
     Agents,
-    /// pi agents with a parent session (pi_rpc).
+    /// Agents with a parent session (subagent).
     Subagents,
     /// Anything else (process).
     Processes,
@@ -244,8 +250,8 @@ impl SessionGroup {
     /// The section a session of `kind` is in.
     pub fn of(kind: SessionKind) -> Self {
         match kind {
-            SessionKind::Deck | SessionKind::Claude => SessionGroup::Agents,
-            SessionKind::PiRpc => SessionGroup::Subagents,
+            SessionKind::Agent => SessionGroup::Agents,
+            SessionKind::Subagent => SessionGroup::Subagents,
             SessionKind::Process => SessionGroup::Processes,
         }
     }
@@ -271,8 +277,7 @@ pub struct GroupRow {
     /// `group:<group>`.
     key: String,
     kind: GroupRowKind,
-    /// agents (deck and claude), subagents (pi_rpc) or processes
-    /// (process).
+    /// agents (agent), subagents (subagent) or processes (process).
     group: SessionGroup,
     /// `Agents`, `Subagents` or `Processes`.
     label: &'static str,
@@ -351,18 +356,15 @@ pub struct SessionRow<'a> {
     kind: SessionRowKind,
     /// Nesting under parent rows. Zero at the top level and when grouped by type.
     depth: usize,
-    /// deck (a top-level `pi --mode rpc`, no parent), pi_rpc (another
-    /// `pi --mode rpc`: a child of another session, or behind a wrapper),
-    /// claude (Claude Code in stream-json mode) or process (anything
-    /// else).
+    /// agent (an agent's session without a parent), subagent (one with a
+    /// parent) or process (anything else).
     session_kind: SessionKind,
     /// One flag per kind.
-    deck: bool,
-    pi_rpc: bool,
-    claude: bool,
+    agent: bool,
+    subagent: bool,
     process: bool,
-    /// The app only reads this session (not deck, nor a Claude session
-    /// it controls).
+    /// The app only reads this session (it controls neither a session of
+    /// an agent behind a wrapper nor one it cannot write to).
     read_only: bool,
     host: &'a str,
     /// The host as the app names it (see `$.host_items`).
@@ -456,9 +458,8 @@ pub struct RowMarks<'r> {
     pub this_host: Option<&'r str>,
 }
 
-/// The `$.sessions` rows of `list`: agents (deck) first, then subagents
-/// (pi_rpc), then Claude sessions, then processes, each group newest
-/// first. `selected` marks the open session, `stop_pending` the session
+/// The `$.sessions` rows of `list`: agents first, then subagents, then
+/// processes, each group newest first. `selected` marks the open session, `stop_pending` the session
 /// whose Stop waits for its confirmation, `attention` those that
 /// `needs_attention`; `labels` names their hosts, and with `with_raw`
 /// each row has `raw` (the babysit row; large, so only when a definition
@@ -500,9 +501,8 @@ fn session_row<'a>(
         kind: SessionRowKind,
         depth,
         session_kind: kind,
-        deck: kind == SessionKind::Deck,
-        pi_rpc: kind == SessionKind::PiRpc,
-        claude: kind == SessionKind::Claude,
+        agent: kind == SessionKind::Agent,
+        subagent: kind == SessionKind::Subagent,
         process: kind == SessionKind::Process,
         read_only: !class.controlled(),
         host: &s.host,
@@ -532,9 +532,8 @@ fn session_row<'a>(
 }
 
 /// `list` in the order of a section's rows, with each row's class. In a
-/// host's section ([`GroupBy::Host`]): agents (deck) first, then
-/// subagents (pi_rpc), then Claude sessions, then processes, each group
-/// in `sort_by` order. In a type's ([`GroupBy::Kind`]): in `sort_by`
+/// host's section ([`GroupBy::Host`]): agents first, then subagents,
+/// then processes, each group in `sort_by` order. In a type's ([`GroupBy::Kind`]): in `sort_by`
 /// order, whatever their kind and host.
 fn sorted<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
@@ -545,7 +544,7 @@ fn sorted<'a>(
         .into_iter()
         .map(|s| (crate::agent::detect(s), s))
         .collect();
-    // Kinds in their order (deck, pi_rpc, claude, process) in a host's
+    // Kinds in their order (agent, subagent, process) in a host's
     // section; then by label (case-insensitively) when `sort_by` says
     // so; then RFC 3339 UTC timestamps sort as strings, and rows without
     // one go last.
@@ -739,12 +738,11 @@ pub struct ChildRow<'a> {
     short_id: &'a str,
     /// The `babysit://open` link to the session (a link node opens it).
     url: String,
-    /// deck, pi_rpc (a subagent), claude or process.
+    /// agent, subagent or process.
     session_kind: SessionKind,
     /// One flag per kind.
-    deck: bool,
-    pi_rpc: bool,
-    claude: bool,
+    agent: bool,
+    subagent: bool,
     process: bool,
     /// The title (pi-babysit sets the tool call's description), else the
     /// command on one line.
@@ -778,8 +776,8 @@ pub fn short_id(id: &str) -> &str {
 }
 
 /// `$.children_summary`: the running children of `open` in `list` by kind,
-/// e.g. `4 agents, 1 process running` (agents: decks, pi RPC and Claude
-/// sessions; a kind with none is left out). Empty without children.
+/// e.g. `4 agents, 1 process running` (agents: the sessions of
+/// agents and subagents; a kind with none is left out). Empty without children.
 pub fn children_summary<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
     open: &SessionRef,
@@ -855,9 +853,8 @@ pub fn child_rows<'a>(
                 short_id: short_id(&s.id),
                 url: crate::link::open_url(&SessionRef::new(s.host.as_str(), s.id.as_str())),
                 session_kind: kind,
-                deck: kind == SessionKind::Deck,
-                pi_rpc: kind == SessionKind::PiRpc,
-                claude: kind == SessionKind::Claude,
+                agent: kind == SessionKind::Agent,
+                subagent: kind == SessionKind::Subagent,
                 process: kind == SessionKind::Process,
                 label: match &s.title {
                     Some(t) => one_line(t, 120),
@@ -1024,7 +1021,7 @@ pub fn sidebar_items<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::Access;
+    use crate::agent::{Access, AgentId};
     use crate::pi::detect::is_pi_rpc_command;
     use crate::transport::parse_list;
     use serde_json::json;
@@ -1470,20 +1467,18 @@ mod tests {
 
         // Only the types of the kinds the filter shows have a section,
         // also while it has no session.
-        let agents = items(&shown, by_kind(&[SessionKind::Deck], &[]));
+        let agents = items(&shown, by_kind(&[SessionKind::Agent], &[]));
         assert_eq!(keys(&agents)[0], "group:agents");
         assert!(
             !keys(&agents)
                 .iter()
                 .any(|k| k.starts_with("group:") && k != "group:agents")
         );
-        let none = items(&[], by_kind(&[SessionKind::PiRpc], &[]));
+        let none = items(&[], by_kind(&[SessionKind::Subagent], &[]));
         assert_eq!(keys(&none), ["group:subagents"]);
         assert_eq!(none[0]["empty"], true);
         assert_eq!(none[0]["count"], 0);
         assert_eq!(none[0]["first"], true);
-        let claude_only = items(&[], by_kind(&[SessionKind::Claude], &[]));
-        assert_eq!(keys(&claude_only), ["group:agents"]);
 
         // A closed section keeps its heading and count.
         let subagents = ["subagents".to_owned()];
@@ -1680,27 +1675,27 @@ mod tests {
         // Deck: a top-level pi RPC command line, whatever its namespace.
         assert_eq!(
             classify(&info(None, &["pi", "--mode", "rpc"])),
-            SessionKind::Deck
+            SessionKind::Agent
         );
         assert_eq!(
             classify(&info(None, &["/usr/local/bin/pi", "--mode=rpc"])),
-            SessionKind::Deck
+            SessionKind::Agent
         );
         for ns in ["pi-rpc", "pi/01a2-parent", "other"] {
             let row = json!({"id": "x", "namespace": ns, "cmd": ["pi", "--mode", "rpc"]});
             let row = SessionInfo::from_value(row).unwrap();
-            assert_eq!(classify(&row), SessionKind::Deck, "{ns}");
+            assert_eq!(classify(&row), SessionKind::Agent, "{ns}");
         }
         // A child, in the app's old namespace too.
         assert_eq!(
             classify(&info(Some("lead"), &["pi", "--mode", "rpc"])),
-            SessionKind::PiRpc
+            SessionKind::Subagent
         );
         let child = json!({"id": "x", "namespace": "pi-rpc", "parent": "lead",
             "cmd": ["pi", "--mode", "rpc"]});
         assert_eq!(
             classify(&SessionInfo::from_value(child).unwrap()),
-            SessionKind::PiRpc
+            SessionKind::Subagent
         );
         // Anything else is a process.
         assert_eq!(classify(&info(None, &["sleep", "1"])), SessionKind::Process);
@@ -1712,10 +1707,10 @@ mod tests {
             &["sh", "-c", "cat in | pi --mode rpc"],
             &["env", "pi", "--mode", "rpc"],
         ] {
-            assert_eq!(classify(&info(None, args)), SessionKind::Deck, "{args:?}");
+            assert_eq!(classify(&info(None, args)), SessionKind::Agent, "{args:?}");
             assert_eq!(
                 classify(&info(Some("lead"), args)),
-                SessionKind::PiRpc,
+                SessionKind::Subagent,
                 "{args:?}"
             );
         }
@@ -1736,8 +1731,8 @@ mod tests {
             "--append-system-prompt",
             "x",
         ];
-        assert_eq!(classify(&info(Some("lead"), &sub)), SessionKind::PiRpc);
-        assert_eq!(classify(&info(None, &sub)), SessionKind::Deck);
+        assert_eq!(classify(&info(Some("lead"), &sub)), SessionKind::Subagent);
+        assert_eq!(classify(&info(None, &sub)), SessionKind::Agent);
         assert_eq!(
             command_text(&cmd(&sub)),
             "pi --mode rpc --model m --append-system-prompt x"
@@ -1797,7 +1792,7 @@ mod tests {
             assert!(is_pi_rpc_command(&cmd(args)), "{args:?}");
             assert_eq!(
                 classify(&info(Some("lead"), args)),
-                SessionKind::PiRpc,
+                SessionKind::Subagent,
                 "{args:?}"
             );
         }
@@ -1828,10 +1823,24 @@ mod tests {
             command_text(&cmd(&["/bin/zsh", "-c", "make test"])),
             "/bin/zsh -c make test"
         );
-        assert_eq!(SessionKind::parse("pi_rpc"), Some(SessionKind::PiRpc));
-        assert_eq!(SessionKind::parse("claude"), Some(SessionKind::Claude));
+        assert_eq!(SessionKind::parse("subagent"), Some(SessionKind::Subagent));
+        assert_eq!(SessionKind::parse("pi_rpc"), None);
         assert_eq!(SessionKind::parse("other"), None);
-        // The kind follows the parent, never who may write.
+        // Earlier versions' names.
+        assert_eq!(
+            SessionKind::parse_names("deck"),
+            Some(&[SessionKind::Agent][..])
+        );
+        assert_eq!(
+            SessionKind::parse_names("pi_rpc"),
+            Some(&[SessionKind::Subagent][..])
+        );
+        assert_eq!(
+            SessionKind::parse_names("claude"),
+            Some(&[SessionKind::Agent, SessionKind::Subagent][..])
+        );
+        assert_eq!(SessionKind::parse_names("other"), None);
+        // The kind follows the parent, never the agent or who may write.
         let kind = |agent, access, child| {
             SessionKind::from(SessionClass::Agent {
                 agent,
@@ -1840,10 +1849,9 @@ mod tests {
             })
         };
         for access in [Access::Control, Access::ReadOnly] {
-            assert_eq!(kind(AgentId::Pi, access, false), SessionKind::Deck);
-            assert_eq!(kind(AgentId::Pi, access, true), SessionKind::PiRpc);
-            for child in [false, true] {
-                assert_eq!(kind(AgentId::Claude, access, child), SessionKind::Claude);
+            for agent in AgentId::ALL {
+                assert_eq!(kind(agent, access, false), SessionKind::Agent);
+                assert_eq!(kind(agent, access, true), SessionKind::Subagent);
             }
         }
         assert_eq!(
@@ -1852,8 +1860,9 @@ mod tests {
         );
     }
 
-    /// A Claude session's row is `claude` whether the app controls it or
-    /// only reads it; `read_only` tells which. Its rows come after pi's.
+    /// A Claude session's row is an `agent` (without a parent) whether the
+    /// app controls it or only reads it; `read_only` tells which. Agents'
+    /// rows are newest first whichever agent they run.
     #[test]
     fn claude_rows_say_whether_they_are_read_only() {
         let row = |id: &str, args: &[&str]| {
@@ -1884,16 +1893,17 @@ mod tests {
             false,
         ));
         let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["d", "c", "r", "p"]);
+        // No start times: by host, then id.
+        assert_eq!(ids, ["c", "d", "r", "p"]);
         for (id, read_only) in [("c", false), ("r", true)] {
             let r = rows.iter().find(|r| r["id"] == id).unwrap();
-            assert_eq!(r["session_kind"], "claude");
-            assert_eq!(r["claude"], true);
-            assert_eq!(r["pi_rpc"], false);
+            assert_eq!(r["session_kind"], "agent");
+            assert_eq!(r["agent"], true);
+            assert_eq!(r["subagent"], false);
             assert_eq!(r["read_only"], read_only, "{id}");
         }
         let pi = rows.iter().find(|r| r["id"] == "d").unwrap();
-        assert_eq!(pi["claude"], false);
+        assert_eq!(pi["session_kind"], "agent");
     }
 
     /// Recorded `babysit list --all-hosts --json` (0.20.0), trimmed; commands
@@ -1913,14 +1923,14 @@ mod tests {
         ));
         let kind_of =
             |id: &str| rows.iter().find(|r| r["id"] == id).unwrap()["session_kind"].clone();
-        assert_eq!(kind_of("d632eb0a"), "deck");
-        assert_eq!(kind_of("worker-2-f477e8"), "pi_rpc");
+        assert_eq!(kind_of("d632eb0a"), "agent");
+        assert_eq!(kind_of("worker-2-f477e8"), "subagent");
         assert_eq!(kind_of("12b9-5a135d"), "process");
         // A subagent of the pi-babysit of that time: a wrapper runs pi, so
         // it is only read.
         let sub = rows.iter().find(|r| r["id"] == "worker-2-f477e8").unwrap();
         assert_eq!(sub["read_only"], true);
-        assert_eq!(sub["pi_rpc"], true);
+        assert_eq!(sub["subagent"], true);
         assert!(sub.get("namespace").is_none(), "namespaces are not shown");
         assert!(sub["raw"]["namespace"].as_str().unwrap().starts_with("pi/"));
         assert!(
@@ -1929,12 +1939,7 @@ mod tests {
                 .unwrap()
                 .starts_with("pi --mode rpc")
         );
-        // The recording has no Claude session (see
-        // `claude_rows_say_whether_they_are_read_only`).
-        for k in SessionKind::ALL
-            .into_iter()
-            .filter(|k| *k != SessionKind::Claude)
-        {
+        for k in SessionKind::ALL {
             assert!(
                 rows.iter().any(|r| r["session_kind"] == k.as_str()),
                 "{k:?}"

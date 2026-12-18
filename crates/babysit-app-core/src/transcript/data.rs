@@ -13,15 +13,13 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::content::ContentBlock;
 use super::preview::tool_preview;
 use super::{
     Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, one_line, tool_description,
 };
-use crate::agent::AgentSections;
+use crate::agent::AgentData;
 use crate::driver::NoticeLevel;
-// Tool results and content blocks are in pi's shape, which the common
-// model keeps (a backend of another agent converts into it).
-use crate::pi::rpc::{ContentBlock, block_value};
 use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
@@ -32,7 +30,7 @@ const_str!(UserKind = "user");
 const_str!(AssistantKind = "assistant");
 const_str!(MessageKind = "message");
 const_str!(ToolKind = "tool");
-const_str!(ExtensionUiKind = "extension_ui");
+const_str!(RequestItemKind = "request");
 const_str!(RawKind = "raw");
 const_str!(TextKind = "text");
 const_str!(NoticeKind = "notice");
@@ -49,7 +47,7 @@ pub enum ItemData<'a> {
     Assistant(AssistantItem<'a>),
     Message(MessageItem<'a>),
     Tool(Box<ToolItemData<'a>>),
-    ExtensionUi(ExtensionUiItem<'a>),
+    Request(RequestItem<'a>),
     Raw(RawItem<'a>),
     Text(TextItem<'a>),
     Notice(NoticeItem<'a>),
@@ -265,11 +263,12 @@ pub enum ToolResultData<'a> {
     Images { content: Vec<&'a Value> },
 }
 
-/// A dialog an extension asked for (`extension_ui_request`).
+/// A request the agent waits on the user for (kind `request`): pi's
+/// extension dialogs (`extension_ui_request`); see [`crate::agent::request`].
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ExtensionUiItem<'a> {
+pub struct RequestItem<'a> {
     key: u64,
-    kind: ExtensionUiKind,
+    kind: RequestItemKind,
     /// The request id the response must carry.
     request_id: &'a str,
     /// select, confirm, input, editor, ...
@@ -327,9 +326,10 @@ pub struct RawItem<'a> {
     /// The record type.
     #[serde(rename = "type")]
     record_type: &'a Value,
-    /// What it is headed with: the record type, or for an
-    /// `entry_appended` its entry's type (e.g. `usage`).
-    label: String,
+    /// What it is headed with: the record type, or what its agent heads
+    /// it with (pi: an `entry_appended`'s entry type, e.g. `usage`;
+    /// Claude: a `system` record's `system/<subtype>`).
+    label: &'a str,
     /// The last record's fields but its type, as one line of compact
     /// JSON (empty when there are none).
     preview: &'a str,
@@ -371,7 +371,7 @@ struct TranscriptData<'a> {
     items: Vec<ItemData<'a>>,
     streaming: bool,
     #[serde(flatten)]
-    sections: AgentSections<'a>,
+    sections: AgentData<'a>,
 }
 
 impl Transcript {
@@ -386,7 +386,7 @@ impl Transcript {
         let data = TranscriptData {
             items: self.items.iter().map(|i| i.data(uses)).collect(),
             streaming: self.streaming,
-            sections: self.agent_sections(),
+            sections: self.agent_data(),
         };
         serde_json::to_value(data).expect("the transcript serializes")
     }
@@ -468,7 +468,7 @@ impl Item {
                 record: raw,
             }),
             ItemBody::Tool(t) => ItemData::Tool(Box::new(t.data(key, uses))),
-            ItemBody::ExtensionDialog {
+            ItemBody::Request {
                 request_id,
                 method,
                 raw,
@@ -499,9 +499,9 @@ impl Item {
                 } else {
                     Vec::new()
                 };
-                ItemData::ExtensionUi(ExtensionUiItem {
+                ItemData::Request(RequestItem {
                     key,
-                    kind: ExtensionUiKind,
+                    kind: RequestItemKind,
                     request_id,
                     method,
                     title: field("title"),
@@ -525,6 +525,7 @@ impl Item {
             ItemBody::Raw {
                 records,
                 reason,
+                label,
                 preview,
                 ..
             } => {
@@ -533,7 +534,7 @@ impl Item {
                     key,
                     kind: RawKind,
                     record_type: last.get("type").unwrap_or(&NULL),
-                    label: super::raw_label(last),
+                    label,
                     preview,
                     reason,
                     count: records.len(),
@@ -814,7 +815,7 @@ fn result_content_text(r: &Value) -> String {
             .map(|b| match b {
                 ContentBlock::Text { text } => text,
                 ContentBlock::Image { mime_type } => format!("[image {mime_type}]"),
-                other => block_value(&other).to_string(),
+                other => other.value().to_string(),
             })
             .collect::<Vec<_>>()
             .join("\n"),

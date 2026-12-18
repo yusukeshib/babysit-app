@@ -23,9 +23,17 @@ pub mod agent;
 pub mod detect;
 pub mod reducer;
 
+use schemars::JsonSchema;
+use serde::Serialize;
 use serde_json::Value;
 
 pub use self::reducer::ClaudeState;
+
+/// `$.current.claude`: what only a Claude transcript shows besides its
+/// items and the common status line. Empty for now: present (an object)
+/// means the transcript is Claude's.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ClaudeData {}
 
 /// The line types a Claude transcript omits: the only ones it does not
 /// show (`docs/design.md`, Transparency above all), each a duplicate of
@@ -81,4 +89,26 @@ pub(crate) fn message_text(message: &Value) -> Option<String> {
         _ => return None,
     };
     (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod independence {
+    /// The Claude backend uses nothing of pi's: what both need lives in
+    /// [`crate::agent`] (e.g. [`crate::agent::status`]).
+    #[test]
+    fn no_pi_imports() {
+        let sources = [
+            ("mod.rs", include_str!("mod.rs")),
+            ("agent.rs", include_str!("agent.rs")),
+            ("detect.rs", include_str!("detect.rs")),
+            ("reducer.rs", include_str!("reducer.rs")),
+            ("reducer/tests.rs", include_str!("reducer/tests.rs")),
+        ];
+        let needles = [concat!("crate", "::pi"), concat!("super::super", "::pi")];
+        for (file, text) in sources {
+            for needle in needles {
+                assert!(!text.contains(needle), "claude/{file} uses {needle}");
+            }
+        }
+    }
 }

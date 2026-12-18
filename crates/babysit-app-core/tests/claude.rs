@@ -126,8 +126,8 @@ fn a_claude_session_is_detected_shown_and_prompted() {
             .find(|r| r["id"] == session.id.as_str())
             .unwrap()
             .clone();
-        assert_eq!(row["session_kind"], "claude");
-        assert_eq!(row["claude"], true);
+        assert_eq!(row["session_kind"], "agent");
+        assert_eq!(row["agent"], true);
         assert_eq!(row["read_only"], false);
 
         act(
@@ -138,7 +138,7 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         let d = wait(&h, "the open session", |d| {
             d["session"]["id"] == session.id.as_str() && d["session"]["connected"] == true
         });
-        assert_eq!(d["session"]["kind"], "claude");
+        assert_eq!(d["session"]["kind"], "agent");
         assert_eq!(d["session"]["kind_label"], "Claude");
         assert_eq!(d["session"]["can_send"], true);
         assert_eq!(d["session"]["can_abort"], false);
@@ -163,7 +163,7 @@ fn a_claude_session_is_detected_shown_and_prompted() {
             d["session"]["outbox"].as_array().is_some_and(Vec::is_empty)
         });
         assert_eq!(d["current"]["stats"]["model_text"], "fake-claude-model");
-        assert_eq!(d["current"]["stats"]["cost_text"], "$0.010");
+        assert_eq!(d["current"]["stats"]["cost_text"], "$0.010 (sub)");
 
         // A tool call and its result.
         prompt("/tool ls");
@@ -178,7 +178,7 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         assert_eq!(tool["summary"], "ls");
         assert_eq!(tool["result_text"], "ran: ls");
         assert_eq!(tool["status"], "done");
-        assert_eq!(d["current"]["stats"]["cost_text"], "$0.020");
+        assert_eq!(d["current"]["stats"]["cost_text"], "$0.020 (sub)");
         // Every record is shown: the rate limit events as raw rows; only
         // the partial messages (`stream_event`) are omitted.
         let raw: Vec<_> = items(&d)
@@ -193,6 +193,29 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         // Two prompts, each once.
         let users = items(&d).iter().filter(|i| i["kind"] == "user").count();
         assert_eq!(users, 2);
+
+        // A slow tool, interrupted: one keyed control request; Claude ends
+        // the run (the interrupted notice), and takes a prompt after it.
+        prompt("/slow 30");
+        wait(&h, "the slow tool running", |d| {
+            d["session"]["can_abort"] == true
+                && items(d)
+                    .iter()
+                    .any(|i| i["kind"] == "tool" && i["status"] == "running")
+        });
+        act(
+            &h,
+            json!({"name": "abort", "host": "local", "id": session.id}),
+        )
+        .unwrap();
+        let d = wait(&h, "the interrupted run", |d| {
+            has(d, "notice", "text", "interrupted") && d["current"]["streaming"] == false
+        });
+        assert_eq!(d["session"]["can_abort"], false);
+        prompt("after");
+        wait(&h, "the answer after the interrupt", |d| {
+            has(d, "assistant", "text", "echo: after") && d["current"]["streaming"] == false
+        });
     }));
     drop(h);
     block(cli.kill(&session)).expect("kill fake claude");

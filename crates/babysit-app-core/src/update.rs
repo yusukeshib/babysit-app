@@ -1,14 +1,14 @@
 //! What the drivers report to the engine ([`Update`]), whatever the
 //! session runs: the read-only driver ([`crate::tail`]) reports the
 //! generic [`crate::driver::Event`]s it is made from, and the attached
-//! driver of a controlled session (pi's, [`crate::pi::sync`]) its own
+//! driver of a controlled session ([`crate::agent::run_attached`]) its own
 //! steps besides ([`Update::Window`], [`Update::Synced`],
 //! [`Update::Dialogs`], [`Update::Resumed`]).
 //!
 //! [`Update::apply_to`] applies one to a transcript; a line is parsed in
 //! the transcript's agent's format (see [`crate::transcript`]).
 
-use crate::agent::DialogScan;
+use crate::agent::RequestScan;
 use crate::driver::{ConnState, Event as DriverEvent, NoticeLevel, exit_text};
 use crate::framing::Frame;
 use crate::transcript::Transcript;
@@ -52,7 +52,7 @@ pub enum Update {
     /// Dialogs asked before the window that pi may still wait for (see
     /// step 4 above; sent once, possibly empty); added unless the
     /// transcript shows them already.
-    Dialogs(DialogScan),
+    Dialogs(RequestScan),
     /// A line as read (a [`crate::framing::Frame`]'s bytes, from offset
     /// `start` of the output to `end`, after its LF), parsed when applied;
     /// the engine keeps the bytes to rebuild the transcript when earlier
@@ -88,7 +88,7 @@ pub enum Update {
         start: u64,
     },
     /// Attached again to resume a transcript kept before (see
-    /// [`crate::pi::sync::Start::resume`]), and the attachment works: it continues with the
+    /// [`crate::agent::run_attached`]'s `resume`), and the attachment works: it continues with the
     /// lines from its offset. The connection is live from here on.
     Resumed,
 }
@@ -101,7 +101,7 @@ impl Update {
     /// output.
     pub fn apply_to(&self, t: &mut Transcript) {
         match self {
-            Update::Dialogs(scan) => t.add_open_dialogs(&scan.open),
+            Update::Dialogs(scan) => t.add_open_requests(&scan.open),
             Update::Frame { bytes, start, .. } => {
                 t.set_source(line_source(*start));
                 t.apply_line(bytes);
