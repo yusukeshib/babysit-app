@@ -59,3 +59,6 @@ pub mod update;
 pub mod upload;
 pub mod wake;
 pub mod watch;
+
+#[cfg(test)]
+mod neutral;

@@ -756,6 +756,12 @@ pub async fn run_attached<T: Transport>(
     }
 }
 
+/// The command a session the app starts runs (`New Session`): pi's
+/// (`pi --mode rpc`), the only agent the app starts.
+pub fn new_session_command() -> Vec<String> {
+    crate::pi::detect::pi_command()
+}
+
 /// A prefix for command ids (and outbox keys) that no other client uses:
 /// answers are matched by id, and every client of a session sees every
 /// answer. 64 random bits: outbox keys outlive the process (the store

@@ -322,7 +322,7 @@ pub struct SessionInfo {
     /// the inherited `$BABYSIT_SESSION_ID`, on any host), when there is one
     /// (`None` for a `null`, empty or absent `parent`). A pi agent without
     /// one is top-level, the user's: the app controls it (see
-    /// [`crate::pi::detect`]).
+    /// [`crate::agent::detect`]).
     pub parent: Option<String>,
     pub cmd: Vec<String>,
     pub raw: Value,
@@ -1739,7 +1739,7 @@ const INHERITED_SESSION_ENV: [&str; 2] = ["BABYSIT_SESSION_ID", "BABYSIT_NAMESPA
 /// [`INHERITED_SESSION_ENV`]: the app is not a babysit session, but it may
 /// have been started from one (and inherited its variables). Without them
 /// the sessions it starts have no `parent`, so they are top-level agents
-/// the app controls (see [`crate::pi::detect`]), and no namespace.
+/// the app controls (see [`crate::agent::detect`]), and no namespace.
 fn babysit_command(program: &str) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     for var in INHERITED_SESSION_ENV {

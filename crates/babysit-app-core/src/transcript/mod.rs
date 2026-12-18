@@ -1,8 +1,8 @@
 //! The transcript every agent's session shows: its items ([`Item`],
 //! [`ItemBody`]), how they are keyed ([`Transcript::set_source`]) and
 //! revised ([`Item::rev`]), notices, and the transcript as the data model
-//! shows it ([`data`]). Agent-neutral: an agent's reducer (pi's,
-//! [`crate::pi::reducer`]) writes into it, and keeps what only its agent
+//! shows it ([`data`]). Agent-neutral: an agent's reducer (each
+//! backend's, dispatched by [`crate::agent::AgentLine::apply`]) writes into it, and keeps what only its agent
 //! has (pi's status line, extension state and queue) in the transcript's
 //! agent state ([`AgentState`]), from which the backend makes the
 //! `$.current` sections ([`crate::agent::AgentData`]).
@@ -348,8 +348,9 @@ pub enum Block {
 }
 
 impl Transcript {
-    /// An empty transcript of pi's format (the only agent so far; see
-    /// [`Transcript::for_agent`]).
+    /// An empty transcript of the default format ([`AgentState::default`]:
+    /// the one a process's transcript, which holds only notices, and no
+    /// open session use); an agent's is [`Transcript::for_agent`].
     pub fn new() -> Self {
         Self::default()
     }
@@ -427,7 +428,7 @@ impl Transcript {
 
     /// The lines applied next start inside the output, where whether a run
     /// is active is not known (a read-only replay of its end). The first run
-    /// boundary tells, as pi's [`crate::pi::reducer::scan_dialogs`] infers
+    /// boundary tells, as pi's reducer (and its `scan_dialogs`) infers
     /// it: an `agent_start`
     /// means none was, an `agent_settled` that one was, so the dialogs
     /// asked before it were that run's and close with it.

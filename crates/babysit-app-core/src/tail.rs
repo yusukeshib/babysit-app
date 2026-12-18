@@ -13,14 +13,14 @@
 //! last line ends. More is read on demand, when the view is scrolled to its
 //! top, with [`fetch_earlier`] and [`fetch_earlier_log`]. Every later line
 //! is applied as it comes. A deck session that runs starts its transcript
-//! with the same window ([`crate::pi::sync`]).
+//! with the same window ([`crate::agent::run_attached`]).
 //!
 //! Nothing here knows an agent's format: what a transcript leaves out is
 //! passed in (a [`LogFilter`]'s `skip`), and its lines go to the caller as
 //! read.
 //!
 //! A transcript is read leaving out the records its reducer ignores
-//! (the transcript format's: [`crate::pi::TRANSCRIPT_SKIP`] for pi;
+//! (the transcript format's: [`crate::agent::AgentId::transcript_skip`];
 //! `babysit log --skip-json`, babysit 0.30.0), which
 //! arrive as skip markers counted at their original length
 //! ([`TailReader::with_markers`]); earlier output also stops at its end
@@ -597,7 +597,7 @@ pub(crate) async fn finish_log<T: Transport>(
 /// line that starts at or after the first line boundary at where reading
 /// started and starts before `until`, but the lines `skip` matches
 /// ([`LogFilter::skip`], when the host's babysit can: a transcript's
-/// format says which, e.g. [`crate::pi::TRANSCRIPT_SKIP`]).
+/// format says which, e.g. [`crate::agent::AgentId::transcript_skip`]).
 ///
 /// A read-only view whose lines start at `until` dropped exactly the
 /// lines starting before `until`, so these frames are what it lacks.
@@ -708,7 +708,7 @@ impl Earlier {
 pub const MAX_WINDOW_SPAN: u64 = 64 * 1024 * 1024;
 
 /// The lines a transcript shows that start before `until`, about `step`
-/// bytes of them: a window ([`crate::pi::sync`], [`drive_tail`]) or one
+/// bytes of them: a window ([`crate::agent::run_attached`], [`drive_tail`]) or one
 /// step of loading earlier output ([`fetch_earlier`]).
 ///
 /// It reads the last `step` bytes before `until` ([`read_earlier`]), then
@@ -955,7 +955,7 @@ pub enum TailMode {
     /// Records of the transcript's format, as read ([`Event::Line`]),
     /// leaving out the lines `skip` matches ([`LogFilter::skip`]): those
     /// the format's reducer ignores, chosen by the caller (e.g.
-    /// [`crate::pi::TRANSCRIPT_SKIP`]).
+    /// [`crate::agent::AgentId::transcript_skip`]).
     Transcript { skip: &'static [&'static str] },
     /// Plain text without escapes ([`Event::LogLine`]).
     Log,
@@ -997,7 +997,7 @@ pub const RESUME_MAX_BYTES: u64 = 1024 * 1024;
 /// away): a running session until it exits, one that `end` already says
 /// has ended only to the current end of its output. Reports
 /// [`Event::Tail`] once reading starts, then lines, offsets and connection
-/// states, as [`crate::pi::sync::run_session`] does. A transcript starts
+/// states, as the attached driver ([`crate::agent::run_attached`]) does. A transcript starts
 /// with its window ([`read_window`]: [`Event::Tail`] says where it starts,
 /// its lines follow), and reading goes on from where its last line ends,
 /// so no line is lost or sent twice at the join. When the session ends

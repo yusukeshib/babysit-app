@@ -1,7 +1,7 @@
 //! What the drivers report to the engine ([`Update`]), whatever the
 //! session runs: the read-only driver ([`crate::tail`]) reports the
 //! generic [`crate::driver::Event`]s it is made from, and the attached
-//! driver of a controlled session (pi's, [`crate::pi::sync`]) its own
+//! driver of a controlled session ([`crate::agent::run_attached`]) its own
 //! steps besides ([`Update::Window`], [`Update::Synced`],
 //! [`Update::Dialogs`], [`Update::Resumed`]).
 //!
@@ -88,7 +88,7 @@ pub enum Update {
         start: u64,
     },
     /// Attached again to resume a transcript kept before (see
-    /// [`crate::pi::sync::Start::resume`]), and the attachment works: it continues with the
+    /// [`crate::agent::run_attached`]'s `resume`), and the attachment works: it continues with the
     /// lines from its offset. The connection is live from here on.
     Resumed,
 }

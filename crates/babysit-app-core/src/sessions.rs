@@ -123,7 +123,7 @@ pub fn new_session_spec(host: &str) -> RunSpec {
     RunSpec {
         host: host.to_owned(),
         id: Some(new_session_id()),
-        command: crate::pi::detect::pi_command(),
+        command: crate::agent::new_session_command(),
     }
 }
 

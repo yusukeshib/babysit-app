@@ -2477,8 +2477,8 @@ pub(super) struct Pushed {
 /// front.
 ///
 /// Only what a rebuild needs is kept, as the agent says of each line
-/// ([`Keep`]): the records a transcript omits are not (for pi,
-/// [`crate::pi::omitted`]: its window and earlier output are read without
+/// ([`Keep`]): the records a transcript omits are not (see
+/// [`crate::agent::AgentId::transcript_skip`]: its window and earlier output are read without
 /// them), and the
 /// `message_update` lines of a message go once its `message_end` is kept
 /// (that replaces the item its `message_start` made with the whole
@@ -3130,7 +3130,7 @@ mod tests {
     }
 
     /// A history leaves out the records a transcript omits (pi's
-    /// [`crate::pi::omitted`], e.g. the `toolResult` messages), and its
+    /// `TRANSCRIPT_SKIP`, e.g. the `toolResult` messages), and its
     /// rebuild shows the same as the live transcript.
     #[test]
     fn a_history_leaves_out_omitted_records() {
