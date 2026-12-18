@@ -72,6 +72,28 @@ pub fn is_openable(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| OPENABLE_SCHEMES.contains(&u.scheme()))
 }
 
+/// The file a link names when its target is a path on the session's host
+/// rather than a URL: absolute (`/a/b.png`), from the home directory
+/// (`~/a/b.png`) or relative to the session's working directory
+/// (`a/b.png`), percent-decoded (`a%20b.png` is `a b.png`). Clicked in a
+/// session's view, the app downloads it and opens it, as a file a tool
+/// names. `None` for a URL (it has a scheme), an anchor or query of the
+/// page (`#x`, `?x`), a network-path reference (`//host/x`), or a path
+/// that is empty or holds control characters.
+pub fn file_path(target: &str) -> Option<String> {
+    let target = target.trim();
+    if Url::parse(target) != Err(url::ParseError::RelativeUrlWithoutBase)
+        || target.starts_with(['#', '?'])
+        || target.starts_with("//")
+    {
+        return None;
+    }
+    let path = percent_encoding::percent_decode_str(target)
+        .decode_utf8()
+        .ok()?;
+    (!path.is_empty() && !path.chars().any(char::is_control)).then(|| path.into_owned())
+}
+
 /// Parses a `babysit://` URL.
 pub fn parse(url: &str) -> Result<Link, LinkError> {
     let url = Url::parse(url).map_err(|e| LinkError::Malformed(e.to_string()))?;
@@ -305,6 +327,39 @@ mod tests {
             "",
         ] {
             assert!(!is_openable(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn file_paths() {
+        for (target, path) in [
+            ("/Users/me/a.png", "/Users/me/a.png"),
+            ("~/.box/w/tmp/preview/a.png", "~/.box/w/tmp/preview/a.png"),
+            ("tmp/a.png", "tmp/a.png"),
+            ("./a.png", "./a.png"),
+            ("../a.png", "../a.png"),
+            (" /a b.png ", "/a b.png"),
+            ("/a%20b%E3%81%82.png", "/a bあ.png"),
+            ("/a#b.png", "/a#b.png"),
+            ("-x.png", "-x.png"),
+        ] {
+            assert_eq!(file_path(target).as_deref(), Some(path), "{target}");
+        }
+        for target in [
+            "https://example.com/a.png",
+            "babysit://open?session=s",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:a@b.c",
+            "//example.com/a.png",
+            "#heading",
+            "?q",
+            "",
+            "  ",
+            "/a%0Ab",
+            "/a%FF",
+        ] {
+            assert_eq!(file_path(target), None, "{target}");
         }
     }
 

@@ -23,6 +23,8 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url = "2"
+# Percent-encoded file paths in markdown links (`link::file_path`).
+percent-encoding = "2"
 # Line diffs of edits (`edit_diff`).
 similar = "2.7"
 

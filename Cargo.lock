@@ -661,6 +661,7 @@ dependencies = [
  "event-listener",
  "futures",
  "libc",
+ "percent-encoding",
  "piper",
  "schemars",
  "serde",
