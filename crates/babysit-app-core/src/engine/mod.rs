@@ -452,6 +452,10 @@ impl Engine {
                 self.set_group_by(value);
                 Ok(())
             }
+            Action::SetSortBy { value } => {
+                self.set_sort_by(value);
+                Ok(())
+            }
             Action::ToggleGroup { group } => {
                 self.toggle_group(group);
                 Ok(())

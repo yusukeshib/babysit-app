@@ -22,7 +22,7 @@ use super::View;
 use crate::agent::DialogAnswer;
 use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
-use crate::sessions::{Direction, GroupBy, SessionGroup};
+use crate::sessions::{Direction, GroupBy, SessionGroup, SortBy};
 use crate::transport::SessionRef;
 use crate::ui::DataUses;
 
@@ -233,6 +233,13 @@ pub enum Action {
     SetGroupBy {
         value: GroupBy,
     },
+    /// Order the rows of each sidebar section newest first (`recent`, the
+    /// default) or by label (`label`). Saved in the state file
+    /// (`sort_by`); not part of the filter, so [`Action::ResetFilter`]
+    /// keeps it.
+    SetSortBy {
+        value: SortBy,
+    },
     /// Open or close the sidebar section of the type `group` (when
     /// grouped by type). Saved in the state file (`collapsed_groups`),
     /// apart from the hosts' sections.
@@ -355,6 +362,7 @@ impl Action {
             | Action::ResetFilter
             | Action::ToggleHost { .. }
             | Action::SetGroupBy { .. }
+            | Action::SetSortBy { .. }
             | Action::ToggleGroup { .. }
             | Action::SetCollapsible { .. }
             | Action::HideHost { .. }

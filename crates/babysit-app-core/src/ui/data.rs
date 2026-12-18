@@ -29,7 +29,7 @@ use super::path::Segment;
 use crate::engine::data::{CurrentData, DeckData, HiddenHostItem, ScreenData, SessionData};
 use crate::filter::FilterData;
 use crate::host_labels::HostItem;
-use crate::sessions::{GroupBy, SidebarItem};
+use crate::sessions::{GroupBy, SidebarItem, SortBy};
 use crate::tail::LogData;
 use crate::transport::SessionRef;
 
@@ -85,10 +85,10 @@ pub struct DataModel {
     /// The sidebar, by `$.group_by`. By host: per host (`local`, then
     /// `babysit hosts`, then other hosts seen; only the filter's hosts
     /// when it names some) a `host` item, then that host's sessions that
-    /// pass `$.filter`, by kind, newest first. By type: per type of
+    /// pass `$.filter`, by kind, then in `$.sort_by` order. By type: per type of
     /// session that the filter's kinds show (agents: deck and claude,
     /// subagents: pi_rpc, processes: process) a `group` item, then its
-    /// sessions that pass `$.filter` on those hosts, newest first. A
+    /// sessions that pass `$.filter` on those hosts, in `$.sort_by` order. A
     /// section's sessions are left out while it is closed. Kept current
     /// from each host's `babysit events` (or `babysit list` every 5 s
     /// where a host has no events); a host's last rows are kept while it
@@ -100,6 +100,12 @@ pub struct DataModel {
     group_by: GroupBy,
     /// `group_by` is `kind`.
     group_by_kind: bool,
+    /// How each section of `sessions` is ordered: `recent` (newest first,
+    /// the default) or `label` (by title, else id, A to Z); set with
+    /// `set_sort_by`, saved in `~/.config/babysit-app/state.json`.
+    sort_by: SortBy,
+    /// `sort_by` is `label`.
+    sort_by_label: bool,
     /// The session list filter (persisted in `~/.config/babysit-app/state.json`).
     filter: FilterData<'static>,
     /// The open process session's Log view.

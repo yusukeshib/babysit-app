@@ -23,7 +23,7 @@ use super::{Engine, Reply, StateFile, now_secs};
 use crate::driver::NoticeLevel;
 use crate::filter::{Filter, HostState, SavedSession, SavedState};
 use crate::host_labels::HostLabels;
-use crate::sessions::{self, Direction, GroupBy, POLL_INTERVAL, SessionGroup};
+use crate::sessions::{self, Direction, GroupBy, POLL_INTERVAL, SessionGroup, SortBy};
 use crate::transport::{
     LabelChange, RemoteHost, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
@@ -162,6 +162,8 @@ pub(super) struct SessionList {
     pub(super) collapsed_hosts: Vec<String>,
     /// How the sidebar is divided: by host or by type (persisted).
     pub(super) group_by: GroupBy,
+    /// How each sidebar section's rows are ordered (persisted).
+    pub(super) sort_by: SortBy,
     /// Types of session whose sidebar section is closed, by
     /// [`SessionGroup::as_str`] (persisted).
     pub(super) collapsed_groups: Vec<String>,
@@ -231,6 +233,7 @@ impl SessionList {
             state_file,
             collapsed_hosts: state.collapsed_hosts,
             group_by: state.group_by,
+            sort_by: state.sort_by,
             collapsed_groups: state.collapsed_groups,
             collapsibles: state.collapsibles,
             process_view: state.process_view,
@@ -468,6 +471,7 @@ impl SessionList {
     pub(super) fn sections(&self) -> sessions::Sections<'_> {
         sessions::Sections {
             group_by: self.group_by,
+            sort_by: self.sort_by,
             collapsed_hosts: &self.collapsed_hosts,
             collapsed_groups: &self.collapsed_groups,
             kinds: &self.filter.kinds,
@@ -495,6 +499,7 @@ impl SessionList {
             filter: self.filter.clone(),
             collapsed_hosts: self.collapsed_hosts.clone(),
             group_by: self.group_by,
+            sort_by: self.sort_by,
             collapsed_groups: self.collapsed_groups.clone(),
             last_session: self.last_session.as_ref().map(|s| SavedSession {
                 host: s.host.clone(),
@@ -925,6 +930,15 @@ impl Engine {
     pub(super) fn set_group_by(&mut self, group_by: GroupBy) {
         if self.list.group_by != group_by {
             self.list.group_by = group_by;
+            self.save_state();
+        }
+    }
+
+    /// Orders each sidebar section's rows newest first or by label.
+    /// Saved.
+    pub(super) fn set_sort_by(&mut self, sort_by: SortBy) {
+        if self.list.sort_by != sort_by {
+            self.list.sort_by = sort_by;
             self.save_state();
         }
     }
