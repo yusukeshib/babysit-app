@@ -1110,6 +1110,9 @@ mod tests {
         assert!(grouped.to_json().contains(r#""group_by": "kind""#));
         let host = parse(r#"{"group_by": "host"}"#).unwrap();
         assert_eq!(host, SavedState::default());
+        let by_parent = parse(r#"{"group_by": "parent"}"#).unwrap();
+        assert_eq!(by_parent.group_by, GroupBy::Parent);
+        assert!(by_parent.to_json().contains(r#""group_by": "parent""#));
         // A filter saved with the kinds named after the agent (earlier
         // versions) is migrated to the roles: pi's agents and subagents
         // are the default's kinds now.

@@ -445,10 +445,12 @@ pub enum ActionSpec {
     },
     /// Divide the sidebar (`$.sessions`) into a section per host (`host`,
     /// the default) or per type of session (`kind`: agents, subagents,
-    /// processes); `$.group_by` and `$.group_by_kind` tell which.
+    /// processes), or list it without sections, each session under its
+    /// parent (`parent`); `$.group_by`, `$.group_by_host`,
+    /// `$.group_by_kind` and `$.group_by_parent` tell which.
     /// Persisted; not part of the filter (`reset_filter` keeps it).
     SetGroupBy {
-        /// host or kind.
+        /// host, kind or parent.
         value: Bound<GroupBy>,
     },
     /// Order the rows of each sidebar section (`$.sessions`) newest first
@@ -1547,7 +1549,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::SetGroupBy { value } => Engine(Action::SetGroupBy {
             value: value
                 .eval(scope)
-                .map_err(|v| format!("set_group_by: {v} is not a grouping (host, kind)"))?,
+                .map_err(|v| format!("set_group_by: {v} is not a grouping (host, kind, parent)"))?,
         }),
         ActionSpec::SetSortBy { value } => Engine(Action::SetSortBy {
             value: value
@@ -1820,7 +1822,7 @@ mod tests {
                 true,
                 ArgKind::Choice {
                     what: "group by".into(),
-                    values: ["host", "kind"].map(String::from).to_vec(),
+                    values: ["host", "kind", "parent"].map(String::from).to_vec(),
                     template: true
                 }
             )]
@@ -2625,8 +2627,14 @@ mod tests {
             }
         );
         assert_eq!(
+            engine(resolve(&group_by("parent"), cx(scope, None))),
+            Action::SetGroupBy {
+                value: GroupBy::Parent
+            }
+        );
+        assert_eq!(
             resolve(&group_by("{{ $.input.bad }}"), cx(scope, None)),
-            Err("set_group_by: `movie` is not a grouping (host, kind)".into())
+            Err("set_group_by: `movie` is not a grouping (host, kind, parent)".into())
         );
         assert!(
             ActionProp::parse(json!({"name": "set_group_by", "value": "type"}))

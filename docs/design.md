@@ -125,20 +125,23 @@ skipped.
   (200 to 480 pt), and the width is remembered across restarts. One
   collapsible section per host (This Mac, then tailnet hosts). Within a
   host, agents the app started come first, then subagents, then
-  processes, each group newest first or by label (no group headers). A session
-  nests one level under its parent if the parent is shown on that host.
-  Siblings keep the same sort order. Sessions in a parent cycle and
-  their descendants appear last, without nesting. Group By in the
-  filter menu switches between Host (that, the default) and Type: one
+  processes, each group newest first or by label (no group headers). Group By in the
+  filter menu switches between Host (that, the default), Type and Parent. Type: one
   collapsible section per type of session, Agents (pi and Claude
   sessions), Subagents and Processes, each of the sessions of every host
   shown, newest first or by label; a type shows when the filter shows one of its
   kinds, even with no session. Its header is the chevron, the type's
   name and, closed, the count, without the host's menu; each row then
-  names its host after the title, in the tertiary style. The choice and
+  names its host after the title, in the tertiary style. Parent: one list
+  without headers, the sessions of every host shown ordered as within a
+  host, each nested one level under its parent's row if the parent is
+  shown, on any host (on the session's own host first when several
+  have its id). Siblings keep the same sort order. Sessions in a parent
+  cycle and their descendants appear last, without nesting. Rows name
+  their host as grouped by type. The choice and
   which type sections are closed are remembered across restarts (Reset
   Filter keeps them), and ⌘↑ / ⌘↓ go through the rows in the order shown
-  either way. A row is one
+  for each choice. A row is one
   line: the kind icon (a robot for an agent, two linked nodes for a
   subagent, a terminal for a process), the session title (babysit
   `title`, e.g. a description its starter gave or the first prompt), else its
@@ -170,8 +173,8 @@ skipped.
   messages about what failed on a host keep its own name. While the
   pointer is over a host header, a `+` appears that starts a session on
   that host at once, in its home folder. The `+` at the right of the
-  sidebar's titlebar (shown whether the sidebar is grouped by Host or
-  by Type), ⌘N and File > New Session open the New Session sheet, which
+  sidebar's titlebar (shown whether the sidebar is grouped by Host,
+  Type or Parent), ⌘N and File > New Session open the New Session sheet, which
   (on the Mac as on iOS) chooses the host in a drop-down: the open
   session's, else none (Create is disabled until one is chosen); Cancel,
   Esc or a click outside closes it. A session

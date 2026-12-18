@@ -31,14 +31,16 @@ use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
 /// The top-level keys of the data model, in order (see [`Engine::key_value`]).
-pub(super) const DATA_KEYS: [&str; 16] = [
+pub(super) const DATA_KEYS: [&str; 18] = [
     "session",
     "current",
     "children",
     "children_summary",
     "sessions",
     "group_by",
+    "group_by_host",
     "group_by_kind",
+    "group_by_parent",
     "sort_by",
     "sort_by_label",
     "filter",
@@ -614,7 +616,9 @@ impl Engine {
             "children_summary" => Value::from(self.children_summary()),
             "sessions" => self.sessions_value(shown.get_or_insert_with(rows)),
             "group_by" => to_value(self.list.group_by),
+            "group_by_host" => Value::from(self.list.group_by == sessions::GroupBy::Host),
             "group_by_kind" => Value::from(self.list.group_by == sessions::GroupBy::Kind),
+            "group_by_parent" => Value::from(self.list.group_by == sessions::GroupBy::Parent),
             "sort_by" => to_value(self.list.sort_by),
             "sort_by_label" => Value::from(self.list.sort_by == sessions::SortBy::Label),
             "filter" => self.filter_value(shown.get_or_insert_with(rows)),

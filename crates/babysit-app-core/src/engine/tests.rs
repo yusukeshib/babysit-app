@@ -2465,7 +2465,9 @@ fn sidebar_grouped_by_type() {
     deck.show_all();
     let d = deck.data();
     assert_eq!(d["group_by"], "host");
+    assert_eq!(d["group_by_host"], true);
     assert_eq!(d["group_by_kind"], false);
+    assert_eq!(d["group_by_parent"], false);
     let key = |r: &SessionRef| format!("{}/{}", r.host, r.id);
     let mut by_host: Vec<String> = row_refs(&d).iter().map(key).collect();
     by_host.sort();
@@ -2474,6 +2476,7 @@ fn sidebar_grouped_by_type() {
         .unwrap();
     let d = deck.data();
     assert_eq!(d["group_by"], "kind");
+    assert_eq!(d["group_by_host"], false);
     assert_eq!(d["group_by_kind"], true);
     let items = d["sessions"].as_array().unwrap();
     let heads: Vec<&str> = items
@@ -2532,6 +2535,22 @@ fn sidebar_grouped_by_type() {
     assert_eq!(d["sessions"][0]["key"], "group:agents");
     assert_eq!(d["sessions"][0]["collapsed"], true);
     assert_eq!(walk(&deck, "next"), open);
+
+    // By parent: one list without headings, with the same rows.
+    deck.act(json!({"name": "set_group_by", "value": "parent"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["group_by"], "parent");
+    assert_eq!(d["group_by_parent"], true);
+    assert_eq!(d["group_by_kind"], false);
+    let items = d["sessions"].as_array().unwrap();
+    assert!(items.iter().all(|i| i["kind"] == "session"));
+    let rows = row_refs(&d);
+    let mut by_parent: Vec<String> = rows.iter().map(key).collect();
+    by_parent.sort();
+    assert_eq!(by_parent, by_host);
+    walk(&deck, "previous");
+    assert_eq!(walk(&deck, "next"), rows[1..]);
 
     // Back to hosts: the hosts' sections again.
     deck.act(json!({"name": "set_group_by", "value": "host"}))

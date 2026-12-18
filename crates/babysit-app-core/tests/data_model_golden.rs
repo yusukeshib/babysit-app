@@ -75,7 +75,9 @@
 //! filter's kinds `agent` and `subagent`; nothing else changed), and for
 //! `$.session.is_claude` replaced by `$.session.can_dequeue` (nothing else
 //! changed), and for the item kind `extension_ui` renamed `request`
-//! (nothing else changed).
+//! (nothing else changed), and for the sidebar grouped by parent
+//! (`$.group_by_host` before and `$.group_by_parent` after
+//! `$.group_by_kind`; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 
