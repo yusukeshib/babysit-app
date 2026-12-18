@@ -88,8 +88,8 @@ enum UiCommand {
     },
     /// Print the built-in default definition.
     Default,
-    /// Render a definition to a PNG without a window: against recorded pi
-    /// RPC records (`--fixture`), or against the real babysit hosts as the
+    /// Render a definition to a PNG without a window: against a recorded
+    /// session's output (`--fixture`, pi's or Claude's, see `--agent`), or against the real babysit hosts as the
     /// app would show them now (`--live`).
     Render {
         file: PathBuf,
@@ -99,6 +99,10 @@ enum UiCommand {
         /// Session list for `$.sessions` (`babysit list --all-hosts --json`).
         #[arg(long, conflicts_with = "live")]
         sessions: Option<PathBuf>,
+        /// The agent whose output `--fixture` is: `pi` (RPC records) or
+        /// `claude` (Claude Code's stream-json).
+        #[arg(long, default_value = "pi", value_parser = ["pi", "claude"], conflicts_with = "live")]
+        agent: String,
         /// Read the session list (and `--session`) from babysit, with the
         /// app's saved filter, and render once it has loaded.
         #[arg(long)]
@@ -156,6 +160,7 @@ pub fn main() -> ExitCode {
                     file,
                     fixture,
                     sessions,
+                    agent,
                     live,
                     session,
                     wait,
@@ -171,7 +176,7 @@ pub fn main() -> ExitCode {
                     live_data(session.as_deref(), Duration::from_secs(wait), uses)?
                 } else {
                     let fixture = fixture.expect("clap requires --fixture without --live");
-                    let data = fixture_data(&fixture, sessions.as_deref(), uses)?;
+                    let data = fixture_data(&fixture, sessions.as_deref(), &agent, uses)?;
                     (data, engine::SessionHeader::default())
                 };
                 ui_render(definition, data, header, &out, width, height)
@@ -585,16 +590,22 @@ fn ready<T: 'static>(task: Task<T>) -> Result<T> {
 fn fixture_data(
     fixture: &Path,
     sessions: Option<&Path>,
+    agent: &str,
     uses: ui::DataUses,
 ) -> Result<serde_json::Value> {
     let bytes = std::fs::read(fixture).with_context(|| format!("reading {}", fixture.display()))?;
-    // A recorded pi session, shown as a deck session.
+    // A recorded session, shown as a controlled top-level agent's.
+    let agent = if agent == "claude" {
+        AgentId::Claude
+    } else {
+        AgentId::Pi
+    };
     let class = babysit_app_core::agent::SessionClass::Agent {
-        agent: AgentId::Pi,
+        agent,
         access: babysit_app_core::agent::Access::Control,
         child: false,
     };
-    let mut transcript = Transcript::for_agent(AgentId::Pi);
+    let mut transcript = Transcript::for_agent(agent);
     let mut framer = Framer::new(0);
     for frame in framer.push(&bytes) {
         transcript.apply_line(&frame.bytes);
@@ -606,8 +617,9 @@ fn fixture_data(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         class,
-        control: true,
-        keyed: false,
+        // pi's controlled sessions are attached; Claude's take keyed sends.
+        control: agent == AgentId::Pi,
+        keyed: agent == AgentId::Claude,
         state: ConnState::Live,
         offset: framer.offset(),
         catch_up: None,

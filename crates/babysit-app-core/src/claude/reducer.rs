@@ -1,9 +1,10 @@
 //! Claude Code's stream-json output into the common transcript
 //! ([`crate::transcript`]): `apply(&mut Transcript, &Line)`.
 //!
-//! - `system` / `init` (at the start of every turn): the model, the
-//!   effort when it names one, and the login (`apiKeySource` `none`: a
-//!   subscription), for the status line. Other `system` lines show raw.
+//! - `system` / `init` (printed at the start of every turn, right after
+//!   the prompt is written): a run starts; the model, the effort when it
+//!   names one, and the login (`apiKeySource` `none`: a subscription), for
+//!   the status line. It is a gray row ([`NOT_SHOWN_BY_CLAUDE`]).
 //! - `assistant`: its `text` and `thinking` blocks go into an assistant
 //!   item; the lines of one API message (one block each, sharing
 //!   `message.id`) go into the same item while nothing came after it (a
@@ -14,18 +15,27 @@
 //!   null, not a Task tool's sidechain) is the context in use.
 //! - `user`: each `tool_result` block finishes the tool item of its
 //!   `tool_use_id` (an error when `is_error`); its content becomes the
-//!   common transcript's content blocks. Text content (a prompt replayed
-//!   with `--replay-user-messages`, `isReplay`) is a user item.
+//!   common transcript's content blocks. Text content of a prompt
+//!   replayed with `--replay-user-messages` (`isReplay`) is a user item;
+//!   other user text (Claude's own, such as `[Request interrupted by user
+//!   for tool use]`) is a message of role `user`.
 //! - `result`: the run ends (`streaming` false, tools without a result
 //!   interrupted); its `total_cost_usd` is the status line's cost (the
 //!   process's so far, so a transcript read from the middle of the output
 //!   has it too), its `modelUsage[<model>].contextWindow` the context
-//!   window; an error result is an error notice.
+//!   window. A successful result is a gray row; an interrupted run's
+//!   (`terminal_reason` `aborted…`) an info notice `interrupted`; another
+//!   error result an error notice.
 //! - The first `assistant` or `user` line after the run ended starts one
-//!   (`streaming`).
-//! - `stream_event` and `rate_limit_event` are ignored ([`super::IGNORED`]);
-//!   anything else (other types, `control_request`, …) shows raw, grouped
-//!   by `type` as pi's unknown records are. A line that is not a JSON
+//!   (`streaming`) too, for output read from a turn's middle.
+//! - Gray rows, as Claude's own interface does not show them: `system`
+//!   `hook_started`, `hook_response` that succeeded (exit code 0, nothing
+//!   on stderr), `task_started`, `task_notification`, `thinking_tokens`;
+//!   `rate_limit_event` whose status is `allowed`; `control_response`.
+//! - `stream_event` is ignored ([`super::IGNORED`]); anything else (other
+//!   types and `system` subtypes, a failing hook, a rate limit that is not
+//!   `allowed`, `control_request`, …) shows raw, grouped by `type` (a
+//!   `system` record by `system/<subtype>`). A line that is not a JSON
 //!   object is a text item.
 
 use std::collections::HashMap;
@@ -37,6 +47,9 @@ use crate::agent::status::{Context, FooterData, StatsData, cost_text, stats_span
 use crate::agent::{AgentData, AgentState, ModelChoice, ModelSettingsData, ThinkingChoice};
 use crate::driver::NoticeLevel;
 use crate::transcript::{Block, ItemBody, ToolItem, ToolPhase, Transcript};
+
+/// Why the gray rows of a Claude transcript are gray.
+const NOT_SHOWN_BY_CLAUDE: &str = "not shown by Claude";
 
 /// What only a Claude transcript keeps besides its items.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -157,7 +170,8 @@ impl Transcript {
         }
     }
 
-    /// An `assistant` or `user` line: a run starts unless one is going on.
+    /// `system` / `init`, or an `assistant` or `user` line: a run starts
+    /// unless one is going on.
     fn claude_run_starts(&mut self) {
         self.streaming = true;
     }
@@ -261,7 +275,15 @@ impl Transcript {
             }
         }
         if let Some(text) = super::message_text(message) {
-            self.push(ItemBody::User { text });
+            if raw["isReplay"] == true {
+                self.push(ItemBody::User { text });
+            } else {
+                self.push(ItemBody::Message {
+                    role: "user".to_owned(),
+                    text,
+                    raw: raw.clone(),
+                });
+            }
         }
     }
 
@@ -306,7 +328,14 @@ impl Transcript {
         self.settle();
         let subtype = raw["subtype"].as_str().unwrap_or("");
         let failed = raw["is_error"].as_bool().unwrap_or(false) || subtype != "success";
-        if failed {
+        let aborted = raw["terminal_reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("aborted"));
+        if !failed {
+            self.push_quiet(raw.clone(), NOT_SHOWN_BY_CLAUDE);
+        } else if aborted {
+            self.push_notice(NoticeLevel::Info, "interrupted");
+        } else {
             let why = raw["result"]
                 .as_str()
                 .filter(|r| !r.is_empty())
@@ -354,6 +383,23 @@ fn result_content(content: &Value) -> Value {
     }
 }
 
+/// A record Claude's own interface does not show and that changes nothing
+/// else here (see the [module](self)): a gray row.
+fn quiet(raw: &Value) -> bool {
+    match raw["type"].as_str() {
+        Some("system") => match raw["subtype"].as_str() {
+            Some("hook_started" | "task_started" | "task_notification" | "thinking_tokens") => true,
+            Some("hook_response") => {
+                raw["exit_code"] == 0 && raw["stderr"].as_str().is_none_or(str::is_empty)
+            }
+            _ => false,
+        },
+        Some("rate_limit_event") => raw["rate_limit_info"]["status"] == "allowed",
+        Some("control_response") => true,
+        _ => false,
+    }
+}
+
 /// Applies one line to the transcript.
 pub fn apply(t: &mut Transcript, line: &Line) {
     let raw = match line {
@@ -365,6 +411,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
     };
     match raw.get("type").and_then(Value::as_str) {
         Some("system") if raw["subtype"] == "init" => {
+            t.claude_run_starts();
             if let Some(m) = raw["model"].as_str().filter(|m| !m.is_empty()) {
                 t.claude_mut().model = Some(m.to_owned());
             }
@@ -375,7 +422,9 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                 let effort = raw["effort"].as_str().filter(|e| !e.is_empty());
                 t.claude_mut().effort = effort.map(str::to_owned);
             }
+            t.push_quiet((**raw).clone(), NOT_SHOWN_BY_CLAUDE);
         }
+        Some(_) if quiet(raw) => t.push_quiet((**raw).clone(), NOT_SHOWN_BY_CLAUDE),
         Some("assistant") => t.claude_assistant_line(raw),
         Some("user") => t.claude_user_line(raw),
         Some("result") => t.claude_result_line(raw),

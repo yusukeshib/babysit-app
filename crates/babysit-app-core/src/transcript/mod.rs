@@ -560,6 +560,13 @@ pub fn one_line(s: &str, max: usize) -> String {
 /// headed with its role.
 pub(crate) fn raw_label(record: &Value) -> String {
     let ty = record.get("type").and_then(Value::as_str);
+    // Claude Code's `system` records differ by `subtype` (`init`, hooks,
+    // tasks): each its own group. (pi has no `system` records.)
+    if ty == Some("system")
+        && let Some(sub) = record.get("subtype").and_then(Value::as_str)
+    {
+        return format!("system/{sub}");
+    }
     if ty == Some("entry_appended")
         && let Some(entry) = record
             .get("entry")

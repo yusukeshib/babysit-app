@@ -1,6 +1,8 @@
-//! The Claude reducer on the hand-written stream-json fixture
-//! (`tests/fixtures/claude-session.jsonl`, see its README: not captured
-//! from a real CLI) and on single lines.
+//! The Claude reducer on stream-json output recorded from Claude Code
+//! 2.1.352 (`tests/fixtures/claude-real-*.jsonl`, see
+//! `claude-real.README.md`), on the hand-written fixture
+//! (`tests/fixtures/claude-session.jsonl`, see its README) and on single
+//! lines.
 
 use serde_json::{Value, json};
 
@@ -16,6 +18,15 @@ fn transcript(lines: &[&str]) -> Transcript {
         t.apply_line(l.as_bytes());
     }
     t
+}
+
+const REAL_PLAIN: &str = include_str!("../../../tests/fixtures/claude-real-plain.jsonl");
+const REAL_REPLAY: &str = include_str!("../../../tests/fixtures/claude-real-replay.jsonl");
+const REAL_QUEUED: &str =
+    include_str!("../../../tests/fixtures/claude-real-queued-interrupt.jsonl");
+
+fn real(text: &str) -> Transcript {
+    transcript(&text.lines().collect::<Vec<_>>())
 }
 
 fn session() -> Transcript {
@@ -51,7 +62,13 @@ fn shape(t: &Transcript) -> Vec<String> {
                 t.phase,
                 if t.is_error { " error" } else { "" }
             ),
-            ItemBody::Raw { records, .. } => format!("raw {}", records[0]["type"]),
+            ItemBody::Raw { records, quiet, .. } => format!(
+                "{} {} x{}",
+                if *quiet { "quiet" } else { "raw" },
+                crate::transcript::raw_label(&records[0]),
+                records.len()
+            ),
+            ItemBody::Message { role, text, .. } => format!("{role} message: {text}"),
             ItemBody::Text { text } => format!("text: {text}"),
             ItemBody::Notice { level, text, .. } => format!("{level:?}: {text}"),
             other => format!("{other:?}"),
@@ -63,24 +80,31 @@ fn shape(t: &Transcript) -> Vec<String> {
 /// message in one assistant item until a tool call comes between, tool
 /// items finished by their results (an error when `is_error`), a tool
 /// still running when an error result ends the run interrupted, the
-/// omitted partial messages left out, a rate limit event and another
-/// `system` line raw, and the error result as a notice.
+/// omitted partial messages left out, `init` and a successful result as
+/// gray rows, a rate limit event whose status is not `allowed` and
+/// another `system` line raw (by subtype), and the error result as a
+/// notice.
 #[test]
 fn the_fixture_becomes_the_common_transcript() {
     let t = session();
     assert_eq!(
         shape(&t),
         [
+            "quiet system/init x1",
             "user: List the files and read README.md",
             "assistant: thinking The user wants the files first. | text I'll list the files first.",
             "tool Bash toolu_01: Done",
-            "raw \"rate_limit_event\"",
+            "quiet rate_limit_event x1",
             "tool Read toolu_02: Done",
             "assistant: text There are two entries, README.md and src. README.md says: A small example.",
+            "quiet result x1",
+            "quiet system/init x1",
             "user: Delete src",
             "tool Bash toolu_03: Done error",
             "assistant: text I could not delete src: the permission was denied.",
-            "raw \"system\"",
+            "quiet result x1",
+            "raw system/compact_boundary x1",
+            "quiet system/init x1",
             "user: Keep going",
             "tool Bash toolu_04: Interrupted",
             "Error: the run failed: error_max_turns",
@@ -133,9 +157,7 @@ fn tool_items_have_their_input_and_result() {
     // `match.type` compares).
     let raw = t
         .items
-        .iter()
-        .filter(|i| matches!(i.body, ItemBody::Raw { .. }))
-        .nth(1)
+        .iter().rfind(|i| matches!(i.body, ItemBody::Raw { quiet: false, .. }))
         .unwrap()
         .to_value();
     assert_eq!(raw["type"], "system");
@@ -155,8 +177,9 @@ fn the_ignored_lines_change_nothing() {
     assert_eq!(transcript(&kept).items, all.items);
 }
 
-/// A run starts with the first prompt or assistant line after the last
-/// one ended, and ends with a `result`; `init` starts none.
+/// A run starts with `init` (the start of a turn) or, read from a turn's
+/// middle, the first prompt or assistant line after the last one ended,
+/// and ends with a `result`; Claude's own user text is a message.
 #[test]
 fn runs_start_with_their_first_line_and_end_with_the_result() {
     let mut t = Transcript::for_agent(AgentId::Claude);
@@ -164,8 +187,10 @@ fn runs_start_with_their_first_line_and_end_with_the_result() {
         &mut t,
         json!({"type": "system", "subtype": "init", "model": "m1"}),
     );
-    assert!(!t.streaming);
-    assert!(t.items.is_empty(), "init adds no item");
+    assert!(t.streaming);
+    assert_eq!(shape(&t), ["quiet system/init x1"]);
+    t.items.clear();
+    t.settle();
     apply(
         &mut t,
         json!({"type": "user", "isReplay": true,
@@ -187,9 +212,24 @@ fn runs_start_with_their_first_line_and_end_with_the_result() {
     // A string content is a user item too.
     apply(
         &mut t,
-        json!({"type": "user", "message": {"role": "user", "content": "plain"}}),
+        json!({"type": "user", "isReplay": true, "message": {"role": "user", "content": "plain"}}),
     );
-    assert_eq!(shape(&t), ["user: hi", "assistant: text a", "user: plain"]);
+    // Text Claude writes as the user (not a replayed prompt) is a message.
+    apply(
+        &mut t,
+        json!({"type": "user", "message": {"role": "user",
+            "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}}),
+    );
+    assert_eq!(
+        shape(&t),
+        [
+            "user: hi",
+            "quiet result x1",
+            "assistant: text a",
+            "user: plain",
+            "user message: [Request interrupted by user for tool use]",
+        ]
+    );
 }
 
 /// The lines of one message share an item only while it is the last one:
@@ -289,8 +329,8 @@ fn unknown_lines_text_and_error_results() {
     assert_eq!(
         shape(&t),
         [
-            "raw \"control_request\"",
-            "raw null",
+            "raw control_request x2",
+            "raw record x1",
             "text: Warning: something on stderr",
             "Error: the run failed: API Error: 500",
             "Error: the run failed: error_max_turns",
@@ -444,4 +484,115 @@ fn the_status_line_has_the_context_and_the_subscription() {
             "usage": {"input_tokens": 950000, "output_tokens": 1}}}),
     );
     assert_eq!(t.to_value()["stats"]["context_error"], true);
+}
+
+/// Recorded with `--replay-user-messages`: four tasks (a plain answer; a
+/// Bash call with a message written while it runs, taken into the turn;
+/// a Bash call interrupted; a plain answer), then an interrupt while idle.
+/// Hooks, `init`, successful results, tasks, an `allowed` rate limit and
+/// the interrupts' `control_response` are gray rows; prompts are user
+/// items; Claude's interrupt text is a user message, and the interrupted
+/// run an info notice, not an error.
+#[test]
+fn recorded_output_with_replayed_prompts() {
+    let t = real(REAL_REPLAY);
+    let shown: Vec<String> = shape(&t)
+        .into_iter()
+        .filter(|s| !s.starts_with("quiet "))
+        .map(|s| s.chars().take(48).collect())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "user: Reply with exactly: hello one",
+            "assistant: text hello one",
+            "user: Use the Bash tool to run `sleep 4; ls` in ",
+            "tool Bash toolu_019sugqkhxckedR5sxEVTpRo: Done",
+            "user: Also, at the end of your answer, add the w",
+            "assistant: text The files in the current directo",
+            "user: Use the Bash tool to run `sleep 30; echo f",
+            "tool Bash toolu_01LP3ietyE7MCyoXo3ZCremY: Done e",
+            "user message: [Request interrupted by user for t",
+            "Info: interrupted",
+            "user: Reply with exactly: hello four",
+            "assistant: text hello four",
+        ]
+    );
+    let quiet: Vec<String> = shape(&t)
+        .into_iter()
+        .filter(|s| s.starts_with("quiet "))
+        .collect();
+    assert_eq!(quiet[0], "quiet system/hook_started x2");
+    assert_eq!(quiet[1], "quiet system/hook_response x2");
+    assert!(quiet.contains(&"quiet rate_limit_event x1".to_owned()));
+    assert!(quiet.contains(&"quiet control_response x1".to_owned()));
+    assert!(quiet.contains(&"quiet system/task_started x1".to_owned()));
+    assert!(!t.items.iter().any(|i| matches!(
+        &i.body,
+        ItemBody::Raw { quiet: false, .. }
+            | ItemBody::Notice {
+                level: NoticeLevel::Error,
+                ..
+            }
+    )));
+    assert!(!t.streaming);
+    let v = t.to_value();
+    assert_eq!(v["stats"]["cost_text"], "$0.005 (sub)");
+    assert_eq!(v["stats"]["model_text"], "claude-haiku-5-5");
+    assert!(
+        v["stats"]["context_text"]
+            .as_str()
+            .unwrap()
+            .ends_with("%/1.0M")
+    );
+}
+
+/// Without `--replay-user-messages` Claude prints no prompt: only its
+/// answers, tools and own interrupt text show; the cost and context are
+/// the same as with it.
+#[test]
+fn recorded_output_without_replayed_prompts() {
+    let t = real(REAL_PLAIN);
+    assert!(
+        !t.items
+            .iter()
+            .any(|i| matches!(i.body, ItemBody::User { .. }))
+    );
+    let shown: Vec<String> = shape(&t)
+        .into_iter()
+        .filter(|s| {
+            !s.starts_with("quiet ") && !s.starts_with("tool ") && !s.starts_with("assistant")
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "user message: [Request interrupted by user for tool use]",
+            "Info: interrupted",
+        ]
+    );
+    let v = t.to_value();
+    assert_eq!(v["stats"]["cost_text"], "$0.005 (sub)");
+    assert_eq!(v["stats"]["context_text"], "3.2%/1.0M");
+}
+
+/// A message written while a tool runs, then an interrupt: the message is
+/// not taken back; it starts the next turn after the interrupt's result.
+/// Thinking token estimates are gray rows. A run starts at each `init`.
+#[test]
+fn recorded_output_with_a_message_queued_before_an_interrupt() {
+    let mut t = Transcript::for_agent(AgentId::Claude);
+    let mut streaming_at_init = Vec::new();
+    for l in REAL_QUEUED.lines() {
+        t.apply_line(l.as_bytes());
+        if l.contains("\"subtype\":\"init\"") {
+            streaming_at_init.push(t.streaming);
+        }
+    }
+    assert_eq!(streaming_at_init, [true, true]);
+    let s = shape(&t);
+    let at = |p: &str| s.iter().position(|x| x.starts_with(p)).unwrap();
+    assert!(at("Info: interrupted") < at("user: Then also say the word mango."));
+    assert!(s.contains(&"quiet system/thinking_tokens x2".to_owned()));
+    assert!(!t.streaming);
 }
