@@ -320,7 +320,8 @@ fn the_sections_have_the_model_and_the_cost() {
     assert_eq!(v["stats"]["cost_text"], "$0.034");
     assert_eq!(v["stats"]["line"], "$0.034  claude-opus-4-1");
     assert_eq!(v["stats"]["context_text"], "");
-    assert_eq!(v["footer"]["text"], "$0.034");
+    // As pi's footer starts: the cost, then a space before the context.
+    assert_eq!(v["footer"]["text"], "$0.034 ");
     assert_eq!(v["queue"]["pending"], false);
     assert_eq!(v["extension"]["visible"], false);
     assert_eq!(v["streaming"], false);

@@ -82,3 +82,25 @@ pub(crate) fn message_text(message: &Value) -> Option<String> {
     };
     (!text.is_empty()).then_some(text)
 }
+
+#[cfg(test)]
+mod independence {
+    /// The Claude backend uses nothing of pi's: what both need lives in
+    /// [`crate::agent`] (e.g. [`crate::agent::status`]).
+    #[test]
+    fn no_pi_imports() {
+        let sources = [
+            ("mod.rs", include_str!("mod.rs")),
+            ("agent.rs", include_str!("agent.rs")),
+            ("detect.rs", include_str!("detect.rs")),
+            ("reducer.rs", include_str!("reducer.rs")),
+            ("reducer/tests.rs", include_str!("reducer/tests.rs")),
+        ];
+        let needles = [concat!("crate", "::pi"), concat!("super::super", "::pi")];
+        for (file, text) in sources {
+            for needle in needles {
+                assert!(!text.contains(needle), "claude/{file} uses {needle}");
+            }
+        }
+    }
+}

@@ -28,17 +28,10 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::Line;
+use crate::agent::status::{FooterData, StatsData, stats_spans};
 use crate::agent::{AgentSections, AgentState, ModelChoice, ModelSettingsData, ThinkingChoice};
 use crate::driver::NoticeLevel;
-use crate::pi::state::{ExtensionState, FooterData, Queue, SpanData};
-use crate::pi::stats::StatsData;
 use crate::transcript::{Block, ItemBody, ToolItem, ToolPhase, Transcript};
-
-/// `null`, for the `state` section, which Claude has none of.
-static NULL: Value = Value::Null;
-/// No extension state and no queue: Claude has neither.
-static NO_EXTENSION: ExtensionState = ExtensionState::EMPTY;
-static NO_QUEUE: Queue = Queue::EMPTY;
 
 /// What only a Claude transcript keeps besides its items.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -91,25 +84,10 @@ impl ClaudeState {
 
     /// The `$.current` sections, in pi's shape: no `state`, extension or
     /// queue; the footer has the cost.
-    pub(crate) fn sections(&self) -> AgentSections<'_> {
+    pub(crate) fn sections(&self) -> AgentSections<'static> {
         let stats = self.stats_data();
-        let spans = (!stats.cost_text.is_empty())
-            .then(|| SpanData {
-                text: stats.cost_text.clone(),
-                url: None,
-                tint: None,
-                quiet: false,
-            })
-            .into_iter()
-            .collect();
-        AgentSections {
-            state: &NULL,
-            stats,
-            extension: NO_EXTENSION.data(),
-            footer: FooterData::from_spans(spans),
-            queue: NO_QUEUE.data(),
-            model_settings: self.model_settings(),
-        }
+        let footer = FooterData::from_spans(stats_spans(&stats));
+        AgentSections::status_only(stats, footer, self.model_settings())
     }
 
     /// `$.current.model_settings`: the model and the effort, without

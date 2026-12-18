@@ -38,6 +38,7 @@
 //! controlled session ([`run_attached`], pi's [`crate::pi::sync`]).
 
 pub mod detect;
+pub mod status;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -53,7 +54,8 @@ use crate::claude::ClaudeState;
 use crate::driver::EndSignal;
 pub use crate::pi::reducer::{DialogScan, OpenDialog};
 pub use crate::pi::rpc::DialogAnswer;
-use crate::pi::state::{ExtensionData, FooterData, PiState, QueueData};
+use self::status::{FooterData, StatsData};
+use crate::pi::state::{ExtensionData, ExtensionState, PiState, Queue, QueueData};
 pub use crate::pi::sync::Command;
 use crate::pi::sync::{Start, SyncState};
 use crate::transcript::Transcript;
@@ -550,7 +552,7 @@ pub struct AgentSections<'a> {
     /// Last `get_state` data from pi.
     pub state: &'a Value,
     /// pi's footer status line (tokens, cache, cost, context, model).
-    pub stats: crate::pi::stats::StatsData,
+    pub stats: StatsData,
     /// What extensions set with setStatus / setWidget / setTitle.
     pub extension: ExtensionData<'a>,
     /// The status line under the composer: pi's stats, then the
@@ -560,6 +562,30 @@ pub struct AgentSections<'a> {
     pub queue: QueueData<'a>,
     /// The model and thinking level, and the options the agent offers.
     pub model_settings: ModelSettingsData,
+}
+
+/// `null`, for the `state` section of an agent without one.
+static NULL: Value = Value::Null;
+static NO_EXTENSION: ExtensionState = ExtensionState::EMPTY;
+static NO_QUEUE: Queue = Queue::EMPTY;
+
+impl AgentSections<'static> {
+    /// The sections of an agent with a status line and model settings
+    /// only: no `state`, extension or queue.
+    pub(crate) fn status_only(
+        stats: StatsData,
+        footer: FooterData,
+        model_settings: ModelSettingsData,
+    ) -> Self {
+        AgentSections {
+            state: &NULL,
+            stats,
+            extension: NO_EXTENSION.data(),
+            footer,
+            queue: NO_QUEUE.data(),
+            model_settings,
+        }
+    }
 }
 
 /// `$.current.model_settings`: the session's model and thinking level, and

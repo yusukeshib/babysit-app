@@ -10,10 +10,10 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::agent::status::{FooterData, SpanData, StatsData, stats_spans};
 use crate::agent::{AgentSections, AgentState};
 use crate::ansi;
 use crate::transcript::{Transcript, one_line};
-use crate::ui::Tint;
 
 /// `null`, for fields that borrow a value that may be absent.
 static NULL: Value = Value::Null;
@@ -179,38 +179,6 @@ pub struct WidgetData<'a> {
     placement: &'static str,
 }
 
-/// `$.current.footer`: the status line under the composer (see
-/// [`PiState::footer_data`]).
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct FooterData {
-    /// The line's runs in order (show them with a `spans` node).
-    spans: Vec<SpanData>,
-    /// The line as plain text (empty: nothing to show).
-    text: String,
-}
-
-impl FooterData {
-    /// The line made of `spans`.
-    pub(crate) fn from_spans(spans: Vec<SpanData>) -> Self {
-        FooterData {
-            text: spans.iter().map(|s| s.text.as_str()).collect(),
-            spans,
-        }
-    }
-}
-
-/// A run of a `spans` node's text.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct SpanData {
-    pub text: String,
-    /// A link: clicking the text opens it.
-    pub url: Option<String>,
-    /// A system color that means something (e.g. orange for a warning).
-    pub tint: Option<Tint>,
-    /// Less important (a separator): tertiary label.
-    pub quiet: bool,
-}
-
 /// Pending steering and follow-up messages (`queue_update`).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct QueueData<'a> {
@@ -359,7 +327,7 @@ impl PiState {
     }
 
     /// `$.current.stats`: pi's footer status line.
-    pub fn stats_data(&self) -> crate::pi::stats::StatsData {
+    pub fn stats_data(&self) -> StatsData {
         crate::pi::stats::data(
             self.session_stats.as_ref(),
             self.state.as_ref(),
@@ -442,28 +410,8 @@ impl PiState {
     /// OSC 8 hyperlinks keep their URL.
     pub fn footer_data(&self) -> FooterData {
         let stats = self.stats_data();
-        let mut spans: Vec<SpanData> = Vec::new();
-        let plain = |text: String| SpanData {
-            text,
-            url: None,
-            tint: None,
-            quiet: false,
-        };
-        if !stats.cost_text.is_empty() {
-            spans.push(plain(format!("{} ", stats.cost_text)));
-        }
-        if !stats.context_text.is_empty() {
-            spans.push(SpanData {
-                tint: if stats.context_error {
-                    Some(Tint::Red)
-                } else if stats.context_warning {
-                    Some(Tint::Orange)
-                } else {
-                    None
-                },
-                ..plain(stats.context_text.clone())
-            });
-        }
+        let mut spans: Vec<SpanData> = stats_spans(&stats);
+        let plain = SpanData::plain;
         let ext = &self.extension;
         let groups = [
             ext.statuses.values().collect::<Vec<_>>(),
