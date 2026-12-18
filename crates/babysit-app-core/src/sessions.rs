@@ -5,7 +5,7 @@
 //! data model with [`sidebar_items`], in sections by host or by type
 //! ([`GroupBy`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -320,9 +320,7 @@ pub struct SessionRow<'a> {
     /// `host/id`.
     key: String,
     kind: SessionRowKind,
-    /// How many rows it is nested under: its parent's, that one's
-    /// parent's, and so on (see [`by_parent`]); 0 for a top-level row and
-    /// when grouped by type.
+    /// Nesting under parent rows. Zero at the top level and when grouped by type.
     depth: usize,
     /// deck (a top-level `pi --mode rpc`, no parent), pi_rpc (another
     /// `pi --mode rpc`: a child of another session, or behind a wrapper),
@@ -566,33 +564,34 @@ struct Section<'a> {
 /// A host's `rows` (in [`sorted`] order) with each session under the row
 /// of its parent, one level deeper, and a row's children in that order
 /// too. A session whose parent is no row here is top-level.
-fn by_parent<'a>(
-    rows: Vec<(SessionClass, &'a SessionInfo)>,
-) -> Vec<(SessionClass, &'a SessionInfo, usize)> {
-    type Row<'a> = (SessionClass, &'a SessionInfo);
-    fn place<'a>(
-        (class, s): Row<'a>,
-        depth: usize,
-        children: &HashMap<&str, Vec<Row<'a>>>,
-        out: &mut Vec<(SessionClass, &'a SessionInfo, usize)>,
-    ) {
+fn by_parent(rows: Vec<(SessionClass, &SessionInfo)>) -> Vec<(SessionClass, &SessionInfo, usize)> {
+    let mut children: HashMap<_, Vec<usize>> = rows
+        .iter()
+        .map(|(_, s)| (s.id.as_str(), Vec::new()))
+        .collect();
+    let mut stack = Vec::with_capacity(rows.len());
+    // Push roots and siblings in reverse so the stack yields them in sorted order.
+    for (i, (_, s)) in rows.iter().enumerate().rev() {
+        match s.parent.as_deref().and_then(|p| children.get_mut(p)) {
+            Some(siblings) => siblings.push(i),
+            None => stack.push((i, 0)),
+        }
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    while let Some((i, depth)) = stack.pop() {
+        let (class, s) = rows[i];
         out.push((class, s, depth));
-        for &child in children.get(s.id.as_str()).into_iter().flatten() {
-            place(child, depth + 1, children, out);
+        if let Some(indices) = children.remove(s.id.as_str()) {
+            stack.extend(indices.into_iter().map(|child| (child, depth + 1)));
         }
     }
-    let ids: HashSet<&str> = rows.iter().map(|(_, s)| s.id.as_str()).collect();
-    let mut tops = Vec::new();
-    let mut children: HashMap<&str, Vec<Row<'a>>> = HashMap::new();
-    for row in rows {
-        match row.1.parent.as_deref().filter(|p| ids.contains(p)) {
-            Some(parent) => children.entry(parent).or_default().push(row),
-            None => tops.push(row),
-        }
-    }
-    let mut out = Vec::new();
-    for top in tops {
-        place(top, 0, &children, &mut out);
+    // A parent cycle has no root. Show it and its descendants as flat rows.
+    if !children.is_empty() {
+        out.extend(
+            rows.into_iter()
+                .filter(|(_, s)| children.contains_key(s.id.as_str()))
+                .map(|(class, s)| (class, s, 0)),
+        );
     }
     out
 }
@@ -1476,26 +1475,24 @@ mod tests {
     #[test]
     fn sidebar_nests_sessions_under_their_parents_by_host() {
         let row = |id: &str, host: &str, hour: u32, parent: Option<&str>, cmd: &[&str]| {
-            json!({"id": id, "host": host, "state": "running", "parent": parent, "cmd": cmd,
-                "started_at": format!("2026-12-10T{hour:02}:00:00Z")})
+            SessionInfo::from_value(json!({
+                "id": id, "host": host, "state": "running", "parent": parent, "cmd": cmd,
+                "started_at": format!("2026-12-10T{hour:02}:00:00Z")
+            }))
+            .unwrap()
         };
-        let pi: &[&str] = &["pi", "--mode", "rpc"];
-        let sh: &[&str] = &["sleep", "9"];
-        let list = parse_list(
-            json!([
-                row("other", "local", 15, None, pi),
-                row("lead", "local", 10, None, pi),
-                row("sub1", "local", 11, Some("lead"), pi),
-                row("sub2", "local", 12, Some("lead"), pi),
-                row("p1", "local", 13, Some("sub1"), sh),
-                row("p2", "local", 9, Some("lead"), sh),
-                row("orphan", "local", 14, Some("gone"), sh),
-                row("remote", "ts://a", 16, Some("lead"), pi),
-            ])
-            .to_string()
-            .as_bytes(),
-        )
-        .unwrap();
+        let pi = &["pi", "--mode", "rpc"];
+        let sh = &["sleep", "9"];
+        let list = [
+            row("other", "local", 15, None, pi),
+            row("lead", "local", 10, None, pi),
+            row("sub1", "local", 11, Some("lead"), pi),
+            row("sub2", "local", 12, Some("lead"), pi),
+            row("p1", "local", 13, Some("sub1"), sh),
+            row("p2", "local", 9, Some("lead"), sh),
+            row("orphan", "local", 14, Some("gone"), sh),
+            row("remote", "ts://a", 16, Some("lead"), pi),
+        ];
         let shown: Vec<&SessionInfo> = list.iter().collect();
         let hosts = ["local".to_owned(), "ts://a".to_owned()];
         let states = HostStates {
@@ -1504,27 +1501,14 @@ mod tests {
             connected: &Default::default(),
             hidden: &[],
         };
-        let rows = |layout| -> Vec<(String, u64)> {
-            values(sidebar_items(
-                &shown,
-                &hosts,
-                layout,
-                states,
-                RowMarks::default(),
-                false,
-            ))
-            .iter()
-            .filter(|i| i["kind"] == "session")
-            .map(|i| {
-                (
-                    i["id"].as_str().unwrap().to_owned(),
-                    i["depth"].as_u64().unwrap(),
-                )
-            })
-            .collect()
-        };
-        let expect = |rows: &[(&str, u64)]| -> Vec<(String, u64)> {
-            rows.iter().map(|(id, d)| ((*id).to_owned(), *d)).collect()
+        let rows = |layout| {
+            sidebar_items(&shown, &hosts, layout, states, RowMarks::default(), false)
+                .into_iter()
+                .filter_map(|item| match item {
+                    SidebarItem::Session(row) => Some((row.id, row.depth)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
         let nested = [
             ("other", 0),
@@ -1536,14 +1520,10 @@ mod tests {
             ("orphan", 0),
             ("remote", 0),
         ];
-        assert_eq!(rows(by_host(&[])), expect(&nested));
-        // The keyboard follows the same order.
-        let ids: Vec<String> = sidebar_sessions(&shown, &hosts, by_host(&[]))
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        let nested_ids: Vec<String> = nested.iter().map(|(id, _)| (*id).to_owned()).collect();
-        assert_eq!(ids, nested_ids);
+        assert_eq!(rows(by_host(&[])), nested);
+        let keyboard = sidebar_sessions(&shown, &hosts, by_host(&[]));
+        let ids: Vec<_> = keyboard.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, nested.map(|(id, _)| id));
 
         let by_type = Sections {
             group_by: GroupBy::Kind,
@@ -1551,7 +1531,7 @@ mod tests {
         };
         assert_eq!(
             rows(by_type),
-            expect(&[
+            [
                 ("other", 0),
                 ("lead", 0),
                 ("remote", 0),
@@ -1560,7 +1540,35 @@ mod tests {
                 ("orphan", 0),
                 ("p1", 0),
                 ("p2", 0),
-            ])
+            ]
+        );
+    }
+
+    #[test]
+    fn parent_cycles_do_not_hide_sessions() {
+        let list = parse_list(
+            br#"[
+                {"id":"a","parent":"b"},
+                {"id":"b","parent":"a"},
+                {"id":"child","parent":"a"},
+                {"id":"self","parent":"self"},
+                {"id":"root"},
+                {"id":"nested","parent":"root"}
+            ]"#,
+        )
+        .unwrap();
+        let rows = by_parent(sorted(&list, GroupBy::Host));
+        let shown: Vec<_> = rows.iter().map(|(_, s, d)| (s.id.as_str(), *d)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("root", 0),
+                ("nested", 1),
+                ("a", 0),
+                ("b", 0),
+                ("child", 0),
+                ("self", 0),
+            ]
         );
     }
 

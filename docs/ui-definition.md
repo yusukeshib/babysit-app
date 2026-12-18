@@ -685,9 +685,8 @@ refused.
   click of a double-click); the Stop stays pending.
 - **Data model**: `$.sessions` (the sidebar, divided as `$.group_by`
   says: `host` (the default; `$.group_by_kind` false), a `host` item per
-  host, then its filtered `session` rows by kind, newest first, each
-  session whose `parent` is a row of the host right under that row's
-  (after its earlier children), its `depth` one more; or `kind`
+  host, then its filtered `session` rows by kind, newest first, with
+  children under their `parent` if shown on the same host; or `kind`
   (`$.group_by_kind` true), a `group` item per type of session the
   filter's kinds show (`agents`: deck and claude, `subagents`: pi_rpc,
   `processes`: process; in that order, also while empty), then its
@@ -695,9 +694,11 @@ refused.
   hosts and kinds. A `group` item has `key` (`group:<group>`), `group`,
   `label` (`Agents`, `Subagents`, `Processes`), `first`, `collapsed`,
   `count` and `empty`, as a `host` item has; it has none of a host's
-  states or menu. A closed section leaves its rows out. Session rows
-  have `depth` (0 for a top-level row, and when grouped by type; the
-  default definition indents a row by it), `host_label` (the host's `label`, see `$.host_items`), which the
+  states or menu. A closed section leaves its rows out. The default
+  definition indents session rows by `depth`: one more than the parent's,
+  or 0 at the top level and when grouped by type. Parent cycles and their
+  descendants appear last at depth 0 in their host. Session rows have
+  `host_label` (the host's `label`, see `$.host_items`), which the
   default definition shows after the title when grouped by type, and
   `session_kind` (`deck`, `pi_rpc`, `claude`, `process`) with a flag per
   kind, and `read_only`: `deck` is a top-level pi agent (no `parent`
