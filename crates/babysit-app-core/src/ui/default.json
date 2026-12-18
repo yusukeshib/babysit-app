@@ -1174,6 +1174,7 @@
         "dimmed": "!item.running",
         "padding_x": 4,
         "indent": 19,
+        "level": "item.depth",
         "gap": 6,
         "context_menu": [
           { "label": "Rename…", "action": "begin_rename" },

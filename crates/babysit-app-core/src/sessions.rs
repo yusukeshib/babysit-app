@@ -5,7 +5,7 @@
 //! data model with [`sidebar_items`], in sections by host or by type
 //! ([`GroupBy`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -349,6 +349,8 @@ pub struct SessionRow<'a> {
     /// `host/id`.
     key: String,
     kind: SessionRowKind,
+    /// Nesting under parent rows. Zero at the top level and when grouped by type.
+    depth: usize,
     /// deck (a top-level `pi --mode rpc`, no parent), pi_rpc (another
     /// `pi --mode rpc`: a child of another session, or behind a wrapper),
     /// claude (Claude Code in stream-json mode) or process (anything
@@ -469,14 +471,16 @@ pub fn session_rows<'a>(
 ) -> Vec<SessionRow<'a>> {
     sorted(list, GroupBy::Host, SortBy::Recent)
         .into_iter()
-        .map(|(class, s)| session_row(class, s, marks, labels, with_raw))
+        .map(|(class, s)| session_row(class, s, 0, marks, labels, with_raw))
         .collect()
 }
 
-/// The row of `s` (of class `class`); see [`session_rows`].
+/// The row of `s` (of class `class`, nested `depth` levels); see
+/// [`session_rows`].
 fn session_row<'a>(
     class: SessionClass,
     s: &'a SessionInfo,
+    depth: usize,
     marks: RowMarks<'_>,
     labels: &HostLabels,
     with_raw: bool,
@@ -494,6 +498,7 @@ fn session_row<'a>(
     SessionRow {
         key: format!("{}/{}", s.host, s.id),
         kind: SessionRowKind,
+        depth,
         session_kind: kind,
         deck: kind == SessionKind::Deck,
         pi_rpc: kind == SessionKind::PiRpc,
@@ -587,17 +592,53 @@ enum Heading<'a> {
 }
 
 /// A section of the sidebar: its heading, whether it is closed, and its
-/// rows in order (also those of a closed section, which it counts).
+/// rows in order with their depths (also those of a closed section, which
+/// it counts).
 struct Section<'a> {
     heading: Heading<'a>,
     collapsed: bool,
-    rows: Vec<(SessionClass, &'a SessionInfo)>,
+    rows: Vec<(SessionClass, &'a SessionInfo, usize)>,
+}
+
+/// A host's `rows` (in [`sorted`] order) with each session under the row
+/// of its parent, one level deeper, and a row's children in that order
+/// too. A session whose parent is no row here is top-level.
+fn by_parent(rows: Vec<(SessionClass, &SessionInfo)>) -> Vec<(SessionClass, &SessionInfo, usize)> {
+    let mut children: HashMap<_, Vec<usize>> = rows
+        .iter()
+        .map(|(_, s)| (s.id.as_str(), Vec::new()))
+        .collect();
+    let mut stack = Vec::with_capacity(rows.len());
+    // Push roots and siblings in reverse so the stack yields them in sorted order.
+    for (i, (_, s)) in rows.iter().enumerate().rev() {
+        match s.parent.as_deref().and_then(|p| children.get_mut(p)) {
+            Some(siblings) => siblings.push(i),
+            None => stack.push((i, 0)),
+        }
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    while let Some((i, depth)) = stack.pop() {
+        let (class, s) = rows[i];
+        out.push((class, s, depth));
+        if let Some(indices) = children.remove(s.id.as_str()) {
+            stack.extend(indices.into_iter().map(|child| (child, depth + 1)));
+        }
+    }
+    // A parent cycle has no root. Show it and its descendants as flat rows.
+    if !children.is_empty() {
+        out.extend(
+            rows.into_iter()
+                .filter(|(_, s)| children.contains_key(s.id.as_str()))
+                .map(|(class, s)| (class, s, 0)),
+        );
+    }
+    out
 }
 
 /// The sidebar's sections, in order: one per host of `hosts` with its
-/// sessions of `shown`, or one per type of session ([`SessionGroup::ALL`]
-/// order) that holds a kind the filter shows, with its sessions of
-/// `shown` on `hosts`.
+/// sessions of `shown`, each under its parent's row ([`by_parent`]), or
+/// one per type of session ([`SessionGroup::ALL`] order) that holds a
+/// kind the filter shows, with its sessions of `shown` on `hosts`.
 fn sections<'a>(
     shown: &[&'a SessionInfo],
     hosts: &'a [String],
@@ -609,11 +650,11 @@ fn sections<'a>(
             .map(|host| Section {
                 heading: Heading::Host(host),
                 collapsed: sections.collapsed_hosts.contains(host),
-                rows: sorted(
+                rows: by_parent(sorted(
                     shown.iter().copied().filter(|s| &s.host == host),
                     GroupBy::Host,
                     sections.sort_by,
-                ),
+                )),
             })
             .collect(),
         GroupBy::Kind => {
@@ -633,8 +674,8 @@ fn sections<'a>(
                         .any(|c| c == group.as_str()),
                     rows: on_hosts
                         .iter()
-                        .copied()
                         .filter(|(class, _)| SessionGroup::of(SessionKind::from(*class)) == group)
+                        .map(|&(class, s)| (class, s, 0))
                         .collect(),
                 })
                 .collect()
@@ -654,7 +695,7 @@ pub fn sidebar_sessions(
         .into_iter()
         .filter(|s| !s.collapsed)
         .flat_map(|s| s.rows)
-        .map(|(_, s)| SessionRef::new(s.host.clone(), s.id.clone()))
+        .map(|(_, s, _)| SessionRef::new(s.host.clone(), s.id.clone()))
         .collect()
 }
 
@@ -913,7 +954,8 @@ pub fn host_name(host: &str) -> String {
 /// each a heading followed by its sessions unless it is closed.
 ///
 /// Grouped by host, a `host` item per host in `hosts` order (named as
-/// `states.labels` says), then its sessions of `shown`. Grouped by type, a
+/// `states.labels` says), then its sessions of `shown`, each under its
+/// parent's row with its `depth` ([`by_parent`]). Grouped by type, a
 /// `group` item per type of session that holds a kind the filter shows
 /// (`layout.kinds`; it shows also while it has no session), then its
 /// sessions of `shown` on `hosts`, newest first.
@@ -971,8 +1013,8 @@ pub fn sidebar_items<'a>(
             }),
         });
         if !collapsed {
-            out.extend(rows.into_iter().map(|(class, s)| {
-                SidebarItem::Session(session_row(class, s, marks, states.labels, with_raw))
+            out.extend(rows.into_iter().map(|(class, s, depth)| {
+                SidebarItem::Session(session_row(class, s, depth, marks, states.labels, with_raw))
             }));
         }
     }
@@ -1332,10 +1374,11 @@ mod tests {
             .iter()
             .map(|i| i["id"].as_str().unwrap())
             .collect();
+        // Each subagent under its deck.
         assert_eq!(
             ids,
             [
-                "deck-new", "deck-old", "sub-new", "sub-old", "proc-new", "proc-old"
+                "deck-new", "sub-new", "deck-old", "sub-old", "proc-new", "proc-old"
             ]
         );
     }
@@ -1497,6 +1540,127 @@ mod tests {
             adjacent(&rows, Some(&from), Direction::Next),
             Some(&SessionRef::new("ts://a", "p-a")),
             "a closed section is skipped"
+        );
+    }
+
+    /// Grouped by host, a session follows its parent's row, one level
+    /// deeper, as deep as they go; siblings keep the section's order. A
+    /// session whose parent is on another host or not shown is top-level.
+    /// Grouped by type, every row is top-level.
+    #[test]
+    fn sidebar_nests_sessions_under_their_parents_by_host() {
+        let row = |id: &str, host: &str, hour: u32, parent: Option<&str>, cmd: &[&str]| {
+            SessionInfo::from_value(json!({
+                "id": id, "host": host, "state": "running", "parent": parent, "cmd": cmd,
+                "started_at": format!("2026-12-10T{hour:02}:00:00Z")
+            }))
+            .unwrap()
+        };
+        let pi = &["pi", "--mode", "rpc"];
+        let sh = &["sleep", "9"];
+        let list = [
+            row("other", "local", 15, None, pi),
+            row("lead", "local", 10, None, pi),
+            row("sub1", "local", 11, Some("lead"), pi),
+            row("sub2", "local", 12, Some("lead"), pi),
+            row("p1", "local", 13, Some("sub1"), sh),
+            row("p2", "local", 9, Some("lead"), sh),
+            row("orphan", "local", 14, Some("gone"), sh),
+            row("remote", "ts://a", 16, Some("lead"), pi),
+        ];
+        let shown: Vec<&SessionInfo> = list.iter().collect();
+        let hosts = ["local".to_owned(), "ts://a".to_owned()];
+        let states = HostStates {
+            labels: &HostLabels::default(),
+            errors: &BTreeMap::new(),
+            connected: &Default::default(),
+            hidden: &[],
+        };
+        let rows = |layout| {
+            sidebar_items(&shown, &hosts, layout, states, RowMarks::default(), false)
+                .into_iter()
+                .filter_map(|item| match item {
+                    SidebarItem::Session(row) => Some((row.id, row.depth)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let nested = [
+            ("other", 0),
+            ("lead", 0),
+            ("sub2", 1),
+            ("sub1", 1),
+            ("p1", 2),
+            ("p2", 1),
+            ("orphan", 0),
+            ("remote", 0),
+        ];
+        assert_eq!(rows(by_host(&[])), nested);
+        let by_label = Sections {
+            sort_by: SortBy::Label,
+            ..by_host(&[])
+        };
+        assert_eq!(
+            rows(by_label),
+            [
+                ("lead", 0),
+                ("sub1", 1),
+                ("p1", 2),
+                ("sub2", 1),
+                ("p2", 1),
+                ("other", 0),
+                ("orphan", 0),
+                ("remote", 0),
+            ]
+        );
+        let keyboard = sidebar_sessions(&shown, &hosts, by_host(&[]));
+        let ids: Vec<_> = keyboard.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, nested.map(|(id, _)| id));
+
+        let by_type = Sections {
+            group_by: GroupBy::Kind,
+            ..by_host(&[])
+        };
+        assert_eq!(
+            rows(by_type),
+            [
+                ("other", 0),
+                ("lead", 0),
+                ("remote", 0),
+                ("sub2", 0),
+                ("sub1", 0),
+                ("orphan", 0),
+                ("p1", 0),
+                ("p2", 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn parent_cycles_do_not_hide_sessions() {
+        let list = parse_list(
+            br#"[
+                {"id":"a","parent":"b"},
+                {"id":"b","parent":"a"},
+                {"id":"child","parent":"a"},
+                {"id":"self","parent":"self"},
+                {"id":"root"},
+                {"id":"nested","parent":"root"}
+            ]"#,
+        )
+        .unwrap();
+        let rows = by_parent(sorted(&list, GroupBy::Host, SortBy::Recent));
+        let shown: Vec<_> = rows.iter().map(|(_, s, d)| (s.id.as_str(), *d)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("root", 0),
+                ("nested", 1),
+                ("a", 0),
+                ("b", 0),
+                ("child", 0),
+                ("self", 0),
+            ]
         );
     }
 

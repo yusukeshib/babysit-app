@@ -353,6 +353,10 @@ pub struct PressableProps {
     /// spans the full width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indent: Option<Px>,
+    /// Path to a whole number of levels the row is nested further (e.g.
+    /// `item.depth`): the contents start `indent` further in for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<Align>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

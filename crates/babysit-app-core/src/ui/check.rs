@@ -1394,6 +1394,9 @@ impl Checker {
                         self.condition(&format!("{p}/{k}"), c, ctx);
                     }
                 }
+                if let Some(level) = &t.level {
+                    self.path(&format!("{p}/level"), level, ctx, false);
+                }
                 // Every action is checked, so that the errors of one are
                 // reported even when another is unknown.
                 let menu_ok = match &t.context_menu {
@@ -2935,6 +2938,7 @@ mod tests {
         ]}, "templates": [
             {"name": "row", "match": {"kind": "session"}, "layout": {"id": "r", "type": "pressable",
              "action": "open_session", "selected": "item.selected", "direction": "row",
+             "indent": 19, "level": "item.depth",
              "children": [{"id": "t", "type": "text", "text": "{{ item.id }}"}]}}
         ]}"#;
         let c = check(ok);
@@ -2954,7 +2958,8 @@ mod tests {
             {"id": "d", "type": "button", "label": "x", "action": {"name": "open_session", "host": "local"}},
             {"id": "e", "type": "select", "options": "hosts"},
             {"id": "f", "type": "pressable", "action": "open_session", "selected": "$.nope"},
-            {"id": "g", "type": "button", "label": "x", "action": {"name": "send_prompt", "input": "e"}}
+            {"id": "g", "type": "button", "label": "x", "action": {"name": "send_prompt", "input": "e"}},
+            {"id": "h", "type": "pressable", "action": "open_session", "level": "$.nope"}
         ]}, "templates": [
             {"name": "t", "match": {"kind": "*"}, "layout": {"id": "s", "type": "select", "options": "item.x"}}
         ]}"#;
@@ -2970,6 +2975,7 @@ mod tests {
             "/layout/children/4/options",
             "/layout/children/5/selected",
             "/layout/children/6/action/input",
+            "/layout/children/7/level",
             "/templates/0/layout",
         ] {
             assert!(p.contains(&e(want)), "{want} missing in {p:?}");
