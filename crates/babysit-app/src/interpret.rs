@@ -1866,9 +1866,22 @@ fn spans(node: &Node, p: &babysit_app_core::ui::SpansProps, env: &Env, cx: &App)
 /// Opens a link of a `link` or `spans` node: a `babysit://open` URL opens
 /// its session in this window, its `local` host meaning the host of the
 /// open session, whose view shows it (see [`WindowView::open_link`]); any
-/// other URL is opened by the system.
+/// other URL is opened by the system. A file path (see
+/// [`link::file_path`]) is a file on the open session's host: it downloads
+/// and opens as a file a tool names does.
 fn open_link(url: &str, view: Option<&WeakEntity<WindowView>>, cx: &mut App) {
     use babysit_app_core::link::{self, Link, LinkError};
+    if let Some(path) = link::file_path(url) {
+        let Some(view) = view else {
+            return eprintln!("babysit-app: not opening {url}: no session to read it from");
+        };
+        let _ = view.update(cx, |v, cx| {
+            if let Some(d) = v.session_file(&path) {
+                v.open_download(d, cx);
+            }
+        });
+        return;
+    }
     if !link::is_openable(url) {
         return eprintln!(
             "babysit-app: not opening {url}: only http, https and babysit links open"
@@ -1881,6 +1894,22 @@ fn open_link(url: &str, view: Option<&WeakEntity<WindowView>>, cx: &mut App) {
         // A web link (or a babysit link without a window to show it in).
         (Ok(_), None) | (Err(LinkError::Scheme(_)), _) => cx.open_url(url),
         (Err(e), _) => eprintln!("babysit-app: ignoring URL {url}: {e}"),
+    }
+}
+
+/// Whether a click on a markdown link opens it, as GPUI Kit's default
+/// handler decides: a left or middle click, a key press, or a tap that is
+/// not a long press (a right click is the context menu's).
+fn opens_link(event: &gpui::ClickEvent) -> bool {
+    match event {
+        gpui::ClickEvent::Mouse(click) => {
+            matches!(
+                click.up.button,
+                gpui::MouseButton::Left | gpui::MouseButton::Middle
+            )
+        }
+        gpui::ClickEvent::Keyboard(_) => true,
+        gpui::ClickEvent::Touch(click) => !click.long_press,
     }
 }
 
@@ -2512,7 +2541,19 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .child(
                     TextView::markdown(env.element_id(&node.id), text)
                         .style(TextViewStyle::default().table(table).table_head(table_head))
-                        .selectable(env.selectable),
+                        .selectable(env.selectable)
+                        // Links open as a `link` node's do: never by the
+                        // system opener alone (GPUI Kit's default), which
+                        // would launch an app for a `file:` URL or a
+                        // custom scheme in a reply.
+                        .on_link_click({
+                            let view = env.view.clone();
+                            move |url, event, _, cx| {
+                                if opens_link(event) {
+                                    open_link(url, view.as_ref(), cx);
+                                }
+                            }
+                        }),
                 )
                 .into_any_element()
         }

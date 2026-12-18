@@ -285,8 +285,12 @@ refused.
   `url` is a link in the accent color that opens on a click (a
   `babysit://open` link opens its session in this window, as a click on
   its row does, its `local` host meaning the open session's host; `http`
-  and `https` links open with the system, and links of any other scheme
-  or that are not URLs do not open), `tint` colors a run
+  and `https` links open with the system; a file path, absolute, from
+  `~/` or relative to the session's working directory, percent-decoded,
+  is a file on the open session's host, downloaded and opened as a file a
+  tool names is on a click; links of any other scheme do not open). The
+  links of a `markdown` node open the same way, so a reply's
+  `[name](~/dir/a.png)` opens the file. `tint` colors a run
   and `quiet` makes it tertiary. A click on a link does nothing else: in
   a collapsible's toggle target it does not toggle the block. `separator` is
   plain text drawn between the runs in the tertiary color (e.g. `" · "`).
