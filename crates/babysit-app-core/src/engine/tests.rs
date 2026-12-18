@@ -9005,7 +9005,7 @@ fn sessions_switched_away_from_come_back_from_their_mirrors() {
     clean(&dir);
 }
 
-// -- Claude sessions (the KeyedSend example backend) --------------------------
+// -- Claude sessions (the KeyedSend backend) ----------------------------------
 
 /// `claude` run directly with stream-json input and output: controlled.
 const CLAUDE: &[&str] = &[
