@@ -2309,3 +2309,18 @@ fn a_huge_edit_diff_is_bounded_in_time() {
     assert_eq!(diff.lines().filter(|l| l.starts_with("- ")).count(), 20_000);
     assert_eq!(diff.lines().filter(|l| l.starts_with("+ ")).count(), 20_000);
 }
+
+/// The dialog fixture (rendered by the pixel comparison of pi's
+/// rendering) ends with a run that waits on a select and a confirm
+/// dialog.
+#[test]
+fn the_dialog_fixture_leaves_two_dialogs_open() {
+    let mut t = Transcript::new();
+    for l in include_str!("../../../tests/fixtures/pi-session-dialog.jsonl").lines() {
+        apply(&mut t, &Line::parse(l.as_bytes()));
+    }
+    let open: Vec<_> = t.pending_requests().into_iter().map(|d| d.id).collect();
+    assert_eq!(open, ["dlg-select-1", "dlg-confirm-1"]);
+    assert_eq!(t.request("dlg-select-1"), Some(("select", true)));
+    assert_eq!(t.request("dlg-confirm-1"), Some(("confirm", true)));
+}
