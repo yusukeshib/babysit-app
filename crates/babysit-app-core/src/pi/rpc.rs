@@ -7,6 +7,7 @@
 //! (rendered as raw JSON) or land in `extra` maps.
 
 use crate::agent::request::Answer;
+use crate::transcript::content::ContentBlock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -425,49 +426,6 @@ impl Content {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum ContentBlock {
-    Text {
-        text: String,
-    },
-    Thinking {
-        thinking: String,
-    },
-    ToolCall {
-        id: String,
-        name: String,
-        arguments: Value,
-    },
-    Image {
-        mime_type: String,
-    },
-    /// Unknown or malformed block, kept verbatim.
-    Other(Value),
-}
-
-impl ContentBlock {
-    pub fn from_value(v: Value) -> ContentBlock {
-        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-        let parsed = match v.get("type").and_then(Value::as_str) {
-            Some("text") => s("text").map(|text| ContentBlock::Text { text }),
-            Some("thinking") => s("thinking").map(|thinking| ContentBlock::Thinking { thinking }),
-            Some("toolCall") => match (s("id"), s("name")) {
-                (Some(id), Some(name)) => Some(ContentBlock::ToolCall {
-                    id,
-                    name,
-                    arguments: v.get("arguments").cloned().unwrap_or(Value::Null),
-                }),
-                _ => None,
-            },
-            Some("image") => Some(ContentBlock::Image {
-                mime_type: s("mimeType").unwrap_or_default(),
-            }),
-            _ => None,
-        };
-        parsed.unwrap_or(ContentBlock::Other(v))
-    }
-}
-
 /// `message_update.assistantMessageEvent`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -544,16 +502,6 @@ impl ExtensionUiRequest {
     /// A string field of the request (`title`, `message`, ...).
     pub fn str(&self, key: &str) -> Option<&str> {
         self.extra.get(key).and_then(Value::as_str)
-    }
-}
-
-/// A content block that has no field of its own in a transcript item (an
-/// image, a block of an unknown type) as JSON (`null` for the others).
-pub fn block_value(b: &ContentBlock) -> Value {
-    match b {
-        ContentBlock::Image { mime_type } => json!({"type": "image", "mimeType": mime_type}),
-        ContentBlock::Other(v) => v.clone(),
-        _ => Value::Null,
     }
 }
 

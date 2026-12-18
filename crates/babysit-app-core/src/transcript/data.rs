@@ -13,15 +13,13 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::content::ContentBlock;
 use super::preview::tool_preview;
 use super::{
     Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, one_line, tool_description,
 };
 use crate::agent::AgentData;
 use crate::driver::NoticeLevel;
-// Tool results and content blocks are in pi's shape, which the common
-// model keeps (a backend of another agent converts into it).
-use crate::pi::rpc::{ContentBlock, block_value};
 use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
@@ -815,7 +813,7 @@ fn result_content_text(r: &Value) -> String {
             .map(|b| match b {
                 ContentBlock::Text { text } => text,
                 ContentBlock::Image { mime_type } => format!("[image {mime_type}]"),
-                other => block_value(&other).to_string(),
+                other => other.value().to_string(),
             })
             .collect::<Vec<_>>()
             .join("\n"),

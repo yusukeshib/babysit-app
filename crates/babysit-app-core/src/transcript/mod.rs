@@ -13,6 +13,7 @@
 //! what is the agent's (which records are requests, when its runs close
 //! them) stays with its backend.
 
+pub mod content;
 pub mod data;
 pub mod preview;
 pub mod request;

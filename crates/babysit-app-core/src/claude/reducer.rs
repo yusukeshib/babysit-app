@@ -359,7 +359,7 @@ impl Transcript {
 }
 
 /// A `tool_result` block's `content` as the common transcript's content
-/// blocks (pi's shape): a string is one text block; an image's base64
+/// blocks ([`crate::transcript::content`]): a string is one text block; an image's base64
 /// `source` becomes `{type: image, data, mimeType}`; other blocks stay as
 /// they are.
 fn result_content(content: &Value) -> Value {

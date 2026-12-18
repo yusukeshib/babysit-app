@@ -28,10 +28,11 @@ use serde_json::{Value, json};
 
 use crate::driver::NoticeLevel;
 use crate::pi::rpc::{
-    AssistantEvent, Content, ContentBlock, ExtensionUiRequest, Kind, Line, Message, QueueUpdate,
-    Record, ToolExecution, block_value, is_compaction,
+    AssistantEvent, Content, ExtensionUiRequest, Kind, Line, Message, QueueUpdate, Record,
+    ToolExecution, is_compaction,
 };
 use crate::pi::state::{PiModel, Queue, Widget};
+use crate::transcript::content::ContentBlock;
 use crate::transcript::request::RequestHead;
 use crate::transcript::{
     Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, next_rev,
@@ -625,7 +626,7 @@ fn message_body(msg: &Message, raw: &Value, streaming: bool) -> ItemBody {
                             arguments: arguments.to_string(),
                         },
                         ContentBlock::Image { .. } | ContentBlock::Other(_) => {
-                            Block::Other(block_value(b))
+                            Block::Other(b.value())
                         }
                     })
                     .collect(),
