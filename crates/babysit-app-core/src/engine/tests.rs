@@ -9066,8 +9066,8 @@ fn claude_fake() -> Fake {
 /// controlled on the KeyedSend path: its output is read as a read-only
 /// transcript's (no attachment, nothing written but prompts), its prompts
 /// go through the outbox and leave it once written (Claude answers none
-/// by an id), and what it has no live path for is refused: interrupts,
-/// taking the queue back, raw commands, dialog answers and prompts too
+/// by an id), an interrupt is a one-off keyed send, and what it has no
+/// path for is refused: taking the queue back, raw commands, dialog answers and prompts too
 /// long for the outbox.
 #[test]
 fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
@@ -9133,10 +9133,19 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
         let err = deck.act(action.clone()).unwrap_err();
         assert!(err.contains(why), "{action}: {err}");
     };
-    refused(
-        json!({"name": "abort"}),
-        "Claude sessions take no interrupts",
-    );
+    // An interrupt is one keyed send of a control request, never an
+    // outbox entry; Claude takes nothing back, so no texts come back.
+    let r = deck.act(json!({"name": "abort"})).unwrap();
+    assert_eq!(r["steering"], json!([]));
+    assert_eq!(r["follow_up"], json!([]));
+    let calls = fake.keyed_calls();
+    assert_eq!(calls.len(), 2);
+    let interrupt: Value = serde_json::from_str(&calls[1].1).unwrap();
+    assert_eq!(interrupt["type"], "control_request");
+    assert_eq!(interrupt["request"], json!({"subtype": "interrupt"}));
+    // Keyed by its request id.
+    assert_eq!(calls[1].0, interrupt["request_id"].as_str().unwrap());
+    assert!(outbox(&deck.data()).is_empty());
     refused(
         json!({"name": "dequeue"}),
         "Claude sessions take no interrupts",
@@ -9163,10 +9172,10 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
         json!({"name": "send_prompt", "text": long}),
         "Claude sessions take no prompts longer than",
     );
-    // Only the prompt was ever written.
+    // Only the prompt and the interrupt were ever written.
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(fake.keyed_calls().len(), 1);
-    assert_eq!(fake.log(|l| l.writes.len()), 1);
+    assert_eq!(fake.keyed_calls().len(), 2);
+    assert_eq!(fake.log(|l| l.writes.len()), 2);
     assert!(outbox(&deck.data()).is_empty());
 }
 

@@ -38,7 +38,9 @@ use crate::tail::{
     run_tail, strip_ansi,
 };
 use crate::transcript::Transcript;
-use crate::transport::{SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _};
+use crate::transport::{
+    KeyedSend, SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _,
+};
 use crate::update::{Update, gap_source, line_source};
 
 /// Who waits for a session's row from its host's full list (see
@@ -2122,11 +2124,39 @@ impl Engine {
         };
         let ty = open.transcript.agent().command_name(cmd);
         let refused = match &open.body {
-            // No live path: its messages go through the outbox only.
-            _ if open.conn.keyed => format!(
-                "{} sessions take messages only through the outbox: {ty} not sent",
-                open.conn.class.label()
-            ),
+            // A one-off keyed send (an interrupt): never queued, as one
+            // written late would end a later run; the key (the command's
+            // `request_id`) keeps babysit's own retry of it idempotent.
+            _ if open.conn.keyed && open.conn.is_live() => {
+                let session = open.session.clone();
+                let key = cmd
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .map_or_else(live_key, str::to_owned);
+                let line = cmd.to_string();
+                let Some(transport) = self.transport.clone() else {
+                    return Err(format!("no transport: {ty} not sent"));
+                };
+                let (tx, rx) = oneshot::channel();
+                self.spawn_task(|_| async move {
+                    let r = match transport.send_keyed(&session, &key, &line).await {
+                        Ok(KeyedSend::Sent { .. }) => Ok(()),
+                        Ok(KeyedSend::Maybe { error }) => {
+                            Err(format!("may have been written: {error}"))
+                        }
+                        Ok(KeyedSend::Unwritten { error } | KeyedSend::Unsupported { error }) => {
+                            Err(error)
+                        }
+                        Err(e) => Err(format!("{e:#}")),
+                    };
+                    let _ = tx.send(r);
+                })
+                .detach();
+                return Ok(rx);
+            }
+            _ if open.conn.keyed => {
+                format!("not connected ({}): {ty} not sent", open.conn.status().1)
+            }
             _ if !open.conn.control => format!("read-only session: {ty} not sent"),
             _ if !open.conn.is_live() => {
                 format!("not connected ({}): {ty} not sent", open.conn.status().1)
@@ -2151,28 +2181,50 @@ impl Engine {
     /// on with the queued messages). Replies with the texts taken (see
     /// [`super::Action::Abort`] and [`super::Action::Dequeue`]).
     pub(super) fn take_queue(&mut self, abort: bool, reply: Reply) {
-        let takes = |c: crate::agent::Capabilities| c.dequeue && (c.abort || !abort);
+        // An agent that takes the queue back is asked to first; one that
+        // only interrupts (Claude: what was written mid-turn stays and runs
+        // after the interrupt) only interrupts, and answers no texts.
+        let takes = |c: crate::agent::Capabilities| {
+            if abort { c.abort } else { c.dequeue }
+        };
         if let Some(text) = self.unsupported(takes, "interrupts") {
             return self.done(reply, Err(text));
         }
+        let dequeue = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.conn.class.capabilities().dequeue);
         let id = clear_queue_id();
-        let (agent, clear) = match self.encode(AgentCommand::ClearQueue, Some(&id)) {
-            Ok((agent, e)) => (agent, e.value),
-            Err(text) => return self.done(reply, Err(text)),
+        let agent = match self.open.as_ref() {
+            Some(o) => o.transcript.agent(),
+            None => return self.done(reply, Err("no session is open: not sent".into())),
         };
-        let clear_name = agent.command_name(&clear);
-        let cleared = self.submit(&clear).map(|written| {
-            let (tx, rx) = oneshot::channel();
-            if let Some(OpenSession {
-                body: Body::Deck { awaiting, .. },
-                ..
-            }) = self.open.as_mut()
-            {
-                awaiting.insert(id.clone(), tx);
+        let clear = if dequeue {
+            match self.encode(AgentCommand::ClearQueue, Some(&id)) {
+                Ok((_, e)) => Some(e.value),
+                Err(text) => return self.done(reply, Err(text)),
             }
-            (written, rx)
+        } else {
+            None
+        };
+        let clear_name = clear
+            .as_ref()
+            .map(|c| agent.command_name(c))
+            .unwrap_or_default();
+        let cleared = clear.map(|clear| {
+            self.submit(&clear).map(|written| {
+                let (tx, rx) = oneshot::channel();
+                if let Some(OpenSession {
+                    body: Body::Deck { awaiting, .. },
+                    ..
+                }) = self.open.as_mut()
+                {
+                    awaiting.insert(id.clone(), tx);
+                }
+                (written, rx)
+            })
         });
-        if !abort && let Err(e) = &cleared {
+        if !abort && let Some(Err(e)) = &cleared {
             return self.done(reply, Err(e.clone()));
         }
         let aborted = abort.then(|| {
@@ -2188,12 +2240,15 @@ impl Engine {
             // Refusals are notices already; failures after that become ones.
             let mut notices = Vec::new();
             let queue = match cleared {
-                Ok((written, rx)) => queue_response(written, rx, agent).await.map_err(|why| {
-                    let text = format!("{clear_name} failed: {why}");
-                    notices.push(text.clone());
-                    text
-                }),
-                Err(e) => Err(e),
+                Some(Ok((written, rx))) => {
+                    queue_response(written, rx, agent).await.map_err(|why| {
+                        let text = format!("{clear_name} failed: {why}");
+                        notices.push(text.clone());
+                        text
+                    })
+                }
+                Some(Err(e)) => Err(e),
+                None => Ok((Vec::new(), Vec::new())),
             };
             let aborted = match aborted {
                 None => Ok(()),
@@ -2913,6 +2968,13 @@ const QUEUE_RESPONSE_TIMEOUT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
+
+/// A key for a one-off keyed send whose command has no request id.
+fn live_key() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-live-{n}", client_prefix())
+}
 
 /// An id for taking the queue back that no other command (of any client)
 /// has: its answer is matched by it.

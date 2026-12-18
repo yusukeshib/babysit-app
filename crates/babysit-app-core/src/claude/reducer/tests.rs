@@ -157,7 +157,8 @@ fn tool_items_have_their_input_and_result() {
     // `match.type` compares).
     let raw = t
         .items
-        .iter().rfind(|i| matches!(i.body, ItemBody::Raw { quiet: false, .. }))
+        .iter()
+        .rfind(|i| matches!(i.body, ItemBody::Raw { quiet: false, .. }))
         .unwrap()
         .to_value();
     assert_eq!(raw["type"], "system");

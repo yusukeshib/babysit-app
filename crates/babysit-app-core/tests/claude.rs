@@ -193,6 +193,29 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         // Two prompts, each once.
         let users = items(&d).iter().filter(|i| i["kind"] == "user").count();
         assert_eq!(users, 2);
+
+        // A slow tool, interrupted: one keyed control request; Claude ends
+        // the run (the interrupted notice), and takes a prompt after it.
+        prompt("/slow 30");
+        wait(&h, "the slow tool running", |d| {
+            d["session"]["can_abort"] == true
+                && items(d)
+                    .iter()
+                    .any(|i| i["kind"] == "tool" && i["status"] == "running")
+        });
+        act(
+            &h,
+            json!({"name": "abort", "host": "local", "id": session.id}),
+        )
+        .unwrap();
+        let d = wait(&h, "the interrupted run", |d| {
+            has(d, "notice", "text", "interrupted") && d["current"]["streaming"] == false
+        });
+        assert_eq!(d["session"]["can_abort"], false);
+        prompt("after");
+        wait(&h, "the answer after the interrupt", |d| {
+            has(d, "assistant", "text", "echo: after") && d["current"]["streaming"] == false
+        });
     }));
     drop(h);
     block(cli.kill(&session)).expect("kill fake claude");

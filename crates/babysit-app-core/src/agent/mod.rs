@@ -418,7 +418,7 @@ impl AgentId {
     pub fn encode(self, cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupported> {
         match self {
             AgentId::Pi => crate::pi::agent::encode(cmd, id),
-            AgentId::Claude => crate::claude::agent::encode(cmd),
+            AgentId::Claude => crate::claude::agent::encode(cmd, id),
         }
     }
 
