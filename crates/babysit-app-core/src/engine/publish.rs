@@ -89,6 +89,7 @@ struct SidebarInputs {
     collapsed: Vec<String>,
     /// By host or by type, and the types whose section is closed.
     group_by: crate::sessions::GroupBy,
+    sort_by: crate::sessions::SortBy,
     collapsed_groups: Vec<String>,
     selected: Option<SessionRef>,
     /// The session whose Stop waits for its confirmation.
@@ -247,6 +248,7 @@ impl Engine {
             list: list.clone(),
             collapsed: self.list.collapsed_hosts.clone(),
             group_by: self.list.group_by,
+            sort_by: self.list.sort_by,
             collapsed_groups: self.list.collapsed_groups.clone(),
             selected: self.current_ref(),
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),

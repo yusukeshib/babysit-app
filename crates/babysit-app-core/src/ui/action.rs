@@ -22,7 +22,7 @@ use super::path::{self, Scope};
 use crate::agent::DialogAnswer;
 use crate::engine::{Action, SessionHeader, View};
 use crate::filter::{FilterField, parse_kind};
-use crate::sessions::{Direction, GroupBy, SessionGroup, SessionKind};
+use crate::sessions::{Direction, GroupBy, SessionGroup, SessionKind, SortBy};
 use crate::transport::SessionRef;
 
 /// Text with `{{ path }}` interpolation, evaluated when the action runs.
@@ -450,6 +450,14 @@ pub enum ActionSpec {
     SetGroupBy {
         /// host or kind.
         value: Bound<GroupBy>,
+    },
+    /// Order the rows of each sidebar section (`$.sessions`) newest first
+    /// (`recent`, the default) or by label (`label`: title, else id, A to
+    /// Z); `$.sort_by` and `$.sort_by_label` tell which. Persisted; not
+    /// part of the filter (`reset_filter` keeps it).
+    SetSortBy {
+        /// recent or label.
+        value: Bound<SortBy>,
     },
     /// Open or close the sidebar section of the type `value` (agents,
     /// subagents or processes; default: the template item's `group`), when
@@ -959,6 +967,7 @@ impl ActionSpec {
             ActionSpec::ResetFilter { .. } => "reset_filter",
             ActionSpec::ToggleHost { .. } => "toggle_host",
             ActionSpec::SetGroupBy { .. } => "set_group_by",
+            ActionSpec::SetSortBy { .. } => "set_sort_by",
             ActionSpec::ToggleGroup { .. } => "toggle_group",
             ActionSpec::AddHost { .. } => "add_host",
             ActionSpec::RenameHost { .. } => "rename_host",
@@ -1540,6 +1549,11 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 .eval(scope)
                 .map_err(|v| format!("set_group_by: {v} is not a grouping (host, kind)"))?,
         }),
+        ActionSpec::SetSortBy { value } => Engine(Action::SetSortBy {
+            value: value
+                .eval(scope)
+                .map_err(|v| format!("set_sort_by: {v} is not an order (recent, label)"))?,
+        }),
         ActionSpec::ToggleGroup { .. } => {
             let group = from_item("no group (needs `value` or a group item)")?;
             Engine(Action::ToggleGroup {
@@ -1663,6 +1677,7 @@ mod tests {
                 "reset_filter",
                 "toggle_host",
                 "set_group_by",
+                "set_sort_by",
                 "toggle_group",
                 "add_host",
                 "rename_host",
@@ -1806,6 +1821,18 @@ mod tests {
                 ArgKind::Choice {
                     what: "group by".into(),
                     values: ["host", "kind"].map(String::from).to_vec(),
+                    template: true
+                }
+            )]
+        );
+        assert_eq!(
+            args("set_sort_by"),
+            [(
+                "value".into(),
+                true,
+                ArgKind::Choice {
+                    what: "sort by".into(),
+                    values: ["recent", "label"].map(String::from).to_vec(),
                     template: true
                 }
             )]
@@ -2609,6 +2636,18 @@ mod tests {
         assert!(
             ActionProp::parse(json!("set_group_by")).spec().is_none(),
             "`value` is required"
+        );
+        let sort_by = |v: &str| spec(json!({"name": "set_sort_by", "value": v}));
+        assert_eq!(
+            engine(resolve(&sort_by("label"), cx(scope, None))),
+            Action::SetSortBy {
+                value: SortBy::Label
+            }
+        );
+        assert!(
+            ActionProp::parse(json!({"name": "set_sort_by", "value": "name"}))
+                .spec()
+                .is_none()
         );
     }
 

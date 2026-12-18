@@ -125,14 +125,14 @@ skipped.
   (200 to 480 pt), and the width is remembered across restarts. One
   collapsible section per host (This Mac, then tailnet hosts). Within a
   host, agents the app started come first, then subagents, then
-  processes, each group newest first (no group headers). A session
+  processes, each group newest first or by label (no group headers). A session
   nests one level under its parent if the parent is shown on that host.
   Siblings keep the same sort order. Sessions in a parent cycle and
   their descendants appear last, without nesting. Group By in the
   filter menu switches between Host (that, the default) and Type: one
   collapsible section per type of session, Agents (pi and Claude
   sessions), Subagents and Processes, each of the sessions of every host
-  shown, newest first; a type shows when the filter shows one of its
+  shown, newest first or by label; a type shows when the filter shows one of its
   kinds, even with no session. Its header is the chevron, the type's
   name and, closed, the count, without the host's menu; each row then
   names its host after the title, in the tertiary style. The choice and

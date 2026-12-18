@@ -544,7 +544,10 @@ refused.
   `reset_filter`, `toggle_host`, `set_group_by` (`value`: `host` or
   `kind`; divides `$.sessions` into a section per host or per type of
   session, saved in `state.json`; not part of the filter, so
-  `reset_filter` keeps it), `toggle_group` (`value`: `agents`,
+  `reset_filter` keeps it), `set_sort_by` (`value`: `recent` or
+  `label`; orders each section's rows of `$.sessions` newest first or by
+  label (title, else id, case-insensitively A to Z), saved in
+  `state.json`; `reset_filter` keeps it), `toggle_group` (`value`: `agents`,
   `subagents` or `processes`, by default the item's `group`: opens or
   closes a type's section, saved apart from the hosts' sections),
   `add_host` (a host followed besides the transport's own, saved in
@@ -685,13 +688,16 @@ refused.
   click of a double-click); the Stop stays pending.
 - **Data model**: `$.sessions` (the sidebar, divided as `$.group_by`
   says: `host` (the default; `$.group_by_kind` false), a `host` item per
-  host, then its filtered `session` rows by kind, newest first, with
-  children under their `parent` if shown on the same host; or `kind`
+  host, then its filtered `session` rows by kind, each kind in
+  `$.sort_by` order, with children under their `parent` if shown on
+  the same host; or `kind`
   (`$.group_by_kind` true), a `group` item per type of session the
   filter's kinds show (`agents`: deck and claude, `subagents`: pi_rpc,
   `processes`: process; in that order, also while empty), then its
-  filtered rows of the hosts the sidebar shows, newest first across
-  hosts and kinds. A `group` item has `key` (`group:<group>`), `group`,
+  filtered rows of the hosts the sidebar shows, in `$.sort_by` order
+  across hosts and kinds. `$.sort_by` is `recent` (newest first, the
+  default; `$.sort_by_label` false) or `label` (`$.sort_by_label`
+  true). A `group` item has `key` (`group:<group>`), `group`,
   `label` (`Agents`, `Subagents`, `Processes`), `first`, `collapsed`,
   `count` and `empty`, as a `host` item has; it has none of a host's
   states or menu. A closed section leaves its rows out. The default

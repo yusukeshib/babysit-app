@@ -60,6 +60,8 @@
 //! and false, and a row of `$.sessions` has `host_label` after `host`;
 //! the engine's states gained one grouped by type, with the processes'
 //! section closed, after the closed host section; nothing else changed),
+//! for the sidebar's order (`$.sort_by` and `$.sort_by_label` after
+//! `$.group_by_kind`, `recent` and false; nothing else changed),
 //! and for sessions under their parents' rows (a row of `$.sessions` has
 //! `depth` after `kind`, 0, as the recorded list's parents are not in it;
 //! nothing else changed).

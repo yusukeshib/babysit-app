@@ -168,6 +168,35 @@ impl GroupBy {
     }
 }
 
+/// How the rows of a sidebar section are ordered: newest first (the
+/// default) or by label (title, else id) alphabetically. In a host's
+/// section the kinds keep their order (agents, subagents, Claude
+/// sessions, processes) and the order applies within each. A view
+/// setting like [`GroupBy`]: saved beside the filter, and Reset Filter
+/// keeps it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SortBy {
+    /// Newest first, by start time.
+    #[default]
+    Recent,
+    /// By label (title, else id), case-insensitively A to Z.
+    Label,
+}
+
+impl SortBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SortBy::Recent => "recent",
+            SortBy::Label => "label",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A section of the sidebar grouped by type ([`GroupBy::Kind`]): the
 /// kinds of session it holds.
 #[derive(
@@ -440,7 +469,7 @@ pub fn session_rows<'a>(
     labels: &HostLabels,
     with_raw: bool,
 ) -> Vec<SessionRow<'a>> {
-    sorted(list, GroupBy::Host)
+    sorted(list, GroupBy::Host, SortBy::Recent)
         .into_iter()
         .map(|(class, s)| session_row(class, s, 0, marks, labels, with_raw))
         .collect()
@@ -505,25 +534,33 @@ fn session_row<'a>(
 /// `list` in the order of a section's rows, with each row's class. In a
 /// host's section ([`GroupBy::Host`]): agents (deck) first, then
 /// subagents (pi_rpc), then Claude sessions, then processes, each group
-/// newest first. In a type's ([`GroupBy::Kind`]): newest first, whatever
-/// their kind and host.
+/// in `sort_by` order. In a type's ([`GroupBy::Kind`]): in `sort_by`
+/// order, whatever their kind and host.
 fn sorted<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
     group_by: GroupBy,
+    sort_by: SortBy,
 ) -> Vec<(SessionClass, &'a SessionInfo)> {
     let mut rows: Vec<(SessionClass, &SessionInfo)> = list
         .into_iter()
         .map(|s| (crate::agent::detect(s), s))
         .collect();
     // Kinds in their order (deck, pi_rpc, claude, process) in a host's
-    // section; then RFC 3339 UTC timestamps sort as strings, and rows
-    // without one go last.
+    // section; then by label (case-insensitively) when `sort_by` says
+    // so; then RFC 3339 UTC timestamps sort as strings, and rows without
+    // one go last.
+    let label = |s: &SessionInfo| s.title.as_deref().unwrap_or(&s.id).to_lowercase();
     rows.sort_by(|(ca, a), (cb, b)| {
         let by_kind = match group_by {
             GroupBy::Host => SessionKind::from(*ca).cmp(&SessionKind::from(*cb)),
             GroupBy::Kind => std::cmp::Ordering::Equal,
         };
+        let by_label = || match sort_by {
+            SortBy::Label => label(a).cmp(&label(b)),
+            SortBy::Recent => std::cmp::Ordering::Equal,
+        };
         by_kind
+            .then_with(by_label)
             .then_with(|| b.started_at.cmp(&a.started_at))
             .then_with(|| a.host.cmp(&b.host))
             .then_with(|| a.id.cmp(&b.id))
@@ -536,6 +573,8 @@ fn sorted<'a>(
 pub struct Sections<'s> {
     /// A section per host, or per type of session.
     pub group_by: GroupBy,
+    /// How each section's rows are ordered.
+    pub sort_by: SortBy,
     /// The hosts whose section is closed ([`GroupBy::Host`]).
     pub collapsed_hosts: &'s [String],
     /// The types whose section is closed ([`GroupBy::Kind`]), by
@@ -614,6 +653,7 @@ fn sections<'a>(
                 rows: by_parent(sorted(
                     shown.iter().copied().filter(|s| &s.host == host),
                     GroupBy::Host,
+                    sections.sort_by,
                 )),
             })
             .collect(),
@@ -621,6 +661,7 @@ fn sections<'a>(
             let on_hosts: Vec<(SessionClass, &SessionInfo)> = sorted(
                 shown.iter().copied().filter(|s| hosts.contains(&s.host)),
                 GroupBy::Kind,
+                sections.sort_by,
             );
             SessionGroup::ALL
                 .into_iter()
@@ -992,6 +1033,7 @@ mod tests {
     fn by_host(collapsed: &[String]) -> Sections<'_> {
         Sections {
             group_by: GroupBy::Host,
+            sort_by: SortBy::Recent,
             collapsed_hosts: collapsed,
             collapsed_groups: &[],
             kinds: &SessionKind::ALL,
@@ -1138,6 +1180,38 @@ mod tests {
         assert_eq!(step(Some("hidden"), Next).as_deref(), Some("a"));
         assert_eq!(adjacent(&[], None, Next), None);
         assert_eq!(adjacent(&[], None, Previous), None);
+    }
+
+    #[test]
+    fn sections_sort_by_recent_or_label() {
+        let list = parse_list(
+            br#"[
+            {"id":"b","host":"local","state":"running","started_at":"2026-12-10T19:00:00Z","title":"beta"},
+            {"id":"zz","host":"local","state":"running","started_at":"2026-12-10T18:00:00Z","title":"Alpha"},
+            {"id":"c","host":"local","state":"running","started_at":"2026-12-10T20:00:00Z"}
+        ]"#,
+        )
+        .unwrap();
+        let shown: Vec<&SessionInfo> = list.iter().collect();
+        let hosts = vec!["local".to_owned()];
+        let ids = |sort_by, group_by| -> Vec<String> {
+            let layout = Sections {
+                group_by,
+                sort_by,
+                collapsed_hosts: &[],
+                collapsed_groups: &[],
+                kinds: &SessionKind::ALL,
+            };
+            sidebar_sessions(&shown, &hosts, layout)
+                .into_iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        for group_by in [GroupBy::Host, GroupBy::Kind] {
+            assert_eq!(ids(SortBy::Recent, group_by), ["c", "b", "zz"]);
+            // By title, else id, whatever the case.
+            assert_eq!(ids(SortBy::Label, group_by), ["zz", "b", "c"]);
+        }
     }
 
     #[test]
@@ -1345,6 +1419,7 @@ mod tests {
         fn by_kind<'s>(kinds: &'s [SessionKind], collapsed: &'s [String]) -> Sections<'s> {
             Sections {
                 group_by: GroupBy::Kind,
+                sort_by: SortBy::Recent,
                 collapsed_hosts: &[],
                 collapsed_groups: collapsed,
                 kinds,
@@ -1521,6 +1596,23 @@ mod tests {
             ("remote", 0),
         ];
         assert_eq!(rows(by_host(&[])), nested);
+        let by_label = Sections {
+            sort_by: SortBy::Label,
+            ..by_host(&[])
+        };
+        assert_eq!(
+            rows(by_label),
+            [
+                ("lead", 0),
+                ("sub1", 1),
+                ("p1", 2),
+                ("sub2", 1),
+                ("p2", 1),
+                ("other", 0),
+                ("orphan", 0),
+                ("remote", 0),
+            ]
+        );
         let keyboard = sidebar_sessions(&shown, &hosts, by_host(&[]));
         let ids: Vec<_> = keyboard.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, nested.map(|(id, _)| id));
@@ -1557,7 +1649,7 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let rows = by_parent(sorted(&list, GroupBy::Host));
+        let rows = by_parent(sorted(&list, GroupBy::Host, SortBy::Recent));
         let shown: Vec<_> = rows.iter().map(|(_, s, d)| (s.id.as_str(), *d)).collect();
         assert_eq!(
             shown,
