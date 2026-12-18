@@ -316,11 +316,14 @@ fn the_sections_have_the_model_and_the_cost() {
     let v = session().to_value();
     assert_eq!(v["stats"]["available"], true);
     assert_eq!(v["stats"]["model_text"], "claude-opus-4-1");
-    assert_eq!(v["stats"]["cost_text"], "$0.034");
-    assert_eq!(v["stats"]["line"], "$0.034  claude-opus-4-1");
-    assert_eq!(v["stats"]["context_text"], "");
-    // As pi's footer starts: the cost, then a space before the context.
-    assert_eq!(v["footer"]["text"], "$0.034 ");
+    assert_eq!(v["stats"]["cost_text"], "$0.034 (sub)");
+    // The fixture's results have no `modelUsage`: no window.
+    assert_eq!(
+        v["stats"]["line"],
+        "$0.034 (sub) 2.2k context  claude-opus-4-1"
+    );
+    assert_eq!(v["stats"]["context_text"], "2.2k context");
+    assert_eq!(v["footer"]["text"], "$0.034 (sub) 2.2k context");
     // Claude's own section, and none of pi's.
     assert_eq!(v["claude"], json!({}));
     assert_eq!(v["pi"], Value::Null);
@@ -373,4 +376,72 @@ fn model_settings_have_the_model_and_effort_of_init_only() {
     assert_eq!(model.id, "claude-y");
     // Claude names no provider: the id alone.
     assert_eq!(model.qualified_id, "claude-y");
+}
+
+/// The status line from Claude's real output (Claude Code 2.1.352, the
+/// last turn of a recorded session, trimmed): the cost of the latest
+/// result with ` (sub)` when `init` says `apiKeySource: "none"`, the
+/// context of the latest main-conversation assistant usage of the window
+/// in the result's `modelUsage`, the model; a Task tool's sidechain usage
+/// does not count.
+#[test]
+fn the_status_line_has_the_context_and_the_subscription() {
+    let mut t = Transcript::for_agent(AgentId::Claude);
+    apply(
+        &mut t,
+        json!({"type": "system", "subtype": "init", "model": "claude-haiku-5-5",
+            "apiKeySource": "none"}),
+    );
+    let usage = json!({"input_tokens": 2, "cache_creation_input_tokens": 331,
+        "cache_read_input_tokens": 31715, "output_tokens": 5});
+    apply(
+        &mut t,
+        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1",
+            "model": "claude-haiku-5-5", "content": [{"type": "text", "text": "hi"}],
+            "usage": usage}}),
+    );
+    // Before a result: no cost and no window yet.
+    let v = t.to_value();
+    assert_eq!(v["stats"]["context_text"], "32k context");
+    assert_eq!(v["stats"]["cost_text"], "");
+    apply(
+        &mut t,
+        json!({"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"id": "m2",
+            "content": [{"type": "text", "text": "side"}],
+            "usage": {"input_tokens": 900000, "output_tokens": 1}}}),
+    );
+    apply(
+        &mut t,
+        json!({"type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 0.005468690000000001,
+            "modelUsage": {"claude-haiku-5-5": {"contextWindow": 1000000, "costBasis": "list"}}}),
+    );
+    let v = t.to_value();
+    assert_eq!(v["stats"]["cost_text"], "$0.005 (sub)");
+    assert_eq!(v["stats"]["context_text"], "3.2%/1.0M");
+    assert_eq!(v["stats"]["context_percent_text"], "3%");
+    assert_eq!(v["stats"]["model_text"], "claude-haiku-5-5");
+    assert_eq!(v["stats"]["text"], "$0.005 (sub) 3.2%/1.0M");
+    assert_eq!(
+        v["stats"]["line"],
+        "$0.005 (sub) 3.2%/1.0M  claude-haiku-5-5"
+    );
+    assert_eq!(v["stats"]["context_warning"], false);
+    // Another login type: no ` (sub)`; an effort follows the model.
+    apply(
+        &mut t,
+        json!({"type": "system", "subtype": "init", "model": "claude-haiku-5-5",
+            "apiKeySource": "ANTHROPIC_API_KEY", "effort": "high"}),
+    );
+    let v = t.to_value();
+    assert_eq!(v["stats"]["cost_text"], "$0.005");
+    assert_eq!(v["stats"]["model_text"], "claude-haiku-5-5 \u{2022} high");
+    // Over 90 % of the window is an error.
+    apply(
+        &mut t,
+        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m3",
+            "content": [{"type": "text", "text": "big"}],
+            "usage": {"input_tokens": 950000, "output_tokens": 1}}}),
+    );
+    assert_eq!(t.to_value()["stats"]["context_error"], true);
 }

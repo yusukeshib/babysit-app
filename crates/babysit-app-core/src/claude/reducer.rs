@@ -1,21 +1,26 @@
 //! Claude Code's stream-json output into the common transcript
 //! ([`crate::transcript`]): `apply(&mut Transcript, &Line)`.
 //!
-//! - `system` / `init` (at the start of every turn): the model, for the
-//!   status line. Other `system` lines show raw.
+//! - `system` / `init` (at the start of every turn): the model, the
+//!   effort when it names one, and the login (`apiKeySource` `none`: a
+//!   subscription), for the status line. Other `system` lines show raw.
 //! - `assistant`: its `text` and `thinking` blocks go into an assistant
 //!   item; the lines of one API message (one block each, sharing
 //!   `message.id`) go into the same item while nothing came after it (a
 //!   tool call in between starts a new one, so items keep the order of the
 //!   output). Each `tool_use` block is a tool item (its name, and its
-//!   `input` as the arguments), running until its result comes.
+//!   `input` as the arguments), running until its result comes. The
+//!   `usage` of a line of the main conversation (`parent_tool_use_id`
+//!   null, not a Task tool's sidechain) is the context in use.
 //! - `user`: each `tool_result` block finishes the tool item of its
 //!   `tool_use_id` (an error when `is_error`); its content becomes the
 //!   common transcript's content blocks. Text content (a prompt replayed
 //!   with `--replay-user-messages`, `isReplay`) is a user item.
 //! - `result`: the run ends (`streaming` false, tools without a result
-//!   interrupted); its `total_cost_usd` is the status line's cost; an error
-//!   result is an error notice.
+//!   interrupted); its `total_cost_usd` is the status line's cost (the
+//!   process's so far, so a transcript read from the middle of the output
+//!   has it too), its `modelUsage[<model>].contextWindow` the context
+//!   window; an error result is an error notice.
 //! - The first `assistant` or `user` line after the run ended starts one
 //!   (`streaming`).
 //! - `stream_event` and `rate_limit_event` are ignored ([`super::IGNORED`]);
@@ -28,7 +33,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::{ClaudeData, Line};
-use crate::agent::status::{FooterData, StatsData, stats_spans};
+use crate::agent::status::{Context, FooterData, StatsData, cost_text, stats_spans};
 use crate::agent::{AgentData, AgentState, ModelChoice, ModelSettingsData, ThinkingChoice};
 use crate::driver::NoticeLevel;
 use crate::transcript::{Block, ItemBody, ToolItem, ToolPhase, Transcript};
@@ -45,6 +50,17 @@ pub struct ClaudeState {
     /// The session's cost so far (`total_cost_usd` of the latest
     /// `result`).
     pub cost_usd: Option<f64>,
+    /// The latest `init` said `apiKeySource: "none"`: logged in with a
+    /// subscription (Claude Max). Not verified with an API key login,
+    /// whose `apiKeySource` names the key's source.
+    pub subscription: bool,
+    /// The context in use: all input and output tokens of the latest
+    /// assistant line of the main conversation (as pi counts
+    /// `totalTokens`).
+    pub context_tokens: Option<u64>,
+    /// The model's context window (`contextWindow` of the latest
+    /// `result`'s `modelUsage` for the model); unknown before a result.
+    pub context_window: Option<u64>,
     /// The tool items still waiting for their result, by `tool_use_id`.
     pub(crate) tools: HashMap<String, usize>,
     /// The assistant item the lines of API message `message.id` go into
@@ -59,27 +75,33 @@ impl ClaudeState {
         self.assistant = None;
     }
 
-    /// `$.current.stats`: the model and the cost; the other fields stay
-    /// empty (Claude's usage is not added up here).
+    /// `$.current.stats`: the cost (` (sub)` on a subscription), the
+    /// context in use of the window, and the model with the effort, in
+    /// pi's formats ([`crate::agent::status`]).
     pub fn stats_data(&self) -> StatsData {
-        let cost_text = self
-            .cost_usd
-            .map(|c| format!("${c:.3}"))
-            .unwrap_or_default();
-        let model_text = self.model.clone().unwrap_or_default();
-        let line = [cost_text.as_str(), model_text.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ");
-        StatsData {
-            available: self.model.is_some() || self.cost_usd.is_some(),
-            text: cost_text.clone(),
-            cost_text,
-            model_text,
-            line,
-            ..StatsData::default()
+        if self.model.is_none() && self.cost_usd.is_none() && self.context_tokens.is_none() {
+            return StatsData::default();
         }
+        let cost = self
+            .cost_usd
+            .map(|c| {
+                let sub = if self.subscription { " (sub)" } else { "" };
+                format!("{}{sub}", cost_text(c))
+            })
+            .unwrap_or_default();
+        let mut model_text = self.model.clone().unwrap_or_default();
+        if let Some(e) = &self.effort {
+            model_text = format!("{model_text} \u{2022} {e}");
+        }
+        StatsData::compose(
+            cost,
+            Context {
+                tokens: self.context_tokens,
+                window: self.context_window,
+                suffix: "",
+            },
+            model_text,
+        )
     }
 
     /// What `$.current` shows of it: the status line (its footer the
@@ -170,6 +192,19 @@ impl Transcript {
             && self.claude().model.is_none()
         {
             self.claude_mut().model = Some(m.to_owned());
+        }
+        let usage = &message["usage"];
+        if raw["parent_tool_use_id"].is_null() && usage.is_object() {
+            let tokens = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "output_tokens",
+            ]
+            .iter()
+            .filter_map(|k| usage[*k].as_u64())
+            .sum();
+            self.claude_mut().context_tokens = Some(tokens);
         }
         let id = message["id"].as_str();
         let stop = message["stop_reason"].as_str();
@@ -264,6 +299,10 @@ impl Transcript {
         if let Some(cost) = raw["total_cost_usd"].as_f64() {
             self.claude_mut().cost_usd = Some(cost);
         }
+        let model = self.claude().model.clone().unwrap_or_default();
+        if let Some(w) = raw["modelUsage"][model.as_str()]["contextWindow"].as_u64() {
+            self.claude_mut().context_window = Some(w);
+        }
         self.settle();
         let subtype = raw["subtype"].as_str().unwrap_or("");
         let failed = raw["is_error"].as_bool().unwrap_or(false) || subtype != "success";
@@ -328,6 +367,9 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         Some("system") if raw["subtype"] == "init" => {
             if let Some(m) = raw["model"].as_str().filter(|m| !m.is_empty()) {
                 t.claude_mut().model = Some(m.to_owned());
+            }
+            if let Some(source) = raw["apiKeySource"].as_str() {
+                t.claude_mut().subscription = source == "none";
             }
             if raw.get("effort").is_some() {
                 let effort = raw["effort"].as_str().filter(|e| !e.is_empty());

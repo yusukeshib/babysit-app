@@ -163,7 +163,7 @@ fn a_claude_session_is_detected_shown_and_prompted() {
             d["session"]["outbox"].as_array().is_some_and(Vec::is_empty)
         });
         assert_eq!(d["current"]["stats"]["model_text"], "fake-claude-model");
-        assert_eq!(d["current"]["stats"]["cost_text"], "$0.010");
+        assert_eq!(d["current"]["stats"]["cost_text"], "$0.010 (sub)");
 
         // A tool call and its result.
         prompt("/tool ls");
@@ -178,7 +178,7 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         assert_eq!(tool["summary"], "ls");
         assert_eq!(tool["result_text"], "ran: ls");
         assert_eq!(tool["status"], "done");
-        assert_eq!(d["current"]["stats"]["cost_text"], "$0.020");
+        assert_eq!(d["current"]["stats"]["cost_text"], "$0.020 (sub)");
         // Every record is shown: the rate limit events as raw rows; only
         // the partial messages (`stream_event`) are omitted.
         let raw: Vec<_> = items(&d)
