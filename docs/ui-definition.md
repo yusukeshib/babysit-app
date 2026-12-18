@@ -382,6 +382,10 @@ refused.
   click or Control-click opens it; on a touch screen, a long press, which
   then does not run the row's `action`), with the entries of a `menu_button`.
   Menu entries can have a `visible` condition.
+- **Nested rows**: a `pressable`'s `indent` is extra room before its
+  contents (the selection still spans the row); `level`, a path to a
+  whole number (e.g. `item.depth`), adds `indent` once more for each
+  level.
 - **Double clicks**: a `pressable` runs its `action` on the first click
   of a double click only; the further clicks run nothing (a double click
   on a session row opens it once, and on a host header toggles it once).
@@ -681,7 +685,9 @@ refused.
   click of a double-click); the Stop stays pending.
 - **Data model**: `$.sessions` (the sidebar, divided as `$.group_by`
   says: `host` (the default; `$.group_by_kind` false), a `host` item per
-  host, then its filtered `session` rows by kind, newest first; or `kind`
+  host, then its filtered `session` rows by kind, newest first, each
+  session whose `parent` is a row of the host right under that row's
+  (after its earlier children), its `depth` one more; or `kind`
   (`$.group_by_kind` true), a `group` item per type of session the
   filter's kinds show (`agents`: deck and claude, `subagents`: pi_rpc,
   `processes`: process; in that order, also while empty), then its
@@ -690,7 +696,8 @@ refused.
   `label` (`Agents`, `Subagents`, `Processes`), `first`, `collapsed`,
   `count` and `empty`, as a `host` item has; it has none of a host's
   states or menu. A closed section leaves its rows out. Session rows
-  have `host_label` (the host's `label`, see `$.host_items`), which the
+  have `depth` (0 for a top-level row, and when grouped by type; the
+  default definition indents a row by it), `host_label` (the host's `label`, see `$.host_items`), which the
   default definition shows after the title when grouped by type, and
   `session_kind` (`deck`, `pi_rpc`, `claude`, `process`) with a flag per
   kind, and `read_only`: `deck` is a top-level pi agent (no `parent`

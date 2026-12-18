@@ -2285,6 +2285,11 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             let style = p.style.unwrap_or(PressStyle::Row);
             let selected = env.condition(&p.selected);
             let dimmed = env.condition(&p.dimmed);
+            let levels = p
+                .level
+                .as_ref()
+                .and_then(|l| path::eval(l, env.scope()).as_u64())
+                .map_or(1., |l| 1. + l as f32);
             let mut d = match p.direction {
                 Some(Direction::Column) => div().flex().flex_col(),
                 Some(Direction::Row) | None => div().flex().flex_row().items_center(),
@@ -2296,7 +2301,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .gap(px(p.gap.unwrap_or(6.) * env.scale))
             .px(px(p.padding_x.unwrap_or(8.)))
             .pl(px(
-                p.padding_x.unwrap_or(8.) + p.indent.unwrap_or(0.) * env.scale
+                p.padding_x.unwrap_or(8.) + p.indent.unwrap_or(0.) * levels * env.scale
             ))
             .min_w_0()
             .rounded(px(RADIUS));

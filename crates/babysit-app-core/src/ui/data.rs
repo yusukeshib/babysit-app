@@ -85,7 +85,8 @@ pub struct DataModel {
     /// The sidebar, by `$.group_by`. By host: per host (`local`, then
     /// `babysit hosts`, then other hosts seen; only the filter's hosts
     /// when it names some) a `host` item, then that host's sessions that
-    /// pass `$.filter`, by kind, newest first. By type: per type of
+    /// pass `$.filter`, by kind, newest first, each under its parent's
+    /// row when that is one of them (`depth`). By type: per type of
     /// session that the filter's kinds show (agents: deck and claude,
     /// subagents: pi_rpc, processes: process) a `group` item, then its
     /// sessions that pass `$.filter` on those hosts, newest first. A

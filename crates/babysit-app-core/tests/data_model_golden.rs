@@ -59,7 +59,10 @@
 //! type (`$.group_by` and `$.group_by_kind` after `$.sessions`, `host`
 //! and false, and a row of `$.sessions` has `host_label` after `host`;
 //! the engine's states gained one grouped by type, with the processes'
-//! section closed, after the closed host section; nothing else changed).
+//! section closed, after the closed host section; nothing else changed),
+//! and for sessions under their parents' rows (a row of `$.sessions` has
+//! `depth` after `kind`, 0, as the recorded list's parents are not in it;
+//! nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 
