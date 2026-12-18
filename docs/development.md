@@ -59,9 +59,10 @@ xcrun simctl launch booted dev.yusukeshib.babysit.ios
 scripts/ios-bundle.sh device "Apple Development: …" path/to/profile.mobileprovision
 xcrun devicectl device install app --device <id> target/ios/device/Babysit.app
 
-# TestFlight: an Apple Distribution identity and an App Store profile for
-# dev.yusukeshib.babysit.ios; every upload gets a new build number (BUILD,
-# default the UTC time).
+# TestFlight by hand (releases upload on their own, see Releases): an Apple
+# Distribution identity and an App Store profile for
+# dev.yusukeshib.babysit.ios; every upload gets a new build number
+# (BABYSIT_APP_BUILD_NUMBER, default the UTC time).
 scripts/ios-bundle.sh appstore "Apple Distribution: …" path/to/appstore.mobileprovision
 xcrun altool --upload-app -t ios -f target/ios/babysit.ipa \
   --apiKey KEY_ID --apiIssuer ISSUER_ID   # key in ~/.appstoreconnect/private_keys/
@@ -213,14 +214,29 @@ installed apps offer every release as an update:
   an `/Applications` link, signs, notarizes and staples the DMG, and
   checks both with `spctl`. The workflow then creates the GitHub Release
   with the DMG attached.
-- Pull requests that change the release tooling or what the macOS build
-  depends on (`scripts/patch-deps.sh`, `patches/`, `icon/`, the Cargo manifests,
-  `Cargo.lock`, `rust-toolchain.toml`) build an unsigned DMG in CI to
-  check the macOS build and packaging; so does a manual run of the
-  workflow.
+- The same version goes to TestFlight: `CFBundleShortVersionString`
+  `0.1.<N>`, `CFBundleVersion` `N`. The `ios-build` job runs
+  `scripts/ios-release.sh --build` (`scripts/ios-bundle.sh appstore-build`:
+  the optimized, unsigned iOS app) without secrets, as `build` does; the
+  `testflight` job, on a fresh runner without cargo, runs
+  `scripts/ios-release.sh --upload`, which signs the app with the Apple
+  Distribution identity and the App Store profile, packs
+  `target/ios/babysit.ipa` and uploads it with `altool` and the App Store
+  Connect API key. TestFlight offers it once App Store Connect has
+  processed it. It is skipped when the tag exists already (as the Mac
+  release) or a newer version has been released, so an older build never
+  arrives after a newer one. The iOS jobs run beside the Mac ones; either
+  can fail without the other. A failed job is re-run on its own ("Re-run
+  failed jobs"): App Store Connect takes each build number once.
+- Pull requests that change the release tooling or what the builds
+  depend on (`scripts/patch-deps.sh`, `patches/`, `icon/`, `ios/`, the Cargo
+  manifests, `Cargo.lock`, `rust-toolchain.toml`) build an unsigned DMG and
+  the unsigned iOS app in CI to check the builds and packaging; so does a
+  manual run of the workflow.
 
 Repository secrets the workflow needs (without them the run fails at its
-"Signing secrets" step and publishes nothing):
+"Signing secrets" or "TestFlight secrets" step and publishes nothing on
+that platform):
 
 | Secret | Value |
 | --- | --- |
@@ -229,6 +245,13 @@ Repository secrets the workflow needs (without them the run fails at its
 | `APPLE_API_KEY` | base64 of an App Store Connect API key (`AuthKey_….p8`) |
 | `APPLE_API_KEY_ID` | that key's ID |
 | `APPLE_API_ISSUER_ID` | the issuer ID of the App Store Connect team |
+| `IOS_CERTIFICATE` | base64 of the Apple Distribution `.p12` (certificate and private key) |
+| `IOS_CERTIFICATE_PASSWORD` | that `.p12`'s password |
+| `IOS_PROVISIONING_PROFILE` | base64 of the App Store provisioning profile for `dev.yusukeshib.babysit.ios` |
+
+The TestFlight upload uses the same API key as notarization; its role
+must allow uploading builds (App Manager, Developer or Admin in App Store
+Connect).
 
 Instead of the API key, notarization can use an Apple ID: `APPLE_ID`,
 `APPLE_APP_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`,

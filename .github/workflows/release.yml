@@ -3,9 +3,10 @@ name: Release
 # Every push to main whose CI run succeeds publishes v0.1.<N> (N = commits
 # on main) as a GitHub Release with a signed, notarized and stapled DMG for
 # Apple silicon: installed apps offer it as an update, so a commit that
-# fails CI is never published. Pull requests that change the release
-# tooling or what the macOS build depends on build an unsigned DMG to check
-# that the macOS build and packaging still work, as does a manual run.
+# fails CI is never published. The same version of the iOS app goes to
+# TestFlight. Pull requests that change the release tooling or what the
+# builds depend on build an unsigned DMG and an unsigned iOS app to check
+# that the builds and packaging still work, as does a manual run.
 
 on:
   workflow_run:
@@ -17,6 +18,9 @@ on:
       - .github/workflows/release.yml
       - scripts/release.sh
       - scripts/bundle.sh
+      - scripts/ios-release.sh
+      - scripts/ios-bundle.sh
+      - ios/**
       - scripts/patch-deps.sh
       - patches/**
       - icon/**
@@ -37,12 +41,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Builds the app. The build runs third-party code (cargo build scripts
-  # and proc macros of every dependency), so this job never holds a signing
-  # or notarization secret while it builds, nor a token that can write to
-  # the repository: it hands the unsigned Babysit.app to `sign`, a job of
-  # its own on a fresh machine that runs no cargo.
-  build:
+  # The version and whether to publish it, for the macOS and iOS releases.
+  version:
     # Publishing: only after CI succeeded for a push to main of this
     # repository, and for exactly the commit CI checked.
     if: >-
@@ -51,9 +51,8 @@ jobs:
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository)
-    # arm64; Xcode 26 or later compiles the Icon Composer app icon.
-    runs-on: macos-26
-    timeout-minutes: 120
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -106,12 +105,31 @@ jobs:
             echo "latest=true" >> "$GITHUB_OUTPUT"
           fi
 
+  # Builds the app. The build runs third-party code (cargo build scripts
+  # and proc macros of every dependency), so this job never holds a signing
+  # or notarization secret while it builds, nor a token that can write to
+  # the repository: it hands the unsigned Babysit.app to `sign`, a job of
+  # its own on a fresh machine that runs no cargo.
+  build:
+    needs: version
+    if: github.event_name != 'workflow_run' || needs.version.outputs.publish == 'true'
+    # arm64; Xcode 26 or later compiles the Icon Composer app icon.
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+
       # Fails here, before the build, when the secrets are not configured:
       # an unsigned release is never published. The secrets are only in
       # this step's environment, which ends before any third-party code
       # runs.
       - name: Signing secrets
-        if: steps.version.outputs.publish == 'true'
+        if: needs.version.outputs.publish == 'true'
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -125,40 +143,40 @@ jobs:
 
       # rust-toolchain.toml selects the toolchain.
       - name: Toolchain
-        if: github.event_name != 'workflow_run' || steps.version.outputs.publish == 'true'
+        if: github.event_name != 'workflow_run' || needs.version.outputs.publish == 'true'
         run: rustup show active-toolchain || rustup toolchain install
 
       - name: Patched dependencies
-        if: github.event_name != 'workflow_run' || steps.version.outputs.publish == 'true'
+        if: github.event_name != 'workflow_run' || needs.version.outputs.publish == 'true'
         run: scripts/patch-deps.sh
 
       - uses: Swatinem/rust-cache@v2
-        if: github.event_name != 'workflow_run' || steps.version.outputs.publish == 'true'
+        if: github.event_name != 'workflow_run' || needs.version.outputs.publish == 'true'
         with:
           shared-key: release
 
       - name: Build unsigned DMG
         if: github.event_name != 'workflow_run'
         env:
-          BABYSIT_APP_VERSION: ${{ steps.version.outputs.version }}
-          BABYSIT_APP_BUILD_NUMBER: ${{ steps.version.outputs.number }}
+          BABYSIT_APP_VERSION: ${{ needs.version.outputs.version }}
+          BABYSIT_APP_BUILD_NUMBER: ${{ needs.version.outputs.number }}
         run: scripts/release.sh --unsigned
 
       - name: Build Babysit.app
-        if: steps.version.outputs.publish == 'true'
+        if: needs.version.outputs.publish == 'true'
         env:
-          BABYSIT_APP_VERSION: ${{ steps.version.outputs.version }}
-          BABYSIT_APP_BUILD_NUMBER: ${{ steps.version.outputs.number }}
+          BABYSIT_APP_VERSION: ${{ needs.version.outputs.version }}
+          BABYSIT_APP_BUILD_NUMBER: ${{ needs.version.outputs.number }}
         run: scripts/release.sh --build
 
       # A zip made by ditto keeps the bundle's symbolic links, modes and
       # extended attributes, which an artifact alone would not.
       - name: Pack Babysit.app
-        if: steps.version.outputs.publish == 'true'
+        if: needs.version.outputs.publish == 'true'
         run: ditto -c -k --keepParent target/release/bundle/Babysit.app "$RUNNER_TEMP/Babysit.app.zip"
 
       - uses: actions/upload-artifact@v4
-        if: steps.version.outputs.publish == 'true'
+        if: needs.version.outputs.publish == 'true'
         with:
           name: babysit-app-unsigned
           path: ${{ runner.temp }}/Babysit.app.zip
@@ -169,8 +187,8 @@ jobs:
   # publishes the release: the only job with the secrets and a token that
   # can write. It runs no cargo and no code of the dependencies.
   sign:
-    needs: build
-    if: needs.build.outputs.publish == 'true'
+    needs: [version, build]
+    if: needs.version.outputs.publish == 'true'
     runs-on: macos-26
     timeout-minutes: 120
     permissions:
@@ -179,7 +197,7 @@ jobs:
       # Only for scripts/release.sh, of the commit the app was built from.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build.outputs.sha }}
+          ref: ${{ needs.version.outputs.sha }}
           persist-credentials: false
 
       - uses: actions/download-artifact@v4
@@ -195,8 +213,8 @@ jobs:
       - name: Sign, notarize and staple the app and the DMG
         id: dmg
         env:
-          BABYSIT_APP_VERSION: ${{ needs.build.outputs.version }}
-          BABYSIT_APP_BUILD_NUMBER: ${{ needs.build.outputs.number }}
+          BABYSIT_APP_VERSION: ${{ needs.version.outputs.version }}
+          BABYSIT_APP_BUILD_NUMBER: ${{ needs.version.outputs.number }}
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -210,10 +228,10 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
-          SHA: ${{ needs.build.outputs.sha }}
-          LATEST: ${{ needs.build.outputs.latest }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SHA: ${{ needs.version.outputs.sha }}
+          LATEST: ${{ needs.version.outputs.latest }}
           DMG: ${{ steps.dmg.outputs.dmg }}
         run: |
           gh release create "$TAG" "$DMG" \
@@ -221,3 +239,107 @@ jobs:
             --latest="$LATEST" \
             --title "babysit $VERSION" \
             --generate-notes
+
+  # Builds the iOS app for the App Store, unsigned, for the same reason and
+  # under the same rules as `build`: no secret and no write token while
+  # cargo runs. An older version that finishes after a newer one is not
+  # uploaded: TestFlight would then offer it as the newest build.
+  ios-build:
+    needs: version
+    if: >-
+      github.event_name != 'workflow_run' || (
+        needs.version.outputs.publish == 'true' &&
+        needs.version.outputs.latest == 'true')
+    # Xcode 26 or later compiles the Icon Composer app icon.
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+
+      # Fails here, before the build, when the secrets are not configured.
+      - name: TestFlight secrets
+        if: github.event_name == 'workflow_run'
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: scripts/ios-release.sh --check
+
+      # rust-toolchain.toml selects the toolchain; the iOS target is added
+      # here only.
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios
+
+      - name: Patched dependencies
+        run: scripts/patch-deps.sh
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ios-release
+
+      - name: Build Babysit.app (iOS)
+        env:
+          BABYSIT_APP_VERSION: ${{ needs.version.outputs.version }}
+          BABYSIT_APP_BUILD_NUMBER: ${{ needs.version.outputs.number }}
+        run: scripts/ios-release.sh --build
+
+      - name: Pack Babysit.app (iOS)
+        if: github.event_name == 'workflow_run'
+        run: ditto -c -k --keepParent target/ios/appstore/Babysit.app "$RUNNER_TEMP/Babysit-ios.app.zip"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_run'
+        with:
+          name: babysit-app-ios-unsigned
+          path: ${{ runner.temp }}/Babysit-ios.app.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  # Signs the iOS app with the Apple Distribution identity and uploads it
+  # to App Store Connect, where TestFlight offers it once processed: the
+  # only iOS job with the secrets. It runs no cargo.
+  testflight:
+    needs: [version, ios-build]
+    if: github.event_name == 'workflow_run'
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      # Only for the scripts, of the commit the app was built from.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: babysit-app-ios-unsigned
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Unpack Babysit.app (iOS)
+        run: |
+          mkdir -p target/ios/appstore
+          ditto -x -k "$RUNNER_TEMP/unsigned/Babysit-ios.app.zip" target/ios/appstore
+
+      - name: Sign and upload to TestFlight
+        env:
+          BABYSIT_APP_VERSION: ${{ needs.version.outputs.version }}
+          BABYSIT_APP_BUILD_NUMBER: ${{ needs.version.outputs.number }}
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: scripts/ios-release.sh --upload
