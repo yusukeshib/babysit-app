@@ -9459,7 +9459,10 @@ fn a_failed_claude_interrupt_is_a_warning_not_an_outbox_entry() {
     let cases = [
         (SendHow::Unwritten, "input closed"),
         (SendHow::Unsupported, "worker too old"),
-        (SendHow::Maybe, "interrupt may not have been written: timed out"),
+        (
+            SendHow::Maybe,
+            "interrupt may not have been written: timed out",
+        ),
     ];
     for (n, (how, why)) in cases.into_iter().enumerate() {
         fake.script(&[how]);
