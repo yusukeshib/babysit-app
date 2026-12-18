@@ -5893,7 +5893,7 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
         "stats",
         "footer",
         "extension",
-        "queue",
+        "pi-queue",
         "streaming",
         "state",
     ] {
@@ -5928,8 +5928,8 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
             "input",
             "read-only-note",
             "read-only-kind",
-            "read-only-pi-slot",
-            "read-only-pi",
+            "pi-read-only-slot",
+            "pi-read-only",
         ]
     );
     assert_composer(&controlled, true);
@@ -5938,8 +5938,8 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
         "header",
         "header-subtitle",
         "transcript",
-        "extension-widgets-above",
-        "extension-widgets-below",
+        "pi-widgets-above",
+        "pi-widgets-below",
         "status-line",
         "status-spans",
         "status-model",
@@ -9187,8 +9187,8 @@ fn a_read_only_claude_session_takes_nothing() {
     assert_eq!(s["connected"], false);
     assert_eq!(s["can_send"], false);
     assert_composer(&d, false);
-    assert!(shown(&d, "read-only-claude"));
-    assert!(!shown(&d, "read-only-pi"));
+    assert!(shown(&d, "claude-read-only"));
+    assert!(!shown(&d, "pi-read-only"));
     assert!(!shown(&d, "read-only-process"));
     let err = deck
         .act(json!({"name": "send_prompt", "text": "hello"}))

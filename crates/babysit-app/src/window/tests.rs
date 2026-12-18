@@ -2025,7 +2025,7 @@ fn an_ended_deck_session_has_no_composer(cx: &mut TestAppContext) {
     assert_eq!(d["session"]["writable"], false);
     assert_eq!(d["session"]["can_abort"], false);
     assert!(!shown(cx, "input"));
-    assert!(shown(cx, "session-ended") && !shown(cx, "read-only-pi"));
+    assert!(shown(cx, "session-ended") && !shown(cx, "pi-read-only"));
     let writes = fake.log(|l| l.writes.len());
     for key in ["cmd-.", "escape", "alt-up"] {
         cx.simulate_keystrokes(key);

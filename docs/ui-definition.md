@@ -692,7 +692,7 @@ refused.
   `$.sort_by` order, with children under their `parent` if shown on
   the same host; or `kind`
   (`$.group_by_kind` true), a `group` item per type of session the
-  filter's kinds show (`agents`: deck and claude, `subagents`: pi_rpc,
+  filter's kinds show (`agents`: agent, `subagents`: subagent,
   `processes`: process; in that order, also while empty), then its
   filtered rows of the hosts the sidebar shows, in `$.sort_by` order
   across hosts and kinds. `$.sort_by` is `recent` (newest first, the
@@ -706,12 +706,12 @@ refused.
   descendants appear last at depth 0 in their host. Session rows have
   `host_label` (the host's `label`, see `$.host_items`), which the
   default definition shows after the title when grouped by type, and
-  `session_kind` (`deck`, `pi_rpc`, `claude`, `process`) with a flag per
-  kind, and `read_only`: `deck` is a top-level pi agent (no `parent`
-  session), `pi_rpc` a pi agent with a `parent` (a child, e.g. a
-  subagent); either is controlled when pi runs directly and read-only
-  behind a wrapper or a shell; a `claude` row may be controlled or
-  read-only; see architecture.md, Sessions, for the rules and their known
+  `session_kind` (`agent`, `subagent`, `process`) with a flag per kind
+  (`agent`, `subagent`, `process`), and `read_only`: `agent` is an agent
+  session (pi or Claude) without a `parent` session, `subagent` one with
+  a `parent` (a child, e.g. a subagent); pi is controlled when it runs
+  directly and read-only behind a wrapper or a shell, Claude when babysit
+  runs it directly with stream-json input; see architecture.md, Sessions, for the rules and their known
   limit; `activity` (`busy`, `idle` or null) is what the session's own
   program last reported to babysit (pi-babysit sets it for pi; any
   session can have it; null when it never did, cleared it, or babysit is
@@ -752,10 +752,11 @@ refused.
   or reconnecting; error; exited), which the default layout draws as a
   green, a pulsing orange, a red and a gray dot before the host, the
   header's only other text),
-  `$.current` (its transcript items, by `kind`; `$.current.stats` is
-  pi's footer status line, a Claude session's has only its
-  `model_text` and `cost_text`, and `state`, `extension` and `queue` are
-  empty for it; `$.current.model_settings` is the model and thinking
+  `$.current` (its transcript items, by `kind`; `$.current.stats` and
+  `$.current.footer` are the status line, in one shape for every agent;
+  `$.current.pi` is pi's own section (`state`, `extension`: statuses,
+  widgets, title, and `queue`), `$.current.claude` Claude's, each null
+  for the other agent; `$.current.model_settings` is the model and thinking
   level in a shape common to every agent: `model` (`{value, id, label}`,
   null while unknown), `thinking` (`{value, label}`, null while unknown
   and for a model without thinking; pi's label is `thinking off` when
@@ -785,10 +786,10 @@ refused.
   (`loading`, `more`, `kept_all`; the default log list loads it with
   `on_reach_start`), then lines keyed by where they start; `count`;
   `prepended`, as `$.current.prepended`) and
-  `$.screen` (process views), `$.filter` (`kinds`, by default `deck`,
-  `pi_rpc` and `claude`, with a flag per kind: `kind_deck`,
-  `kind_pi_rpc`, `kind_claude`, `kind_process`; a filter saved before
-  Claude sessions keeps its kinds; a namespace saved by an earlier version
+  `$.screen` (process views), `$.filter` (`kinds`, by default `agent`
+  and `subagent`, with a flag per kind: `kind_agent`, `kind_subagent`,
+  `kind_process`; the kinds of earlier versions are read as the new ones:
+  `deck` as `agent`, `pi_rpc` as `subagent`, `claude` as both; a namespace saved by an earlier version
   is ignored; `total` and `hidden` count the
   rows loaded: ended sessions not read yet are not counted), `$.hosts`,
   `$.host_items` (the hosts of `$.hosts`, in its order, as `{host, name,
