@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::host_labels::HostLabels;
-use crate::sessions::{GroupBy, SessionKind, classify, command_text};
+use crate::sessions::{GroupBy, SessionKind, SortBy, classify, command_text};
 use crate::transport::SessionInfo;
 
 /// A criterion of the [`Filter`]: the `field` of `set_filter` /
@@ -438,6 +438,11 @@ pub struct SavedState {
     /// session. Not part of the filter: Reset Filter keeps it.
     #[serde(skip_serializing_if = "GroupBy::is_default")]
     pub group_by: GroupBy,
+    /// How each sidebar section's rows are ordered: newest first (the
+    /// default) or by label. Not part of the filter: Reset Filter keeps
+    /// it.
+    #[serde(skip_serializing_if = "SortBy::is_default")]
+    pub sort_by: SortBy,
     /// Types of session whose sidebar section is closed (when grouped by
     /// type), by [`crate::sessions::SessionGroup::as_str`]; kept apart
     /// from `collapsed_hosts`.
@@ -528,6 +533,7 @@ impl SavedState {
             "filter",
             "collapsed_hosts",
             "group_by",
+            "sort_by",
             "collapsed_groups",
             "last_session",
             "hosts",
@@ -546,6 +552,7 @@ impl SavedState {
             collapsed_hosts: field(&fields, "collapsed_hosts", "collapsed_hosts", &mut dropped)
                 .unwrap_or_default(),
             group_by: field(&fields, "group_by", "group_by", &mut dropped).unwrap_or_default(),
+            sort_by: field(&fields, "sort_by", "sort_by", &mut dropped).unwrap_or_default(),
             collapsed_groups: field(
                 &fields,
                 "collapsed_groups",

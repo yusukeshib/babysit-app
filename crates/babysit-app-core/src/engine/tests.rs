@@ -2547,6 +2547,55 @@ fn sidebar_grouped_by_type() {
 }
 
 #[test]
+fn the_sidebar_sorts_by_recent_or_label_and_saves_it() {
+    let path = scratch_state("sort-by");
+    let fake = Fake::all_kinds();
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    deck.show_all();
+    let d = deck.data();
+    assert_eq!(d["sort_by"], "recent");
+    assert_eq!(d["sort_by_label"], false);
+
+    deck.act(json!({"name": "set_group_by", "value": "kind"}))
+        .unwrap();
+    deck.act(json!({"name": "set_sort_by", "value": "label"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["sort_by"], "label");
+    assert_eq!(d["sort_by_label"], true);
+    // Within each type's section, the rows by label, case-insensitively.
+    let section = |kind: &Value| match kind.as_str().unwrap() {
+        "deck" | "claude" => 0,
+        "pi_rpc" => 1,
+        _ => 2,
+    };
+    let rows: Vec<(usize, String)> = sessions(&d)
+        .iter()
+        .map(|r| {
+            (
+                section(&r["session_kind"]),
+                r["label"].as_str().unwrap().to_lowercase(),
+            )
+        })
+        .collect();
+    assert!(rows.is_sorted(), "{rows:?}");
+
+    // Reset Filter keeps it; it is saved and loaded at the next start.
+    deck.act(json!({"name": "reset_filter"})).unwrap();
+    assert_eq!(deck.data()["sort_by"], "label");
+    drop(deck);
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    assert_eq!(deck.data()["sort_by"], "label");
+
+    // Back to the default: not written.
+    deck.act(json!({"name": "set_sort_by", "value": "recent"}))
+        .unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("sort_by"), "{saved}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 fn the_header_lists_every_session_filtered_or_not() {
     let fake = Fake::all_kinds();
     let deck = Deck::new(&fake);
