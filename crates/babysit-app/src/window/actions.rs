@@ -336,7 +336,9 @@ impl WindowView {
     ) {
         match action {
             LocalAction::SendPrompt { input } => self.send_prompt(&input, cx),
-            LocalAction::BeginNewSession { host } => self.begin_new_session(host, window, cx),
+            LocalAction::BeginNewSession { host, given } => {
+                self.begin_new_session(host, given, window, cx)
+            }
             LocalAction::CancelNewSession => {
                 self.new_session = None;
                 self.sheet_closed(window, cx);

@@ -514,8 +514,9 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
     assert_eq!(d["deck"]["notices"][0], Value::Null);
     assert!(fake.log(|l| l.kills.is_empty()));
 
-    // On the Mac the host is known: a session starts at once, with no
-    // sheet (and no folder: the transport starts it in the home folder).
+    // On the Mac a host the definition gives (a host header's +) is
+    // known: a session starts there at once, with no sheet (and no folder:
+    // the transport starts it in the home folder).
     action(
         cx,
         &view,
@@ -529,6 +530,15 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
     let runs = fake.log(|l| l.runs.clone());
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].host, "local");
+
+    // Without a host (the sidebar's +, ⌘N) the Mac opens the sheet too,
+    // the open session's host chosen first; Cancel closes it, starting
+    // nothing.
+    action(cx, &view, json!("begin_new_session"), None);
+    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
+    action(cx, &view, json!("cancel_new_session"), None);
+    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(fake.log(|l| l.runs.len()), 1);
 
     // On a touch screen the sheet chooses the host; starting closes it.
     view.update(cx, |v, _| v.touch = true);
@@ -2871,10 +2881,38 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     });
 }
 
-/// ⌘N and ⌘F are the default definition's keys: ⌘N starts a session on
-/// the open session's host, else this Mac, with no sheet (`shortcuts`), ⌘F
-/// focuses the Filter (its textarea's `shortcut`), and File > New Session
-/// runs ⌘N.
+/// The action of button `id` in the default definition.
+fn button_action(id: &str) -> ActionProp {
+    let def = crate::definition::builtin();
+    match &def.layout.find_outside_each(id).expect(id).kind {
+        babysit_app_core::ui::NodeKind::Button(p) => p.action.clone(),
+        _ => panic!("`{id}` is not a button"),
+    }
+}
+
+/// Presses the default definition's button `id` (runs its action, with
+/// the window's fields as they are).
+fn press(cx: &mut VisualTestContext, view: &Entity<WindowView>, id: &str) {
+    let prop = button_action(id);
+    cx.update(|window, cx| view.update(cx, |v, cx| v.run_action(&prop, None, None, window, cx)));
+    cx.run_until_parked();
+}
+
+/// The value the select `id` has.
+fn select_value(cx: &mut VisualTestContext, view: &Entity<WindowView>, id: &str) -> String {
+    view.read_with(cx, |v, cx| {
+        v.selects[id]
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+/// ⌘N and ⌘F are the default definition's keys: ⌘N opens the New Session
+/// sheet with the open session's host chosen, else none (`shortcuts`),
+/// ⌘F focuses the Filter (its textarea's `shortcut`), and File > New
+/// Session runs ⌘N.
 #[gpui_kit::test]
 fn definition_keys(cx: &mut TestAppContext) {
     let fake = Fake::new();
@@ -2903,12 +2941,25 @@ fn definition_keys(cx: &mut TestAppContext) {
     redraw(cx, &view);
     cx.simulate_keystrokes("cmd-n");
     redraw(cx, &view);
-    // No session open: on this Mac.
+    // No session open: no host is chosen, and Create starts nothing.
+    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "");
+    assert_eq!(select_value(cx, &view, "new-host"), "");
+    press(cx, &view, "new-create");
+    assert!(fake.log(|l| l.runs.is_empty()));
+    // The host chosen in the select: Create starts the session there and
+    // closes the sheet.
+    let select = view.read_with(cx, |v, _| v.selects["new-host"].clone());
+    cx.update(|window, cx| {
+        select.update(cx, |s, cx| {
+            s.set_selected_value(&"ts://h1".to_owned(), window, cx)
+        })
+    });
+    press(cx, &view, "new-create");
     assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
     settle(cx, &view, "the new session", |v, _| {
         v.data()["session"]["id"] == "new1"
     });
-    assert_eq!(fake.log(|l| l.runs[0].host.clone()), "local");
+    assert_eq!(fake.log(|l| l.runs[0].host.clone()), "ts://h1");
     live_s1(cx, &view, &fake);
     redraw(cx, &view);
     assert!(focused(cx, &view, "input"));
@@ -2916,9 +2967,21 @@ fn definition_keys(cx: &mut TestAppContext) {
     redraw(cx, &view);
     assert!(focused(cx, &view, "filter-query"));
     // The File menu's item without a key in the definition runs the
-    // action: on the open session's host.
+    // action: the sheet, the open session's host chosen in its select.
     cx.dispatch_action(super::NewSessionSheet);
     redraw(cx, &view);
+    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
+    assert_eq!(select_value(cx, &view, "new-host"), "local");
+    // Esc cancels it.
+    cx.simulate_keystrokes("escape");
+    redraw(cx, &view);
+    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(fake.log(|l| l.runs.len()), 1);
+    // Again, and Create starts it on that host.
+    cx.dispatch_action(super::NewSessionSheet);
+    redraw(cx, &view);
+    press(cx, &view, "new-create");
+    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
     settle(cx, &view, "the second new session", |v, _| {
         v.data()["session"]["id"] == "new2"
     });
