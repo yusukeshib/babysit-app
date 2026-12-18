@@ -9078,7 +9078,7 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
     let s = &d["session"];
     assert_eq!(s["kind"], "subagent");
     assert_eq!(s["kind_label"], "Claude");
-    assert_eq!(s["is_claude"], true);
+    assert_eq!(s["can_dequeue"], false);
     assert_eq!(s["read_only"], false);
     assert_eq!(s["writable"], true);
     assert_eq!(s["connected"], true);

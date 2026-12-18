@@ -719,9 +719,11 @@ refused.
   is `busy`; rows have
   no namespace, the babysit row in `raw` still does),
   `$.session` (the open session and its state, its `kind`,
-  `kind_label` (`pi`, `Claude`, `process`), `is_process` and
-  `is_claude` (the default definition's read-only note names the right
-  owner with them); a deck session that no longer runs
+  `kind_label` (`pi`, `Claude`, `process`), `is_process` (the
+  default definition's read-only note names the right owner with it and
+  with `$.current.claude`, which only a Claude session has), and
+  `can_dequeue` (writable and the agent takes queued messages back:
+  the composer's ⌥↑ is bound while it holds); a deck session that no longer runs
   (exited, or its row says it ended) is replayed read-only:
   `$.session.writable` and `$.session.connected` are false, so the default
   definition shows "This session has ended." instead of its composer; one

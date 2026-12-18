@@ -24,7 +24,6 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     dialogs: true,
     raw_commands: true,
     acks_by_id: true,
-    status_line: true,
     set_model: true,
     set_thinking: true,
 };

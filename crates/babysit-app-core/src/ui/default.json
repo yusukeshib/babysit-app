@@ -563,7 +563,7 @@
                         "disabled": "!$.session.can_send",
                         "keys": [
                           { "key": "escape", "action": "abort", "when": "$.session.can_abort" },
-                          { "key": "alt-up", "action": "dequeue" }
+                          { "key": "alt-up", "action": "dequeue", "when": "$.session.can_dequeue" }
                         ]
                       },
                       {
@@ -608,12 +608,12 @@
                           {
                             "id": "read-only-pi-slot",
                             "type": "row",
-                            "visible": "!$.session.is_claude",
+                            "visible": "!$.current.claude",
                             "children": [
                               { "id": "read-only-pi", "type": "text", "text": "Read-only: the app writes only to pi sessions babysit runs directly (pi --mode rpc).", "style": "tertiary", "visible": "!$.session.is_process" }
                             ]
                           },
-                          { "id": "read-only-claude", "type": "text", "text": "Read-only: the app writes only to Claude sessions babysit runs directly with stream-json input.", "style": "tertiary", "visible": "$.session.is_claude" },
+                          { "id": "read-only-claude", "type": "text", "text": "Read-only: the app writes only to Claude sessions babysit runs directly with stream-json input.", "style": "tertiary", "visible": "$.current.claude" },
                           { "id": "read-only-process", "type": "text", "text": "Read-only: the app did not start this process.", "style": "tertiary", "visible": "$.session.is_process" }
                         ]
                       },

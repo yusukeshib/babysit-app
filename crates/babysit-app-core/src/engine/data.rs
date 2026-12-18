@@ -139,9 +139,9 @@ pub struct SessionData {
     read_only: bool,
     /// The open session is a process (Log and Screen views).
     is_process: bool,
-    /// The open session is a Claude session (kind claude), controlled or
-    /// not: the texts that would name pi name Claude instead.
-    is_claude: bool,
+    /// Writable, and the agent takes queued messages back without
+    /// interrupting (`dequeue`, pi's Alt+Up).
+    can_dequeue: bool,
     /// transcript (agent, subagent), log or screen (process).
     view: View,
     /// One flag per view.
@@ -243,7 +243,7 @@ impl SessionData {
             writable: false,
             read_only: false,
             is_process: false,
-            is_claude: false,
+            can_dequeue: false,
             view: View::Transcript,
             view_transcript: true,
             view_log: false,
@@ -339,7 +339,7 @@ impl Connection {
             writable,
             read_only: !class.controlled(),
             is_process: class == SessionClass::Process,
-            is_claude: class.agent() == Some(crate::agent::AgentId::Claude),
+            can_dequeue: writable && caps.dequeue,
             view,
             view_transcript: view == View::Transcript,
             view_log: view == View::Log,

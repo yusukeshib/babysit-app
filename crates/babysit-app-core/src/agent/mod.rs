@@ -172,8 +172,6 @@ pub struct Capabilities {
     /// The agent answers a command by its id, so an outbox entry leaves
     /// once that answer accepts it.
     pub acks_by_id: bool,
-    /// The agent reports a status line (`$.current.stats`, `footer`).
-    pub status_line: bool,
     /// The model can be changed (`set_model`, `$.session.can_set_model`)
     /// to one of the options the agent reports
     /// (`$.current.model_settings.models`).
@@ -194,7 +192,6 @@ impl Capabilities {
         dialogs: false,
         raw_commands: false,
         acks_by_id: false,
-        status_line: false,
         set_model: false,
         set_thinking: false,
     };
