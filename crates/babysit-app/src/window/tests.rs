@@ -4015,6 +4015,51 @@ fn a_virtual_list_is_padded_at_both_ends(cx: &mut TestAppContext) {
     assert_eq!(row(cx, 1).top() - row(cx, 0).bottom(), gpui_kit::px(12.));
 }
 
+/// A list that follows its tail shows a button to its end while it is
+/// scrolled away from it; the button scrolls it there, following again.
+#[gpui_kit::test]
+fn a_scrolled_back_list_jumps_to_its_end(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let definition = babysit_app_core::ui::check(
+        r#"{"version": 1, "layout": {"id": "root", "type": "column", "grow": true, "children": [
+            {"id": "list", "type": "virtual_list", "items": "$.sessions"}
+        ]}, "templates": [
+            {"name": "row", "match": {"kind": "raw"}, "layout": {"id": "row", "type": "column",
+             "children": [{"id": "t", "type": "text", "text": "{{ item.text }}"}]}}
+        ]}"#,
+    )
+    .definition
+    .unwrap();
+    let (view, cx) = bare_window(cx, Some(definition));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.show_data(
+                json!({"sessions": rows(0..200, "r")}),
+                Default::default(),
+                window,
+                cx,
+            )
+        })
+    });
+    redraw(cx, &view);
+    let button = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| find(window, &[], &"list-jump-to-end".into()).map(|b| b.bounds()))
+    };
+    let following = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.lists["list"].state.is_following_tail())
+    };
+    // At the end: no button.
+    assert!(button(cx).is_none());
+    scroll(cx, &view, "list", 0, 0.);
+    redraw(cx, &view);
+    assert!(!following(cx));
+    let b = button(cx).expect("the button shows away from the end");
+    cx.simulate_click(b.center(), gpui_kit::Modifiers::none());
+    redraw(cx, &view);
+    assert!(following(cx));
+    assert!(button(cx).is_none());
+}
+
 /// A second Return before the engine answered sends nothing more, and
 /// text typed after Return stays once the prompt is written.
 #[gpui_kit::test]

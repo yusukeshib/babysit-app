@@ -2713,6 +2713,10 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             let padding = p.padding.unwrap_or(0.);
             let list_id: SharedString = node.id.clone().into();
             let bar = gpui_kit::component::scroll::Scrollbar::vertical(&state);
+            let jump = p
+                .follow_tail
+                .then(|| jump_to_end(&list_id, &state, env.touch, cx))
+                .flatten();
             let reach_start = p.on_reach_start.is_some();
             let l = list(state, move |ix, window, cx| {
                 let Some(item) = items.get(ix) else {
@@ -2757,7 +2761,12 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .pb(px(padding));
             // Clipped: items scrolled out of the list must not draw over (or
             // take clicks from) the nodes around it.
-            let mut d = div().relative().overflow_hidden().child(l).child(bar);
+            let mut d = div()
+                .relative()
+                .overflow_hidden()
+                .child(l)
+                .child(bar)
+                .children(jump);
             if p.grow {
                 d = d.flex_1().min_h_0();
             }
@@ -2772,6 +2781,53 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .into_any_element(),
         NodeKind::Unsupported { type_name, reason } => unsupported(type_name, reason, cx),
     }
+}
+
+/// The button over a `follow_tail` list that scrolls it to its end and
+/// has it follow its tail again, shown while it is scrolled away from the
+/// end (a long session opened again, read from far back). `None` while the
+/// list is at its end. A scroll redraws the view, so it comes and goes
+/// with the scroll position.
+fn jump_to_end(list_id: &str, state: &ListState, touch: bool, cx: &App) -> Option<AnyElement> {
+    // Back at the end, the list follows again only at its next layout:
+    // the position says so before then (`None` while items above are not
+    // measured yet, as when scrolled far back).
+    if state.is_following_tail() || state.is_scrolled_to_end() == Some(true) {
+        return None;
+    }
+    let pal = Palette::global(cx);
+    let size = if touch { 40. } else { 32. };
+    let target = state.clone();
+    Some(
+        div()
+            .id(SharedString::from(format!("{list_id}-jump-to-end")))
+            .absolute()
+            .bottom(px(16.))
+            .right(px(16.))
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(pal.window)
+            .border_1()
+            .border_color(pal.separator)
+            .shadow_md()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                target.set_follow_mode(FollowMode::Tail);
+                window.refresh();
+            })
+            .child(
+                Icon::new(IconName::ArrowDown)
+                    .with_size(px(size * 0.45))
+                    .text_color(pal.secondary),
+            )
+            .test_support()
+            .into_any_element(),
+    )
 }
 
 fn unsupported(type_name: &str, reason: &str, cx: &App) -> AnyElement {

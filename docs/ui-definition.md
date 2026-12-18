@@ -516,6 +516,10 @@ refused.
   (shown as its first item, of kind `earlier`) and does nothing when there
   is none or while it loads; the default log list does the same for a
   process's Log view (its first row, of kind `log_earlier`).
+- **Jumping to a list's end**: a `virtual_list` with `follow_tail` (the
+  default) shows a round ↓ button at its bottom right while it is
+  scrolled away from its end; the button scrolls it to the end, where it
+  follows new items again. There is nothing to declare for it.
 - **Templates** render `virtual_list` items: the first whose `match` fits
   (`kind`, optional `type` and `when`) wins. `type` is the record type of a
   `raw` item, the role of a `message` and the tool name of a `tool` (e.g.
