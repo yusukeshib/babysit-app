@@ -25,7 +25,19 @@
         "surface": "sidebar",
         "separator": ["right"],
         "children": [
-          { "id": "sidebar-titlebar", "type": "row", "height": 52, "drag": true, "visible": "!$.view.touch" },
+          {
+            "id": "sidebar-titlebar",
+            "type": "row",
+            "height": 52,
+            "padding_x": 10,
+            "align": "center",
+            "justify": "end",
+            "drag": true,
+            "visible": "!$.view.touch",
+            "children": [
+              { "id": "sidebar-titlebar-add", "type": "button", "icon": "plus", "variant": "borderless", "tooltip": "New Session (⌘N)", "action": "begin_new_session" }
+            ]
+          },
           {
             "id": "sidebar-touch-bar",
             "type": "column",

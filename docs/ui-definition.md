@@ -228,7 +228,9 @@ refused.
   focused one is empty, and moves the caret while it has text. ⌘[ and ⌘]
   (indenting in GPUI Kit's code editors) are a definition's always, in a
   text field too.
-  The default definition binds ⌘N (`shortcuts`), ⌘F (the Filter), ⌘. (`abort` in
+  The default definition binds ⌘N (`begin_new_session` in `shortcuts`:
+  the New Session sheet, as the `+` at the right of the sidebar's
+  titlebar opens it), ⌘F (the Filter), ⌘. (`abort` in
   `shortcuts`, while `$.session.can_abort`), in the
   composer Esc (`abort` while `$.session.can_abort`) and ⌥↑ (`dequeue`),
   and in `shortcuts` ⌘[ / ⌘← (`go_back`), ⌘] / ⌘→ (`go_forward`) and
@@ -558,11 +560,11 @@ refused.
   the window-only `copy_text` (puts `text` on the clipboard; a session
   row's `info` is the session as another host names it), `attach_files`
   (see Attaching files), `go_back` / `go_forward` (the window's history, see
-  History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (on a touch screen the New
+  History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
   Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to
-  choose from, `{host, label}`. On the Mac there is no sheet: it runs
-  `new_session` at once on that host, else `local`), `show_settings` / `hide_settings` (the Settings sheet;
+  choose from, `{host, label}`. On the Mac a `host` given needs no
+  choice: it runs `new_session` at once on that host, without the sheet), `show_settings` / `hide_settings` (the Settings sheet;
   on the Mac babysit > Settings… (⌘,) runs `show_settings`.
   `$.view.settings` while it is open, with `text_size` (`{text, smaller,
   larger, normal}`: the size as shown, `13 pt` on the Mac or `120%` on

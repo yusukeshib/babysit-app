@@ -242,7 +242,8 @@ pub enum ActionSpec {
     },
     /// Open the new-session sheet with `host` chosen (default: the open
     /// session's host, else none; given but empty is an error);
-    /// `$.view.new_session` is set while it is open.
+    /// `$.view.new_session` is set while it is open. On the Mac a `host`
+    /// given starts the session there at once, without the sheet.
     BeginNewSession {
         /// babysit host (`local`, `ts://<name>`, ...).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1153,8 +1154,9 @@ pub enum LocalAction {
     /// written.
     SendPrompt { input: String },
     /// Ask where to start a new session, `host` chosen first (opens the
-    /// sheet).
-    BeginNewSession { host: Option<String> },
+    /// sheet). `given`: the definition named `host` (not the open
+    /// session's), so the Mac starts the session there without asking.
+    BeginNewSession { host: Option<String>, given: bool },
     /// Close the new-session sheet.
     CancelNewSession,
     /// Ask for a new title of a session, which has `title` now (opens the
@@ -1419,6 +1421,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         }),
         // A `host` given but empty is an error, not the open session's.
         ActionSpec::BeginNewSession { host } => Local(LocalAction::BeginNewSession {
+            given: host.is_some(),
             host: match host {
                 Some(h) => Some(h.text(scope).ok_or("begin_new_session: `host` is empty")?),
                 None => current.map(|s| s.host.clone()),
@@ -2133,12 +2136,16 @@ mod tests {
         assert_eq!(
             local(json!("begin_new_session"), scope, Some(&current)),
             LocalAction::BeginNewSession {
-                host: Some("ts://c".into())
+                host: Some("ts://c".into()),
+                given: false,
             }
         );
         assert_eq!(
             local(json!("begin_new_session"), scope, None),
-            LocalAction::BeginNewSession { host: None }
+            LocalAction::BeginNewSession {
+                host: None,
+                given: false,
+            }
         );
         assert_eq!(
             local(
@@ -2147,7 +2154,8 @@ mod tests {
                 None
             ),
             LocalAction::BeginNewSession {
-                host: Some("ts://x".into())
+                host: Some("ts://x".into()),
+                given: true,
             }
         );
         assert_eq!(

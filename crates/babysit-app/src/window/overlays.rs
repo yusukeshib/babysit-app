@@ -17,18 +17,22 @@ use super::{RenameTarget, WindowView};
 use crate::menu::{self, ContextMenuState, MenuCommand};
 
 impl WindowView {
-    /// Opens the new-session sheet for `host` (`$.view.new_session`) on a
-    /// touch screen, where the host is to be chosen. On the Mac the host is
-    /// known (`host`: the one given, else the open session's; else this
-    /// Mac) and a session starts at once, in its home folder: no sheet.
+    /// Opens the new-session sheet (`$.view.new_session`), where the host
+    /// is chosen, `host` (the one given, else the open session's) first.
+    /// On the Mac a host the definition gave (`given`, e.g. a host
+    /// header's +) needs no choice: a session starts there at once, in its
+    /// home folder, without the sheet.
     pub(super) fn begin_new_session(
         &mut self,
         host: Option<String>,
+        given: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.touch {
-            let host = host.unwrap_or_else(|| "local".to_owned());
+        if !self.touch
+            && given
+            && let Some(host) = host
+        {
             return self.send_action(Action::NewSession { host }, Then::Nothing, cx);
         }
         self.rename_target = None;

@@ -165,11 +165,13 @@ skipped.
   the host (the session header, the filter's and the New Session sheet's
   host lists, a child's host, the Stop sheet) uses the new name;
   messages about what failed on a host keep its own name. While the
-  pointer is over a host header, a `+` appears that opens the New
-  Session sheet for that host. The New
-  Session sheet (Mac and iOS) chooses the host in a drop-down: the
-  header's host, else the open session's (⌘N), else none (Create is
-  disabled until one is chosen). A session
+  pointer is over a host header, a `+` appears that starts a session on
+  that host at once, in its home folder. The `+` at the right of the
+  sidebar's titlebar (shown whether the sidebar is grouped by Host or
+  by Type), ⌘N and File > New Session open the New Session sheet, which
+  (on the Mac as on iOS) chooses the host in a drop-down: the open
+  session's, else none (Create is disabled until one is chosen); Cancel,
+  Esc or a click outside closes it. A session
   row has no buttons: a click opens the session (a double click
   does the same, once), and a right click (or Control-click) on it opens its
   context menu: Rename… (the Rename sheet), Copy Session Info (the
