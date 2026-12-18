@@ -64,7 +64,10 @@
 //! `$.group_by_kind`, `recent` and false; nothing else changed),
 //! and for sessions under their parents' rows (a row of `$.sessions` has
 //! `depth` after `kind`, 0, as the recorded list's parents are not in it;
-//! nothing else changed).
+//! nothing else changed), and for the agent-neutral `$.current` (pi's
+//! `state`, `extension` and `queue` moved under `$.current.pi`, after
+//! `model_settings`, and `$.current.claude` null after it; nothing else
+//! changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

@@ -19,7 +19,7 @@ use super::open::{Body, OpenSession, ProcessView};
 pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
 use super::protocol::{EngineNotice, Status};
 use super::{Connection, Engine, Options, SessionHeader, View};
-use crate::agent::{AgentSections, SessionClass};
+use crate::agent::{AgentData, SessionClass};
 use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::screen::Screen;
 use crate::sessions::{self, SessionKind};
@@ -395,9 +395,10 @@ pub struct CurrentData<'a> {
     /// A run is active (between agent_start and agent_settled).
     streaming: bool,
     /// What the transcript's agent shows besides its items: `state`,
-    /// `stats`, `extension`, `footer`, `queue` (see [`AgentSections`]).
+    /// `stats`, `footer`, `model_settings`, and the agent's own `pi` or
+    /// `claude` section (see [`AgentData`]).
     #[serde(flatten)]
-    agent: AgentSections<'a>,
+    agent: AgentData<'a>,
     /// How far the items moved down in `items` since the session opened,
     /// by loading earlier output (negative when only the `earlier` row
     /// went): clients keep their scroll position with it.
@@ -812,7 +813,7 @@ impl Engine {
         to_value(CurrentData {
             items: Vec::new(),
             streaming: t.streaming,
-            agent: t.agent_sections(),
+            agent: t.agent_data(),
             prepended,
             quiet_shown: self.list.quiet_shown,
         })

@@ -3692,7 +3692,7 @@ fn a_read_only_session_looks_like_a_deck_session(cx: &mut TestAppContext) {
         "$0.250 25.1%/200k (auto)  anthropic/claude-x • high"
     );
     assert_eq!(
-        sub_data["current"]["extension"]["widgets_above_text"],
+        sub_data["current"]["pi"]["extension"]["widgets_above_text"],
         "widget above"
     );
 

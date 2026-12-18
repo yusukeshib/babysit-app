@@ -17,7 +17,7 @@ use super::preview::tool_preview;
 use super::{
     Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, one_line, tool_description,
 };
-use crate::agent::AgentSections;
+use crate::agent::AgentData;
 use crate::driver::NoticeLevel;
 // Tool results and content blocks are in pi's shape, which the common
 // model keeps (a backend of another agent converts into it).
@@ -371,7 +371,7 @@ struct TranscriptData<'a> {
     items: Vec<ItemData<'a>>,
     streaming: bool,
     #[serde(flatten)]
-    sections: AgentSections<'a>,
+    sections: AgentData<'a>,
 }
 
 impl Transcript {
@@ -386,7 +386,7 @@ impl Transcript {
         let data = TranscriptData {
             items: self.items.iter().map(|i| i.data(uses)).collect(),
             streaming: self.streaming,
-            sections: self.agent_sections(),
+            sections: self.agent_data(),
         };
         serde_json::to_value(data).expect("the transcript serializes")
     }

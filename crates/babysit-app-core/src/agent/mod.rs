@@ -19,11 +19,12 @@
 //! - command encoding ([`AgentCommand`] into [`Encoded`]) and reading what
 //!   the agent answers ([`CommandResponse`], [`AgentId::queue_taken`]), and
 //!   what a raw command from the definition is ([`RawKind`]);
-//! - its own transcript state ([`AgentState`]) and the `$.current`
-//!   sections made from it ([`AgentSections`]), among them the model
-//!   settings in a common shape ([`ModelSettingsData`]): the model and
-//!   thinking level, and the options the agent reported for them (the app
-//!   has none of its own).
+//! - its own transcript state ([`AgentState`]) and what `$.current` shows
+//!   of it ([`AgentData`]): the status line in a common shape
+//!   ([`status`]), the model settings in a common shape
+//!   ([`ModelSettingsData`]: the model and thinking level, and the options
+//!   the agent reported for them; the app has none of its own), and the
+//!   agent's own section (`$.current.pi`, `$.current.claude`).
 //!
 //! Dispatch is a closed enum ([`AgentId`]) matched in the functions here:
 //! no trait objects and no generic parameters on the engine. The
@@ -55,7 +56,8 @@ use crate::driver::EndSignal;
 pub use crate::pi::reducer::{DialogScan, OpenDialog};
 pub use crate::pi::rpc::DialogAnswer;
 use self::status::{FooterData, StatsData};
-use crate::pi::state::{ExtensionData, ExtensionState, PiState, Queue, QueueData};
+use crate::claude::ClaudeData;
+use crate::pi::state::{PiData, PiState};
 pub use crate::pi::sync::Command;
 use crate::pi::sync::{Start, SyncState};
 use crate::transcript::Transcript;
@@ -524,11 +526,11 @@ impl AgentState {
         }
     }
 
-    /// The `$.current` sections made from it.
-    pub(crate) fn sections(&self) -> AgentSections<'_> {
+    /// What `$.current` shows of it besides the items.
+    pub(crate) fn data(&self) -> AgentData<'_> {
         match self {
-            AgentState::Pi(p) => p.sections(),
-            AgentState::Claude(c) => c.sections(),
+            AgentState::Pi(p) => p.data(),
+            AgentState::Claude(c) => c.data(),
         }
     }
 }
@@ -543,49 +545,22 @@ pub(crate) fn session_ended(t: &mut Transcript) {
     }
 }
 
-/// The sections of `$.current` a backend makes from its agent state. Their
-/// shape is pi's; for pi the JSON is the one the transcript always had,
-/// and Claude fills what it has (the status line) and leaves the rest
-/// empty.
+/// What a transcript's agent shows besides its items, flattened into
+/// `$.current`: the common status line and model settings, and each
+/// agent's own section (null for the others).
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct AgentSections<'a> {
-    /// Last `get_state` data from pi.
-    pub state: &'a Value,
-    /// pi's footer status line (tokens, cache, cost, context, model).
+pub struct AgentData<'a> {
+    /// The status line's parts (cost, context, model).
     pub stats: StatsData,
-    /// What extensions set with setStatus / setWidget / setTitle.
-    pub extension: ExtensionData<'a>,
-    /// The status line under the composer: pi's stats, then the
-    /// extensions' statuses (with their links).
+    /// The status line under the composer, as spans, composed by the
+    /// backend (pi: its stats, then its extensions' statuses).
     pub footer: FooterData,
-    /// Pending steering and follow-up messages (`queue_update`).
-    pub queue: QueueData<'a>,
     /// The model and thinking level, and the options the agent offers.
     pub model_settings: ModelSettingsData,
-}
-
-/// `null`, for the `state` section of an agent without one.
-static NULL: Value = Value::Null;
-static NO_EXTENSION: ExtensionState = ExtensionState::EMPTY;
-static NO_QUEUE: Queue = Queue::EMPTY;
-
-impl AgentSections<'static> {
-    /// The sections of an agent with a status line and model settings
-    /// only: no `state`, extension or queue.
-    pub(crate) fn status_only(
-        stats: StatsData,
-        footer: FooterData,
-        model_settings: ModelSettingsData,
-    ) -> Self {
-        AgentSections {
-            state: &NULL,
-            stats,
-            extension: NO_EXTENSION.data(),
-            footer,
-            queue: NO_QUEUE.data(),
-            model_settings,
-        }
-    }
+    /// pi's own section; null for other agents.
+    pub pi: Option<PiData<'a>>,
+    /// Claude Code's own section; null for other agents.
+    pub claude: Option<ClaudeData>,
 }
 
 /// `$.current.model_settings`: the session's model and thinking level, and

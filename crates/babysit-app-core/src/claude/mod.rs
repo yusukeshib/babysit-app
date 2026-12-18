@@ -23,9 +23,17 @@ pub mod agent;
 pub mod detect;
 pub mod reducer;
 
+use schemars::JsonSchema;
+use serde::Serialize;
 use serde_json::Value;
 
 pub use self::reducer::ClaudeState;
+
+/// `$.current.claude`: what only a Claude transcript shows besides its
+/// items and the common status line. Empty for now: present (an object)
+/// means the transcript is Claude's.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ClaudeData {}
 
 /// The line types a Claude transcript omits: the only ones it does not
 /// show (`docs/design.md`, Transparency above all), each a duplicate of

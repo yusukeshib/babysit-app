@@ -292,7 +292,7 @@ fn tools_fixture_queue_while_steering() {
         .position(|l| matches!(l, Line::Json(r) if r.raw["type"] == "queue_update"))
         .unwrap();
     let t = replay(&lines[..=cut]);
-    let q = &t.to_value()["queue"];
+    let q = &t.to_value()["pi"]["queue"];
     assert_eq!(q["pending"], true);
     assert_eq!(
         q["steering_text"],
@@ -603,10 +603,10 @@ fn extension_dialogs_and_fire_and_forget_requests() {
     );
 
     let v = t.to_value();
-    assert_eq!(v["extension"]["status_text"], "Turn 3 running... · ok");
-    assert_eq!(v["extension"]["widgets_above_text"], "--- W ---\nLine 1");
-    assert_eq!(v["extension"]["title"], "pi - proj");
-    assert_eq!(v["extension"]["visible"], true);
+    assert_eq!(v["pi"]["extension"]["status_text"], "Turn 3 running... · ok");
+    assert_eq!(v["pi"]["extension"]["widgets_above_text"], "--- W ---\nLine 1");
+    assert_eq!(v["pi"]["extension"]["title"], "pi - proj");
+    assert_eq!(v["pi"]["extension"]["visible"], true);
 
     // Clearing.
     for v in [
@@ -615,8 +615,8 @@ fn extension_dialogs_and_fire_and_forget_requests() {
     ] {
         apply(&mut t, &line(v));
     }
-    assert_eq!(t.to_value()["extension"]["status_text"], "ok");
-    assert_eq!(t.to_value()["extension"]["widgets_above_text"], "");
+    assert_eq!(t.to_value()["pi"]["extension"]["status_text"], "ok");
+    assert_eq!(t.to_value()["pi"]["extension"]["widgets_above_text"], "");
 
     // Answering a dialog marks it.
     assert!(t.extension_ui_responded("d1", &crate::pi::rpc::command::extension_ui_cancel("d1")));
@@ -636,7 +636,7 @@ fn queue_updates_replace_the_queue() {
         ),
     );
     assert!(kinds(&t).is_empty(), "queue updates are state, not items");
-    let q = &t.to_value()["queue"];
+    let q = &t.to_value()["pi"]["queue"];
     assert_eq!(q["pending"], true);
     assert_eq!(q["steering_text"], "go left\nand…");
     assert_eq!(q["follow_up"], json!(["sum up"]));
@@ -644,7 +644,7 @@ fn queue_updates_replace_the_queue() {
         &mut t,
         &line(json!({"type": "queue_update", "steering": [], "followUp": []})),
     );
-    assert_eq!(t.to_value()["queue"]["pending"], false);
+    assert_eq!(t.to_value()["pi"]["queue"]["pending"], false);
     // A malformed queue update is shown raw.
     apply(
         &mut t,
@@ -1398,8 +1398,8 @@ fn footer_line_orders_stats_statuses_and_one_line_widgets_like_pi() {
     );
     // Escapes are not shown elsewhere either; the one-line widget is on
     // the footer only.
-    assert_eq!(v["extension"]["status_text"], "first · links: one two");
-    assert_eq!(v["extension"]["widgets_below_text"], "x\ny");
+    assert_eq!(v["pi"]["extension"]["status_text"], "first · links: one two");
+    assert_eq!(v["pi"]["extension"]["widgets_below_text"], "x\ny");
 
     // pi's stats come first; the context usage is tinted at pi's thresholds.
     apply(

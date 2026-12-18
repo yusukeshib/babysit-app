@@ -484,9 +484,9 @@
                 "id": "queue",
                 "type": "column",
                 "gap": 2,
-                "visible": "$.current.queue.pending",
+                "visible": "$.current.pi.queue.pending",
                 "children": [
-                  { "id": "queue-text", "type": "text", "text": "{{ $.current.queue.text }}", "style": "caption" },
+                  { "id": "queue-text", "type": "text", "text": "{{ $.current.pi.queue.text }}", "style": "caption" },
                   {
                     "id": "queue-hint-keys",
                     "type": "column",
@@ -497,7 +497,7 @@
                   }
                 ]
               },
-              { "id": "extension-widgets-above", "type": "text", "text": "{{ $.current.extension.widgets_above_text }}", "style": "code_tertiary", "visible": "$.current.extension.widgets_above_text" },
+              { "id": "extension-widgets-above", "type": "text", "text": "{{ $.current.pi.extension.widgets_above_text }}", "style": "code_tertiary", "visible": "$.current.pi.extension.widgets_above_text" },
               {
                 "id": "outbox",
                 "type": "column",
@@ -624,7 +624,7 @@
                   }
                 ]
               },
-              { "id": "extension-widgets-below", "type": "text", "text": "{{ $.current.extension.widgets_below_text }}", "style": "code_tertiary", "visible": "$.current.extension.widgets_below_text" },
+              { "id": "extension-widgets-below", "type": "text", "text": "{{ $.current.pi.extension.widgets_below_text }}", "style": "code_tertiary", "visible": "$.current.pi.extension.widgets_below_text" },
               {
                 "id": "status-line",
                 "type": "row",

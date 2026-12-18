@@ -309,12 +309,11 @@ fn unknown_lines_text_and_error_results() {
     ));
 }
 
-/// The `$.current` sections keep pi's shape: the status line has the
-/// model and the cost; no state, extension or queue.
+/// `$.current` has the common shape: the status line has the model and
+/// the cost; Claude's own section is there, pi's is null.
 #[test]
 fn the_sections_have_the_model_and_the_cost() {
     let v = session().to_value();
-    assert_eq!(v["state"], Value::Null);
     assert_eq!(v["stats"]["available"], true);
     assert_eq!(v["stats"]["model_text"], "claude-opus-4-1");
     assert_eq!(v["stats"]["cost_text"], "$0.034");
@@ -322,8 +321,9 @@ fn the_sections_have_the_model_and_the_cost() {
     assert_eq!(v["stats"]["context_text"], "");
     // As pi's footer starts: the cost, then a space before the context.
     assert_eq!(v["footer"]["text"], "$0.034 ");
-    assert_eq!(v["queue"]["pending"], false);
-    assert_eq!(v["extension"]["visible"], false);
+    // Claude's own section, and none of pi's.
+    assert_eq!(v["claude"], json!({}));
+    assert_eq!(v["pi"], Value::Null);
     assert_eq!(v["streaming"], false);
     // An empty transcript has no status line.
     let empty = Transcript::for_agent(AgentId::Claude).to_value();
@@ -333,7 +333,7 @@ fn the_sections_have_the_model_and_the_cost() {
     let pi = Transcript::new().to_value();
     let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(keys(&v), keys(&pi));
-    for k in ["stats", "extension", "footer", "queue"] {
+    for k in ["stats", "footer"] {
         assert_eq!(keys(&v[k]), keys(&pi[k]), "{k}");
     }
 }

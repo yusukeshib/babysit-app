@@ -5,7 +5,7 @@
 //! a [`Shape`], which [`super::check()`] resolves every `$.` and `item.`
 //! path against. It is made of the types the engine builds `$` from
 //! (`engine::data`, the transcript's `transcript::data` and the agent's
-//! sections (`agent::AgentSections`), the session list's
+//! sections (`agent::AgentData`), the session list's
 //! rows, the filter's and the log's data), so the schema is what the
 //! engine serializes. `view`, which the window adds (the engine never
 //! builds or sees it), is [`ViewData`], which the window serializes; only
@@ -1178,7 +1178,7 @@ mod tests {
             "$.current.prepended",
             "$.current.items[0].tool_name",
             "$.current.items[0].result.content",
-            "$.current.state.model.id",
+            "$.current.pi.state.model.id",
             "$.sessions[0].collapsed",
             "$.sessions[0].raw.cmd",
             "$.deck.notices[0].text",

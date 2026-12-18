@@ -1,8 +1,9 @@
 //! What only a pi transcript keeps besides its items ([`PiState`]: the
 //! status line's data, extension state, the queue, and the reducer's
 //! streaming bookkeeping), held by the transcript as its agent state
-//! ([`crate::agent::AgentState::Pi`]), and the `$.current` sections made
-//! from it ([`PiState::sections`]).
+//! ([`crate::agent::AgentState::Pi`]), and what `$.current` shows of it
+//! ([`PiState::data`]: the common status line and pi's own section,
+//! `$.current.pi`).
 
 use std::collections::BTreeMap;
 
@@ -11,7 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::agent::status::{FooterData, SpanData, StatsData, stats_spans};
-use crate::agent::{AgentSections, AgentState};
+use crate::agent::{AgentData, AgentState};
 use crate::ansi;
 use crate::transcript::{Transcript, one_line};
 
@@ -110,23 +111,6 @@ pub struct Queue {
     pub follow_up: Vec<String>,
 }
 
-impl ExtensionState {
-    /// Nothing set (for an agent without extensions).
-    pub const EMPTY: ExtensionState = ExtensionState {
-        statuses: BTreeMap::new(),
-        widgets: BTreeMap::new(),
-        title: None,
-    };
-}
-
-impl Queue {
-    /// Nothing queued (for an agent without a queue).
-    pub const EMPTY: Queue = Queue {
-        steering: Vec::new(),
-        follow_up: Vec::new(),
-    };
-}
-
 impl Transcript {
     /// The transcript's pi state. Only for a pi transcript (pi's reducer
     /// applies pi's lines only to those, see [`crate::agent::AgentLine`]):
@@ -177,6 +161,18 @@ pub struct WidgetData<'a> {
     lines: &'a [String],
     /// aboveEditor or belowEditor.
     placement: &'static str,
+}
+
+/// `$.current.pi`: what only a pi transcript shows besides its items and
+/// the common status line.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PiData<'a> {
+    /// Last `get_state` data from pi.
+    pub state: &'a Value,
+    /// What extensions set with setStatus / setWidget / setTitle.
+    pub extension: ExtensionData<'a>,
+    /// Pending steering and follow-up messages (`queue_update`).
+    pub queue: QueueData<'a>,
 }
 
 /// Pending steering and follow-up messages (`queue_update`).
@@ -313,16 +309,19 @@ impl PiState {
         }
     }
 
-    /// The `$.current` sections: `state`, `stats`, `extension`, `footer`
-    /// and `queue`.
-    pub(crate) fn sections(&self) -> AgentSections<'_> {
-        AgentSections {
-            state: self.state_value(),
+    /// What `$.current` shows of it: the status line, the model
+    /// settings and pi's own section (`$.current.pi`).
+    pub(crate) fn data(&self) -> AgentData<'_> {
+        AgentData {
             stats: self.stats_data(),
-            extension: self.extension_data(),
             footer: self.footer_data(),
-            queue: self.queue_data(),
             model_settings: self.model_settings(),
+            pi: Some(PiData {
+                state: self.state_value(),
+                extension: self.extension_data(),
+                queue: self.queue_data(),
+            }),
+            claude: None,
         }
     }
 
@@ -340,19 +339,19 @@ impl PiState {
         self.state.as_ref().unwrap_or(&NULL)
     }
 
-    /// `$.current.extension`.
+    /// `$.current.pi.extension`.
     pub fn extension_data(&self) -> ExtensionData<'_> {
         self.extension.data()
     }
 
-    /// `$.current.queue`.
+    /// `$.current.pi.queue`.
     pub fn queue_data(&self) -> QueueData<'_> {
         self.queue.data()
     }
 }
 
 impl ExtensionState {
-    /// `$.current.extension`.
+    /// `$.current.pi.extension`.
     pub fn data(&self) -> ExtensionData<'_> {
         let ext = self;
         // One-line below-editor widgets are on the footer line instead.
@@ -450,7 +449,7 @@ impl PiState {
 }
 
 impl Queue {
-    /// `$.current.queue`.
+    /// `$.current.pi.queue`.
     pub fn data(&self) -> QueueData<'_> {
         let q: &Queue = self;
         let lines = |q: &[String]| {

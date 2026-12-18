@@ -27,9 +27,9 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::Line;
+use super::{ClaudeData, Line};
 use crate::agent::status::{FooterData, StatsData, stats_spans};
-use crate::agent::{AgentSections, AgentState, ModelChoice, ModelSettingsData, ThinkingChoice};
+use crate::agent::{AgentData, AgentState, ModelChoice, ModelSettingsData, ThinkingChoice};
 use crate::driver::NoticeLevel;
 use crate::transcript::{Block, ItemBody, ToolItem, ToolPhase, Transcript};
 
@@ -82,12 +82,18 @@ impl ClaudeState {
         }
     }
 
-    /// The `$.current` sections, in pi's shape: no `state`, extension or
-    /// queue; the footer has the cost.
-    pub(crate) fn sections(&self) -> AgentSections<'static> {
+    /// What `$.current` shows of it: the status line (its footer the
+    /// stats' spans), the model settings and Claude's own section
+    /// (`$.current.claude`).
+    pub(crate) fn data(&self) -> AgentData<'static> {
         let stats = self.stats_data();
-        let footer = FooterData::from_spans(stats_spans(&stats));
-        AgentSections::status_only(stats, footer, self.model_settings())
+        AgentData {
+            footer: FooterData::from_spans(stats_spans(&stats)),
+            stats,
+            model_settings: self.model_settings(),
+            pi: None,
+            claude: Some(ClaudeData {}),
+        }
     }
 
     /// `$.current.model_settings`: the model and the effort, without

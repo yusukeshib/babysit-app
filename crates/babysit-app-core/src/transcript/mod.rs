@@ -5,7 +5,7 @@
 //! [`crate::pi::reducer`]) writes into it, and keeps what only its agent
 //! has (pi's status line, extension state and queue) in the transcript's
 //! agent state ([`AgentState`]), from which the backend makes the
-//! `$.current` sections ([`crate::agent::AgentSections`]).
+//! `$.current` sections ([`crate::agent::AgentData`]).
 //!
 //! Extension dialogs ([`ItemBody::ExtensionDialog`]) are items like any
 //! other here; their lifecycle (when they close, time out or are
@@ -20,7 +20,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::agent::{AgentId, AgentSections, AgentState};
+use crate::agent::{AgentId, AgentData, AgentState};
 use crate::driver::NoticeLevel;
 
 /// Item revisions, unique in the process (across transcripts).
@@ -363,11 +363,11 @@ impl Transcript {
 
     /// The `$.current` sections the transcript's agent makes from its
     /// state.
-    pub fn agent_sections(&self) -> AgentSections<'_> {
-        self.agent.sections()
+    pub fn agent_data(&self) -> AgentData<'_> {
+        self.agent.data()
     }
 
-    /// `$.current.model_settings` (one of [`Self::agent_sections`]).
+    /// `$.current.model_settings` (one of [`Self::agent_data`]).
     pub fn model_settings(&self) -> crate::agent::ModelSettingsData {
         self.agent.model_settings()
     }
