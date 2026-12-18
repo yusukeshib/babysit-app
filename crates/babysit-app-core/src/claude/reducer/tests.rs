@@ -62,10 +62,15 @@ fn shape(t: &Transcript) -> Vec<String> {
                 t.phase,
                 if t.is_error { " error" } else { "" }
             ),
-            ItemBody::Raw { records, quiet, .. } => format!(
+            ItemBody::Raw {
+                records,
+                quiet,
+                label,
+                ..
+            } => format!(
                 "{} {} x{}",
                 if *quiet { "quiet" } else { "raw" },
-                crate::transcript::raw_label(&records[0]),
+                label,
                 records.len()
             ),
             ItemBody::Message { role, text, .. } => format!("{role} message: {text}"),

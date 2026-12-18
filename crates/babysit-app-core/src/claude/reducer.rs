@@ -46,7 +46,7 @@ use super::{ClaudeData, Line};
 use crate::agent::status::{Context, FooterData, StatsData, cost_text, stats_spans};
 use crate::agent::{AgentData, AgentState, ModelChoice, ModelSettingsData, ThinkingChoice};
 use crate::driver::NoticeLevel;
-use crate::transcript::{Block, ItemBody, ToolItem, ToolPhase, Transcript};
+use crate::transcript::{Block, ItemBody, RawHead, ToolItem, ToolPhase, Transcript};
 
 /// Why the gray rows of a Claude transcript are gray.
 const NOT_SHOWN_BY_CLAUDE: &str = "not shown by Claude";
@@ -332,7 +332,7 @@ impl Transcript {
             .as_str()
             .is_some_and(|r| r.starts_with("aborted"));
         if !failed {
-            self.push_quiet(raw.clone(), NOT_SHOWN_BY_CLAUDE);
+            self.push_quiet(raw.clone(), raw_head(raw), NOT_SHOWN_BY_CLAUDE);
         } else if aborted {
             self.push_notice(NoticeLevel::Info, "interrupted");
         } else {
@@ -383,6 +383,16 @@ fn result_content(content: &Value) -> Value {
     }
 }
 
+/// How a record of Claude's shown as it is is headed ([`RawHead`]): a
+/// `system` record with `system/<subtype>` (`init`, hooks and tasks each
+/// their own group), any other with its `type`.
+pub(crate) fn raw_head(raw: &Value) -> RawHead {
+    match (raw["type"].as_str(), raw["subtype"].as_str()) {
+        (Some("system"), Some(sub)) => RawHead::new(format!("system/{sub}"), raw),
+        _ => RawHead::of(raw),
+    }
+}
+
 /// A record Claude's own interface does not show and that changes nothing
 /// else here (see the [module](self)): a gray row.
 fn quiet(raw: &Value) -> bool {
@@ -422,14 +432,14 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                 let effort = raw["effort"].as_str().filter(|e| !e.is_empty());
                 t.claude_mut().effort = effort.map(str::to_owned);
             }
-            t.push_quiet((**raw).clone(), NOT_SHOWN_BY_CLAUDE);
+            t.push_quiet((**raw).clone(), raw_head(raw), NOT_SHOWN_BY_CLAUDE);
         }
-        Some(_) if quiet(raw) => t.push_quiet((**raw).clone(), NOT_SHOWN_BY_CLAUDE),
+        Some(_) if quiet(raw) => t.push_quiet((**raw).clone(), raw_head(raw), NOT_SHOWN_BY_CLAUDE),
         Some("assistant") => t.claude_assistant_line(raw),
         Some("user") => t.claude_user_line(raw),
         Some("result") => t.claude_result_line(raw),
         Some(ty) if super::IGNORED.contains(&ty) => {}
-        _ => t.push_unknown((**raw).clone()),
+        _ => t.push_unknown((**raw).clone(), raw_head(raw)),
     }
 }
 

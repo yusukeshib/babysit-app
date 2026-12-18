@@ -326,9 +326,10 @@ pub struct RawItem<'a> {
     /// The record type.
     #[serde(rename = "type")]
     record_type: &'a Value,
-    /// What it is headed with: the record type, or for an
-    /// `entry_appended` its entry's type (e.g. `usage`).
-    label: String,
+    /// What it is headed with: the record type, or what its agent heads
+    /// it with (pi: an `entry_appended`'s entry type, e.g. `usage`;
+    /// Claude: a `system` record's `system/<subtype>`).
+    label: &'a str,
     /// The last record's fields but its type, as one line of compact
     /// JSON (empty when there are none).
     preview: &'a str,
@@ -524,6 +525,7 @@ impl Item {
             ItemBody::Raw {
                 records,
                 reason,
+                label,
                 preview,
                 ..
             } => {
@@ -532,7 +534,7 @@ impl Item {
                     key,
                     kind: RawKind,
                     record_type: last.get("type").unwrap_or(&NULL),
-                    label: super::raw_label(last),
+                    label,
                     preview,
                     reason,
                     count: records.len(),

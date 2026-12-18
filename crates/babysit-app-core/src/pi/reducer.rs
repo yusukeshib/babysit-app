@@ -35,7 +35,8 @@ use crate::pi::state::{PiModel, Queue, Widget};
 use crate::transcript::content::ContentBlock;
 use crate::transcript::request::RequestHead;
 use crate::transcript::{
-    Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, next_rev,
+    Block, Item, ItemBody, RawHead, ToolItem, ToolLink, ToolPhase, Transcript, next_rev,
+    record_type,
 };
 
 /// How far past an assistant message's blocks a `message_update`'s
@@ -575,7 +576,7 @@ impl Transcript {
                 };
                 self.push_request(req.id.clone(), head, raw.clone(), self.streaming);
             }
-            _ => self.push_raw(raw.clone(), "unknown extension UI method"),
+            _ => self.push_raw(raw.clone(), raw_head(raw), "unknown extension UI method"),
         }
     }
 
@@ -676,7 +677,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                 | Kind::QueueUpdate(_)
         )
     {
-        t.push_quiet(record.raw.clone(), NOT_SHOWN_BY_PI);
+        t.push_quiet(record.raw.clone(), raw_head(&record.raw), NOT_SHOWN_BY_PI);
     }
     match &record.kind {
         Kind::Response(r) => {
@@ -755,7 +756,11 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         }
         Kind::MessageUpdate(ev) => {
             if let Err(e) = t.message_update(ev) {
-                t.push_raw(record.raw.clone(), format!("could not parse: {e}"));
+                t.push_raw(
+                    record.raw.clone(),
+                    raw_head(&record.raw),
+                    format!("could not parse: {e}"),
+                );
             }
         }
         Kind::MessageEnd(m) => t.message_end(m, &record.raw["message"]),
@@ -771,15 +776,31 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             // An entry appended to the session file (an extension's
             // `usage`, ...): pi's terminal interface does not show it.
             if record.raw["type"] == "entry_appended" {
-                t.push_quiet(record.raw.clone(), NOT_SHOWN_BY_PI);
+                t.push_quiet(record.raw.clone(), raw_head(&record.raw), NOT_SHOWN_BY_PI);
             } else {
-                t.push_unknown(record.raw.clone());
+                t.push_unknown(record.raw.clone(), raw_head(&record.raw));
             }
         }
-        Kind::Malformed { error } => {
-            t.push_raw(record.raw.clone(), format!("could not parse: {error}"))
-        }
+        Kind::Malformed { error } => t.push_raw(
+            record.raw.clone(),
+            raw_head(&record.raw),
+            format!("could not parse: {error}"),
+        ),
     }
+}
+
+/// How a record of pi's shown as it is is headed ([`RawHead`]): with its
+/// `type`, or for an `entry_appended` with the type of its entry (e.g.
+/// `usage`), previewing the entry.
+fn raw_head(record: &Value) -> RawHead {
+    let entry = (record.get("type").and_then(Value::as_str) == Some("entry_appended"))
+        .then(|| record.get("entry"))
+        .flatten();
+    let label = entry
+        .and_then(|e| e.get("type"))
+        .and_then(Value::as_str)
+        .map_or_else(|| record_type(record), str::to_owned);
+    RawHead::new(label, entry.filter(|e| e.is_object()).unwrap_or(record))
 }
 
 /// The `timeout` of a dialog's `extension_ui_request` (`raw`), in

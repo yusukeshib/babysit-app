@@ -153,15 +153,17 @@ pub enum ItemBody {
         elapsed: u64,
     },
     /// Records shown as they are (as JSON). Consecutive ones of the same
-    /// label ([`raw_label`]) for the same reason are grouped: `records`
-    /// holds all of them, in order.
+    /// label ([`RawHead::label`]) for the same reason are grouped:
+    /// `records` holds all of them, in order.
     Raw {
         records: Vec<Value>,
         reason: String,
         /// Records the agent's interface does not show ([`Item::quiet`]).
         quiet: bool,
-        /// The last record's one-line preview ([`raw_preview`]), made when
-        /// it was added, not on every data build.
+        /// What every record of it is headed with ([`RawHead::label`]).
+        label: String,
+        /// The last record's one-line preview ([`RawHead::preview`]), made
+        /// when it was added, not on every data build.
         preview: String,
     },
     Text {
@@ -458,42 +460,44 @@ impl Transcript {
         self.items[idx].rev = next_rev();
     }
 
-    /// A record shown as JSON, with why.
-    pub(crate) fn push_raw(&mut self, record: Value, reason: impl Into<String>) {
+    /// A record shown as JSON, headed with `head` (made by the agent's
+    /// reducer, see [`RawHead`]), with why.
+    pub(crate) fn push_raw(&mut self, record: Value, head: RawHead, reason: impl Into<String>) {
         self.push(ItemBody::Raw {
-            preview: raw_preview(&record, RAW_PREVIEW_CHARS),
             records: vec![record],
             reason: reason.into(),
             quiet: false,
+            label: head.label,
+            preview: head.preview,
         });
     }
 
     /// A record of a type the transcript's reducer does not know: always
     /// shown.
-    pub(crate) fn push_unknown(&mut self, record: Value) {
-        self.push_event(record, "unknown record type", false);
+    pub(crate) fn push_unknown(&mut self, record: Value, head: RawHead) {
+        self.push_event(record, head, "unknown record type", false);
     }
 
     /// A record the agent's interface does not show, known to change
     /// nothing else in the transcript (e.g. pi's `turn_start`): a gray row
     /// the user can hide ([`Item::quiet`]).
-    pub(crate) fn push_quiet(&mut self, record: Value, why: &str) {
-        self.push_event(record, why, true);
+    pub(crate) fn push_quiet(&mut self, record: Value, head: RawHead, why: &str) {
+        self.push_event(record, head, why, true);
     }
 
     /// A record the transcript shows as it is (`reason` says why): every
     /// record is shown, also one that changes nothing else in the
     /// transcript (e.g. pi's `turn_start`). It joins the previous item when
-    /// that holds records of the same label ([`raw_label`]) for the same
-    /// reason.
-    fn push_event(&mut self, record: Value, why: &str, is_quiet: bool) {
-        let label = raw_label(&record);
+    /// that holds records of the same label ([`RawHead::label`]) for the
+    /// same reason.
+    fn push_event(&mut self, record: Value, head: RawHead, why: &str, is_quiet: bool) {
         if let Some(Item {
             body:
                 ItemBody::Raw {
                     records,
                     reason,
                     quiet,
+                    label,
                     preview,
                 },
             rev,
@@ -501,18 +505,19 @@ impl Transcript {
         }) = self.items.last_mut()
             && reason == why
             && *quiet == is_quiet
-            && records.last().map(raw_label) == Some(label)
+            && *label == head.label
         {
-            *preview = raw_preview(&record, RAW_PREVIEW_CHARS);
+            *preview = head.preview;
             records.push(record);
             *rev = next_rev();
             return;
         }
         self.push(ItemBody::Raw {
-            preview: raw_preview(&record, RAW_PREVIEW_CHARS),
             records: vec![record],
             reason: why.to_owned(),
             quiet: is_quiet,
+            label: head.label,
+            preview: head.preview,
         });
     }
 
@@ -567,42 +572,54 @@ pub fn one_line(s: &str, max: usize) -> String {
     out
 }
 
-/// What a record shown as it is is headed with: its `type`, or for an
-/// `entry_appended` the type of its entry (e.g. `usage`), as a message is
-/// headed with its role.
-pub(crate) fn raw_label(record: &Value) -> String {
-    let ty = record.get("type").and_then(Value::as_str);
-    // Claude Code's `system` records differ by `subtype` (`init`, hooks,
-    // tasks): each its own group. (pi has no `system` records.)
-    if ty == Some("system")
-        && let Some(sub) = record.get("subtype").and_then(Value::as_str)
-    {
-        return format!("system/{sub}");
-    }
-    if ty == Some("entry_appended")
-        && let Some(entry) = record
-            .get("entry")
-            .and_then(|e| e.get("type"))
-            .and_then(Value::as_str)
-    {
-        return entry.to_owned();
-    }
-    ty.map_or_else(|| "record".to_owned(), str::to_owned)
+/// How a record shown as it is ([`ItemBody::Raw`]) is headed, as a
+/// message is headed with its role: a label (consecutive records of one
+/// label for one reason are grouped) and a one-line preview. The agent's
+/// reducer makes it, by its own records' rules (pi heads an
+/// `entry_appended` with its entry; Claude a `system` record with its
+/// subtype), else with [`RawHead::of`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawHead {
+    /// What the record is headed with.
+    pub label: String,
+    /// Its fields but `type`, as compact JSON on one line (see
+    /// [`RawHead::new`]).
+    pub preview: String,
 }
 
-/// The most characters of a raw row's preview ([`raw_preview`]).
+impl RawHead {
+    /// Headed with its `type` (`record` without one), previewing its own
+    /// fields.
+    pub fn of(record: &Value) -> Self {
+        Self::new(record_type(record), record)
+    }
+
+    /// Headed with `label`, previewing `body` (the record, or the part of
+    /// it that says what it is): its fields but `type`, as compact JSON,
+    /// at most [`RAW_PREVIEW_CHARS`] characters (empty when there are
+    /// none; a body that is not an object as it is).
+    pub fn new(label: String, body: &Value) -> Self {
+        Self {
+            label,
+            preview: raw_preview(body, RAW_PREVIEW_CHARS),
+        }
+    }
+}
+
+/// A record's `type`, or `record` without one.
+pub fn record_type(record: &Value) -> String {
+    record
+        .get("type")
+        .and_then(Value::as_str)
+        .map_or_else(|| "record".to_owned(), str::to_owned)
+}
+
+/// The most characters of a raw row's preview ([`RawHead::preview`]).
 const RAW_PREVIEW_CHARS: usize = 300;
 
-/// A one-line preview of a record shown as it is: its fields but `type`
-/// (for an `entry_appended`, its entry's), as compact JSON, at most
-/// `max` characters. Empty when there are none.
-pub(crate) fn raw_preview(record: &Value, max: usize) -> String {
-    let body = match record.get("type").and_then(Value::as_str) {
-        Some("entry_appended") if record.get("entry").is_some_and(Value::is_object) => {
-            &record["entry"]
-        }
-        _ => record,
-    };
+/// A one-line preview of `body`: its fields but `type`, as compact JSON,
+/// at most `max` characters. Empty when there are none.
+fn raw_preview(body: &Value, max: usize) -> String {
     let Value::Object(fields) = body else {
         return one_line(&body.to_string(), max);
     };
