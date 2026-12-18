@@ -85,22 +85,29 @@ pub struct DataModel {
     /// The sidebar, by `$.group_by`. By host: per host (`local`, then
     /// `babysit hosts`, then other hosts seen; only the filter's hosts
     /// when it names some) a `host` item, then that host's sessions that
-    /// pass `$.filter`, by kind, then in `$.sort_by` order. Children nest
-    /// under visible parents (`depth`), except in or below a cycle. By type: per type of
+    /// pass `$.filter`, by kind, then in `$.sort_by` order. By type: per type of
     /// session that the filter's kinds show (agents: agent, subagents:
     /// subagent, processes: process) a `group` item, then its
-    /// sessions that pass `$.filter` on those hosts, in `$.sort_by` order. A
+    /// sessions that pass `$.filter` on those hosts, in `$.sort_by` order. By
+    /// parent: no heading item, the sessions that pass `$.filter` on those
+    /// hosts as by host, children nested under visible parents on any host
+    /// (`depth`), except in or below a cycle. A
     /// section's sessions are left out while it is closed. Kept current
     /// from each host's `babysit events` (or `babysit list` every 5 s
     /// where a host has no events); a host's last rows are kept while it
     /// is unreachable.
     sessions: Vec<SidebarItem<'static>>,
     /// How `sessions` is divided: `host` (a section per host, the
-    /// default) or `kind` (a section per type of session); set with
+    /// default), `kind` (a section per type of session) or `parent` (no
+    /// sections, each session under its parent); set with
     /// `set_group_by`, saved in `~/.config/babysit-app/state.json`.
     group_by: GroupBy,
+    /// `group_by` is `host`.
+    group_by_host: bool,
     /// `group_by` is `kind`.
     group_by_kind: bool,
+    /// `group_by` is `parent`.
+    group_by_parent: bool,
     /// How each section of `sessions` is ordered: `recent` (newest first,
     /// the default) or `label` (by title, else id, A to Z); set with
     /// `set_sort_by`, saved in `~/.config/babysit-app/state.json`.

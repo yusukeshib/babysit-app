@@ -160,7 +160,7 @@ pub(super) struct SessionList {
     state_file: Option<StateFile>,
     /// Hosts whose sidebar section is closed (persisted).
     pub(super) collapsed_hosts: Vec<String>,
-    /// How the sidebar is divided: by host or by type (persisted).
+    /// How the sidebar is divided: by host, by type or by parent (persisted).
     pub(super) group_by: GroupBy,
     /// How each sidebar section's rows are ordered (persisted).
     pub(super) sort_by: SortBy,
@@ -926,7 +926,7 @@ impl Engine {
         self.save_state();
     }
 
-    /// Divides the sidebar by host or by type of session. Saved.
+    /// Divides the sidebar by host, by type of session or by parent. Saved.
     pub(super) fn set_group_by(&mut self, group_by: GroupBy) {
         if self.list.group_by != group_by {
             self.list.group_by = group_by;

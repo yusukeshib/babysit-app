@@ -87,7 +87,7 @@ struct SidebarInputs {
     list: ListInputs,
     /// The hosts whose section is closed.
     collapsed: Vec<String>,
-    /// By host or by type, and the types whose section is closed.
+    /// By host, by type or by parent, and the types whose section is closed.
     group_by: crate::sessions::GroupBy,
     sort_by: crate::sessions::SortBy,
     collapsed_groups: Vec<String>,

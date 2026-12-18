@@ -227,7 +227,8 @@ pub enum Action {
         host: String,
     },
     /// Divide the sidebar into a section per host (`host`, the default)
-    /// or per type of session (`kind`: agents, subagents, processes).
+    /// or per type of session (`kind`: agents, subagents, processes), or
+    /// list it without sections, each session under its parent (`parent`).
     /// Saved in the state file (`group_by`); not part of the filter, so
     /// [`Action::ResetFilter`] keeps it.
     SetGroupBy {
@@ -696,6 +697,12 @@ mod tests {
                 json!({"name": "set_group_by", "value": "kind"}),
                 Action::SetGroupBy {
                     value: GroupBy::Kind,
+                },
+            ),
+            (
+                json!({"name": "set_group_by", "value": "parent"}),
+                Action::SetGroupBy {
+                    value: GroupBy::Parent,
                 },
             ),
             (

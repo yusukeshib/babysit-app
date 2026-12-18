@@ -548,9 +548,9 @@ refused.
   by its `key`, by default the item's), `open_session`,
   `open_adjacent_session`, `new_session`,
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
-  `reset_filter`, `toggle_host`, `set_group_by` (`value`: `host` or
-  `kind`; divides `$.sessions` into a section per host or per type of
-  session, saved in `state.json`; not part of the filter, so
+  `reset_filter`, `toggle_host`, `set_group_by` (`value`: `host`,
+  `kind` or `parent`; divides `$.sessions` into a section per host or per type of
+  session, or lists it without sections, each session under its parent, saved in `state.json`; not part of the filter, so
   `reset_filter` keeps it), `set_sort_by` (`value`: `recent` or
   `label`; orders each section's rows of `$.sessions` newest first or by
   label (title, else id, case-insensitively A to Z), saved in
@@ -694,25 +694,27 @@ refused.
   `stop_session` less than 500 ms after the first is ignored (the second
   click of a double-click); the Stop stays pending.
 - **Data model**: `$.sessions` (the sidebar, divided as `$.group_by`
-  says: `host` (the default; `$.group_by_kind` false), a `host` item per
+  says: `host` (the default; `$.group_by_host` true), a `host` item per
   host, then its filtered `session` rows by kind, each kind in
-  `$.sort_by` order, with children under their `parent` if shown on
-  the same host; or `kind`
+  `$.sort_by` order; or `kind`
   (`$.group_by_kind` true), a `group` item per type of session the
   filter's kinds show (`agents`: agent, `subagents`: subagent,
   `processes`: process; in that order, also while empty), then its
   filtered rows of the hosts the sidebar shows, in `$.sort_by` order
-  across hosts and kinds. `$.sort_by` is `recent` (newest first, the
+  across hosts and kinds; or `parent` (`$.group_by_parent` true), no
+  heading item, the filtered rows of the hosts the sidebar shows by
+  kind, each kind in `$.sort_by` order, with children under their
+  `parent` if shown on any host (the one on the child's host first). `$.sort_by` is `recent` (newest first, the
   default; `$.sort_by_label` false) or `label` (`$.sort_by_label`
   true). A `group` item has `key` (`group:<group>`), `group`,
   `label` (`Agents`, `Subagents`, `Processes`), `first`, `collapsed`,
   `count` and `empty`, as a `host` item has; it has none of a host's
   states or menu. A closed section leaves its rows out. The default
   definition indents session rows by `depth`: one more than the parent's,
-  or 0 at the top level and when grouped by type. Parent cycles and their
-  descendants appear last at depth 0 in their host. Session rows have
+  or 0 at the top level and when grouped by host or type. Parent cycles and their
+  descendants appear last at depth 0. Session rows have
   `host_label` (the host's `label`, see `$.host_items`), which the
-  default definition shows after the title when grouped by type, and
+  default definition shows after the title when not grouped by host, and
   `session_kind` (`agent`, `subagent`, `process`) with a flag per kind
   (`agent`, `subagent`, `process`), and `read_only`: `agent` is an agent
   session (pi or Claude) without a `parent` session, `subagent` one with
