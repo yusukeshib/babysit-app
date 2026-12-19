@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusukeshib@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 07:46:47 -0500
+Subject: [PATCH] Forward the window's focused accessibility element to
+ AccessKit
+
+AccessKit's SubclassingAdapter subclasses the window's content view, but
+GPUIView is a subview and the first responder, so AppKit reported the
+window as the focused element and assistive apps never saw the focused
+text field or document.
+
+diff --git a/src/window.rs b/src/window.rs
+index 17d89dfcf9384fa5c9766ab9f4b1bc1dadb5fe0c..531ab35c8d5d0dca56cc3238bb4965804e529888 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -106,6 +106,12 @@ unsafe fn build_classes() {
+     unsafe {
+         WINDOW_CLASS = build_window_class(c"GPUIWindow", class!(NSWindow));
+         PANEL_CLASS = build_window_class(c"GPUIPanel", class!(NSPanel));
++        // The AccessKit adapter subclasses the window's content view, but
++        // GPUIView (a subview) is the first responder, so AppKit never asks
++        // the adapter for the focused element and reports the window itself.
++        // Forward the window's focused-element query to the content view.
++        accesskit_macos::add_focus_forwarder_to_window_class("GPUIWindow");
++        accesskit_macos::add_focus_forwarder_to_window_class("GPUIPanel");
+         VIEW_CLASS = {
+             let mut decl = ClassBuilder::new(c"GPUIView", class!(NSView)).unwrap();
+             decl.add_ivar::<*mut c_void>(WINDOW_STATE_IVAR);

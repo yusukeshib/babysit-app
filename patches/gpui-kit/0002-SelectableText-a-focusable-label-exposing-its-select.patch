@@ -1,0 +1,364 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusukeshib@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 08:05:24 -0500
+Subject: [PATCH 2/3] SelectableText: a focusable label exposing its selection
+
+A run that owns its selection lays its text out in a focusable box whose
+accessibility node is a label with text runs and the painted selection;
+a selection gesture starting in it focuses it, and Copy there copies the
+window selection.
+
+diff --git a/crates/base/src/selectable_text.rs b/crates/base/src/selectable_text.rs
+index bd5b6f2be4e8b613e1d380033d7506bdb750b1f0..4a4cf7944e4fdff0e50db6d3160811a3948ad5c8 100644
+--- a/crates/base/src/selectable_text.rs
++++ b/crates/base/src/selectable_text.rs
+@@ -1,13 +1,18 @@
+ use std::ops::Range;
+ 
++use std::{cell::RefCell, rc::Rc};
++
+ use gpui::{
+-    App, BorderStyle, Bounds, Corners, Edges, Element, ElementId, GlobalElementId, HighlightStyle,
+-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, Point,
+-    SharedString, StyledText, Subscription, TextStyleRefinement, Window, transparent_black,
++    AnyElement, App, BorderStyle, Bounds, Corners, Edges, Element, ElementId, FocusHandle,
++    GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
++    InteractiveElement as _, IntoElement as _, LayoutId, PaintQuad, ParentElement as _, Pixels,
++    Point, SharedString, StatefulInteractiveElement as _, StyledText, Subscription,
++    TextStyleRefinement, Window, div, prelude::FluentBuilder as _, transparent_black,
+ };
+ 
+ use crate::{
+-    TextSelectionHandle, TextSelectionRegistration, TextSelectionRun, text::RevealHandlerFn,
++    TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
++    input::a11y_text::A11yTextRuns, text::RevealHandlerFn,
+ };
+ 
+ /// Plain text that participates in the window-scoped [`TextSelection`](crate::TextSelection).
+@@ -113,6 +118,209 @@ impl SelectableText {
+         self
+     }
+ 
++    fn paint_selection(
++        layout: &gpui::TextLayout,
++        range: Range<usize>,
++        color: Hsla,
++        window: &mut Window,
++    ) {
++        let (Some(start), Some(end)) = (
++            layout.position_for_index(range.start),
++            layout.position_for_index(range.end),
++        ) else {
++            return;
++        };
++        for bounds in selection_quad_bounds(start, end, layout.bounds(), layout.line_height()) {
++            window.paint_quad(PaintQuad {
++                bounds,
++                background: color.into(),
++                corner_radii: Corners::default(),
++                border_widths: Edges::default(),
++                border_color: transparent_black(),
++                border_style: BorderStyle::default(),
++            });
++        }
++    }
++}
++
++/// What a run keeps between frames.
++struct RetainedRun {
++    handle: TextSelectionHandle,
++    // A drag changes the selection without a frame of its own.
++    _refresh: Option<Subscription>,
++    /// Focused when a selection gesture starts in a run that owns its
++    /// selection, so assistive apps find the selected text in the focused
++    /// element (macOS `AXSelectedText`).
++    focus: FocusHandle,
++    /// The byte range of this run's text the last paint showed selected.
++    selected: Rc<RefCell<Option<Range<usize>>>>,
++}
++
++fn selection_quad_bounds(
++    start: Point<Pixels>,
++    end: Point<Pixels>,
++    bounds: Bounds<Pixels>,
++    line_height: Pixels,
++) -> Vec<Bounds<Pixels>> {
++    if start.y == end.y {
++        return vec![Bounds::from_corners(
++            start,
++            Point::new(end.x, end.y + line_height),
++        )];
++    }
++
++    let mut quads = vec![Bounds::from_corners(
++        start,
++        Point::new(bounds.right(), start.y + line_height),
++    )];
++    if end.y > start.y + line_height {
++        quads.push(Bounds::from_corners(
++            Point::new(bounds.left(), start.y + line_height),
++            Point::new(bounds.right(), end.y),
++        ));
++    }
++    quads.push(Bounds::from_corners(
++        Point::new(bounds.left(), end.y),
++        Point::new(end.x, end.y + line_height),
++    ));
++    quads
++}
++
++impl Element for SelectableText {
++    type RequestLayoutState = AnyElement;
++    type PrepaintState = ();
++
++    fn id(&self) -> Option<ElementId> {
++        Some(self.id.clone())
++    }
++
++    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
++        None
++    }
++
++    /// Lays the text out inside a focusable box whose accessibility node
++    /// holds the text and the selection (a label with text runs), so an
++    /// assistive client reads the selected text from the focused element.
++    fn request_layout(
++        &mut self,
++        global_id: Option<&GlobalElementId>,
++        _: Option<&InspectorElementId>,
++        window: &mut Window,
++        cx: &mut App,
++    ) -> (LayoutId, Self::RequestLayoutState) {
++        let shared = self.handle.clone();
++        let (handle, focus, selected) = window.with_element_state(
++            global_id.expect("SelectableText must have a stable element id"),
++            |retained: Option<RetainedRun>, window| {
++                let retained = retained.unwrap_or_else(|| {
++                    let focus = cx.focus_handle();
++                    let (handle, refresh) = match shared.clone() {
++                        Some(handle) => (handle, None),
++                        None => {
++                            let handle = TextSelectionHandle::new(self.text.clone(), cx);
++                            let refresh = handle.refresh_window_on_change(window, cx);
++                            // A run sharing its document's handle leaves its
++                            // focus to the document's owner.
++                            let target = focus.clone();
++                            handle.focus_with(move |window, cx| target.focus(window, cx), cx);
++                            (handle, Some(refresh))
++                        }
++                    };
++                    RetainedRun {
++                        handle,
++                        _refresh: refresh,
++                        focus,
++                        selected: Rc::default(),
++                    }
++                });
++                let handle = shared.clone().unwrap_or_else(|| retained.handle.clone());
++                (
++                    (handle, retained.focus.clone(), retained.selected.clone()),
++                    retained,
++                )
++            },
++        );
++        let runs = window
++            .is_a11y_active()
++            .then(|| {
++                let selection = selected.borrow().clone().map(|r| (r.start, r.end));
++                A11yTextRuns::capture(&self.text, selection, window.scale_factor(), |_| None)
++            })
++            .flatten()
++            .map(Rc::new);
++        let run = SelectableTextRun {
++            handle,
++            text: self.text.clone(),
++            styled_text: std::mem::replace(&mut self.styled_text, StyledText::new("")),
++            document_order: self.document_order,
++            text_style: self.text_style.take(),
++            selection_color: self.selection_color,
++            reveal_range: self.reveal_range.take(),
++            reveal_handler: self.reveal_handler.take(),
++            selected,
++        };
++        let mut element = div()
++            .id("selectable-text")
++            .key_context("SelectableText")
++            .track_focus(&focus)
++            .role(gpui::Role::Label)
++            .when_some(runs, |this, runs| {
++                this.a11y_synthetic_children(move |builder| runs.push(builder))
++            })
++            .on_action(|_: &crate::input::Copy, window, cx| {
++                let text = TextSelection::selected_text(window, cx).trim().to_string();
++                if text.is_empty() {
++                    cx.propagate();
++                    return;
++                }
++                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
++            })
++            .child(run)
++            .into_any_element();
++        (element.request_layout(window, cx), element)
++    }
++
++    fn prepaint(
++        &mut self,
++        _: Option<&GlobalElementId>,
++        _: Option<&InspectorElementId>,
++        _: Bounds<Pixels>,
++        element: &mut Self::RequestLayoutState,
++        window: &mut Window,
++        cx: &mut App,
++    ) {
++        element.prepaint(window, cx);
++    }
++
++    fn paint(
++        &mut self,
++        _: Option<&GlobalElementId>,
++        _: Option<&InspectorElementId>,
++        _: Bounds<Pixels>,
++        element: &mut Self::RequestLayoutState,
++        _: &mut Self::PrepaintState,
++        window: &mut Window,
++        cx: &mut App,
++    ) {
++        element.paint(window, cx);
++    }
++}
++
++/// The text of a [`SelectableText`], laid out, registered with its
++/// selection and painted.
++struct SelectableTextRun {
++    handle: TextSelectionHandle,
++    text: SharedString,
++    styled_text: StyledText,
++    document_order: u64,
++    text_style: Option<TextStyleRefinement>,
++    selection_color: Option<Hsla>,
++    reveal_range: Option<Range<usize>>,
++    reveal_handler: Option<Box<RevealHandlerFn>>,
++    selected: Rc<RefCell<Option<Range<usize>>>>,
++}
++
++impl SelectableTextRun {
+     fn reveal(
+         &self,
+         global_id: Option<&GlobalElementId>,
+@@ -148,74 +356,14 @@ impl SelectableText {
+         }
+     }
+ 
+-    fn paint_selection(
+-        layout: &gpui::TextLayout,
+-        range: Range<usize>,
+-        color: Hsla,
+-        window: &mut Window,
+-    ) {
+-        let (Some(start), Some(end)) = (
+-            layout.position_for_index(range.start),
+-            layout.position_for_index(range.end),
+-        ) else {
+-            return;
+-        };
+-        for bounds in selection_quad_bounds(start, end, layout.bounds(), layout.line_height()) {
+-            window.paint_quad(PaintQuad {
+-                bounds,
+-                background: color.into(),
+-                corner_radii: Corners::default(),
+-                border_widths: Edges::default(),
+-                border_color: transparent_black(),
+-                border_style: BorderStyle::default(),
+-            });
+-        }
+-    }
+ }
+ 
+-/// What a run that owns its selection keeps between frames.
+-struct OwnedSelection {
+-    handle: TextSelectionHandle,
+-    // A drag changes the selection without a frame of its own.
+-    _refresh: Subscription,
+-}
+-
+-fn selection_quad_bounds(
+-    start: Point<Pixels>,
+-    end: Point<Pixels>,
+-    bounds: Bounds<Pixels>,
+-    line_height: Pixels,
+-) -> Vec<Bounds<Pixels>> {
+-    if start.y == end.y {
+-        return vec![Bounds::from_corners(
+-            start,
+-            Point::new(end.x, end.y + line_height),
+-        )];
+-    }
+-
+-    let mut quads = vec![Bounds::from_corners(
+-        start,
+-        Point::new(bounds.right(), start.y + line_height),
+-    )];
+-    if end.y > start.y + line_height {
+-        quads.push(Bounds::from_corners(
+-            Point::new(bounds.left(), start.y + line_height),
+-            Point::new(bounds.right(), end.y),
+-        ));
+-    }
+-    quads.push(Bounds::from_corners(
+-        Point::new(bounds.left(), end.y),
+-        Point::new(end.x, end.y + line_height),
+-    ));
+-    quads
+-}
+-
+-impl Element for SelectableText {
++impl Element for SelectableTextRun {
+     type RequestLayoutState = TextSelectionHandle;
+     type PrepaintState = Hitbox;
+ 
+     fn id(&self) -> Option<ElementId> {
+-        Some(self.id.clone())
++        Some("selectable-text-run".into())
+     }
+ 
+     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+@@ -229,22 +377,7 @@ impl Element for SelectableText {
+         window: &mut Window,
+         cx: &mut App,
+     ) -> (LayoutId, Self::RequestLayoutState) {
+-        let handle = self.handle.clone().unwrap_or_else(|| {
+-            window.with_element_state(
+-                global_id.expect("SelectableText must have a stable element id"),
+-                |retained: Option<OwnedSelection>, window| {
+-                    let retained = retained.unwrap_or_else(|| {
+-                        let handle = TextSelectionHandle::new(self.text.clone(), cx);
+-                        let refresh = handle.refresh_window_on_change(window, cx);
+-                        OwnedSelection {
+-                            handle,
+-                            _refresh: refresh,
+-                        }
+-                    });
+-                    (retained.handle.clone(), retained)
+-                },
+-            )
+-        });
++        let handle = self.handle.clone();
+         let (layout_id, ()) = if let Some(style) = self.text_style.clone() {
+             window.with_text_style(Some(style), |window| {
+                 self.styled_text
+@@ -303,8 +436,14 @@ impl Element for SelectableText {
+         let color = self
+             .selection_color
+             .unwrap_or_else(|| crate::Theme::global(cx).tokens.colors.selection);
++        let selected = projection.ranges().iter().flatten().next().cloned();
++        if *self.selected.borrow() != selected {
++            *self.selected.borrow_mut() = selected;
++            // The accessibility node reads it in the next frame.
++            window.refresh();
++        }
+         for range in projection.ranges().iter().flatten().cloned() {
+-            Self::paint_selection(&layout, range, color, window);
++            SelectableText::paint_selection(&layout, range, color, window);
+         }
+         self.styled_text.paint(
+             global_id,

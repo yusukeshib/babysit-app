@@ -3,11 +3,12 @@
 //! to it.
 
 use babysit_app_core::ui::path::{self, Scope};
+use gpui_kit::base::TextSelection;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 
 use super::WindowView;
-use super::keys::TEXT_VIEW_CONTEXT;
+use super::keys::{SELECTABLE_TEXT_CONTEXT, TEXT_VIEW_CONTEXT};
 use super::layout::{collect, sheet_focus, sheet_shown, shown_sheets, shown_textareas};
 
 impl WindowView {
@@ -90,7 +91,15 @@ impl WindowView {
         // shown before a read-only one) holds no focus: keys would reach
         // nothing.
         let hidden = self.focus_is_hidden(window, cx);
-        let idle = hidden || self.focus_is_idle(window, cx);
+        // Text that a selection gesture focused (at the press, before
+        // anything is selected) keeps focus during the gesture and while the
+        // selection lasts: assistive apps read the selected text from the
+        // focused element (macOS `AXSelectedText`). Typing still reaches the
+        // composer (`on_key_down`).
+        let idle = hidden
+            || (self.focus_is_idle(window, cx)
+                && !TextSelection::has_selection(window, cx)
+                && !TextSelection::is_selecting(window, cx));
         match self.composer(cx) {
             // A touch screen opens its keyboard for a focused text field:
             // the composer takes focus only when tapped.
@@ -138,16 +147,15 @@ impl WindowView {
 
     /// Whether focus is somewhere that takes no typing: nowhere, the window
     /// itself (after a click outside text fields or a closed sheet), or
-    /// selectable text (a Markdown view focuses itself when clicked). Not in
-    /// a text field, menu or other control.
+    /// selectable text (a selection gesture focuses the text it starts in).
+    /// Not in a text field, menu or other control.
     fn focus_is_idle(&self, window: &Window, cx: &App) -> bool {
         match window.focused(cx) {
             None => true,
             Some(f) if f == self.focus_handle => true,
-            Some(_) => window
-                .context_stack()
-                .last()
-                .is_some_and(|c| c.contains(TEXT_VIEW_CONTEXT)),
+            Some(_) => window.context_stack().last().is_some_and(|c| {
+                c.contains(TEXT_VIEW_CONTEXT) || c.contains(SELECTABLE_TEXT_CONTEXT)
+            }),
         }
     }
 

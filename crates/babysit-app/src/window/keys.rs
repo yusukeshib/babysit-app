@@ -378,6 +378,8 @@ pub(super) fn definition_keys(definition: &Definition) -> Vec<String> {
 const INPUT_CONTEXT: &str = "Input";
 /// GPUI Kit's key context of a (Markdown) text view.
 pub(super) const TEXT_VIEW_CONTEXT: &str = "TextView";
+/// GPUI Kit's key context of plain selectable text.
+pub(super) const SELECTABLE_TEXT_CONTEXT: &str = "SelectableText";
 
 /// Key bindings of the window itself (keys a definition cannot bind:
 /// see `babysit_app_core::ui::shortcut::RESERVED`). Call after
