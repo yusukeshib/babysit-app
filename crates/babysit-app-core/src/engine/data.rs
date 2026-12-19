@@ -674,6 +674,7 @@ impl Engine {
         };
         SessionHeader {
             session: Some(open.session.clone()),
+            parent: self.list.parent_of(&open.session),
             status: open.conn.status().0,
             list_loaded,
             title: self.list.title_of(&open.session).map(str::to_owned),

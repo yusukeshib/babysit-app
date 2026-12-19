@@ -5,9 +5,7 @@
     { "key": "cmd-.", "action": "abort", "when": "$.session.can_abort" },
     { "key": "cmd-shift-.", "action": "toggle_quiet_records" },
     { "key": "cmd-[", "action": "go_back" },
-    { "key": "cmd-]", "action": "go_forward" },
     { "key": "cmd-left", "action": "go_back" },
-    { "key": "cmd-right", "action": "go_forward" },
     { "key": "cmd-up", "action": { "name": "open_adjacent_session", "direction": "previous" } },
     { "key": "cmd-down", "action": { "name": "open_adjacent_session", "direction": "next" } }
   ],
@@ -208,8 +206,7 @@
                 "min_width": 48,
                 "align": "center",
                 "children": [
-                  { "id": "nav-go-back", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "disabled": "!$.view.history.can_go_back" },
-                  { "id": "nav-go-forward", "type": "button", "icon": "chevron_right", "variant": "tinted", "tooltip": "Forward", "action": "go_forward", "disabled": "!$.view.history.can_go_forward", "visible": "!$.view.compact" }
+                  { "id": "nav-go-back", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "disabled": "!$.view.nav.can_go_back" }
                 ]
               },
               {
@@ -288,17 +285,7 @@
             "drag": true,
             "visible": "!$.view.touch",
             "children": [
-              {
-                "id": "history",
-                "type": "row",
-                "gap": 2,
-                "align": "center",
-                "visible": "!$.view.touch",
-                "children": [
-                  { "id": "go-back", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Back (⌘[ or ⌘←)", "action": "go_back", "disabled": "!$.view.history.can_go_back" },
-                  { "id": "go-forward", "type": "button", "icon": "chevron_right", "variant": "borderless", "tooltip": "Forward (⌘] or ⌘→)", "action": "go_forward", "disabled": "!$.view.history.can_go_forward" }
-                ]
-              },
+              { "id": "go-back", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Back (⌘[ or ⌘←)", "action": "go_back", "disabled": "!$.view.nav.can_go_back" },
               { "id": "show-list", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" },
               {
                 "id": "header-titles",

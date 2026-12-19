@@ -438,6 +438,10 @@ pub struct SessionHeader {
     /// The open session (`$.session.host` and `$.session.id` while
     /// `$.session.open`).
     pub session: Option<SessionRef>,
+    /// The listed session it was started from (its `parent`, resolved as
+    /// the sidebar nests it), when there is one.
+    #[serde(default)]
+    pub parent: Option<SessionRef>,
     /// Its status (`$.session.status`): whether it has loaded what it
     /// shows ([`Status::settled`]).
     pub status: Status,
@@ -863,6 +867,7 @@ mod tests {
             ],
             header: SessionHeader {
                 session: Some(SessionRef::new("local", "s1")),
+                parent: Some(SessionRef::new("ts://h", "lead")),
                 status: Status::Live,
                 list_loaded: true,
                 title: Some("Fix".into()),
@@ -889,7 +894,8 @@ mod tests {
             json!({"event": "patch", "rev": 2, "ops": [
                 {"op": "set", "path": "/session", "value": {"open": true}},
                 {"op": "splice", "path": "/sessions", "start": 1, "delete": 0, "insert": [{"key": "a"}]},
-            ], "header": {"session": {"host": "local", "id": "s1"}, "status": "live",
+            ], "header": {"session": {"host": "local", "id": "s1"},
+                "parent": {"host": "ts://h", "id": "lead"}, "status": "live",
                 "list_loaded": true, "title": "Fix", "log_view": false,
                 "prepended": 3, "can_load_earlier": true,
                 "notices": [{"id": 7, "level": "error", "text": "failed"}],
@@ -903,7 +909,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(&snap).unwrap(),
-            json!({"event": "snapshot", "rev": 0, "data": {}, "header": {"session": null,
+            json!({"event": "snapshot", "rev": 0, "data": {}, "header": {"session": null, "parent": null,
                 "status": "none", "list_loaded": false,
                 "title": null, "log_view": false, "prepended": 0, "can_load_earlier": false, "notices": [],
                 "listed": []}})
