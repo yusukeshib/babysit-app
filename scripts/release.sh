@@ -28,8 +28,8 @@
 # target/release/bundle/Babysit.app, where --sign takes it.
 #
 # Version: BABYSIT_APP_VERSION (CFBundleShortVersionString) and
-# BABYSIT_APP_BUILD_NUMBER (CFBundleVersion). Without them: 0.1.<N> and <N>,
-# N = `git rev-list --count HEAD`. --sign checks that the bundle has them.
+# BABYSIT_APP_BUILD_NUMBER (CFBundleVersion). Without them: the Cargo.toml
+# workspace version and `git rev-list --count HEAD`. --sign checks that the bundle has them.
 #
 # Signing, one of:
 #   MACOS_CERTIFICATE (base64 .p12 with the "Developer ID Application"
@@ -124,9 +124,8 @@ $check && exit 0
 [ "$(uname -m)" = arm64 ] || die "the release is arm64 only; run on Apple silicon"
 
 if ! set_ BABYSIT_APP_VERSION; then
-  n=$(git rev-list --count HEAD)
-  BABYSIT_APP_VERSION=0.1.$n
-  BABYSIT_APP_BUILD_NUMBER=${BABYSIT_APP_BUILD_NUMBER:-$n}
+  BABYSIT_APP_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  BABYSIT_APP_BUILD_NUMBER=${BABYSIT_APP_BUILD_NUMBER:-$(git rev-list --count HEAD)}
 fi
 BABYSIT_APP_BUILD_NUMBER=${BABYSIT_APP_BUILD_NUMBER:-$BABYSIT_APP_VERSION}
 export BABYSIT_APP_VERSION BABYSIT_APP_BUILD_NUMBER

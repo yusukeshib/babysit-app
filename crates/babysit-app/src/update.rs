@@ -76,7 +76,7 @@ const LEGACY_APP_NAME: &str = "babysit.app";
 
 /// The first check, after launch.
 const FIRST_CHECK: Duration = Duration::from_secs(15);
-/// Between checks. Releases are cut on every merge, so this is short;
+/// Between checks. Short, so a release reaches running apps soon;
 /// unauthenticated GitHub API requests are limited to 60 an hour per IP.
 pub const INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// The first retry after a failed check (offline, rate limited); doubled
