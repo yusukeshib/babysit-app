@@ -391,6 +391,20 @@ fn header_of(
                 .map(|s| SessionRef::new(s.host.clone(), s.id.clone()))
                 .collect(),
         ),
+        app: {
+            let app = &data["app"];
+            super::AppHeader {
+                sheet: app["sheets"]
+                    .as_object()
+                    .expect("`app.sheets` is an object")
+                    .iter()
+                    .find(|(_, v)| !v.is_null())
+                    .map(|(k, _)| k.clone()),
+                settings: serde_json::from_value(app["settings"].clone()).expect("settings"),
+                update: serde_json::from_value(app["update"].clone()).expect("an update"),
+                update_check: serde_json::from_value(app["update_check"].clone()).expect("a check"),
+            }
+        },
     }
 }
 

@@ -213,7 +213,7 @@ pub enum ActionSpec {
         /// previous (the row above) or next (the row below).
         direction: Direction,
     },
-    /// Go back from the open session (`$.view.nav.can_go_back`): show its
+    /// Go back from the open session (`$.app.nav.can_go_back`): show its
     /// parent session (the listed session it was started from); without
     /// one, show the session list (a compact window opens its drawer; a
     /// wide one shows the list beside the session and does nothing).
@@ -239,7 +239,7 @@ pub enum ActionSpec {
     },
     /// Open the new-session sheet with `host` chosen (default: the open
     /// session's host, else none; given but empty is an error);
-    /// `$.view.new_session` is set while it is open. On the Mac a `host`
+    /// `$.app.sheets.new_session` is set while it is open. On the Mac a `host`
     /// given starts the session there at once, without the sheet.
     BeginNewSession {
         /// babysit host (`local`, `ts://<name>`, ...).
@@ -268,7 +268,7 @@ pub enum ActionSpec {
     /// Any other action drops it too.
     CancelStop {},
     /// Open the Rename sheet for a session (`session`/`host`, the template
-    /// item, or the open one); `$.view.rename` is set while it is open.
+    /// item, or the open one); `$.app.sheets.rename` is set while it is open.
     BeginRename {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,7 +276,7 @@ pub enum ActionSpec {
         /// Session id. Default: the template item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
-        /// Its current title (`$.view.rename.title`). Default: the template
+        /// Its current title (`$.app.sheets.rename.title`). Default: the template
         /// item's `title` (without `session`), or the open session's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<Text>,
@@ -284,7 +284,7 @@ pub enum ActionSpec {
     /// Close the Rename sheet (a session's or a host's).
     CancelRename {},
     /// Open the Rename sheet for a host (`host`, else the template item's
-    /// `host`); `$.view.rename_host` is set while it is open, and
+    /// `host`); `$.app.sheets.rename_host` is set while it is open, and
     /// `cancel_rename` closes it.
     BeginRenameHost {
         /// The host (`local`, `ts://<name>`, ...). Default: the template
@@ -292,12 +292,12 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
         /// Its label now
-        /// (`$.view.rename_host.custom_label`). Default: the template
+        /// (`$.app.sheets.rename_host.custom_label`). Default: the template
         /// item's `custom_label` (without `host`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<Text>,
     },
-    /// Open the Settings sheet; `$.view.settings` is set while it is open.
+    /// Open the Settings sheet; `$.app.sheets.settings` is set while it is open.
     ShowSettings {},
     /// Close the Settings sheet.
     HideSettings {},
@@ -315,11 +315,11 @@ pub enum ActionSpec {
     /// (`settings.json`). The Mac's text size is in points and ignores it
     /// (`make_text_bigger` and `make_text_smaller` work on both).
     SetTextScale {
-        /// The scale in percent, e.g. `{{ $.view.settings.larger }}`.
+        /// The scale in percent, e.g. `{{ $.app.sheets.settings.larger }}`.
         value: Text,
     },
     /// Set the font family of `role` to `value` (one of
-    /// `$.view.settings.fonts`; empty: the system's). The app keeps it
+    /// `$.app.sheets.settings.fonts`; empty: the system's). The app keeps it
     /// (`settings.json`).
     SetFont {
         /// ui (all text but code) or mono (code, diffs, raw JSON).
@@ -527,15 +527,15 @@ pub enum ActionSpec {
         /// The view.
         value: Bound<View>,
     },
-    /// Install the verified update in `$.view.update` (replaces
+    /// Install the verified update in `$.app.update` (replaces
     /// Babysit.app) and restart the app. Only from a click: the app never
     /// restarts on its own.
     ApplyUpdate {},
     /// Close the result of Check for Updates… when
-    /// `$.view.update_check` shows one; else hide the update toast for the
-    /// version in `$.view.update` (its `toast` turns false) until a newer
+    /// `$.app.update_check` shows one; else hide the update toast for the
+    /// version in `$.app.update` (its `toast` turns false) until a newer
     /// version is offered, the app restarts or Check for Updates… finds
-    /// it again. The update stays offered (`$.view.update`).
+    /// it again. The update stays offered (`$.app.update`).
     DismissUpdate {},
     /// Close a toast of `$.view.toasts`: an engine notice is removed from
     /// `$.deck.notices`, a window notice goes, the update toasts close as
@@ -1160,61 +1160,19 @@ impl ActionSpec {
     }
 }
 
-/// An action only the window carries out: its sheets, reading the
-/// composer, and installing an update.
+/// An action only the window carries out: reading the composer, its
+/// toasts and its drawer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LocalAction {
     /// Send the text of textarea `input` to the open session: the window
     /// sends [`Action::SendPrompt`] and clears the textarea once it is
     /// written.
     SendPrompt { input: String },
-    /// Ask where to start a new session, `host` chosen first (opens the
-    /// sheet). `given`: the definition named `host` (not the open
-    /// session's), so the Mac starts the session there without asking.
-    BeginNewSession { host: Option<String>, given: bool },
-    /// Close the new-session sheet.
-    CancelNewSession,
-    /// Ask for a new title of a session, which has `title` now (opens the
-    /// rename sheet).
-    BeginRename {
-        session: SessionRef,
-        title: Option<String>,
-    },
-    /// Close the rename sheet (a session's or a host's).
-    CancelRename,
-    /// Ask for a new name of `host`, which the user named `label` (opens
-    /// the host's rename sheet).
-    BeginRenameHost { host: String, label: Option<String> },
-    /// Open the Settings sheet.
-    ShowSettings,
-    /// Close the Settings sheet.
-    HideSettings,
-    /// One text size step up.
-    MakeTextBigger,
-    /// One text size step down.
-    MakeTextSmaller,
-    /// The normal text size.
-    MakeTextNormalSize,
-    /// Set the text scale (percent, one of `data::TEXT_SCALES`).
-    SetTextScale { scale: u16 },
-    /// Set the family of `role` (`None`: the system's).
-    SetFont {
-        role: FontRole,
-        family: Option<String>,
-    },
-    /// Install the verified update and restart.
-    ApplyUpdate,
-    /// Hide the update toast for the offered version.
-    DismissUpdate,
     /// Close the toast with this key (`$.view.toasts`).
     DismissToast { key: String },
-    /// Put `text` on the clipboard.
-    CopyText { text: String },
     /// Choose files with a file picker and put them into the textarea
     /// `input` as dropped files.
     AttachFiles { input: String },
-    /// Show the open session's parent session, else the session list.
-    GoBack,
     /// Open the session list drawer (compact windows).
     ShowList,
     /// Close the session list drawer.
@@ -1423,7 +1381,14 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::OpenAdjacentSession { direction } => Engine(Action::OpenAdjacentSession {
             direction: *direction,
         }),
-        ActionSpec::GoBack {} => Local(LocalAction::GoBack),
+        // Without an open session, Back does nothing.
+        ActionSpec::GoBack {} => match current {
+            Some(s) => Engine(Action::GoBack {
+                host: s.host.clone(),
+                id: s.id.clone(),
+            }),
+            None => Resolved::Nothing,
+        },
         ActionSpec::ShowList {} => Local(LocalAction::ShowList),
         ActionSpec::HideList {} => Local(LocalAction::HideList),
         ActionSpec::Reconnect {} => Engine(Action::Reconnect),
@@ -1431,14 +1396,14 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             host: host.text(scope).ok_or("new_session: choose a host")?,
         }),
         // A `host` given but empty is an error, not the open session's.
-        ActionSpec::BeginNewSession { host } => Local(LocalAction::BeginNewSession {
+        ActionSpec::BeginNewSession { host } => Engine(Action::BeginNewSession {
             given: host.is_some(),
             host: match host {
                 Some(h) => Some(h.text(scope).ok_or("begin_new_session: `host` is empty")?),
                 None => current.map(|s| s.host.clone()),
             },
         }),
-        ActionSpec::CancelNewSession {} => Local(LocalAction::CancelNewSession),
+        ActionSpec::CancelNewSession {} => Engine(Action::CancelNewSession),
         ActionSpec::StopSession {
             host, confirmed, ..
         } => {
@@ -1472,9 +1437,13 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 None if named.is_some() => item_title(),
                 None => cx.header.title.clone(),
             };
-            Local(LocalAction::BeginRename { session, title })
+            Engine(Action::BeginRename {
+                host: session.host,
+                id: session.id,
+                title,
+            })
         }
-        ActionSpec::CancelRename {} => Local(LocalAction::CancelRename),
+        ActionSpec::CancelRename {} => Engine(Action::CancelRename),
         ActionSpec::BeginRenameHost { host: named, label } => {
             let host = from_item("no host (needs `host` or a host item)")?;
             let label = match label {
@@ -1487,14 +1456,14 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                     .map(str::to_owned),
                 None => None,
             };
-            Local(LocalAction::BeginRenameHost { host, label })
+            Engine(Action::BeginRenameHost { host, label })
         }
-        ActionSpec::ShowSettings {} => Local(LocalAction::ShowSettings),
-        ActionSpec::HideSettings {} => Local(LocalAction::HideSettings),
-        ActionSpec::MakeTextBigger {} => Local(LocalAction::MakeTextBigger),
-        ActionSpec::MakeTextSmaller {} => Local(LocalAction::MakeTextSmaller),
-        ActionSpec::MakeTextNormalSize {} => Local(LocalAction::MakeTextNormalSize),
-        ActionSpec::SetFont { role, value } => Local(LocalAction::SetFont {
+        ActionSpec::ShowSettings {} => Engine(Action::ShowSettings),
+        ActionSpec::HideSettings {} => Engine(Action::HideSettings),
+        ActionSpec::MakeTextBigger {} => Engine(Action::MakeTextBigger),
+        ActionSpec::MakeTextSmaller {} => Engine(Action::MakeTextSmaller),
+        ActionSpec::MakeTextNormalSize {} => Engine(Action::MakeTextNormalSize),
+        ActionSpec::SetFont { role, value } => Engine(Action::SetFont {
             role: *role,
             family: value.text(scope),
         }),
@@ -1513,11 +1482,11 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                         super::data::TEXT_SCALES.map(|s| s.to_string()).join(", ")
                     )
                 })?;
-            Local(LocalAction::SetTextScale { scale })
+            Engine(Action::SetTextScale { scale })
         }
-        ActionSpec::ApplyUpdate {} => Local(LocalAction::ApplyUpdate),
-        ActionSpec::DismissUpdate {} => Local(LocalAction::DismissUpdate),
-        ActionSpec::CopyText { text } => Local(LocalAction::CopyText {
+        ActionSpec::ApplyUpdate {} => Engine(Action::ApplyUpdate),
+        ActionSpec::DismissUpdate {} => Engine(Action::DismissUpdate),
+        ActionSpec::CopyText { text } => Engine(Action::CopyText {
             text: text.text(scope).ok_or("copy_text: `text` is empty")?,
         }),
         ActionSpec::AttachFiles { value } => Local(LocalAction::AttachFiles {
@@ -2158,7 +2127,7 @@ mod tests {
     }
 
     #[test]
-    fn sheet_actions_are_local() {
+    fn sheet_actions_go_to_the_engine() {
         let data = json!({});
         let scope = Scope::new(&data);
         let item = json!({"kind": "session", "host": "ts://h1", "id": "abc"});
@@ -2167,44 +2136,48 @@ mod tests {
             Ok(Resolved::Local(l)) => l,
             other => panic!("not local: {other:?}"),
         };
+        let engine = |v: Value, scope, current| match resolve(&spec(v), cx(scope, current)) {
+            Ok(Resolved::Engine(a)) => a,
+            other => panic!("not an engine action: {other:?}"),
+        };
         assert_eq!(
-            local(json!("begin_new_session"), scope, Some(&current)),
-            LocalAction::BeginNewSession {
+            engine(json!("begin_new_session"), scope, Some(&current)),
+            Action::BeginNewSession {
                 host: Some("ts://c".into()),
                 given: false,
             }
         );
         assert_eq!(
-            local(json!("begin_new_session"), scope, None),
-            LocalAction::BeginNewSession {
+            engine(json!("begin_new_session"), scope, None),
+            Action::BeginNewSession {
                 host: None,
                 given: false,
             }
         );
         assert_eq!(
-            local(
+            engine(
                 json!({"name": "begin_new_session", "host": "ts://x"}),
                 scope,
                 None
             ),
-            LocalAction::BeginNewSession {
+            Action::BeginNewSession {
                 host: Some("ts://x".into()),
                 given: true,
             }
         );
         assert_eq!(
-            local(json!("cancel_new_session"), scope, None),
-            LocalAction::CancelNewSession
+            engine(json!("cancel_new_session"), scope, None),
+            Action::CancelNewSession
         );
         // copy_text: the interpolated text (a session row's `info`).
         let row = json!({"kind": "session", "info": "{\"host\":\"ts://m\",\"id\":\"a\"}"});
         assert_eq!(
-            local(
+            engine(
                 json!({"name": "copy_text", "text": "{{ item.info }}"}),
                 scope.with_item(&row),
                 None
             ),
-            LocalAction::CopyText {
+            Action::CopyText {
                 text: r#"{"host":"ts://m","id":"a"}"#.into()
             }
         );
@@ -2220,136 +2193,141 @@ mod tests {
             }
         );
         assert_eq!(
-            local(
+            engine(
                 json!("begin_rename"),
                 scope.with_item(&item),
                 Some(&current)
             ),
-            LocalAction::BeginRename {
-                session: SessionRef::new("ts://h1", "abc"),
+            Action::BeginRename {
+                host: "ts://h1".into(),
+                id: "abc".into(),
                 title: None
             }
         );
         // The title: the item's, the open session's, or as given.
         let titled = json!({"kind": "session", "host": "ts://h1", "id": "abc", "title": "Fix"});
         assert_eq!(
-            local(json!("begin_rename"), scope.with_item(&titled), None),
-            LocalAction::BeginRename {
-                session: SessionRef::new("ts://h1", "abc"),
+            engine(json!("begin_rename"), scope.with_item(&titled), None),
+            Action::BeginRename {
+                host: "ts://h1".into(),
+                id: "abc".into(),
                 title: Some("Fix".into())
             }
         );
         assert_eq!(
-            local(json!("begin_rename"), scope, Some(&current)),
-            LocalAction::BeginRename {
-                session: current.clone(),
+            engine(json!("begin_rename"), scope, Some(&current)),
+            Action::BeginRename {
+                host: current.host.clone(),
+                id: current.id.clone(),
                 title: Some("title of cur".into())
             }
         );
         assert_eq!(
-            local(
+            engine(
                 json!({"name": "begin_rename", "session": "x", "title": "T"}),
                 scope.with_item(&titled),
                 None
             ),
-            LocalAction::BeginRename {
-                session: SessionRef::new("local", "x"),
+            Action::BeginRename {
+                host: "local".into(),
+                id: "x".into(),
                 title: Some("T".into())
             }
         );
         // Another session than the item: not the item's title.
         assert_eq!(
-            local(
+            engine(
                 json!({"name": "begin_rename", "session": "x"}),
                 scope.with_item(&titled),
                 None
             ),
-            LocalAction::BeginRename {
-                session: SessionRef::new("local", "x"),
+            Action::BeginRename {
+                host: "local".into(),
+                id: "x".into(),
                 title: None
             }
         );
         assert!(resolve(&spec(json!("begin_rename")), cx(scope, None)).is_err());
         assert_eq!(
-            local(json!("cancel_rename"), scope, None),
-            LocalAction::CancelRename
+            engine(json!("cancel_rename"), scope, None),
+            Action::CancelRename
         );
         // A host's: the item's host and its label, or as given.
         let host = json!({"kind": "host", "host": "ts://h1", "custom_label": "Work"});
         assert_eq!(
-            local(json!("begin_rename_host"), scope.with_item(&host), None),
-            LocalAction::BeginRenameHost {
+            engine(json!("begin_rename_host"), scope.with_item(&host), None),
+            Action::BeginRenameHost {
                 host: "ts://h1".into(),
                 label: Some("Work".into())
             }
         );
         let plain = json!({"kind": "host", "host": "local", "custom_label": null});
         assert_eq!(
-            local(json!("begin_rename_host"), scope.with_item(&plain), None),
-            LocalAction::BeginRenameHost {
+            engine(json!("begin_rename_host"), scope.with_item(&plain), None),
+            Action::BeginRenameHost {
                 host: "local".into(),
                 label: None
             }
         );
         // Another host than the item: not the item's name.
         assert_eq!(
-            local(
+            engine(
                 json!({"name": "begin_rename_host", "host": "ts://x"}),
                 scope.with_item(&host),
                 None
             ),
-            LocalAction::BeginRenameHost {
+            Action::BeginRenameHost {
                 host: "ts://x".into(),
                 label: None
             }
         );
         assert!(resolve(&spec(json!("begin_rename_host")), cx(scope, Some(&current))).is_err());
         assert_eq!(
-            local(json!("apply_update"), scope, None),
-            LocalAction::ApplyUpdate
+            engine(json!("apply_update"), scope, None),
+            Action::ApplyUpdate
         );
         assert_eq!(
-            local(json!("dismiss_update"), scope, None),
-            LocalAction::DismissUpdate
+            engine(json!("dismiss_update"), scope, None),
+            Action::DismissUpdate
         );
         // Settings: the sheet and the text scale, a step from the data or
         // a literal; anything but a step is refused.
         assert_eq!(
-            local(json!("show_settings"), scope, None),
-            LocalAction::ShowSettings
+            engine(json!("show_settings"), scope, None),
+            Action::ShowSettings
         );
         assert_eq!(
-            local(json!("hide_settings"), scope, None),
-            LocalAction::HideSettings
+            engine(json!("hide_settings"), scope, None),
+            Action::HideSettings
         );
         for (name, action) in [
-            ("make_text_bigger", LocalAction::MakeTextBigger),
-            ("make_text_smaller", LocalAction::MakeTextSmaller),
-            ("make_text_normal_size", LocalAction::MakeTextNormalSize),
+            ("make_text_bigger", Action::MakeTextBigger),
+            ("make_text_smaller", Action::MakeTextSmaller),
+            ("make_text_normal_size", Action::MakeTextNormalSize),
         ] {
-            assert_eq!(local(json!(name), scope, None), action);
+            assert_eq!(engine(json!(name), scope, None), action);
         }
         // A font: the family as given, empty for the system's.
         let picked = json!({"input": {"font": " Lato "}, "empty": ""});
         let p = Scope::new(&picked);
         assert_eq!(
-            local(
+            engine(
                 json!({"name": "set_font", "role": "ui", "value": "{{ $.input.font }}"}),
                 p,
                 None
             ),
-            LocalAction::SetFont {
+            Action::SetFont {
                 role: FontRole::Ui,
                 family: Some("Lato".into())
             }
         );
         assert_eq!(
-            local(
+            engine(
                 json!({"name": "set_font", "role": "mono", "value": "{{ $.empty }}"}),
                 p,
                 None
             ),
-            LocalAction::SetFont {
+            Action::SetFont {
                 role: FontRole::Mono,
                 family: None
             }
@@ -2358,34 +2336,39 @@ mod tests {
             ActionProp::parse(json!({"name": "set_font", "role": "serif", "value": "x"})),
             ActionProp::Invalid { .. }
         ));
-        let settings = json!({"view": {"settings": {"larger": 110, "smaller": null}}});
+        let settings = json!({"app": {"sheets": {"settings": {"larger": 110, "smaller": null}}}});
         let s = Scope::new(&settings);
         assert_eq!(
-            local(
-                json!({"name": "set_text_scale", "value": "{{ $.view.settings.larger }}"}),
+            engine(
+                json!({"name": "set_text_scale", "value": "{{ $.app.sheets.settings.larger }}"}),
                 s,
                 None
             ),
-            LocalAction::SetTextScale { scale: 110 }
+            Action::SetTextScale { scale: 110 }
         );
         assert_eq!(
-            local(
+            engine(
                 json!({"name": "set_text_scale", "value": "150%"}),
                 scope,
                 None
             ),
-            LocalAction::SetTextScale { scale: 150 }
+            Action::SetTextScale { scale: 150 }
         );
-        for bad in ["105", "200", "big", "{{ $.view.settings.smaller }}"] {
+        for bad in ["105", "200", "big", "{{ $.app.sheets.settings.smaller }}"] {
             let a = spec(json!({"name": "set_text_scale", "value": bad}));
             assert!(resolve(&a, cx(s, None)).is_err(), "{bad}");
         }
-        // Back is the window's: it resolves without an open session too
-        // (and then does nothing).
-        assert_eq!(local(json!("go_back"), scope, None), LocalAction::GoBack);
+        // Back names the open session; without one it does nothing.
         assert_eq!(
-            local(json!("go_back"), scope, Some(&current)),
-            LocalAction::GoBack
+            resolve(&spec(json!("go_back")), cx(scope, None)),
+            Ok(Resolved::Nothing)
+        );
+        assert_eq!(
+            engine(json!("go_back"), scope, Some(&current)),
+            Action::GoBack {
+                host: current.host.clone(),
+                id: current.id.clone(),
+            }
         );
     }
 

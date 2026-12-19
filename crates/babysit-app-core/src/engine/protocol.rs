@@ -45,6 +45,9 @@ pub enum Method {
     /// (see [`DataUses`]); the others are left out from then on. Until a
     /// client says, every field is there. The result is `{"rev": n}`.
     Uses(DataUses),
+    /// What the platform found out (see [`super::platform`]): not an
+    /// action. The result is `{"rev": n}`.
+    Report(super::Report),
 }
 
 /// A resolved action. A UI definition's actions
@@ -336,6 +339,76 @@ pub enum Action {
         host: String,
         id: String,
     },
+    /// Show the open session's parent session (the listed session it was
+    /// started from; `$.app.nav.can_go_back`). Refused without one.
+    GoBack {
+        host: String,
+        id: String,
+    },
+    /// Open the new-session sheet (`$.app.sheets.new_session`), where the
+    /// host is chosen, `host` first. `given`: the definition named `host`
+    /// (not the open session's): where the platform says so (the Mac), a
+    /// session starts there at once, as [`Action::NewSession`], without
+    /// the sheet.
+    BeginNewSession {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        given: bool,
+    },
+    /// Close the new-session sheet.
+    CancelNewSession,
+    /// Open the Rename sheet of session `host`/`id`, whose title is `title`
+    /// (`$.app.sheets.rename`).
+    BeginRename {
+        host: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// Open the Rename sheet of `host`, which the user named `label`
+    /// (`$.app.sheets.rename_host`).
+    BeginRenameHost {
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Close the Rename sheet (a session's or a host's).
+    CancelRename,
+    /// Open the Settings sheet (`$.app.sheets.settings`).
+    ShowSettings,
+    /// Close the Settings sheet.
+    HideSettings,
+    /// One text size step up, in the platform's unit (points on the Mac,
+    /// the text scale on iOS). Saved in the state file.
+    MakeTextBigger,
+    /// One text size step down.
+    MakeTextSmaller,
+    /// The normal text size.
+    MakeTextNormalSize,
+    /// Set the text scale (percent, one of `TEXT_SCALES`). Saved.
+    SetTextScale {
+        scale: u16,
+    },
+    /// Use `family` for the text of `role` (`None` or empty: the
+    /// system's). Saved.
+    SetFont {
+        role: crate::ui::action::FontRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+    },
+    /// Check for an update at once (Check for Updates…): its progress and
+    /// result show in `$.app.update_check`.
+    CheckForUpdates,
+    /// Install the offered update (`$.app.update`) and restart into it.
+    ApplyUpdate,
+    /// Hide the update toast: the result of Check for Updates… when it
+    /// shows one, else the offered version's.
+    DismissUpdate,
+    /// Put `text` on the clipboard of the app's machine.
+    CopyText {
+        text: String,
+    },
 }
 
 impl Action {
@@ -359,7 +432,8 @@ impl Action {
             | Action::CancelOutbox { host, id, .. }
             | Action::RetryOutbox { host, id, .. }
             | Action::SetView { host, id, .. }
-            | Action::LoadEarlier { host, id } => Some((host, id)),
+            | Action::LoadEarlier { host, id }
+            | Action::GoBack { host, id } => Some((host, id)),
             _ => None,
         }
     }
@@ -431,6 +505,22 @@ pub struct SessionHeader {
     /// (`$.sessions` has only those it shows): a client drops sessions
     /// that no longer exist, e.g. from its history of sessions shown.
     pub listed: Arc<BTreeSet<SessionRef>>,
+    /// What `$.app` shows that the client acts on.
+    #[serde(default)]
+    pub app: AppHeader,
+}
+
+/// What a client needs of `$.app`, typed (see [`SessionHeader`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppHeader {
+    /// The open sheet, by its key in `$.app.sheets`.
+    pub sheet: Option<String>,
+    /// The settings (`$.app.settings`), which the client's style follows.
+    pub settings: crate::ui::data::AppSettings,
+    /// The offered update (`$.app.update`).
+    pub update: Option<crate::ui::data::UpdateData>,
+    /// Check for Updates… (`$.app.update_check`).
+    pub update_check: Option<crate::ui::data::UpdateCheckData>,
 }
 
 /// A notice of the engine: the outcome of a user's action
@@ -757,6 +847,24 @@ mod tests {
             json!({"name": "reconnect"}),
             json!({"name": "network_changed"}),
             json!({"name": "flush"}),
+            json!({"name": "go_back", "host": "local", "id": "x"}),
+            json!({"name": "begin_new_session", "host": "ts://h", "given": true}),
+            json!({"name": "begin_new_session"}),
+            json!({"name": "cancel_new_session"}),
+            json!({"name": "begin_rename", "host": "local", "id": "x", "title": "T"}),
+            json!({"name": "begin_rename_host", "host": "ts://h"}),
+            json!({"name": "cancel_rename"}),
+            json!({"name": "show_settings"}),
+            json!({"name": "hide_settings"}),
+            json!({"name": "make_text_bigger"}),
+            json!({"name": "make_text_smaller"}),
+            json!({"name": "make_text_normal_size"}),
+            json!({"name": "set_text_scale", "scale": 110}),
+            json!({"name": "set_font", "role": "ui", "family": "Lato"}),
+            json!({"name": "check_for_updates"}),
+            json!({"name": "apply_update"}),
+            json!({"name": "dismiss_update"}),
+            json!({"name": "copy_text", "text": "x"}),
         ] {
             let a = action(json.clone());
             assert_eq!(a.kind().name(), json["name"], "{json}");
@@ -887,6 +995,7 @@ mod tests {
                     ]
                     .into(),
                 ),
+                app: Default::default(),
             },
         };
         let json = serde_json::to_value(&patch).unwrap();
@@ -900,7 +1009,10 @@ mod tests {
                 "list_loaded": true, "title": "Fix", "log_view": false,
                 "prepended": 3, "can_load_earlier": true,
                 "notices": [{"id": 7, "level": "error", "text": "failed"}],
-                "listed": [{"host": "local", "id": "s1"}, {"host": "ts://a", "id": "s2"}]}})
+                "listed": [{"host": "local", "id": "s1"}, {"host": "ts://a", "id": "s2"}],
+                "app": {"sheet": null, "update": null, "update_check": null,
+                    "settings": {"text_size": 13, "text_scale": 100,
+                        "ui_font": null, "mono_font": null}}}})
         );
         assert_eq!(serde_json::from_value::<Event>(json).unwrap(), patch);
         let snap = Event::Snapshot {
@@ -913,7 +1025,9 @@ mod tests {
             json!({"event": "snapshot", "rev": 0, "data": {}, "header": {"session": null, "parent": null,
                 "status": "none", "list_loaded": false,
                 "title": null, "log_view": false, "prepended": 0, "can_load_earlier": false, "notices": [],
-                "listed": []}})
+                "listed": [], "app": {"sheet": null, "update": null, "update_check": null,
+                    "settings": {"text_size": 13, "text_scale": 100,
+                        "ui_font": null, "mono_font": null}}}})
         );
     }
 }
