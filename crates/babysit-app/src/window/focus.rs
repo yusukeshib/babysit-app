@@ -3,6 +3,7 @@
 //! to it.
 
 use babysit_app_core::ui::path::{self, Scope};
+use gpui_kit::base::TextSelection;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 
@@ -90,7 +91,13 @@ impl WindowView {
         // shown before a read-only one) holds no focus: keys would reach
         // nothing.
         let hidden = self.focus_is_hidden(window, cx);
-        let idle = hidden || self.focus_is_idle(window, cx);
+        // A transcript text view that a selection gesture focused keeps
+        // focus while the selection lasts: assistive apps read the selected
+        // text from the focused element (macOS `AXSelectedText`). Typing
+        // still reaches the composer (`on_key_down`).
+        let idle = hidden
+            || (self.focus_is_idle(window, cx)
+                && !(self.focus_in_text_view(window) && TextSelection::has_selection(window, cx)));
         match self.composer(cx) {
             // A touch screen opens its keyboard for a focused text field:
             // the composer takes focus only when tapped.
@@ -140,6 +147,15 @@ impl WindowView {
     /// itself (after a click outside text fields or a closed sheet), or
     /// selectable text (a Markdown view focuses itself when clicked). Not in
     /// a text field, menu or other control.
+    /// Whether focus is in a transcript text view (a selection gesture
+    /// focuses the view it starts in).
+    fn focus_in_text_view(&self, window: &Window) -> bool {
+        window
+            .context_stack()
+            .last()
+            .is_some_and(|c| c.contains(TEXT_VIEW_CONTEXT))
+    }
+
     fn focus_is_idle(&self, window: &Window, cx: &App) -> bool {
         match window.focused(cx) {
             None => true,

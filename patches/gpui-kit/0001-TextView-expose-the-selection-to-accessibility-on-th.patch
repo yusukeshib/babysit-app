@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusukeshib@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 07:52:14 -0500
+Subject: [PATCH] TextView: expose the selection to accessibility on the
+ focused node
+
+The Document role and its text runs move from the inner TextView element
+to the focusable box, so the node an assistive client finds focused after
+a selection gesture is the one holding the text. A Markdown view maps any
+selection through its source range to the rendered text, not only
+select-all, so macOS answers AXSelectedText.
+
+diff --git a/crates/base/src/text/state.rs b/crates/base/src/text/state.rs
+index 61f51927419a1d5dc1eeb70f30c2aff0e5d8e743..db2386782f971b953e6627222018c726912a9e9d 100644
+--- a/crates/base/src/text/state.rs
++++ b/crates/base/src/text/state.rs
+@@ -163,7 +163,7 @@ pub struct TextViewState {
+     select_all: bool,
+     /// The last text runs built for the accessibility tree, with the
+     /// (revision, select-all, scale) they were built for.
+-    a11y_text_runs: Option<((usize, bool, f32), Rc<A11yTextRuns>)>,
++    a11y_text_runs: Option<((usize, Option<(usize, usize)>, f32), Rc<A11yTextRuns>)>,
+     pub(super) auto_scroll: AutoScroll,
+     pub(super) selection_adapter: TextViewSelectionAdapter,
+ 
+@@ -721,21 +721,29 @@ impl TextViewState {
+     ///
+     /// The runs follow [`Self::rendered_text`], which tracks the document as its parses land,
+     /// so text set or streamed in reaches the tree with the frame that shows it. A select-all
+-    /// is reported as the selection; any other selection is not mapped yet, so the view
+-    /// reports none rather than a wrong one.
++    /// is reported as the whole text. A Markdown view maps any other selection through its
++    /// source range ([`Self::selected_source_range`], [`RenderedText::range_for_source`]),
++    /// so an assistive client reads the selected text; a selection that has no exact
++    /// mapping (an HTML view) is reported as none rather than a wrong one.
+     ///
+-    /// The runs are kept until the text, the select-all or the scale changes, so a long
++    /// The runs are kept until the text, the selection or the scale changes, so a long
+     /// document is not split into characters again on every frame.
+     pub(super) fn accessibility_text_runs(&mut self, scale: f32) -> Option<Rc<A11yTextRuns>> {
+-        let key = (self.committed_revision, self.select_all, scale);
++        let text = self.rendered_text();
++        let selection = if self.select_all {
++            Some((0, text.as_str().len()))
++        } else {
++            self.selected_source_range()
++                .and_then(|source| text.range_for_source(source))
++                .map(|range| (range.start, range.end))
++        };
++        let key = (self.committed_revision, selection, scale);
+         if let Some((cached, runs)) = &self.a11y_text_runs
+             && *cached == key
+         {
+             return Some(runs.clone());
+         }
+-        let text = self.rendered_text();
+         let text = text.as_str();
+-        let selection = self.select_all.then_some((0, text.len()));
+         let runs = Rc::new(A11yTextRuns::capture(text, selection, scale, |_| None)?);
+         self.a11y_text_runs = Some((key, runs.clone()));
+         Some(runs)
+diff --git a/crates/base/src/text/text_view.rs b/crates/base/src/text/text_view.rs
+index 8305d76a643dd391b307d81707c9f5d48312fa5b..881d1eef8a643870436276b937fe8616aea3acd3 100644
+--- a/crates/base/src/text/text_view.rs
++++ b/crates/base/src/text/text_view.rs
+@@ -9,7 +9,6 @@ use gpui::{
+ };
+ 
+ use crate::StyledExt;
+-use crate::input::a11y_text::A11yTextRuns;
+ use crate::text::TextViewFormat;
+ use crate::text::hit_test::PaintedMarker;
+ use crate::text::markdown_ext::{MarkdownExtensions, MarkdownNode, MarkdownPlugin};
+@@ -764,9 +763,6 @@ pub struct TextViewPrepaintState {
+     clip_bottom: Option<Pixels>,
+     /// The touch handles this view owns, with their hitboxes.
+     touch_handles: crate::TouchHandleLayout,
+-    /// The rendered text for the accessibility tree, captured only while an
+-    /// assistive client is connected.
+-    a11y_text_runs: Option<Rc<A11yTextRuns>>,
+ }
+ 
+ /// Absorbs sub-pixel layout jitter: a line ending within a pixel of the box
+@@ -863,22 +859,6 @@ impl Element for TextView {
+         None
+     }
+ 
+-    /// A document whose text runs carry the rendered body, so a screen reader
+-    /// reads the text itself and not only the controls inside it.
+-    fn a11y_role(&self) -> Option<gpui::Role> {
+-        Some(gpui::Role::Document)
+-    }
+-
+-    fn a11y_synthetic_children(
+-        &mut self,
+-        prepaint: &mut Self::PrepaintState,
+-        builder: &mut gpui::A11ySubtreeBuilder,
+-    ) {
+-        if let Some(runs) = &prepaint.a11y_text_runs {
+-            runs.push(builder);
+-        }
+-    }
+-
+     fn request_layout(
+         &mut self,
+         _: Option<&GlobalElementId>,
+@@ -1022,10 +1002,25 @@ impl Element for TextView {
+             text_style.line_height_in_pixels(window.rem_size()) * max_lines as f32
+         });
+ 
++        // The document node is the focusable box itself, so the node that
++        // holds the text and its selection is the one an assistive client
++        // finds focused once a selection gesture focuses the view.
++        let a11y_text_runs = window
++            .is_a11y_active()
++            .then(|| {
++                let scale = window.scale_factor();
++                state.update(cx, |state, _| state.accessibility_text_runs(scale))
++            })
++            .flatten();
++
+         let mut el = div()
+             .id(("text-view-scroll", state.entity_id()))
+             .key_context("TextView")
+             .track_focus(&focus_handle)
++            .role(gpui::Role::Document)
++            .when_some(a11y_text_runs, |this, runs| {
++                this.a11y_synthetic_children(move |builder| runs.push(builder))
++            })
+             .when(self.scrollable, |this| this.size_full())
+             .when_some(max_lines_cap, |this, cap| this.max_h(cap).overflow_hidden())
+             .relative()
+@@ -1136,18 +1131,10 @@ impl Element for TextView {
+         } else {
+             crate::TouchHandleLayout::default()
+         };
+-        let a11y_text_runs = window
+-            .is_a11y_active()
+-            .then(|| {
+-                let scale = window.scale_factor();
+-                state.update(cx, |state, _| state.accessibility_text_runs(scale))
+-            })
+-            .flatten();
+         TextViewPrepaintState {
+             hitbox,
+             clip_bottom,
+             touch_handles,
+-            a11y_text_runs,
+         }
+     }
+ 
