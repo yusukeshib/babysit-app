@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusukeshib@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 08:10:56 -0500
+Subject: [PATCH 3/3] TextSelection::is_selecting: whether a selection gesture
+ is in progress
+
+
+diff --git a/crates/base/src/text_selection.rs b/crates/base/src/text_selection.rs
+index 3eb4797c10dc2634254db76354c8df4505cda926..202eadaaadbc0c53e418e44a9d482e17064a07c6 100644
+--- a/crates/base/src/text_selection.rs
++++ b/crates/base/src/text_selection.rs
+@@ -3599,6 +3599,12 @@ impl TextSelection {
+ 
+     /// Returns whether the window has a geometry selection or any participant
+     /// has an active participant-local selection such as select-all.
++    /// Whether a selection gesture (a press, then a drag) is in progress.
++    /// The press focuses the text it lands in before anything is selected.
++    pub fn is_selecting(window: &mut Window, cx: &mut App) -> bool {
++        live_text_selection_state(window, cx).is_some_and(|state| state.read(cx).is_selecting)
++    }
++
+     pub fn has_selection(window: &mut Window, cx: &mut App) -> bool {
+         live_text_selection_state(window, cx).is_some_and(|state| state.read(cx).has_selection(cx))
+     }

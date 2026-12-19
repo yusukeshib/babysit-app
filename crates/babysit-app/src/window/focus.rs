@@ -91,12 +91,15 @@ impl WindowView {
         // shown before a read-only one) holds no focus: keys would reach
         // nothing.
         let hidden = self.focus_is_hidden(window, cx);
-        // A transcript text view that a selection gesture focused keeps
-        // focus while the selection lasts: assistive apps read the selected
-        // text from the focused element (macOS `AXSelectedText`). Typing
-        // still reaches the composer (`on_key_down`).
-        let idle =
-            hidden || (self.focus_is_idle(window, cx) && !TextSelection::has_selection(window, cx));
+        // Text that a selection gesture focused (at the press, before
+        // anything is selected) keeps focus during the gesture and while the
+        // selection lasts: assistive apps read the selected text from the
+        // focused element (macOS `AXSelectedText`). Typing still reaches the
+        // composer (`on_key_down`).
+        let idle = hidden
+            || (self.focus_is_idle(window, cx)
+                && !TextSelection::has_selection(window, cx)
+                && !TextSelection::is_selecting(window, cx));
         match self.composer(cx) {
             // A touch screen opens its keyboard for a focused text field:
             // the composer takes focus only when tapped.
