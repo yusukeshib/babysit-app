@@ -19,7 +19,7 @@
         "id": "sidebar",
         "type": "column",
         "width": 260,
-        "resizable": { "min": 200, "max": 480 },
+        "resizable": { "min": 200, "max": 720 },
         "fill": "$.view.compact",
         "visible": "!$.view.hide_list",
         "surface": "sidebar",
@@ -1118,7 +1118,7 @@
               { "id": "host-offline", "type": "icon", "symbol": "dot", "style": "caption", "tint": "red", "visible": "item.offline" },
               { "id": "host-name", "type": "text", "text": "{{ item.name }}", "style": "tertiary", "truncate": true, "visible": "item.custom_label" },
               { "id": "host-gap", "type": "row", "grow": true },
-              { "id": "host-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary", "visible": "item.collapsed" },
+              { "id": "host-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary" },
               {
                 "id": "host-new-slot",
                 "type": "row",
@@ -1153,7 +1153,7 @@
               { "id": "group-closed", "type": "icon", "symbol": "chevron_right", "style": "tertiary", "visible": "item.collapsed" },
               { "id": "group-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
               { "id": "group-gap", "type": "row", "grow": true },
-              { "id": "group-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary", "visible": "item.collapsed" }
+              { "id": "group-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary" }
             ]
           }
         ]
@@ -1188,9 +1188,8 @@
               { "id": "session-process", "type": "icon", "symbol": "terminal", "style": "secondary", "visible": "item.process" }
             ]
           },
-          { "id": "session-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
+          { "id": "session-label", "type": "text", "text": "{{ item.label }}", "truncate": true, "grow": true },
           { "id": "session-host", "type": "text", "text": "{{ item.host_label }}", "style": "tertiary", "truncate": true, "visible": "!$.group_by_host" },
-          { "id": "session-gap", "type": "row", "grow": true },
           { "id": "session-busy", "type": "icon", "symbol": "busy", "style": "secondary", "visible": "item.busy" },
           { "id": "session-attention", "type": "icon", "symbol": "dot", "tint": "orange", "visible": "item.needs_attention" },
           { "id": "session-failed", "type": "icon", "symbol": "dot", "tint": "red", "visible": "item.failed" }

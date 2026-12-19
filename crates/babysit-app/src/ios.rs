@@ -89,6 +89,14 @@ pub fn run() {
             cx.update_window(handle, |_, window, cx| {
                 crate::ios_pinch::install(window, cx)
             })?;
+            // Close the list drawer with a swipe to the left on it: GPUI's
+            // iOS drag is a scroll, so UIKit recognizes the swipe.
+            {
+                let view = view.clone();
+                cx.update_window(handle, |_, window, cx| {
+                    crate::ios_list_swipe::install(window, view, cx)
+                })?;
+            }
             // iOS drops a suspended app's connections: back in the
             // foreground, connect again at once instead of after the retry
             // backoff.

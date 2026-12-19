@@ -2371,10 +2371,10 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             inner.dimmed = dimmed;
             // A row is clicked, not selected from.
             inner.selectable = false;
-            // On a touch screen the list and the session are separate pages
-            // (iPhone) or the selection is shown by the content (iPad): rows
-            // are not highlighted, as in Mail.
-            if style == PressStyle::Row && selected && !env.touch {
+            // The open session's row is highlighted on every platform: on
+            // an iPhone the list is a drawer over the session, so it shows
+            // where you are.
+            if style == PressStyle::Row && selected {
                 if env.window_active {
                     d = d.bg(pal.accent);
                     inner.on_accent = true;

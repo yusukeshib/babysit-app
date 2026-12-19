@@ -4,7 +4,6 @@
 //! over the whole window, as in Slack. Opening a session or a swipe to the
 //! left on it closes it. While no session is shown it stays open.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -17,8 +16,6 @@ use crate::style::Palette;
 
 /// How long the drawer takes to slide in or out.
 const SLIDE: Duration = Duration::from_millis(280);
-/// How far a swipe to the left on the drawer goes before it closes it.
-const SWIPE: f32 = 60.;
 /// The id of the definition's node shown in the drawer.
 const SIDEBAR: &str = "sidebar";
 
@@ -53,6 +50,15 @@ impl WindowView {
             generation: self.drawer.generation + 1,
         };
         cx.notify();
+    }
+
+    /// A swipe toward the leading edge (iOS, see `ios_list_swipe.rs`):
+    /// closes the open drawer, unless a sheet or menu is over it.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) fn swipe_on_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.drawer.phase == Phase::Open && !self.modal_shown(cx) {
+            self.close_drawer(cx);
+        }
     }
 
     pub(super) fn close_drawer(&mut self, cx: &mut Context<Self>) {
@@ -104,8 +110,6 @@ impl WindowView {
         let p = *Palette::global(cx);
         let insets = window.insets();
         let width = window.viewport_size().width;
-        let start = Rc::new(Cell::new(None::<Pixels>));
-        let (down, up) = (start.clone(), start);
         let panel = div()
             .id("drawer-panel")
             .absolute()
@@ -120,21 +124,9 @@ impl WindowView {
             .pl(insets.safe_area.left)
             .pr(insets.safe_area.right)
             .pb(bottom)
-            .child(render_node(sidebar, &env, cx))
-            // A swipe to the left closes it (the list still scrolls).
-            .on_mouse_down(MouseButton::Left, move |e, _, _| {
-                down.set(Some(e.position.x))
-            })
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |v, e: &MouseUpEvent, _, cx| {
-                    if let Some(x) = up.take()
-                        && x - e.position.x > px(SWIPE)
-                    {
-                        v.close_drawer(cx);
-                    }
-                }),
-            );
+            // A swipe to the left closes it: `swipe_on_drawer`, from
+            // UIKit's recognizer (GPUI's iOS drag is a scroll).
+            .child(render_node(sidebar, &env, cx));
         let layer = div().id("drawer").absolute().top_0().left_0().size_full();
         if resting {
             return Some(deferred(layer.child(panel)).into_any_element());
