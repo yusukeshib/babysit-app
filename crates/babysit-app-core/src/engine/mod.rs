@@ -16,6 +16,8 @@
 //! - [`open`]: the open session ([`open::OpenSession`]: its connection,
 //!   driver, transcript and [`open::Body`], the state of its kind);
 //! - [`actions`]: Stop, New, Rename, the busy state and notices;
+//! - [`actor`]: who takes an action, and the notices of an agent's
+//!   actions that change what the human sees;
 //! - [`guard`]: whether each action can run now, which makes both
 //!   `$.actions` and the refusal of an action that cannot run;
 //! - [`outbox`]: prompts and dialog answers on their way to deck sessions
@@ -94,6 +96,7 @@ pub mod patch;
 pub mod protocol;
 
 mod actions;
+mod actor;
 mod app;
 mod atomic;
 mod cache;
@@ -136,7 +139,8 @@ pub use handle::EngineHandle;
 pub use open::{Connection, View};
 pub use platform::{AppVersion, NoPlatform, Platform, Report, SharedPlatform};
 pub use protocol::{
-    Action, AppHeader, EngineNotice, Event, Method, Op, Request, Response, SessionHeader, Status,
+    Action, Actor, AppHeader, EngineNotice, Event, Method, Op, Request, Response, SessionHeader,
+    Status,
 };
 
 /// How an engine runs.
@@ -193,6 +197,10 @@ impl StateFile {
 struct Reply {
     id: u64,
     tx: oneshot::Sender<Response>,
+    /// An agent's action that changes what the human sees: the agent's
+    /// name and the action, for the notice that says so once it succeeds
+    /// (see [`Engine::done`]).
+    agent: Option<Box<(String, Action)>>,
     /// An action's name, whether its guard let it run when it began and
     /// every guard's reason then: its result is checked against them
     /// (see [`guard`]).
@@ -205,6 +213,7 @@ impl Reply {
         Self {
             id,
             tx,
+            agent: None,
             #[cfg(test)]
             guarded: None,
         }
@@ -235,8 +244,9 @@ pub struct Engine {
     platform: SharedPlatform,
     /// The sheets, the fonts and the app update (`$.app`).
     app: app::AppState,
-    /// The optional fields of `$` the client's definition reads.
-    uses: DataUses,
+    /// The optional fields of `$` each client reads that said so
+    /// ([`Method::Uses`]); the others read every field.
+    clients: HashMap<handle::ClientId, DataUses>,
     /// The session list, its hosts, the filter and the persisted state.
     list: SessionList,
     /// The session list's tasks.
@@ -326,7 +336,7 @@ impl Engine {
                 observe_only,
                 platform: platform.unwrap_or_else(|| std::sync::Arc::new(NoPlatform)),
                 app: app::AppState::default(),
-                uses: DataUses::ALL,
+                clients: HashMap::new(),
                 list,
                 pollers: Vec::new(),
                 open: None,
@@ -358,7 +368,8 @@ impl Engine {
                 e.notify(level, text);
             }
             e.restore_stored(stored);
-            e.publishing.published = e.data();
+            let data = e.data();
+            e.publishing.start(data);
             e.publishing.header = e.header();
         }
         engine
@@ -393,21 +404,32 @@ impl Engine {
         tasks.extend(self.clock_task.take());
         tasks.extend(self.waiting_timer.take().map(|(_, t)| t));
         self.publishing.subscribers.clear();
+        self.publishing.waiting.clear();
         self.flush_store_at_exit();
         tasks
     }
 
     // -- Requests ------------------------------------------------------------
 
-    fn handle(&mut self, request: Request, tx: oneshot::Sender<Response>) {
+    fn handle(
+        &mut self,
+        client: handle::ClientId,
+        request: Request,
+        tx: oneshot::Sender<Response>,
+    ) {
         let reply = Reply::new(request.id, tx);
         match request.method {
-            Method::State => reply.send(Ok(self.data())),
+            Method::State { uses, min_rev } => {
+                self.state(uses.unwrap_or(DataUses::ALL), min_rev, reply)
+            }
             Method::Uses(uses) => {
-                self.uses = uses;
+                self.clients.insert(client, uses);
                 self.done(reply, Ok(json!({})));
             }
-            Method::Action(a) => self.action(a, reply),
+            Method::Action(a) => {
+                self.publishing.took_action(&request.actor);
+                self.action(a, &request.actor, reply)
+            }
             Method::Report(r) => {
                 self.report(r);
                 self.done(reply, Ok(json!({})));
@@ -415,7 +437,17 @@ impl Engine {
         }
     }
 
-    fn action(&mut self, action: Action, #[allow(unused_mut)] mut reply: Reply) {
+    /// The optional fields `client` reads (every field until it says).
+    fn client_uses(&self, client: handle::ClientId) -> DataUses {
+        self.clients.get(&client).copied().unwrap_or(DataUses::ALL)
+    }
+
+    /// The last handle of `client` was dropped.
+    fn forget_client(&mut self, client: handle::ClientId) {
+        self.clients.remove(&client);
+    }
+
+    fn action(&mut self, action: Action, actor: &Actor, mut reply: Reply) {
         // A host the definition gave starts a session there at once where
         // the platform says so: it is `new_session`, with its guard.
         if let Action::BeginNewSession {
@@ -425,7 +457,7 @@ impl Engine {
             && self.platform.starts_given_host_at_once()
         {
             let host = host.clone();
-            return self.action(Action::NewSession { host }, reply);
+            return self.action(Action::NewSession { host }, actor, reply);
         }
         // The action that confirms a sheet closes it as it is taken (as
         // the window closed it on sending): the outcome is a notice.
@@ -505,6 +537,11 @@ impl Engine {
         }
         if let Some(r) = self.refusal(kind) {
             return self.refuse(reply, r);
+        }
+        if let Actor::Agent(name) = actor
+            && actor::changes_what_the_human_sees(&action)
+        {
+            reply.agent = Some(Box::new((name.clone(), action.clone())));
         }
         let result = match action {
             Action::SendPrompt { text, .. } => return self.send_prompt(&text, reply),

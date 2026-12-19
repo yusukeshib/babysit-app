@@ -9,24 +9,50 @@ use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use serde_json::Value;
 
-use super::{Action, Engine, Event, Method, Options, Request, Response, StateFile};
+use super::{Action, Actor, Engine, Event, Method, Options, Request, Response, StateFile};
 use crate::transport::SharedTransport;
 use crate::ui::DataUses;
 
+/// A client of the engine: the handles it was made for (an
+/// [`EngineHandle`] and its clones) share it. What the client said it
+/// reads ([`Method::Uses`]) is the engine's until the last of them is
+/// dropped.
+pub(super) type ClientId = u64;
+
 /// A client's handle on a running engine. The engine stops when every
 /// handle is dropped.
+///
+/// Each handle belongs to a client (see [`Self::client`]): the fields of
+/// `$` its subscriptions get ([`Method::Uses`]) are the client's. Clones
+/// are the same client.
 #[derive(Clone)]
 pub struct EngineHandle {
     tx: mpsc::UnboundedSender<Msg>,
     next_id: Arc<AtomicU64>,
+    next_client: Arc<AtomicU64>,
+    client: Arc<Client>,
     /// The engine's transport, for what a client fetches itself (a file to
     /// download): not session state, so not the engine's business.
     transport: SharedTransport,
 }
 
+/// Tells the engine to forget a client when its last handle is dropped.
+struct Client {
+    id: ClientId,
+    tx: mpsc::UnboundedSender<Msg>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.tx.unbounded_send(Msg::Forget(self.id));
+    }
+}
+
 enum Msg {
-    Request(Request, oneshot::Sender<Response>),
-    Subscribe(mpsc::UnboundedSender<Event>),
+    Request(ClientId, Request, oneshot::Sender<Response>),
+    Subscribe(ClientId, mpsc::UnboundedSender<Event>),
+    /// The client's last handle was dropped.
+    Forget(ClientId),
     /// Runs a closure on the engine (tests: inspecting it, or applying
     /// driver updates as if the open session's driver sent them).
     #[cfg(test)]
@@ -34,34 +60,73 @@ enum Msg {
 }
 
 impl EngineHandle {
+    /// A handle of a new client of the same engine (a control socket's
+    /// connection): its own fields in use, every field until it says.
+    pub fn client(&self) -> EngineHandle {
+        let id = self.next_client.fetch_add(1, Ordering::Relaxed);
+        EngineHandle {
+            tx: self.tx.clone(),
+            next_id: self.next_id.clone(),
+            next_client: self.next_client.clone(),
+            client: Arc::new(Client {
+                id,
+                tx: self.tx.clone(),
+            }),
+            transport: self.transport.clone(),
+        }
+    }
+
     /// Sends a request; the response arrives on the returned channel (which
     /// is canceled when the engine has stopped).
     pub fn request(&self, request: Request) -> oneshot::Receiver<Response> {
         let (tx, rx) = oneshot::channel();
-        let _ = self.tx.unbounded_send(Msg::Request(request, tx));
+        let _ = self
+            .tx
+            .unbounded_send(Msg::Request(self.client.id, request, tx));
         rx
     }
 
-    /// Events: a snapshot of the data model, then its patches.
+    /// Events: a snapshot of the data model, then its patches, with the
+    /// fields this client reads ([`Method::Uses`]).
     pub fn subscribe(&self) -> mpsc::UnboundedReceiver<Event> {
         let (tx, rx) = mpsc::unbounded();
-        let _ = self.tx.unbounded_send(Msg::Subscribe(tx));
+        let _ = self.tx.unbounded_send(Msg::Subscribe(self.client.id, tx));
         rx
     }
 
-    /// Sends `method` with a fresh id: its result, or the error message.
+    /// Sends `method` as the human at the window, with a fresh id: its
+    /// result, or the error message.
     pub fn call(
         &self,
         method: Method,
     ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.call_as(Actor::Human, method)
+    }
+
+    /// Sends `method` for `actor`, with a fresh id: its result, or the
+    /// error message.
+    pub fn call_as(
+        &self,
+        actor: Actor,
+        method: Method,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let rx = self.request(Request { id, method });
+        let rx = self.request(Request { id, actor, method });
         async move {
             match rx.await {
                 Ok(r) => r.result,
                 Err(_) => Err("the engine has stopped".to_owned()),
             }
         }
+    }
+
+    /// The data model now, with every field (see [`Method::State`]).
+    pub fn state(&self) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        let state = self.call(Method::State {
+            uses: None,
+            min_rev: None,
+        });
+        async move { state.await.map(|mut r| r["value"].take()) }
     }
 
     /// Tells the engine which optional fields the client's definition reads
@@ -81,7 +146,7 @@ impl EngineHandle {
         self.call(Method::Report(report))
     }
 
-    /// Runs an action (see [`Method::Action`]).
+    /// Runs an action as the human at the window (see [`Method::Action`]).
     pub fn action(
         &self,
         action: Action,
@@ -92,6 +157,12 @@ impl EngineHandle {
     /// The transport the engine reaches hosts with.
     pub fn transport(&self) -> &SharedTransport {
         &self.transport
+    }
+
+    /// The client this handle belongs to.
+    #[cfg(test)]
+    pub(super) fn client_id(&self) -> ClientId {
+        self.client.id
     }
 
     /// Runs `f` on the engine thread and returns its result.
@@ -122,7 +193,8 @@ impl Engine {
         )
     }
 
-    /// Starts an engine on its own thread with `options`.
+    /// Starts an engine on its own thread with `options`. The handle is
+    /// its first client's.
     pub fn spawn_with(transport: SharedTransport, options: Options) -> EngineHandle {
         let (tx, rx) = mpsc::unbounded();
         let engine_transport = transport.clone();
@@ -131,8 +203,13 @@ impl Engine {
             .spawn(move || run_thread(engine_transport, options, rx))
             .expect("spawning the engine thread");
         EngineHandle {
+            client: Arc::new(Client {
+                id: 0,
+                tx: tx.clone(),
+            }),
             tx,
             next_id: Arc::new(AtomicU64::new(1)),
+            next_client: Arc::new(AtomicU64::new(1)),
             transport,
         }
     }
@@ -149,8 +226,9 @@ fn run_thread(transport: SharedTransport, options: Options, mut rx: mpsc::Unboun
             while let Some(msg) = rx.next().await {
                 let mut e = engine.borrow_mut();
                 match msg {
-                    Msg::Request(request, tx) => e.handle(request, tx),
-                    Msg::Subscribe(tx) => e.subscribe(tx),
+                    Msg::Request(client, request, tx) => e.handle(client, request, tx),
+                    Msg::Subscribe(client, tx) => e.subscribe(client, tx),
+                    Msg::Forget(client) => e.forget_client(client),
                     #[cfg(test)]
                     Msg::With(f) => f(&mut e),
                 }

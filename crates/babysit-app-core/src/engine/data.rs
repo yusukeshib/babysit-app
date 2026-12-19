@@ -66,7 +66,6 @@ pub fn render_data(
     let engine = Engine::new(None, Options::default());
     let mut e = engine.borrow_mut();
     e.open = Some(OpenSession::detached(connection, transcript));
-    e.uses = uses;
     if let Some(rows) = sessions {
         e.set_sessions(
             rows.into_iter().map(Arc::new).collect(),
@@ -74,7 +73,7 @@ pub fn render_data(
             &Default::default(),
         );
     }
-    e.data()
+    e.data_with(uses)
 }
 
 /// `$.session`: the open session.
@@ -591,25 +590,34 @@ fn to_value(data: impl Serialize) -> Value {
 }
 
 impl Engine {
-    /// The data model `$`, without the window's `input` and `view`, built
-    /// whole. Publishing builds only what changed
-    /// ([`Self::changes`]); this is the reference it must equal.
+    /// The data model `$` with every optional field (see
+    /// [`Self::data_with`]).
     pub(super) fn data(&self) -> Value {
+        self.data_with(DataUses::ALL)
+    }
+
+    /// The data model `$`, without the window's `input` and `view`, with
+    /// the optional fields in `uses`, built whole. Publishing builds only
+    /// what changed ([`Self::changes`]); this is the reference it must
+    /// equal.
+    pub(super) fn data_with(&self, uses: DataUses) -> Value {
         let mut shown = None;
         Value::Object(
             DATA_KEYS
                 .iter()
-                .map(|k| (k.to_string(), self.key_value(k, &mut shown)))
+                .map(|k| (k.to_string(), self.key_value(k, &mut shown, uses)))
                 .collect(),
         )
     }
 
-    /// The top-level key `key` of `$` (one of [`DATA_KEYS`]); `shown`: the
-    /// rows that pass the filter, computed once when needed.
+    /// The top-level key `key` of `$` (one of [`DATA_KEYS`]) with the
+    /// optional fields in `uses`; `shown`: the rows that pass the filter,
+    /// computed once when needed.
     pub(super) fn key_value<'a>(
         &'a self,
         key: &str,
         shown: &mut Option<Vec<&'a SessionInfo>>,
+        uses: DataUses,
     ) -> Value {
         let rows = || self.list.shown();
         match key {
@@ -620,14 +628,14 @@ impl Engine {
                     self.row_ids()
                         .iter()
                         .enumerate()
-                        .map(|(i, id)| self.row_value(*id, i))
+                        .map(|(i, id)| self.row_value(*id, i, uses))
                         .collect(),
                 );
                 current
             }
             "children" => self.children_value(),
             "children_summary" => Value::from(self.children_summary()),
-            "sessions" => self.sessions_value(shown.get_or_insert_with(rows)),
+            "sessions" => self.sessions_value(shown.get_or_insert_with(rows), uses),
             "group_by" => to_value(self.list.group_by),
             "group_by_host" => Value::from(self.list.group_by == sessions::GroupBy::Host),
             "group_by_kind" => Value::from(self.list.group_by == sessions::GroupBy::Kind),
@@ -872,8 +880,9 @@ impl Engine {
             .collect()
     }
 
-    /// Row `index` of `$.current.items`, whose id is `id`.
-    pub(super) fn row_value(&self, id: RowId, index: usize) -> Value {
+    /// Row `index` of `$.current.items`, whose id is `id`, with the
+    /// optional fields in `uses`.
+    pub(super) fn row_value(&self, id: RowId, index: usize, uses: DataUses) -> Value {
         let row = match id {
             RowId::Earlier { loading } => Row::Earlier(EarlierRow {
                 key: EarlierKey,
@@ -892,7 +901,7 @@ impl Engine {
                     .iter()
                     .find(|i| i.key == key)
                     .expect("a row's item");
-                Row::Item(item.data(self.uses))
+                Row::Item(item.data(uses))
             }
         };
         to_value(row)
@@ -933,7 +942,7 @@ impl Engine {
         })
     }
 
-    pub(super) fn sessions_value(&self, shown: &[&SessionInfo]) -> Value {
+    pub(super) fn sessions_value(&self, shown: &[&SessionInfo], uses: DataUses) -> Value {
         let hosts = self.list.sidebar_hosts();
         let stop_pending = self.pending_stop.as_ref().map(|p| &p.session);
         let items = sessions::sidebar_items(
@@ -952,7 +961,7 @@ impl Engine {
                 attention: &self.attention_rows(),
                 this_host: self.list.this_host.as_deref(),
             },
-            self.uses.session_raw,
+            uses.session_raw,
         );
         Value::Array(items.into_iter().map(to_value).collect())
     }

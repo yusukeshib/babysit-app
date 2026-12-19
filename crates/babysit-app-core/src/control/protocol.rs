@@ -1,0 +1,202 @@
+//! The control socket's protocol: JSON Lines, one [`Request`] per line,
+//! one [`Response`] line for each (see `docs/control.md`). A subscribed
+//! connection gets the engine's [`crate::engine::Event`]s, one per line.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::engine::Action;
+use crate::transport::SessionRef;
+use crate::ui::DataUses;
+
+/// The protocol's version ([`Call::Hello`]).
+pub const PROTOCOL: u32 = 1;
+
+/// A request: its `id` comes back in its [`Response`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+/// What a request asks for, by its `method`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum Call {
+    /// Says who the client is: its later actions are `actor`'s (an
+    /// agent's, see [`crate::engine::Actor`]); without a hello (or an
+    /// `actor`), `cli`'s. The result is a [`HelloResult`]; another
+    /// `protocol` than [`PROTOCOL`] is an error.
+    Hello {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor: Option<String>,
+        protocol: u32,
+    },
+    /// Runs an action as the window does, with the same guards. The
+    /// result is the engine's: `{"rev": n, ...}`.
+    Action { action: Action },
+    /// The data model `$` with every field, or the value at `path` in it
+    /// (`$`, then `.key` and `[index]` segments; a missing value is
+    /// `null`). With `min_rev`, once revision `min_rev` is published. The
+    /// result is a [`StateResult`].
+    State {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_rev: Option<u64>,
+    },
+    /// A JSON Schema (see [`SchemaKind`]).
+    Schema { which: SchemaKind },
+    /// Makes the connection a subscription: after its response (`{}`),
+    /// the connection gets a snapshot, then patches, one event per line;
+    /// it takes no other request. `uses`: the optional fields of `$` it
+    /// gets (every field without it).
+    Subscribe {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uses: Option<DataUses>,
+    },
+    /// Internal, not part of the interface for agents: a second start of
+    /// the app hands over to the running one, which brings its window
+    /// forward and, with `session`, opens it as a `babysit://` link from
+    /// outside does (the human's action). The result is the action's, or
+    /// `{}`.
+    Activate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionRef>,
+    },
+}
+
+/// The schemas [`Call::Schema`] gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaKind {
+    /// The data model `$` (the UI definition schema's `x-data-model`).
+    Data,
+    /// The engine's actions: `{"schema": <the JSON Schema of an action>,
+    /// "actions": [{name, description, args: [{name, required,
+    /// description, kind}]}]}`.
+    Actions,
+    /// UI definition files (`babysit-app schema`).
+    Ui,
+}
+
+/// The answer to a request: `{"id": n, "result": ...}` or `{"id": n,
+/// "error": "..."}`. `id` is `null` for a line that is not a request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    pub id: Option<u64>,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Result(Value),
+    Error(String),
+}
+
+impl Outcome {
+    pub fn into_result(self) -> Result<Value, String> {
+        match self {
+            Outcome::Result(v) => Ok(v),
+            Outcome::Error(e) => Err(e),
+        }
+    }
+}
+
+impl From<Result<Value, String>> for Outcome {
+    fn from(r: Result<Value, String>) -> Self {
+        match r {
+            Ok(v) => Outcome::Result(v),
+            Err(e) => Outcome::Error(e),
+        }
+    }
+}
+
+/// The result of [`Call::Hello`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloResult {
+    pub app_version: String,
+    pub protocol: u32,
+}
+
+/// The result of [`Call::State`]: the value, and the revision it shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateResult {
+    pub rev: u64,
+    pub value: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn requests_and_responses_have_their_json_form() {
+        let r: Request = serde_json::from_value(json!({
+            "id": 3, "method": "action", "action": {"name": "open_session", "host": "local", "id": "a"}
+        }))
+        .unwrap();
+        assert_eq!(
+            r,
+            Request {
+                id: 3,
+                call: Call::Action {
+                    action: Action::OpenSession {
+                        host: "local".into(),
+                        id: "a".into()
+                    }
+                }
+            }
+        );
+        let r: Request =
+            serde_json::from_value(json!({"id": 1, "method": "hello", "protocol": 1})).unwrap();
+        assert_eq!(
+            r.call,
+            Call::Hello {
+                actor: None,
+                protocol: 1
+            }
+        );
+        let r: Request = serde_json::from_value(
+            json!({"id": 2, "method": "state", "path": "$.session", "min_rev": 4}),
+        )
+        .unwrap();
+        assert_eq!(
+            r.call,
+            Call::State {
+                path: Some("$.session".into()),
+                min_rev: Some(4)
+            }
+        );
+        let r: Request = serde_json::from_value(
+            json!({"id": 2, "method": "subscribe", "uses": {"session_raw": false}}),
+        )
+        .unwrap();
+        let Call::Subscribe { uses: Some(uses) } = r.call else {
+            panic!("{r:?}")
+        };
+        assert!(!uses.session_raw && uses.args);
+        assert_eq!(
+            serde_json::to_value(Response {
+                id: Some(2),
+                outcome: Outcome::Result(json!({"rev": 1}))
+            })
+            .unwrap(),
+            json!({"id": 2, "result": {"rev": 1}})
+        );
+        assert_eq!(
+            serde_json::to_value(Response {
+                id: None,
+                outcome: Outcome::Error("no".into())
+            })
+            .unwrap(),
+            json!({"id": null, "error": "no"})
+        );
+        let back: Response = serde_json::from_value(json!({"id": 5, "error": "x"})).unwrap();
+        assert_eq!(back.outcome.into_result(), Err("x".into()));
+    }
+}

@@ -2026,7 +2026,16 @@ fn a_bad_patch_resubscribes(cx: &mut TestAppContext) {
                 insert: vec![],
             }];
             let header = v.header.clone();
-            v.apply_events(vec![Event::Patch { rev, ops, header }], window, cx);
+            v.apply_events(
+                vec![Event::Patch {
+                    rev,
+                    ops,
+                    header,
+                    actors: Vec::new(),
+                }],
+                window,
+                cx,
+            );
         })
     });
     settle(cx, &view, "a fresh snapshot", |v, _| {
@@ -2949,7 +2958,6 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
 /// engine's, whatever its sheets and notices show.
 #[gpui_kit::test]
 fn the_window_writes_only_view(cx: &mut TestAppContext) {
-    use babysit_app_core::engine::Method;
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     live_s1(cx, &view, &fake);
@@ -2979,8 +2987,15 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     settle(cx, &view, "the engine's `$`", |v, _| {
         let mut mine = v.data().clone();
         mine.as_object_mut().unwrap().remove("view");
-        let theirs = futures::executor::block_on(engine.call(Method::State)).unwrap();
-        mine == theirs
+        // With the fields the window's definition reads.
+        let uses = Some(v.definition.uses);
+        let theirs =
+            futures::executor::block_on(engine.call(babysit_app_core::engine::Method::State {
+                uses,
+                min_rev: None,
+            }))
+            .unwrap();
+        mine == theirs["value"]
     });
     for k in ["ui", "input"] {
         assert!(
@@ -3954,6 +3969,7 @@ fn snapshot(data: Value, session: &str) -> babysit_app_core::engine::Event {
         rev: 1,
         data,
         header,
+        actors: Vec::new(),
     }
 }
 
@@ -3971,6 +3987,7 @@ fn patch(
         rev: 2,
         ops,
         header,
+        actors: Vec::new(),
     }
 }
 
@@ -4100,6 +4117,7 @@ fn the_log_keeps_its_position(cx: &mut TestAppContext) {
             rev: 2,
             ops,
             header,
+            actors: Vec::new(),
         }
     };
     // The header says the log is shown, before anything loads.

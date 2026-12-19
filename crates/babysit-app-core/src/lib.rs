@@ -34,12 +34,15 @@
 //! - [`host_labels`]: names the user gives hosts.
 //! - [`engine`]: all state and behavior below the views, and its
 //!   in-process API ([`engine::protocol`]).
+//! - [`control`]: the control socket, through which other processes act
+//!   on and ask the running app's engine.
 //! - [`ui`]: UI definition model, validation, bindings, templates, schema.
 //! - [`diag`]: diagnostic lines about how connections do.
 
 pub mod agent;
 pub mod ansi;
 pub mod claude;
+pub mod control;
 pub mod diag;
 pub mod download;
 pub mod driver;

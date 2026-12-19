@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use babysit_app_core::engine::{Action, Engine, EngineHandle, Method};
+use babysit_app_core::engine::{Action, Engine, EngineHandle};
 use babysit_app_core::transport::{CliTransport, RunSpec, SharedTransport, Transport};
 use serde_json::{Value, json};
 
@@ -32,7 +32,7 @@ fn block<T>(f: impl std::future::Future<Output = T>) -> T {
 }
 
 fn state(h: &EngineHandle) -> Value {
-    block(h.call(Method::State)).expect("state")
+    block(h.state()).expect("state")
 }
 
 /// Waits until `f` holds for `$`, and returns that `$`.

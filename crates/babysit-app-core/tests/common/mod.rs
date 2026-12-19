@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use babysit_app_core::engine::{Action, Engine, EngineHandle, Method, View};
+use babysit_app_core::engine::{Action, Engine, EngineHandle, View};
 use babysit_app_core::filter::FilterField;
 use babysit_app_core::screen::{Screen, parse_screenshot};
 use babysit_app_core::sessions::{GroupBy, SessionGroup};
@@ -155,8 +155,19 @@ fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     futures::executor::block_on(f)
 }
 
+thread_local! {
+    /// The optional fields the states read (see [`engine_states_with`]).
+    static USES: std::cell::Cell<Option<DataUses>> = const { std::cell::Cell::new(None) };
+}
+
 fn state(h: &EngineHandle) -> Value {
-    block(h.call(Method::State)).expect("state")
+    let uses = USES.get();
+    let mut r = block(h.call(babysit_app_core::engine::Method::State {
+        uses,
+        min_rev: None,
+    }))
+    .expect("state");
+    r["value"].take()
 }
 
 /// Waits until `f` holds for `$`, and returns that `$`.
@@ -227,6 +238,7 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
         .collect();
     let h = Engine::spawn(SharedTransport::new(Fake { rows, outputs }), None);
     h.set_uses(uses);
+    USES.set(Some(uses));
 
     let mut states = Vec::new();
     states.push(wait(&h, "the first list", |d| {

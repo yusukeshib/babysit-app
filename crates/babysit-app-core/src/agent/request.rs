@@ -81,7 +81,7 @@ impl RequestScan {
 /// An answer to a request (`answer_dialog`): `value` (select, input,
 /// editor), `confirmed` (confirm; a permission prompt's allow or deny) or
 /// `cancelled` (any request).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
     Value(String),

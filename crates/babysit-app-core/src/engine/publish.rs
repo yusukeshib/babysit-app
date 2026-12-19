@@ -1,6 +1,19 @@
 //! Publishing the data model: what changed since the last revision
 //! (dirty tracking), and the patches built from it rather than from a full
 //! rebuild and diff, with the same result.
+//!
+//! Each client reads its own optional fields of `$` ([`DataUses`], see
+//! [`super::Method::Uses`]): the data model is published once for each
+//! set of fields a subscriber reads (a [`View`] with its own cache), and
+//! each subscriber gets its set's patch. Revisions are the engine's: a
+//! revision is made when any set changed (or the header did), and every
+//! subscriber gets every revision (an empty patch when its set did not
+//! change). With one set of fields (the window alone), this is publishing
+//! as if there were no others.
+//!
+//! Each revision also says who took the actions in it
+//! ([`super::Actor`]): those of the actions taken since the revision
+//! before.
 
 use std::cell::RefCell;
 use std::rc::Weak;
@@ -13,7 +26,8 @@ use futures::channel::mpsc;
 use serde_json::{Value, json};
 
 use super::data::RowId;
-use super::{Engine, Event, Op, Reply, SessionHeader, patch};
+use super::handle::ClientId;
+use super::{Actor, Engine, Event, Op, Reply, SessionHeader, patch};
 use crate::filter::Filter;
 use crate::host_labels::HostLabels;
 use crate::transport::SessionRef;
@@ -31,14 +45,48 @@ pub(super) struct Publishing {
     kick: mpsc::UnboundedSender<()>,
     kick_rx: Option<mpsc::UnboundedReceiver<()>>,
     pub(super) task: Option<Task<()>>,
-    /// The data model at revision `rev`.
-    pub(super) published: Value,
-    /// What `published` was built from (see [`Engine::changes`]).
-    cache: PublishCache,
-    rev: u64,
+    /// The data model at revision `rev`, once for each set of fields the
+    /// subscribers read (without subscribers, the sets kept from before).
+    views: Vec<View>,
+    pub(super) rev: u64,
     /// The header of revision `rev`.
     pub(super) header: SessionHeader,
-    pub(super) subscribers: Vec<mpsc::UnboundedSender<Event>>,
+    pub(super) subscribers: Vec<Subscriber>,
+    /// Who took the actions since revision `rev`.
+    pending_actors: Vec<Actor>,
+    /// Who took the actions of revision `rev`.
+    actors: Vec<Actor>,
+    /// State requests waiting for a revision
+    /// ([`super::Method::State`]'s `min_rev`): the revision, the fields
+    /// and the reply.
+    pub(super) waiting: Vec<(u64, DataUses, Reply)>,
+}
+
+/// The data model as published with the optional fields in `uses`.
+struct View {
+    uses: DataUses,
+    value: Value,
+    /// What `value` was built from (see [`Engine::changes`]).
+    cache: PublishCache,
+}
+
+impl View {
+    fn new(uses: DataUses, value: Value) -> Self {
+        Self {
+            uses,
+            value,
+            cache: PublishCache::default(),
+        }
+    }
+}
+
+/// A subscription.
+pub(super) struct Subscriber {
+    client: ClientId,
+    /// The fields it got last: when its client reads others, its next
+    /// patch goes from these to those.
+    uses: DataUses,
+    tx: mpsc::UnboundedSender<Event>,
 }
 
 impl Publishing {
@@ -50,12 +98,36 @@ impl Publishing {
             kick,
             kick_rx: Some(kick_rx),
             task: None,
-            published: Value::Null,
-            cache: PublishCache::default(),
+            views: Vec::new(),
             rev: 0,
             header: SessionHeader::default(),
             subscribers: Vec::new(),
+            pending_actors: Vec::new(),
+            actors: Vec::new(),
+            waiting: Vec::new(),
         }
+    }
+
+    /// Revision 0 is `data`, with every field.
+    pub(super) fn start(&mut self, data: Value) {
+        self.views = vec![View::new(DataUses::ALL, data)];
+    }
+
+    /// `actor` takes an action: the next revision names it.
+    pub(super) fn took_action(&mut self, actor: &Actor) {
+        if !self.pending_actors.contains(actor) {
+            self.pending_actors.push(actor.clone());
+        }
+    }
+
+    /// The data model published with the fields in `uses`.
+    #[cfg(test)]
+    pub(super) fn published(&self, uses: DataUses) -> Option<&Value> {
+        self.views.iter().find(|v| v.uses == uses).map(|v| &v.value)
+    }
+
+    fn view(&self, uses: DataUses) -> Option<usize> {
+        self.views.iter().position(|v| v.uses == uses)
     }
 }
 
@@ -81,7 +153,8 @@ struct ListInputs {
     connected_hosts: std::collections::BTreeSet<String>,
 }
 
-/// What `$.sessions` is built from (with [`DataUses::session_raw`]).
+/// What `$.sessions` is built from (with [`DataUses::session_raw`], which
+/// is the view's).
 #[derive(Debug, Clone, PartialEq)]
 struct SidebarInputs {
     list: ListInputs,
@@ -102,7 +175,7 @@ struct SidebarInputs {
 /// `None`: build it again.
 #[derive(Debug, Default)]
 struct PublishCache {
-    /// The optional fields the data model has.
+    /// The optional fields the data model has (`None`: not built yet).
     uses: Option<DataUses>,
     /// The id of each row of `$.current.items`.
     rows: Vec<Option<RowId>>,
@@ -138,61 +211,173 @@ impl Engine {
         }
     }
 
-    /// Publishes the changes since the last revision as one patch.
+    /// Publishes the changes since the last revision as one patch for
+    /// each set of fields the subscribers read (see the module's doc).
     pub(super) fn publish(&mut self) {
         self.publishing.kicked = false;
         if !self.publishing.dirty {
             return;
         }
         self.publishing.dirty = false;
-        #[cfg(test)]
-        let before = self.publishing.published.clone();
-        let ops = self.changes();
-        // Every engine test checks the patch against the full rebuild and
-        // diff it replaces.
+        self.publishing.subscribers.retain(|s| !s.tx.is_closed());
+        // The fields each subscriber's client reads now, each set once.
+        let mut wanted: Vec<DataUses> = Vec::new();
+        for s in &self.publishing.subscribers {
+            let uses = self.client_uses(s.client);
+            if !wanted.contains(&uses) {
+                wanted.push(uses);
+            }
+        }
+        // What the subscribers whose client reads other fields now had.
+        let mut switched: Vec<(DataUses, Value)> = Vec::new();
+        for s in &self.publishing.subscribers {
+            if s.uses != self.client_uses(s.client)
+                && !switched.iter().any(|(u, _)| *u == s.uses)
+                && let Some(i) = self.publishing.view(s.uses)
+            {
+                switched.push((s.uses, self.publishing.views[i].value.clone()));
+            }
+        }
+        // Without subscribers, the sets of fields kept from before go on
+        // (revisions follow the changes, as there is no one to ask).
+        if !wanted.is_empty() {
+            self.publishing.views.retain(|v| wanted.contains(&v.uses));
+        }
+        let mut views = std::mem::take(&mut self.publishing.views);
+        let mut ops: Vec<Vec<Op>> = Vec::with_capacity(views.len());
+        for view in &mut views {
+            #[cfg(test)]
+            let before = view.value.clone();
+            let view_ops = self.changes(view);
+            // Every engine test checks the patch against the full rebuild
+            // and diff it replaces.
+            #[cfg(test)]
+            {
+                let full = self.data_with(view.uses);
+                assert_eq!(view.value, full, "published data model");
+                assert_eq!(view_ops, patch::diff(&before, &full), "patch");
+            }
+            ops.push(view_ops);
+        }
+        // The sets of fields first read now: built whole.
+        for uses in &wanted {
+            if !views.iter().any(|v| v.uses == *uses) {
+                views.push(View::new(*uses, self.data_with(*uses)));
+                ops.push(Vec::new());
+            }
+        }
+        self.publishing.views = views;
         // And the header against the `$` it comes with.
         #[cfg(test)]
-        {
-            let full = self.data();
-            assert_eq!(self.publishing.published, full, "published data model");
-            assert_eq!(ops, patch::diff(&before, &full), "patch");
-            assert_eq!(
-                self.header(),
-                header_of(&full, &self.list.sessions),
-                "session header"
-            );
-        }
+        assert_eq!(
+            self.header(),
+            header_of(&self.data(), &self.list.sessions),
+            "session header"
+        );
         // The header can change alone: `listed` is not in `$`.
         let header = self.header();
-        if ops.is_empty() && header == self.publishing.header {
+        if switched.is_empty() && ops.iter().all(Vec::is_empty) && header == self.publishing.header
+        {
+            // The actions taken since changed nothing.
+            self.publishing.pending_actors.clear();
             return;
         }
         let p = &mut self.publishing;
         p.rev += 1;
         p.header = header.clone();
-        let event = Event::Patch {
-            rev: p.rev,
-            ops,
-            header,
-        };
-        p.subscribers
-            .retain(|s| s.unbounded_send(event.clone()).is_ok());
+        p.actors = std::mem::take(&mut p.pending_actors);
+        let (rev, actors) = (p.rev, p.actors.clone());
+        let mut subscribers = std::mem::take(&mut p.subscribers);
+        subscribers.retain_mut(|s| {
+            let uses = self.client_uses(s.client);
+            let i = self
+                .publishing
+                .view(uses)
+                .expect("a view of the fields in use");
+            let ops = match switched.iter().find(|(u, _)| *u == s.uses) {
+                Some((_, before)) if s.uses != uses => {
+                    patch::diff(before, &self.publishing.views[i].value)
+                }
+                _ => ops[i].clone(),
+            };
+            s.uses = uses;
+            s.tx.unbounded_send(Event::Patch {
+                rev,
+                ops,
+                header: header.clone(),
+                actors: actors.clone(),
+            })
+            .is_ok()
+        });
+        self.publishing.subscribers = subscribers;
+        self.answer_waiting();
     }
 
-    pub(super) fn subscribe(&mut self, tx: mpsc::UnboundedSender<Event>) {
+    /// Subscribes `client`: a snapshot of the data model with the fields
+    /// it reads, then the patches.
+    pub(super) fn subscribe(&mut self, client: ClientId, tx: mpsc::UnboundedSender<Event>) {
         self.publish();
+        let uses = self.client_uses(client);
+        let data = match self.publishing.view(uses) {
+            Some(i) => self.publishing.views[i].value.clone(),
+            None => {
+                let data = self.data_with(uses);
+                self.publishing.views.push(View::new(uses, data.clone()));
+                data
+            }
+        };
         let snapshot = Event::Snapshot {
             rev: self.publishing.rev,
-            data: self.publishing.published.clone(),
+            data,
             header: self.header(),
+            actors: self.publishing.actors.clone(),
         };
         if tx.unbounded_send(snapshot).is_ok() {
-            self.publishing.subscribers.push(tx);
+            self.publishing
+                .subscribers
+                .push(Subscriber { client, uses, tx });
+        }
+    }
+
+    /// Answers a state request ([`super::Method::State`]) now, or once
+    /// revision `min_rev` is published.
+    pub(super) fn state(&mut self, uses: DataUses, min_rev: Option<u64>, reply: Reply) {
+        match min_rev {
+            Some(rev) if rev > self.publishing.rev => {
+                self.publishing.waiting.push((rev, uses, reply));
+            }
+            _ => self.answer_state(uses, reply),
+        }
+    }
+
+    fn answer_state(&self, uses: DataUses, reply: Reply) {
+        reply.send(Ok(json!({
+            "rev": self.publishing.rev,
+            "value": self.data_with(uses),
+        })));
+    }
+
+    /// Answers the state requests waiting for a revision published now.
+    fn answer_waiting(&mut self) {
+        let rev = self.publishing.rev;
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.publishing.waiting)
+            .into_iter()
+            .partition(|(r, _, _)| *r <= rev);
+        self.publishing.waiting = waiting;
+        for (_, uses, reply) in ready {
+            self.answer_state(uses, reply);
         }
     }
 
     /// Publishes pending changes and answers with the revision showing them.
-    pub(super) fn done(&mut self, reply: Reply, result: Result<Value, String>) {
+    /// An agent's action that changes what the human sees and succeeded
+    /// says so first (see [`super::actor`]).
+    pub(super) fn done(&mut self, mut reply: Reply, result: Result<Value, String>) {
+        if let (Some(agent), Ok(value)) = (reply.agent.take(), &result) {
+            let (name, action) = *agent;
+            let text = self.agent_notice(&name, &action, value);
+            self.notify(crate::driver::NoticeLevel::Info, text);
+        }
         self.mark();
         self.publish();
         let rev = self.publishing.rev;
@@ -205,32 +390,25 @@ impl Engine {
         }));
     }
 
-    /// The patch from `published` to the data model now, applied to
-    /// `published`: the same ops as [`patch::diff`] of `published` and
-    /// [`Self::data`], but built from what changed. The session list and
+    /// The patch from `view`'s value to the data model now with its
+    /// fields, applied to it: the same ops as [`patch::diff`] of its value
+    /// and [`Self::data_with`], but built from what changed. The session list and
     /// filter are rebuilt only when the list, the filter, the hosts, the
     /// grouping, the collapsed sections, the names of hosts, the open session, the pending
     /// Stop or the fields in use changed; the log only when it changed; transcript items only
     /// when the reducer changed them (see [`crate::transcript::Item::rev`]).
     /// The other keys are small and are built and compared every time.
-    fn changes(&mut self) -> Vec<Op> {
-        let mut published = std::mem::take(&mut self.publishing.published);
-        let mut cache = std::mem::take(&mut self.publishing.cache);
-        let ops = self.changes_to(&mut published, &mut cache);
-        self.publishing.published = published;
-        self.publishing.cache = cache;
-        ops
-    }
-
-    fn changes_to(&self, published: &mut Value, cache: &mut PublishCache) -> Vec<Op> {
-        let Value::Object(top) = published else {
+    fn changes(&self, view: &mut View) -> Vec<Op> {
+        let uses = view.uses;
+        let cache = &mut view.cache;
+        let Value::Object(top) = &mut view.value else {
             unreachable!("the data model is an object")
         };
-        if cache.uses != Some(self.uses) {
-            // Other fields: every row is built again (and compared).
+        if cache.uses != Some(uses) {
+            // Not built yet: every row is built again (and compared).
             let rows = top["current"]["items"].as_array().map_or(0, Vec::len);
             *cache = PublishCache {
-                uses: Some(self.uses),
+                uses: Some(uses),
                 rows: vec![None; rows],
                 ..PublishCache::default()
             };
@@ -267,7 +445,7 @@ impl Engine {
         for (key, old) in top.iter_mut() {
             match key.as_str() {
                 "current" => {
-                    self.current_changes(old, &mut cache.rows, &mut ops);
+                    self.current_changes(old, &mut cache.rows, uses, &mut ops);
                     continue;
                 }
                 "sessions" if cache.sidebar.as_ref() == Some(&sidebar) => continue,
@@ -276,7 +454,7 @@ impl Engine {
                 "children" if cache.children.as_ref() == Some(&children) => continue,
                 _ => {}
             }
-            let new = self.key_value(key, &mut shown);
+            let new = self.key_value(key, &mut shown, uses);
             patch::diff_at(&format!("/{key}"), old, &new, &mut ops);
             *old = new;
         }
@@ -290,7 +468,13 @@ impl Engine {
     /// The ops for `$.current` (an object holding a spliced list, see
     /// [`patch`]): every key but `items` is built and compared; `items`
     /// builds only the rows whose ids differ from `ids`.
-    fn current_changes(&self, old: &mut Value, ids: &mut Vec<Option<RowId>>, ops: &mut Vec<Op>) {
+    fn current_changes(
+        &self,
+        old: &mut Value,
+        ids: &mut Vec<Option<RowId>>,
+        uses: DataUses,
+        ops: &mut Vec<Op>,
+    ) {
         let (Value::Object(old), Value::Object(new)) = (old, self.current_meta()) else {
             unreachable!("`current` is an object")
         };
@@ -308,7 +492,7 @@ impl Engine {
                     .expect("`current.items` is a list");
                 let new_ids = self.row_ids();
                 ops.extend(patch::splice_rows(&path, rows, ids, &new_ids, |i| {
-                    self.row_value(new_ids[i], i)
+                    self.row_value(new_ids[i], i, uses)
                 }));
                 continue;
             }
