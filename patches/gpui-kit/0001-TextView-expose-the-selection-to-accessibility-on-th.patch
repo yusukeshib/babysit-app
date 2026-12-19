@@ -11,7 +11,7 @@ selection through its source range to the rendered text, not only
 select-all, so macOS answers AXSelectedText.
 
 diff --git a/crates/base/src/text/state.rs b/crates/base/src/text/state.rs
-index 61f51927419a1d5dc1eeb70f30c2aff0e5d8e743..db2386782f971b953e6627222018c726912a9e9d 100644
+index 61f51927419a1d5dc1eeb70f30c2aff0e5d8e743..313e47360dcb20604b990911bdabef68d05061a6 100644
 --- a/crates/base/src/text/state.rs
 +++ b/crates/base/src/text/state.rs
 @@ -163,7 +163,7 @@ pub struct TextViewState {
@@ -23,7 +23,7 @@ index 61f51927419a1d5dc1eeb70f30c2aff0e5d8e743..db2386782f971b953e6627222018c726
      pub(super) auto_scroll: AutoScroll,
      pub(super) selection_adapter: TextViewSelectionAdapter,
  
-@@ -721,21 +721,29 @@ impl TextViewState {
+@@ -721,21 +721,39 @@ impl TextViewState {
      ///
      /// The runs follow [`Self::rendered_text`], which tracks the document as its parses land,
      /// so text set or streamed in reaches the tree with the frame that shows it. A select-all
@@ -37,12 +37,23 @@ index 61f51927419a1d5dc1eeb70f30c2aff0e5d8e743..db2386782f971b953e6627222018c726
 -    /// The runs are kept until the text, the select-all or the scale changes, so a long
 +    /// The runs are kept until the text, the selection or the scale changes, so a long
      /// document is not split into characters again on every frame.
-     pub(super) fn accessibility_text_runs(&mut self, scale: f32) -> Option<Rc<A11yTextRuns>> {
+-    pub(super) fn accessibility_text_runs(&mut self, scale: f32) -> Option<Rc<A11yTextRuns>> {
 -        let key = (self.committed_revision, self.select_all, scale);
++    pub(super) fn accessibility_text_runs(
++        &mut self,
++        scale: f32,
++        cx: &App,
++    ) -> Option<Rc<A11yTextRuns>> {
 +        let text = self.rendered_text();
 +        let selection = if self.select_all {
 +            Some((0, text.as_str().len()))
 +        } else {
++            // A drag's window selection reaches the document's byte ranges
++            // only when its text is read (copy, reports): project it now so
++            // the source range below is the one painted.
++            if self.selection_adapter.has_selection_snapshot(cx) {
++                self.selection_adapter.selected_text(self, cx);
++            }
 +            self.selected_source_range()
 +                .and_then(|source| text.range_for_source(source))
 +                .map(|range| (range.start, range.end))
@@ -60,7 +71,7 @@ index 61f51927419a1d5dc1eeb70f30c2aff0e5d8e743..db2386782f971b953e6627222018c726
          self.a11y_text_runs = Some((key, runs.clone()));
          Some(runs)
 diff --git a/crates/base/src/text/text_view.rs b/crates/base/src/text/text_view.rs
-index 8305d76a643dd391b307d81707c9f5d48312fa5b..881d1eef8a643870436276b937fe8616aea3acd3 100644
+index 8305d76a643dd391b307d81707c9f5d48312fa5b..3e50bf7fa86a07215d9c22e46a9a50173b545dd9 100644
 --- a/crates/base/src/text/text_view.rs
 +++ b/crates/base/src/text/text_view.rs
 @@ -9,7 +9,6 @@ use gpui::{
@@ -115,7 +126,7 @@ index 8305d76a643dd391b307d81707c9f5d48312fa5b..881d1eef8a643870436276b937fe8616
 +            .is_a11y_active()
 +            .then(|| {
 +                let scale = window.scale_factor();
-+                state.update(cx, |state, _| state.accessibility_text_runs(scale))
++                state.update(cx, |state, cx| state.accessibility_text_runs(scale, cx))
 +            })
 +            .flatten();
 +
@@ -149,3 +160,23 @@ index 8305d76a643dd391b307d81707c9f5d48312fa5b..881d1eef8a643870436276b937fe8616
          }
      }
  
+diff --git a/crates/base/src/text_selection.rs b/crates/base/src/text_selection.rs
+index 516311bb814590208fb2986179f9d6b4e8610d74..3eb4797c10dc2634254db76354c8df4505cda926 100644
+--- a/crates/base/src/text_selection.rs
++++ b/crates/base/src/text_selection.rs
+@@ -2959,10 +2959,11 @@ impl WindowSelectionState {
+             self.clear(cx);
+         }
+         let (endpoint, containment) = self.press_endpoint(position, window.as_deref(), cx);
+-        let focus_participant = endpoint
+-            .inside
+-            .then(|| endpoint.participant.clone())
+-            .flatten();
++        // The participant pressed in takes focus, also when the press lands
++        // beside its text (a drag from the margin selects it too): the
++        // focused element is where assistive apps read the selection. A
++        // click that selects nothing leaves the app free to move focus on.
++        let focus_participant = endpoint.participant.clone();
+         // A shift-click extends only within the containment it lands in.
+         let previous_anchor = previous_anchor
+             .filter(|anchor| self.containment_of(anchor).as_ref() == Some(&containment));
