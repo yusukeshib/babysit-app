@@ -1,0 +1,396 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yusukeshib <yusukeshib@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:49:21 -0500
+Subject: [PATCH 4/4] Input: give selection_bounds_for_range a rect per row
+
+The input reported no selection rects, only bounds_for_range's single
+rect. iOS draws its selection handles from them and, with
+UITextInteraction, takes touches on the focused text where they are, so a
+multi-line input lost both past its first row. Each visual row of the
+range now gives the rect the selection highlight paints there
+(layout_range_corners, now a free function).
+
+diff --git a/crates/base/src/input/base/element.rs b/crates/base/src/input/base/element.rs
+index 8015a5043deb3583f79d5c21477f11785e80ff56..171932f7b56fa1b8e28806b856b7286e4f48490d 100644
+--- a/crates/base/src/input/base/element.rs
++++ b/crates/base/src/input/base/element.rs
+@@ -1006,7 +1006,63 @@ use super::MASK_CHAR;
+ /// The masked string consists of `MASK_CHAR` repeated once per character in the original text.
+ /// Since `MASK_CHAR` may be multi-byte in UTF-8, the byte offset in the masked string is
+ /// `char_index * MASK_CHAR.len_utf8()`.
+-fn masked_display_offset(text: &Rope, original_offset: usize) -> usize {
++/// Project a buffer range through the visible (non-folded) shaped lines.
++/// Half-open intersections give soft-wrap ends their trailing affinity and
++/// prevent ranges on later lines from painting an earlier line's first glyph.
++pub(super) fn layout_range_corners(
++    range: &Range<usize>,
++    last_layout: &LastLayout,
++) -> Option<Vec<Corners<Point<Pixels>>>> {
++    let range = range.start.max(last_layout.visible_range_offset.start)
++        ..range.end.min(last_layout.visible_range_offset.end);
++    if range.is_empty() {
++        return None;
++    }
++
++    let mut y = last_layout.visible_top;
++    let mut corners = Vec::new();
++    for (ix, (&line_offset, line)) in last_layout
++        .visible_line_byte_offsets
++        .iter()
++        .zip(last_layout.lines.iter())
++        .enumerate()
++    {
++        let (spacer_above, spacer_below) = last_layout.spacers(ix);
++        y += spacer_above;
++        let mut offset = line_offset;
++        for (row, shaped) in line.wrapped_lines.iter().enumerate() {
++            let end = offset + shaped.len;
++            let start_ix = range.start.max(offset);
++            let end_ix = range.end.min(end);
++            let is_last = row + 1 == line.wrapped_lines.len();
++            // A selected newline has a one-space cell, including empty lines.
++            // A wrap boundary is not a newline and must not get such a cell.
++            let newline = is_last && range.start <= end && range.end > end;
++            if start_ix < end_ix || newline {
++                let row_x = line.row_x(row, last_layout.content_width);
++                let left = row_x + shaped.x_for_index(start_ix.min(end) - offset);
++                let right = row_x
++                    + if newline {
++                        shaped.width + last_layout.space_width
++                    } else {
++                        shaped.x_for_index(end_ix - offset)
++                    };
++                corners.push(Corners {
++                    top_left: point(left, y),
++                    top_right: point(right, y),
++                    bottom_left: point(left, y + last_layout.line_height),
++                    bottom_right: point(right, y + last_layout.line_height),
++                });
++            }
++            offset = end;
++            y += last_layout.line_height;
++        }
++        y += spacer_below;
++    }
++    (!corners.is_empty()).then_some(corners)
++}
++
++pub(super) fn masked_display_offset(text: &Rope, original_offset: usize) -> usize {
+     text.offset_to_char_index(original_offset) * MASK_CHAR.len_utf8()
+ }
+ 
+@@ -1648,7 +1704,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
+         last_layout: &LastLayout,
+         bounds: &Bounds<Pixels>,
+     ) -> Option<Path> {
+-        let corners = Self::layout_range_corners(&range, last_layout)?;
++        let corners = layout_range_corners(&range, last_layout)?;
+         let points = frame_outline_points(&corners);
+         let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
+         let mut builder = gpui::PathBuilder::fill();
+@@ -1660,62 +1716,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
+         builder.build().ok()
+     }
+ 
+-    /// Project a buffer range through the visible (non-folded) shaped lines.
+-    /// Half-open intersections give soft-wrap ends their trailing affinity and
+-    /// prevent ranges on later lines from painting an earlier line's first glyph.
+-    fn layout_range_corners(
+-        range: &Range<usize>,
+-        last_layout: &LastLayout,
+-    ) -> Option<Vec<Corners<Point<Pixels>>>> {
+-        let range = range.start.max(last_layout.visible_range_offset.start)
+-            ..range.end.min(last_layout.visible_range_offset.end);
+-        if range.is_empty() {
+-            return None;
+-        }
+-
+-        let mut y = last_layout.visible_top;
+-        let mut corners = Vec::new();
+-        for (ix, (&line_offset, line)) in last_layout
+-            .visible_line_byte_offsets
+-            .iter()
+-            .zip(last_layout.lines.iter())
+-            .enumerate()
+-        {
+-            let (spacer_above, spacer_below) = last_layout.spacers(ix);
+-            y += spacer_above;
+-            let mut offset = line_offset;
+-            for (row, shaped) in line.wrapped_lines.iter().enumerate() {
+-                let end = offset + shaped.len;
+-                let start_ix = range.start.max(offset);
+-                let end_ix = range.end.min(end);
+-                let is_last = row + 1 == line.wrapped_lines.len();
+-                // A selected newline has a one-space cell, including empty lines.
+-                // A wrap boundary is not a newline and must not get such a cell.
+-                let newline = is_last && range.start <= end && range.end > end;
+-                if start_ix < end_ix || newline {
+-                    let row_x = line.row_x(row, last_layout.content_width);
+-                    let left = row_x + shaped.x_for_index(start_ix.min(end) - offset);
+-                    let right = row_x
+-                        + if newline {
+-                            shaped.width + last_layout.space_width
+-                        } else {
+-                            shaped.x_for_index(end_ix - offset)
+-                        };
+-                    corners.push(Corners {
+-                        top_left: point(left, y),
+-                        top_right: point(right, y),
+-                        bottom_left: point(left, y + last_layout.line_height),
+-                        bottom_right: point(right, y + last_layout.line_height),
+-                    });
+-                }
+-                offset = end;
+-                y += last_layout.line_height;
+-            }
+-            y += spacer_below;
+-        }
+-        (!corners.is_empty()).then_some(corners)
+-    }
+-
+     fn layout_range_decorations(
+         &self,
+         last_layout: &LastLayout,
+@@ -1756,7 +1756,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
+                 }
+                 RangeDecorationStyle::Frame => {
+                     let color = decoration.color().unwrap_or(state.editor_style.foreground);
+-                    let Some(corners) = Self::layout_range_corners(decoration.range(), last_layout)
++                    let Some(corners) = layout_range_corners(decoration.range(), last_layout)
+                     else {
+                         continue;
+                     };
+@@ -5596,7 +5596,7 @@ fn split_runs_by_bg_segments(
+ mod tests {
+     use super::*;
+     use crate::input::{
+-        Editor, EditorMode, EditorState, FoldPlaceholderRenderer, FoldRange, GutterDecoration,
++        Editor, EditorState, FoldPlaceholderRenderer, FoldRange, GutterDecoration,
+         GutterDecorationCollection, OverviewRulerDecoration, OverviewRulerDecorationCollection,
+         Position, RangeDecoration, Redo, TextDecoration, Undo,
+     };
+@@ -8990,8 +8990,7 @@ mod tests {
+                 // From the middle of line 0 to the middle of line 2: a selection, a
+                 // search match and a colour box are all laid out this way.
+                 let end = state.text.line_start_offset(2) + 3;
+-                let corners =
+-                    TextElement::<EditorMode>::layout_range_corners(&(1..end), layout).unwrap();
++                let corners = layout_range_corners(&(1..end), layout).unwrap();
+                 let rows: Vec<usize> = corners
+                     .iter()
+                     .map(|corners| (corners.top_left.y / layout.line_height).round() as usize)
+@@ -9279,16 +9278,11 @@ mod tests {
+             let layout = state.last_layout.as_ref().unwrap();
+             assert!(layout.visible_range_offset.start > 0);
+             assert!(layout.visible_range_offset.end < text.len());
+-            let all =
+-                TextElement::<EditorMode>::layout_range_corners(&(0..text.len()), layout).unwrap();
+-            let clipped = TextElement::<EditorMode>::layout_range_corners(
+-                &layout.visible_range_offset,
+-                layout,
+-            )
+-            .unwrap();
++            let all = layout_range_corners(&(0..text.len()), layout).unwrap();
++            let clipped = layout_range_corners(&layout.visible_range_offset, layout).unwrap();
+             assert_eq!(all, clipped);
+             assert!(!all.is_empty());
+-            assert!(TextElement::<EditorMode>::layout_range_corners(&(0..3), layout).is_none());
++            assert!(layout_range_corners(&(0..3), layout).is_none());
+             // Also execute the production path building seam, not just the corner helper.
+             let (fills, frames) = TextElement::new(editor.clone()).layout_range_decorations(
+                 layout,
+@@ -9315,17 +9309,14 @@ mod tests {
+             assert!(first.wrapped_lines.len() > 1);
+             assert!(first.wrap_indent > px(0.));
+             let boundary = first.wrapped_lines[0].len;
+-            let first_row =
+-                TextElement::<EditorMode>::layout_range_corners(&(0..boundary), layout).unwrap();
++            let first_row = layout_range_corners(&(0..boundary), layout).unwrap();
+             assert_eq!(
+                 first_row.len(),
+                 1,
+                 "a wrap end must not open the next visual row"
+             );
+             assert_eq!(first_row[0].top_right.x, first.wrapped_lines[0].width);
+-            let rest =
+-                TextElement::<EditorMode>::layout_range_corners(&(boundary..first.len()), layout)
+-                    .unwrap();
++            let rest = layout_range_corners(&(boundary..first.len()), layout).unwrap();
+             assert_eq!(rest.len(), first.wrapped_lines.len() - 1);
+             assert_eq!(rest[0].top_left.y, layout.visible_top + layout.line_height);
+             for (index, corners) in rest.iter().enumerate() {
+@@ -9339,11 +9330,7 @@ mod tests {
+                 );
+             }
+             let blank_offset = text.find("\n\n").unwrap() + 1;
+-            let blank = TextElement::<EditorMode>::layout_range_corners(
+-                &(blank_offset..blank_offset + 1),
+-                layout,
+-            )
+-            .unwrap();
++            let blank = layout_range_corners(&(blank_offset..blank_offset + 1), layout).unwrap();
+             assert_eq!(blank.len(), 1);
+             assert_eq!(
+                 blank[0].top_right.x - blank[0].top_left.x,
+@@ -9351,9 +9338,7 @@ mod tests {
+             );
+             // A later-line decoration cannot paint the first row via saturating_sub.
+             let last_offset = text.rfind("last").unwrap();
+-            let last =
+-                TextElement::<EditorMode>::layout_range_corners(&(last_offset..text.len()), layout)
+-                    .unwrap();
++            let last = layout_range_corners(&(last_offset..text.len()), layout).unwrap();
+             assert_eq!(last.len(), 1);
+             assert!(last[0].top_left.y > rest.last().unwrap().top_left.y);
+         });
+@@ -9383,12 +9368,10 @@ mod tests {
+             // Shaping retains '\r'; only '\n' needs an additional newline cell.
+             assert_eq!(layout.lines[0].len(), "one\r".len());
+             assert_eq!(layout.visible_line_byte_offsets, vec![0, 5, 10]);
+-            let spanning =
+-                TextElement::<EditorMode>::layout_range_corners(&(0..8), layout).unwrap();
++            let spanning = layout_range_corners(&(0..8), layout).unwrap();
+             assert_eq!(spanning.len(), 2);
+             for range in [3..5, 4..5, 9..10] {
+-                let corners =
+-                    TextElement::<EditorMode>::layout_range_corners(&range, layout).unwrap();
++                let corners = layout_range_corners(&range, layout).unwrap();
+                 assert_eq!(corners.len(), 1);
+                 assert!(corners[0].top_right.x > corners[0].top_left.x);
+             }
+@@ -9865,7 +9848,7 @@ mod tests {
+                 let state = editor.read(cx);
+                 let layout = state.last_layout.as_ref().unwrap();
+                 assert_eq!(layout.visible_buffer_lines, vec![0, 3, 4]);
+-                assert!(TextElement::<EditorMode>::layout_range_corners(&hidden, layout).is_none());
++                assert!(layout_range_corners(&hidden, layout).is_none());
+                 let (_, frames) = TextElement::new(editor.clone()).layout_range_decorations(
+                     layout,
+                     &state.input_bounds,
+@@ -9874,9 +9857,7 @@ mod tests {
+                     cx,
+                 );
+                 assert!(frames.is_empty());
+-                let spanning =
+-                    TextElement::<EditorMode>::layout_range_corners(&(0..text.len()), layout)
+-                        .unwrap();
++                let spanning = layout_range_corners(&(0..text.len()), layout).unwrap();
+                 assert_eq!(spanning.len(), 3);
+                 assert_eq!(spanning[1].top_left.y, spanning[0].bottom_left.y);
+             }
+@@ -9888,8 +9869,7 @@ mod tests {
+             window.draw(cx).clear(cx);
+             let state = editor.read(cx);
+             let layout = state.last_layout.as_ref().unwrap();
+-            let revealed =
+-                TextElement::<EditorMode>::layout_range_corners(&hidden, layout).unwrap();
++            let revealed = layout_range_corners(&hidden, layout).unwrap();
+             assert_eq!(revealed.len(), 2);
+             assert_eq!(collection.get_ranges(cx), vec![hidden]);
+         });
+diff --git a/crates/base/src/input/base/state.rs b/crates/base/src/input/base/state.rs
+index 53ad776ca55dc2a16836bb5c03e5721583f168cc..5a7c45f03cdd013114aa508075fb615d111cf53f 100644
+--- a/crates/base/src/input/base/state.rs
++++ b/crates/base/src/input/base/state.rs
+@@ -31,7 +31,8 @@ use super::{
+     cursor::{CursorSelection, Selections},
+     element::{
+         EditorScrollbar, EditorScrollbarSnapshot, LongestLineKey, OverviewRulerRows, TextElement,
+-        clamp_horizontal_scroll_offset, line_number_digits_width, line_number_len,
++        clamp_horizontal_scroll_offset, layout_range_corners, line_number_digits_width,
++        line_number_len, masked_display_offset,
+     },
+     kind::InputModeKind,
+     mask_pattern::normalize_number_input,
+@@ -5857,6 +5858,34 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
+         ))
+     }
+ 
++    /// One rect per visual row of the range, as the selection highlight paints
++    /// it. iOS draws its selection handles and takes touches for the focused
++    /// text from these.
++    fn selection_bounds_for_range(
++        &mut self,
++        range_utf16: Range<usize>,
++        bounds: Bounds<Pixels>,
++        _window: &mut Window,
++        _cx: &mut Context<Self>,
++    ) -> Vec<Bounds<Pixels>> {
++        let Some(last_layout) = self.last_layout.as_ref() else {
++            return Vec::new();
++        };
++        let mut range = self.range_from_utf16(&range_utf16);
++        if self.masked {
++            range = masked_display_offset(&self.text, range.start)
++                ..masked_display_offset(&self.text, range.end);
++        }
++        let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
++        layout_range_corners(&range, last_layout)
++            .unwrap_or_default()
++            .into_iter()
++            .map(|corners| {
++                Bounds::from_corners(origin + corners.top_left, origin + corners.bottom_right)
++            })
++            .collect()
++    }
++
+     fn character_index_for_point(
+         &mut self,
+         point: gpui::Point<Pixels>,
+@@ -14973,6 +15002,56 @@ mod tests {
+         }
+     }
+ 
++    #[gpui::test]
++    fn selection_bounds_for_range_gives_a_rect_per_row_where_the_text_is_drawn(
++        cx: &mut TestAppContext,
++    ) {
++        for line_number in [true, false] {
++            let input_view = InputView::build_editor(cx, move |state| {
++                state
++                    .line_number(line_number)
++                    .default_value("Teh quick\nbrown fox\njumps")
++            });
++            let mut visual = VisualTestContext::from_window(input_view.window_handle.into(), cx);
++            visual.update(|window, cx| window.draw(cx).clear(cx));
++
++            visual.update(|window, cx| {
++                input_view.input.update(cx, |state, cx| {
++                    let bounds = state.text_bounds().unwrap();
++                    // Each row's rect holds the letters of that row and no others.
++                    let rects = state.selection_bounds_for_range(0..25, bounds, window, cx);
++                    assert_eq!(rects.len(), 3, "line numbers: {line_number}");
++                    for (row, indices) in [[0, 8], [10, 18], [20, 24]].iter().enumerate() {
++                        for &index in indices {
++                            let middle = state
++                                .bounds_for_range(index..index + 1, bounds, window, cx)
++                                .unwrap()
++                                .center();
++                            let holding = rects.iter().position(|rect| rect.contains(&middle));
++                            assert_eq!(
++                                holding,
++                                Some(row),
++                                "index {index}, line numbers: {line_number}"
++                            );
++                        }
++                    }
++                    // A range in one row gives one rect.
++                    assert_eq!(
++                        state
++                            .selection_bounds_for_range(11..14, bounds, window, cx)
++                            .len(),
++                        1
++                    );
++                    assert!(
++                        state
++                            .selection_bounds_for_range(3..3, bounds, window, cx)
++                            .is_empty()
++                    );
++                });
++            });
++        }
++    }
++
+     #[gpui::test]
+     fn test_ime_candidate_bounds_fallback_before_repaint(cx: &mut TestAppContext) {
+         let input_view = InputView::build_textarea(cx, |state| {
