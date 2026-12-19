@@ -56,7 +56,7 @@ jobs:
         with:
           key: ${{ hashFiles('.github/workflows/ios.yml') }}
           cache-workspace-crates: true
-          cache-directories: patches/gpui-component-macros
+          cache-directories: vendor
 
       - name: Patched dependencies (after cache restore)
         run: scripts/patch-deps.sh

@@ -2491,7 +2491,6 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.13.0"
-source = "git+https://github.com/longbridge/gpui-kit?rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f#38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2534,7 +2533,6 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.13.0"
-source = "git+https://github.com/longbridge/gpui-kit?rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f#38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f"
 dependencies = [
  "anyhow",
  "core-text",
@@ -2939,7 +2937,6 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "0.13.0"
-source = "git+https://github.com/longbridge/gpui-kit?rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f#38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f"
 dependencies = [
  "anyhow",
  "gpui",
@@ -2961,7 +2958,6 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "0.13.0"
-source = "git+https://github.com/longbridge/gpui-kit?rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f#38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f"
 dependencies = [
  "anyhow",
  "gpui",
@@ -3389,8 +3385,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_macos",

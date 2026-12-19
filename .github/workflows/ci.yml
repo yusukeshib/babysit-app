@@ -56,7 +56,7 @@ jobs:
         with:
           key: ${{ hashFiles('.github/workflows/ci.yml') }}
           cache-workspace-crates: true
-          cache-directories: patches/gpui-component-macros
+          cache-directories: vendor
 
       # Restages if the restored sources are for another revision or patch.
       - name: Patched dependencies (after cache restore)
@@ -149,7 +149,7 @@ jobs:
         with:
           key: ${{ hashFiles('.github/workflows/ci.yml') }}
           cache-workspace-crates: true
-          cache-directories: patches/gpui-component-macros
+          cache-directories: vendor
 
       - name: Patched dependencies (after cache restore)
         run: scripts/patch-deps.sh

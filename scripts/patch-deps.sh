@@ -1,27 +1,34 @@
 #!/bin/sh
-# Stages patched dependency sources under patches/<crate>/ (gitignored).
-# The committed patches/<crate>.patch files are the source of truth; Cargo.toml
-# points `[patch."<git url>"]` at the staged trees. Run before cargo (CI does).
+# Stages patched dependency sources under vendor/<name>/ (gitignored).
+# The committed patch series in patches/<name>/NNNN-*.patch are the source of
+# truth; Cargo.toml's [patch] sections point at the staged trees. Run before
+# cargo (CI does). The changes are kept here, locally; they are not upstreamed.
 #
-# gpui-component-macros: GPUI Kit's macros crate inherits `gpui` from its
-# workspace with `default-features = false` (a dev-dependency), which cargo
-# rejects, so cargo cannot load the crate from the git source. The patch makes
-# its manifest standalone. The revision is read from crates/babysit-app/Cargo.toml.
+# Each staged tree is a git repository: one base commit holding the pinned
+# upstream source, then one commit per patch (applied with `git am`). To change
+# a patch, commit in vendor/<name>/ and run scripts/export-patches.sh <name>,
+# which rewrites patches/<name>/ from the commits after the base.
 #
-# Every tarball is checked against the SHA-256 pinned below for its revision
-# before it is unpacked; a download that differs (a changed or tampered
-# archive) stops the script. After changing the gpui-kit rev, set
-# gpui_kit_rev to it and run the script: it stops with the new tarball's
-# SHA-256, which goes into gpui_kit_sha256 once you trust that revision.
+# - gpui-kit: the whole GPUI Kit workspace at the revision pinned in
+#   crates/babysit-app/Cargo.toml (codeload tarball).
+# - gpui_platform_macos: GPUI's macOS platform crate from crates.io.
+#
+# Every download is checked against the SHA-256 pinned below before it is
+# unpacked. After changing the gpui-kit rev, set gpui_kit_rev to it and run
+# the script: it stops with the new tarball's SHA-256, which goes into
+# gpui_kit_sha256 once you trust that revision. Then rebase the series.
 set -eu
 cd "$(dirname "$0")/.."
+root=$PWD
 
 rev=$(sed -n 's/^gpui-kit = .*rev = "\([0-9a-f]*\)".*/\1/p' crates/babysit-app/Cargo.toml)
 [ -n "$rev" ] || { echo "patch-deps: no gpui-kit rev in crates/babysit-app/Cargo.toml" >&2; exit 1; }
 
-# The pinned revision and the SHA-256 of its tarball from codeload.github.com.
+# Pinned sources and the SHA-256 of their archives.
 gpui_kit_rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f
 gpui_kit_sha256=360c70ed3667f8cf3c311e4457d07e622493a64a551f88028f4f7fbe4b551496
+gpui_platform_macos_version=0.3.0
+gpui_platform_macos_sha256=c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd
 
 sha256() { # file
   if command -v sha256sum >/dev/null 2>&1; then
@@ -31,13 +38,18 @@ sha256() { # file
   fi
 }
 
-stage() { # crate, upstream tarball URL, its SHA-256, path inside the tarball
-  crate=$1 url=$2 expected=$3 sub=$4
-  patch_file="patches/$crate.patch"
-  sha=$( (shasum "$patch_file" 2>/dev/null || sha1sum "$patch_file") | cut -c1-12)
-  key="$rev-$sha"
-  dest="patches/$crate"
-  if [ "$(cat "$dest/.patch-key" 2>/dev/null)" = "$key" ]; then
+git_q() { # quiet git with a fixed identity, so staging never needs a config
+  git -c user.name=patch-deps -c user.email=patch-deps@localhost \
+    -c commit.gpgsign=false -c core.autocrlf=false "$@"
+}
+
+stage() { # name, archive URL, its SHA-256, version label
+  name=$1 url=$2 expected=$3 version=$4
+  series="patches/$name"
+  dest="vendor/$name"
+  sum=$(cat "$series"/*.patch 2>/dev/null | { shasum 2>/dev/null || sha1sum; } | cut -c1-12)
+  key="$version-$sum"
+  if [ "$(cat "$dest/.git/patch-key" 2>/dev/null)" = "$key" ]; then
     echo "$dest is current ($key)"
     return
   fi
@@ -51,14 +63,26 @@ stage() { # crate, upstream tarball URL, its SHA-256, path inside the tarball
   fi
   mkdir "$tmp/src"
   tar -xzf "$tmp/src.tar.gz" -C "$tmp/src"
-  src=$(echo "$tmp"/src/*/"$sub")
-  (cd "$src" && patch -p1 --quiet < "$OLDPWD/$patch_file")
   rm -rf "$dest"
-  mkdir -p "$dest"
-  cp -R "$src/." "$dest/"
-  echo "$key" > "$dest/.patch-key"
+  mkdir -p "$(dirname "$dest")"
+  mv "$tmp"/src/* "$dest"
   rm -rf "$tmp"
   trap - EXIT
+  (
+    cd "$dest"
+    git_q init -q
+    git_q add -A -f
+    git_q commit -q -m "$name $version (upstream)"
+    git_q tag base
+    for p in "$root/$series"/*.patch; do
+      [ -e "$p" ] || continue
+      git_q am -q --keep-cr "$p" || {
+        echo "patch-deps: $p does not apply to $name $version; fix it in $dest (git am --continue) and export" >&2
+        exit 1
+      }
+    done
+    echo "$key" > .git/patch-key
+  )
   echo "staged $dest ($key)"
 }
 
@@ -67,7 +91,9 @@ stage() { # crate, upstream tarball URL, its SHA-256, path inside the tarball
   exit 1
 }
 
-stage gpui-component-macros \
+stage gpui-kit \
   "https://codeload.github.com/longbridge/gpui-kit/tar.gz/$rev" \
-  "$gpui_kit_sha256" \
-  crates/component-macros
+  "$gpui_kit_sha256" "$rev"
+stage gpui_platform_macos \
+  "https://static.crates.io/crates/gpui_platform_macos/gpui_platform_macos-$gpui_platform_macos_version.crate" \
+  "$gpui_platform_macos_sha256" "$gpui_platform_macos_version"

@@ -149,21 +149,32 @@ tests (`update::`). Releases: see below.
 
 - `gpui` / `gpui_platform` 0.3.0 from crates.io (through GPUI Kit's facade).
 - GPUI Kit (longbridge/gpui-kit) is pinned to upstream `main`
-  `38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f`, with one crate patched:
-  upstream's `crates/component-macros/Cargo.toml` declares the dev-dependency
-  `gpui = { workspace = true, default-features = false }`, which current Cargo
-  rejects (`default-features = false` cannot override the workspace's
-  `default-features`), so Cargo cannot load that crate from the git source.
-  `patches/gpui-component-macros.patch` makes its manifest standalone;
-  `scripts/patch-deps.sh` downloads the pinned revision, checks the
-  tarball against the SHA-256 pinned in the script for that revision
-  (`gpui_kit_rev`, `gpui_kit_sha256`; it stops on any other), applies the patch
-  into `patches/gpui-component-macros/` (gitignored), and the workspace
-  `Cargo.toml` points `[patch."https://github.com/longbridge/gpui-kit"]` at
-  it. **Run `scripts/patch-deps.sh` once after cloning and after changing the
-  rev** (CI runs it). Changing the rev also takes the new `gpui_kit_rev`
-  and `gpui_kit_sha256` in the script: with only `gpui_kit_rev` updated,
-  the script stops and prints the tarball's SHA-256. Drop the patch once upstream fixes the manifest.
+  `38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f`.
+- Local patches. GPUI Kit and `gpui_platform_macos` carry changes that are
+  kept here and not sent upstream (like babysit's tailscale-rs patches).
+  Each patch series lives in `patches/<name>/NNNN-*.patch` (`git
+  format-patch` files). `scripts/patch-deps.sh` downloads each pinned source
+  (the GPUI Kit tarball for `gpui_kit_rev`, `gpui_platform_macos` from
+  crates.io), checks it against the SHA-256 pinned in the script (it stops
+  on any other), and stages it in `vendor/<name>/` (gitignored) as a git
+  repository: a `base` commit with the upstream source, then one commit
+  per patch. The workspace `Cargo.toml` points `[patch]` entries at those
+  trees and excludes `vendor/` from the workspace. **Run
+  `scripts/patch-deps.sh` once after cloning and after any change to
+  `patches/` or a pin** (CI runs it; it restages only when a pin or a patch
+  changed).
+- To change a patch, edit and commit in `vendor/<name>/` (amend, add or
+  rebase commits after `base`), then run `scripts/export-patches.sh <name>`,
+  which rewrites `patches/<name>/` from `base..HEAD`. Commit the result.
+- Changing the GPUI Kit rev also takes the new `gpui_kit_rev` and
+  `gpui_kit_sha256` in the script: with only `gpui_kit_rev` updated, the
+  script stops and prints the tarball's SHA-256. If a patch no longer
+  applies, the script stops inside `vendor/<name>/`; resolve it with `git
+  am`, then export.
+- Current patches:
+  - `gpui_platform_macos` 0001: forwards the window's focused accessibility
+    element to AccessKit, so assistive apps see the focused text field or
+    document rather than the window.
 - The app enables GPUI Kit's `test-support` feature: `ui render` needs its
   headless renderer.
 - Optional `driver` feature: GPUI Kit's in-process driver for scripted checks
