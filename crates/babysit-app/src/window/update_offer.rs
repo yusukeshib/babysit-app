@@ -19,29 +19,29 @@ pub(super) struct UpdateOffer {
     pub(super) staged: update::Staged,
     pub(super) state: UpdateState,
     /// The user closed its toast (`dismiss_update`). Kept while the same
-    /// build is offered again; a newer build, a restart or Check for
+    /// version is offered again; a newer one, a restart or Check for
     /// Updates… shows the toast again. The app menu's Restart to Update
     /// item stays either way.
     pub(super) dismissed: bool,
-    /// The newest build reported while this one installs: offered when the
-    /// install fails. When it succeeds, the app restarts into this one,
-    /// whose update thread offers the newer build again.
+    /// The newest version reported while this one installs: offered when
+    /// the install fails. When it succeeds, the app restarts into this one,
+    /// whose update thread offers the newer version again.
     pending: Option<update::Staged>,
 }
 
 impl UpdateOffer {
-    /// A verified build reported while this offer installs: kept for
+    /// A verified version reported while this offer installs: kept for
     /// [`Self::install_failed`] when it is at least as new as the one
-    /// installing (the same build after it was staged again). The install
-    /// goes on.
+    /// installing (the same version after it was staged again). The
+    /// install goes on.
     fn hold(&mut self, staged: update::Staged) {
-        let newest = self.pending.as_ref().unwrap_or(&self.staged).build;
-        if staged.build >= newest {
+        let newest = self.pending.as_ref().unwrap_or(&self.staged).version;
+        if staged.version >= newest {
             self.pending = Some(staged);
         }
     }
 
-    /// The install failed with `error`: a build reported meanwhile is
+    /// The install failed with `error`: a version reported meanwhile is
     /// offered instead; otherwise the error shows and retrying is allowed.
     /// The toast shows again either way. Whether to ask the update thread
     /// to stage the update again (`restage`: its staged app is gone or
@@ -83,7 +83,7 @@ pub(super) enum UpdateCheck {
     },
     /// A newer version is verified and staged.
     Verifying(String),
-    /// Nothing newer than the running version (`0.1.<N>`).
+    /// Nothing newer than the running version (`X.Y.Z`).
     UpToDate(String),
     Failed(String),
 }
@@ -107,7 +107,7 @@ impl WindowView {
     }
 
     /// Offers a verified update of `bundle` (`$.view.update`), with its
-    /// toast unless the user dismissed it for this build. Nothing is
+    /// toast unless the user dismissed it for this version. Nothing is
     /// installed until the user runs `apply_update`. While an update
     /// installs, a newer one waits until that install fails.
     pub fn offer_update(
@@ -124,7 +124,7 @@ impl WindowView {
         let dismissed = self
             .update
             .as_ref()
-            .is_some_and(|u| u.dismissed && u.staged.build == staged.build);
+            .is_some_and(|u| u.dismissed && u.staged.version == staged.version);
         // A check the user asked for found it: its toast says so.
         let asked = self.update_check.take().is_some();
         self.update = Some(UpdateOffer {
@@ -253,7 +253,7 @@ impl WindowView {
     }
 
     /// Hides the update toast (`dismiss_update`): the result of Check for
-    /// Updates… when it shows one, else the offered build's.
+    /// Updates… when it shows one, else the offered version's.
     pub(super) fn dismiss_update(&mut self, cx: &mut Context<Self>) {
         if self.update_check.is_some() {
             self.update_check = None;
@@ -272,7 +272,7 @@ impl WindowView {
             update: match &self.update {
                 None => UpdateMenu::None,
                 Some(u) if u.state == UpdateState::Installing => UpdateMenu::Installing,
-                Some(u) => UpdateMenu::Ready(u.staged.version.clone()),
+                Some(u) => UpdateMenu::Ready(u.staged.version.to_string()),
             },
             can_check: self.update_checker.is_some(),
             checking: self.update_check.as_ref().is_some_and(UpdateCheck::runs),
@@ -309,19 +309,24 @@ mod tests {
     use super::{UpdateOffer, UpdateState};
     use crate::update;
 
-    fn staged(build: u64) -> update::Staged {
+    /// A staged version `0.<minor>.<patch>`.
+    fn staged(minor: u64, patch: u64) -> update::Staged {
         update::Staged {
-            build,
-            version: format!("0.1.{build}"),
-            app: PathBuf::from(format!("/cache/0.1.{build}/Babysit.app")),
+            version: update::Version {
+                major: 0,
+                minor,
+                patch,
+            },
+            app: PathBuf::from(format!("/cache/0.{minor}.{patch}/Babysit.app")),
         }
     }
 
-    /// An offer of `build` whose install runs, its toast closed before.
-    fn installing(build: u64) -> UpdateOffer {
+    /// An offer of `0.1.<patch>` whose install runs, its toast closed
+    /// before.
+    fn installing(patch: u64) -> UpdateOffer {
         UpdateOffer {
             bundle: PathBuf::from("/Applications/Babysit.app"),
-            staged: staged(build),
+            staged: staged(1, patch),
             state: UpdateState::Installing,
             dismissed: true,
             pending: None,
@@ -331,13 +336,16 @@ mod tests {
     #[test]
     fn a_newer_build_reported_during_an_install_is_offered_when_it_fails() {
         let mut offer = installing(5);
-        offer.hold(staged(7));
+        offer.hold(staged(1, 7));
         // An older report does not replace the newest.
-        offer.hold(staged(6));
-        offer.hold(staged(4));
-        // The newer build is staged afresh: no need to stage it again.
+        offer.hold(staged(1, 6));
+        offer.hold(staged(1, 4));
+        // Versions are compared by their numbers: 0.2.0 is newer than 0.1.7.
+        offer.hold(staged(2, 0));
+        offer.hold(staged(1, 166));
+        // The newer version is staged afresh: no need to stage it again.
         assert!(!offer.install_failed("copying the update failed".into(), true));
-        assert_eq!(offer.staged, staged(7));
+        assert_eq!(offer.staged, staged(2, 0));
         assert_eq!(offer.state, UpdateState::Ready);
         assert!(!offer.dismissed);
         assert!(offer.pending.is_none());
@@ -346,7 +354,7 @@ mod tests {
     #[test]
     fn the_same_build_staged_again_during_an_install_replaces_the_offer() {
         let mut offer = installing(5);
-        let mut again = staged(5);
+        let mut again = staged(1, 5);
         again.app = PathBuf::from("/elsewhere/0.1.5/Babysit.app");
         offer.hold(again.clone());
         assert!(!offer.install_failed("gone".into(), true));
@@ -361,7 +369,7 @@ mod tests {
             offer.state,
             UpdateState::Failed("the staged update is gone".into())
         );
-        assert_eq!(offer.staged, staged(5));
+        assert_eq!(offer.staged, staged(1, 5));
         assert!(!offer.dismissed);
         // Any other failure: retrying the same staged app may work.
         let mut offer = installing(5);

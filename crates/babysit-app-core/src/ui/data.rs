@@ -389,7 +389,7 @@ pub enum UpdateStage {
 /// `$.view.update`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct UpdateData {
-    /// The version it updates to (`0.1.<N>`).
+    /// The version it updates to (`X.Y.Z`).
     version: String,
     /// `ready`, `installing` or `failed`.
     state: String,
@@ -499,7 +499,7 @@ pub struct UpdateCheckData {
     /// Its toast is shown (in `$.view.toasts`): not closed yet
     /// (`dismiss_update`, `dismiss_toast`).
     toast: bool,
-    /// The running version (`0.1.<N>`) when up to date, the newer one
+    /// The running version (`X.Y.Z`) when up to date, the newer one
     /// while downloading or verifying, null otherwise.
     version: Option<String>,
     /// Why the check failed, null otherwise.

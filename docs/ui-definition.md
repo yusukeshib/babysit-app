@@ -437,13 +437,13 @@ refused.
   secondary color otherwise), a progress bar with its percentage while
   an update downloads, Restart to Update when offered, and ✕. Check for
   Updates… shows "Checking for Updates…" at once, then "Downloading
-  babysit 0.1.N…" with the bar, "Verifying babysit 0.1.N…", and its
-  result: "babysit 0.1.N is ready" (the update toast), "babysit 0.1.N
+  babysit X.Y.Z…" with the bar, "Verifying babysit X.Y.Z…", and its
+  result: "babysit X.Y.Z is ready" (the update toast), "babysit X.Y.Z
   is up to date" or "Could not check for updates" with why. An offered
-  update shows "babysit 0.1.N is ready" with Restart to Update,
-  "Installing babysit 0.1.N…" while it installs, and the error after a
+  update shows "babysit X.Y.Z is ready" with Restart to Update,
+  "Installing babysit X.Y.Z…" while it installs, and the error after a
   failed install, with Restart to Update to retry. The app menu's
-  Restart to Update (0.1.N)… and Check for Updates… items are the
+  Restart to Update (X.Y.Z)… and Check for Updates… items are the
   window's, not the definition's.
 - **Progress bars**: a `progress` node draws a bar for `value`, a path
   to the fraction done (0 to 1); a value that is not a number draws an

@@ -1202,8 +1202,7 @@ fn update_notice(cx: &mut TestAppContext) {
     let dir =
         std::env::temp_dir().join(format!("babysit-app-window-update-{}", std::process::id()));
     let staged = crate::update::Staged {
-        build: 99,
-        version: "0.1.99".into(),
+        version: crate::update::Version::parse("0.1.99").unwrap(),
         app: dir.join("missing/babysit.app"),
     };
     view.update(cx, |v, cx| {
@@ -1253,8 +1252,8 @@ fn available(cx: &mut VisualTestContext, action: &dyn gpui_kit::Action) -> bool 
 
 /// The update toast floats at the top center over the content; its
 /// Restart to Update runs `apply_update` (shown failing in the toast), its
-/// close button hides it for that build while the app menu's Restart to
-/// Update item stays and retries, and a newer build shows it again. No
+/// close button hides it for that version while the app menu's Restart to
+/// Update item stays and retries, and a newer version shows it again. No
 /// sidebar notice is drawn.
 #[gpui_kit::test]
 fn update_toast(cx: &mut TestAppContext) {
@@ -1284,10 +1283,13 @@ fn update_toast(cx: &mut TestAppContext) {
     assert_eq!(view_notice(&data(cx, &view))["error"], true);
 
     let dir = std::env::temp_dir().join(format!("babysit-app-window-toast-{}", std::process::id()));
-    let offer = |cx: &mut VisualTestContext, build: u64| {
+    let offer = |cx: &mut VisualTestContext, patch: u64| {
         let staged = crate::update::Staged {
-            build,
-            version: format!("0.1.{build}"),
+            version: crate::update::Version {
+                major: 0,
+                minor: 1,
+                patch,
+            },
             app: dir.join("missing/babysit.app"),
         };
         let bundle = dir.join("missing/bundle/babysit.app");
@@ -1374,11 +1376,11 @@ fn update_toast(cx: &mut TestAppContext) {
         v.update_changed(cx);
     });
     tclick(cx, "toast-dismiss");
-    // The same build offered again stays dismissed; a newer one shows.
+    // The same version offered again stays dismissed; a newer one shows.
     offer(cx, 99);
     assert!(tb(cx, "toast").is_none(), "still dismissed");
     offer(cx, 100);
-    assert!(tb(cx, "toast").is_some(), "a newer build shows");
+    assert!(tb(cx, "toast").is_some(), "a newer version shows");
     assert_eq!(data(cx, &view)["view"]["update"]["toast"], true);
 }
 
@@ -1508,8 +1510,7 @@ fn check_for_updates(cx: &mut TestAppContext) {
     // toast gone.
     cx.dispatch_action(super::keys::CheckForUpdates);
     let staged = crate::update::Staged {
-        build: 51,
-        version: "0.1.51".into(),
+        version: crate::update::Version::parse("0.1.51").unwrap(),
         app: dir.join("missing/babysit.app"),
     };
     report(cx, crate::update::Report::Ready(staged));

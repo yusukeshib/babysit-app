@@ -18,7 +18,7 @@ actions!(
         /// File > New Session without a key in the definition: runs
         /// `begin_new_session`.
         NewSessionSheet,
-        /// babysit > Restart to Update (0.1.N)…: runs `apply_update`.
+        /// babysit > Restart to Update (X.Y.Z)…: runs `apply_update`.
         RestartToUpdate,
         /// babysit > Check for Updates…: checks at once.
         CheckForUpdates,
@@ -125,7 +125,7 @@ pub enum UpdateMenu {
     /// No item.
     #[default]
     None,
-    /// Restart to Update (`0.1.<N>`)…
+    /// Restart to Update (`X.Y.Z`)…
     Ready(String),
     /// Installing Update…, disabled.
     Installing,
@@ -161,7 +161,7 @@ pub(super) fn set_app_menu_state(state: AppMenuState, definition: &Definition, c
 /// The babysit menu has Check for Updates… (always there; disabled while a
 /// check runs or an update installs, and in builds that are not a release
 /// app bundle) and, while an update is offered, Restart to Update
-/// (0.1.N)… (Installing Update…, disabled, while it installs). The
+/// (X.Y.Z)… (Installing Update…, disabled, while it installs). The
 /// window's [`AppMenuState`] says which. Then Settings… (⌘,), which runs
 /// `show_settings`, and Quit. An item is enabled only while
 /// the window handles its action too (macOS asks GPUI on opening a menu).

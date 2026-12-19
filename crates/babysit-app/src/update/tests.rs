@@ -11,29 +11,69 @@ fn latest() -> Value {
     serde_json::from_str(LATEST).unwrap()
 }
 
-fn newer(json: &Value, than: u64) -> Option<Release> {
+/// Version `0.1.<n>`, as releases of the earlier scheme have.
+fn v(n: u64) -> Version {
+    Version {
+        major: 0,
+        minor: 1,
+        patch: n,
+    }
+}
+
+fn version(major: u64, minor: u64, patch: u64) -> Version {
+    Version {
+        major,
+        minor,
+        patch,
+    }
+}
+
+fn newer(json: &Value, than: Version) -> Option<Release> {
     newer_release(json.to_string().as_bytes(), than).unwrap()
 }
 
 #[test]
-fn tag_build_reads_n_of_v0_1_n() {
-    assert_eq!(tag_build("v0.1.26"), Some(26));
-    assert_eq!(tag_build("v0.1.0"), Some(0));
-    assert_eq!(tag_build("v0.1."), None);
-    assert_eq!(tag_build("v0.2.3"), None);
-    assert_eq!(tag_build("0.1.3"), None);
-    assert_eq!(tag_build("v0.1.3-rc1"), None);
-    assert_eq!(tag_build("v0.1.+3"), None);
+fn tag_version_reads_v_major_minor_patch() {
+    assert_eq!(tag_version("v0.1.26"), Some(v(26)));
+    assert_eq!(tag_version("v0.1.166"), Some(v(166)));
+    assert_eq!(tag_version("v0.1.0"), Some(v(0)));
+    assert_eq!(tag_version("v0.2.0"), Some(version(0, 2, 0)));
+    assert_eq!(tag_version("v12.34.56"), Some(version(12, 34, 56)));
+    for tag in [
+        "v0.1.",
+        "v0.2",
+        "v0..1",
+        "v0.2.0.1",
+        "0.2.0",
+        "v0.2.0-beta",
+        "v0.2.0+1",
+        "v0.1.+3",
+        "v0.1. 3",
+        "V0.2.0",
+        "v99999999999999999999.0.0",
+        "nightly",
+    ] {
+        assert_eq!(tag_version(tag), None, "{tag}");
+    }
+}
+
+#[test]
+fn versions_are_ordered_by_their_numbers() {
+    assert!(v(166) < version(0, 2, 0));
+    assert!(v(9) < v(10));
+    assert!(version(0, 9, 9) < version(1, 0, 0));
+    assert!(version(1, 2, 3) == version(1, 2, 3));
+    assert_eq!(version(1, 2, 3).to_string(), "1.2.3");
+    assert_eq!(Version::parse("0.2.0"), Some(version(0, 2, 0)));
 }
 
 #[test]
 fn a_newer_release_selects_its_arm64_dmg() {
-    let r = newer_release(LATEST.as_bytes(), 25).unwrap().unwrap();
+    let r = newer_release(LATEST.as_bytes(), v(25)).unwrap().unwrap();
     assert_eq!(
         r,
         Release {
-            build: 26,
-            version: "0.1.26".into(),
+            version: v(26),
             asset: "babysit-app-0.1.26-arm64.dmg".into(),
             url: "https://github.com/yusukeshib/babysit-app/releases/download/v0.1.26/babysit-app-0.1.26-arm64.dmg".into(),
             size: 14105011,
@@ -41,26 +81,51 @@ fn a_newer_release_selects_its_arm64_dmg() {
         }
     );
     // Compared as numbers, not strings.
-    assert!(newer_release(LATEST.as_bytes(), 3).unwrap().is_some());
+    assert!(newer_release(LATEST.as_bytes(), v(3)).unwrap().is_some());
 }
 
 #[test]
 fn the_same_or_an_older_release_is_no_update() {
-    assert_eq!(newer_release(LATEST.as_bytes(), 26).unwrap(), None);
-    assert_eq!(newer_release(LATEST.as_bytes(), 100).unwrap(), None);
+    assert_eq!(newer_release(LATEST.as_bytes(), v(26)).unwrap(), None);
+    assert_eq!(newer_release(LATEST.as_bytes(), v(100)).unwrap(), None);
+    assert_eq!(
+        newer_release(LATEST.as_bytes(), version(0, 2, 0)).unwrap(),
+        None
+    );
+}
+
+/// A release of the version scheme: tag `vX.Y.Z`, DMG
+/// `babysit-app-X.Y.Z-arm64.dmg`; it updates every `0.1.<N>` build.
+#[test]
+fn a_version_release_updates_the_earlier_scheme() {
+    let mut j = latest();
+    j["tag_name"] = json!("v0.2.0");
+    j["assets"][0]["name"] = json!("babysit-app-0.2.0-arm64.dmg");
+    let r = newer(&j, v(166)).unwrap();
+    assert_eq!(r.version, version(0, 2, 0));
+    assert_eq!(r.asset, "babysit-app-0.2.0-arm64.dmg");
+    assert_eq!(newer(&j, version(0, 2, 0)), None);
+    assert_eq!(newer(&j, version(0, 2, 1)), None);
+    // Its tag with the DMG of another version: no release.
+    j["assets"][0]["name"] = json!("babysit-app-0.1.26-arm64.dmg");
+    assert_eq!(newer(&j, v(1)), None);
 }
 
 #[test]
 fn drafts_prereleases_and_other_tags_are_ignored() {
     let mut j = latest();
     j["draft"] = json!(true);
-    assert_eq!(newer(&j, 1), None);
+    assert_eq!(newer(&j, v(1)), None);
     let mut j = latest();
     j["prerelease"] = json!(true);
-    assert_eq!(newer(&j, 1), None);
+    assert_eq!(newer(&j, v(1)), None);
     let mut j = latest();
     j["tag_name"] = json!("nightly");
-    assert_eq!(newer(&j, 1), None);
+    assert_eq!(newer(&j, v(1)), None);
+    let mut j = latest();
+    j["tag_name"] = json!("v0.2.0-beta");
+    j["assets"][0]["name"] = json!("babysit-app-0.2.0-beta-arm64.dmg");
+    assert_eq!(newer(&j, v(1)), None);
 }
 
 #[test]
@@ -73,16 +138,16 @@ fn only_the_uploaded_dmg_of_that_version_is_taken() {
     let mut unsigned = dmg.clone();
     unsigned["name"] = json!("babysit-app-0.1.26-arm64-unsigned.dmg");
     j["assets"] = json!([other, unsigned]);
-    assert_eq!(newer(&j, 1), None);
+    assert_eq!(newer(&j, v(1)), None);
     let mut uploading = dmg.clone();
     uploading["state"] = json!("open");
     j["assets"] = json!([uploading]);
-    assert_eq!(newer(&j, 1), None);
+    assert_eq!(newer(&j, v(1)), None);
     // The DMG among other assets; no digest.
     let mut plain = dmg.clone();
     plain.as_object_mut().unwrap().remove("digest");
     j["assets"] = json!([other, plain]);
-    let r = newer(&j, 1).unwrap();
+    let r = newer(&j, v(1)).unwrap();
     assert_eq!(r.asset, "babysit-app-0.1.26-arm64.dmg");
     assert_eq!(r.sha256, None);
 }
@@ -90,11 +155,12 @@ fn only_the_uploaded_dmg_of_that_version_is_taken() {
 #[test]
 fn up_to_date_or_available() {
     let latest = latest_release(LATEST.as_bytes()).unwrap().unwrap();
-    assert_eq!(latest.build, 26);
-    assert!(is_update(1, &latest));
-    assert!(is_update(25, &latest));
-    assert!(!is_update(26, &latest));
-    assert!(!is_update(27, &latest));
+    assert_eq!(latest.version, v(26));
+    assert!(is_update(v(1), &latest));
+    assert!(is_update(v(25), &latest));
+    assert!(!is_update(v(26), &latest));
+    assert!(!is_update(v(27), &latest));
+    assert!(!is_update(version(0, 2, 0), &latest));
 }
 
 #[test]
@@ -138,8 +204,8 @@ fn running_pids_match_the_exact_executable() {
 
 #[test]
 fn malformed_json_is_an_error() {
-    assert!(newer_release(b"{\"message\": \"API rate limit exceeded\"}", 1).is_err());
-    assert!(newer_release(b"<html>", 1).is_err());
+    assert!(newer_release(b"{\"message\": \"API rate limit exceeded\"}", v(1)).is_err());
+    assert!(newer_release(b"<html>", v(1)).is_err());
 }
 
 #[test]
@@ -152,24 +218,62 @@ fn info_plist_version() {
     <string> 26 </string>
 </dict>
 </plist>"#;
-    assert_eq!(plist_bundle_version(plist), Some("26"));
-    assert_eq!(plist_bundle_version("<dict></dict>"), None);
+    assert_eq!(plist_string(plist, "CFBundleVersion"), Some("26"));
     assert_eq!(
-        plist_bundle_version("<key>CFBundleVersion</key><integer>3</integer>"),
+        plist_string(plist, "CFBundleShortVersionString"),
+        Some("0.1.26")
+    );
+    assert_eq!(plist_string("<dict></dict>", "CFBundleVersion"), None);
+    assert_eq!(
+        plist_string(
+            "<key>CFBundleVersion</key><integer>3</integer>",
+            "CFBundleVersion"
+        ),
         None
     );
 }
 
 #[test]
-fn bundle_build_reads_the_info_plist() {
+fn bundle_version_reads_the_info_plist() {
     let dir = TempDir::new("plist");
     let app = dir.path().join("babysit.app");
     write_app(&app, "42", "x");
-    assert_eq!(bundle_build(&app).unwrap(), 42);
-    // A local build has the Cargo version: not a release build number.
-    write_app(&app, "0.1.0", "x");
-    assert!(bundle_build(&app).is_err());
-    assert!(bundle_build(&dir.path().join("missing.app")).is_err());
+    assert_eq!(bundle_version(&app).unwrap(), v(42));
+    write_info(&app, Some("0.2.0"), Some("170"));
+    assert_eq!(bundle_version(&app).unwrap(), version(0, 2, 0));
+    // A local build has the Cargo version as its CFBundleVersion: not a
+    // release build number.
+    write_info(&app, Some("0.1.0"), Some("0.1.0"));
+    assert!(bundle_version(&app).is_err());
+    // No version, or one that is not X.Y.Z.
+    write_info(&app, None, Some("170"));
+    assert!(bundle_version(&app).is_err());
+    write_info(&app, Some("0.2"), Some("170"));
+    assert!(bundle_version(&app).is_err());
+    write_info(&app, Some("0.2.0"), None);
+    assert!(bundle_version(&app).is_err());
+    assert!(bundle_version(&dir.path().join("missing.app")).is_err());
+}
+
+/// A staged or installed copy must be a release build of the release's
+/// version (after its signature, which [`verify`] checks first).
+#[test]
+fn the_bundle_version_must_be_the_release_version() {
+    let dir = TempDir::new("verify-version");
+    let app = dir.path().join("Babysit.app");
+    write_info(&app, Some("0.2.0"), Some("170"));
+    assert!(check_version(&app, version(0, 2, 0)).is_ok());
+    let err = check_version(&app, version(0, 2, 1)).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "its CFBundleShortVersionString is 0.2.0, not 0.2.1"
+    );
+    // The old scheme's build number alone does not identify the version.
+    write_info(&app, Some("0.1.170"), Some("170"));
+    assert!(check_version(&app, version(0, 2, 0)).is_err());
+    // Not a release build.
+    write_info(&app, Some("0.2.0"), Some("0.2.0"));
+    assert!(check_version(&app, version(0, 2, 0)).is_err());
 }
 
 #[test]
@@ -219,7 +323,7 @@ fn swap_replaces_the_bundle() {
     };
     let before = file_id(&bundle);
     swap(&bundle, &incoming).unwrap();
-    assert_eq!(bundle_build(&bundle).unwrap(), 2);
+    assert_eq!(bundle_version(&bundle).unwrap(), v(2));
     assert_eq!(binary(&bundle), "new");
     // The `.app` is the same file (the Dock refers to it by file).
     assert_eq!(file_id(&bundle), before);
@@ -259,7 +363,7 @@ fn a_failed_swap_restores_the_old_bundle() {
     // is moved back.
     let err = swap(&bundle, &dir.path().join(".missing.app")).unwrap_err();
     assert!(format!("{err:#}").contains("has no Contents"), "{err:#}");
-    assert_eq!(bundle_build(&bundle).unwrap(), 1);
+    assert_eq!(bundle_version(&bundle).unwrap(), v(1));
     assert_eq!(binary(&bundle), "old");
     assert_eq!(entries(dir.path()), ["babysit.app"]);
 }
@@ -319,19 +423,29 @@ fn a_rename_onto_another_bundle_is_skipped() {
 
 // ---------------------------------------------------------------------------
 
-/// A bundle with an Info.plist of build `build` and an "executable" with
-/// `text`.
+/// A bundle of version `0.1.<build>` with build number `build` and an
+/// "executable" with `text`.
 fn write_app(app: &Path, build: &str, text: &str) {
+    write_info(app, Some(&format!("0.1.{build}")), Some(build));
+    std::fs::write(app.join("Contents/MacOS/babysit-app"), text).unwrap();
+}
+
+/// The Info.plist of `app` with `CFBundleShortVersionString` `version` and
+/// `CFBundleVersion` `build` (each left out when `None`).
+fn write_info(app: &Path, version: Option<&str>, build: Option<&str>) {
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    let mut keys = String::new();
+    if let Some(version) = version {
+        keys += &format!("<key>CFBundleShortVersionString</key><string>{version}</string>\n");
+    }
+    if let Some(build) = build {
+        keys += &format!("<key>CFBundleVersion</key><string>{build}</string>\n");
+    }
     std::fs::write(
         app.join("Contents/Info.plist"),
-        format!(
-            "<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict>\n\
-             <key>CFBundleVersion</key><string>{build}</string>\n</dict></plist>\n"
-        ),
+        format!("<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict>\n{keys}</dict></plist>\n"),
     )
     .unwrap();
-    std::fs::write(app.join("Contents/MacOS/babysit-app"), text).unwrap();
 }
 
 fn binary(app: &Path) -> String {
@@ -480,8 +594,7 @@ fn restage_wakes_the_thread_at_once() {
 
 fn release(build: u64) -> Release {
     Release {
-        build,
-        version: format!("0.1.{build}"),
+        version: v(build),
         asset: format!("babysit-app-0.1.{build}-arm64.dmg"),
         url: format!("https://example.com/babysit-app-0.1.{build}-arm64.dmg"),
         size: 4,
@@ -491,29 +604,31 @@ fn release(build: u64) -> Release {
 
 fn staged(build: u64) -> Staged {
     Staged {
-        build,
-        version: format!("0.1.{build}"),
+        version: v(build),
         app: PathBuf::from(format!("/cache/0.1.{build}/babysit.app")),
     }
 }
 
 fn reject(build: u64, why: &str) -> Result<Option<Staged>, Failure> {
-    Err(Failure::Reject(build, anyhow!("{why}")))
+    Err(Failure::Reject(v(build), anyhow!("{why}")))
 }
 
 #[test]
 fn check_stages_only_a_newer_release() {
     let none = HashMap::new();
-    let staged_7 = |r: &Release| Ok(staged(r.build));
+    let staged_7 = |r: &Release| Ok(staged(r.version.patch));
     assert_eq!(
-        check(5, &none, Ok(Some(release(7))), staged_7).unwrap(),
+        check(v(5), &none, Ok(Some(release(7))), staged_7).unwrap(),
         Some(staged(7))
     );
     let never = |_: &Release| -> Result<Staged, Failure> { panic!("nothing to stage") };
-    assert_eq!(check(7, &none, Ok(Some(release(7))), never).unwrap(), None);
-    assert_eq!(check(7, &none, Ok(None), never).unwrap(), None);
+    assert_eq!(
+        check(v(7), &none, Ok(Some(release(7))), never).unwrap(),
+        None
+    );
+    assert_eq!(check(v(7), &none, Ok(None), never).unwrap(), None);
     assert!(matches!(
-        check(7, &none, Err(anyhow!("offline")), never),
+        check(v(7), &none, Err(anyhow!("offline")), never),
         Err(Failure::Retry(_))
     ));
 }
@@ -522,18 +637,18 @@ fn check_stages_only_a_newer_release() {
 /// instead of finding nothing newer.
 #[test]
 fn check_reports_a_rejected_latest_build_again() {
-    let rejected = HashMap::from([(7, "signed by team X, not 4TZUUASNPN".to_owned())]);
+    let rejected = HashMap::from([(v(7), "signed by team X, not 4TZUUASNPN".to_owned())]);
     let never =
         |_: &Release| -> Result<Staged, Failure> { panic!("rejected builds are not staged") };
-    match check(5, &rejected, Ok(Some(release(7))), never) {
-        Err(Failure::Reject(7, e)) => {
+    match check(v(5), &rejected, Ok(Some(release(7))), never) {
+        Err(Failure::Reject(version, e)) if version == v(7) => {
             assert_eq!(format!("{e:#}"), "signed by team X, not 4TZUUASNPN")
         }
         other => panic!("{other:?}"),
     }
     // Older than the running build: nothing newer, rejected or not.
     assert_eq!(
-        check(8, &rejected, Ok(Some(release(7))), never).unwrap(),
+        check(v(8), &rejected, Ok(Some(release(7))), never).unwrap(),
         None
     );
 }
@@ -542,12 +657,12 @@ fn check_reports_a_rejected_latest_build_again() {
 /// checks stay quiet. The reason is the first one.
 #[test]
 fn a_manual_check_reports_a_rejected_build() {
-    let mut checks = Checks::new(5);
+    let mut checks = Checks::new(v(5));
     let (report, wait) = checks.finish(reject(7, "bad signature"), false);
     assert_eq!(report, None);
     assert_eq!(wait, INTERVAL);
     assert_eq!(
-        checks.rejected.get(&7).map(String::as_str),
+        checks.rejected.get(&v(7)).map(String::as_str),
         Some("bad signature")
     );
     // The next manual check finds the same build rejected.
@@ -564,12 +679,12 @@ fn a_manual_check_reports_a_rejected_build() {
             "0.1.7 failed verification: bad signature".into()
         ))
     );
-    assert_eq!(checks.offered, 5);
+    assert_eq!(checks.offered, v(5));
 }
 
 #[test]
 fn checks_report_new_builds_and_manual_results() {
-    let mut checks = Checks::new(5);
+    let mut checks = Checks::new(v(5));
     // Nothing newer: only a manual check hears it, with the running version.
     assert_eq!(checks.finish(Ok(None), false), (None, INTERVAL));
     assert_eq!(
@@ -581,7 +696,7 @@ fn checks_report_new_builds_and_manual_results() {
     // A verified build is reported by any check and becomes the offered one.
     let (report, _) = checks.finish(Ok(Some(staged(7))), false);
     assert_eq!(report, Some(Report::Ready(staged(7))));
-    assert_eq!(checks.offered, 7);
+    assert_eq!(checks.offered, v(7));
     // Failed checks back off; a manual one reports the error.
     let offline = || Err(Failure::Retry(anyhow!("offline")));
     assert_eq!(checks.finish(offline(), false), (None, RETRY));
@@ -599,8 +714,8 @@ fn checks_report_new_builds_and_manual_results() {
 /// GATEKEEPER_TRIES; then it is never staged again.
 #[test]
 fn a_gatekeeper_refusal_is_retried_a_few_times_then_rejects_the_build() {
-    let mut checks = Checks::new(5);
-    let refused = || Err(Failure::Gatekeeper(7, anyhow!("spctl: offline")));
+    let mut checks = Checks::new(v(5));
+    let refused = || Err(Failure::Gatekeeper(v(7), anyhow!("spctl: offline")));
     assert_eq!(checks.finish(refused(), false), (None, RETRY));
     let (report, wait) = checks.finish(refused(), true);
     assert_eq!(wait, RETRY * 2);
@@ -613,7 +728,7 @@ fn a_gatekeeper_refusal_is_retried_a_few_times_then_rejects_the_build() {
     }
     assert!(checks.rejected.is_empty());
     // Another build's refusals are counted apart.
-    checks.finish(Err(Failure::Gatekeeper(8, anyhow!("offline"))), false);
+    checks.finish(Err(Failure::Gatekeeper(v(8), anyhow!("offline"))), false);
     assert!(checks.rejected.is_empty());
     let (report, wait) = checks.finish(refused(), true);
     assert_eq!(wait, INTERVAL);
@@ -624,19 +739,19 @@ fn a_gatekeeper_refusal_is_retried_a_few_times_then_rejects_the_build() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(checks.rejected.contains_key(&7));
+    assert!(checks.rejected.contains_key(&v(7)));
     let never =
         |_: &Release| -> Result<Staged, Failure> { panic!("rejected builds are not staged") };
     assert!(matches!(
-        check(5, &checks.rejected, Ok(Some(release(7))), never),
-        Err(Failure::Reject(7, _))
+        check(v(5), &checks.rejected, Ok(Some(release(7))), never),
+        Err(Failure::Reject(version, _)) if version == v(7)
     ));
 }
 
 /// The command line reports a Gatekeeper refusal as an error that can pass.
 #[test]
 fn a_gatekeeper_refusal_says_it_can_pass() {
-    let e = Failure::Gatekeeper(7, anyhow!("spctl failed")).into_error();
+    let e = Failure::Gatekeeper(v(7), anyhow!("spctl failed")).into_error();
     assert_eq!(
         format!("{e:#}"),
         "Gatekeeper refused 0.1.7 (this can pass; try again later): spctl failed"
@@ -647,7 +762,7 @@ fn a_gatekeeper_refusal_says_it_can_pass() {
 /// check.
 #[test]
 fn restage_offers_the_same_build_again() {
-    let mut checks = Checks::new(5);
+    let mut checks = Checks::new(v(5));
     checks.finish(Ok(Some(staged(7))), false);
     let never = |_: &Release| -> Result<Staged, Failure> { panic!("already offered") };
     assert_eq!(
@@ -665,7 +780,7 @@ fn restage_offers_the_same_build_again() {
         checks.offered,
         &checks.rejected,
         Ok(Some(release(7))),
-        |r| Ok(staged(r.build)),
+        |r| Ok(staged(r.version.patch)),
     );
     assert_eq!(
         checks.finish(result, false).0,
@@ -712,14 +827,16 @@ fn a_download_of_another_file_rejects_the_build() {
     std::fs::write(&file, b"abcd").unwrap();
     let other = |_: &Path| Ok("ffff".to_owned());
     match check_download(&release, &file, &other) {
-        Err(Failure::Reject(7, e)) => assert!(format!("{e}").contains("SHA-256"), "{e}"),
+        Err(Failure::Reject(version, e)) if version == v(7) => {
+            assert!(format!("{e}").contains("SHA-256"), "{e}")
+        }
         other => panic!("{other:?}"),
     }
     std::fs::write(&file, b"abcde").unwrap();
     let hash = |_: &Path| Ok("ab12".to_owned());
     assert!(matches!(
         check_download(&release, &file, &hash),
-        Err(Failure::Reject(7, _))
+        Err(Failure::Reject(version, _)) if version == v(7)
     ));
 }
 
@@ -797,7 +914,8 @@ fn other_versions_are_removed_under_the_lock() {
     ] {
         std::fs::write(dir.path().join(name), b"").unwrap();
     }
-    for name in ["0.1.6", "0.1.7"] {
+    // Staged apps of either scheme; directories that are no version stay.
+    for name in ["0.1.6", "0.1.7", "0.2.0", "1.0", "0.2.0-beta"] {
         std::fs::create_dir(dir.path().join(name)).unwrap();
     }
     let lock = CacheLock::acquire(dir.path(), &|_| {}).unwrap();
@@ -807,6 +925,8 @@ fn other_versions_are_removed_under_the_lock() {
         [
             ".lock",
             "0.1.7",
+            "0.2.0-beta",
+            "1.0",
             "babysit-app-0.1.7-arm64.dmg",
             "babysit-app-0.1.7-arm64.dmg.100.part",
             "notes.txt"
@@ -852,8 +972,7 @@ fn an_install_whose_staged_app_is_gone_asks_to_stage_it_again() {
     let cache = dir.path().join("cache");
     // The whole cache directory is gone.
     let staged = Staged {
-        build: 7,
-        version: "0.1.7".into(),
+        version: v(7),
         app: cache.join("0.1.7/babysit.app"),
     };
     let err = install(&bundle, &staged).unwrap_err();
@@ -902,8 +1021,7 @@ fn an_install_removes_stale_copies_of_updates() {
     let stale = apps.join(incoming_name(999_999_999));
     write_app(&stale, "7", "new");
     let staged = Staged {
-        build: 7,
-        version: "0.1.7".into(),
+        version: v(7),
         app: dir.path().join("cache/0.1.7/Babysit.app"),
     };
     let err = install(&bundle, &staged).unwrap_err();
@@ -1145,8 +1263,7 @@ fn download_progress_comes_from_the_part_file_size() {
 #[test]
 fn progress_of_a_check_names_the_version() {
     let release = Release {
-        build: 9,
-        version: "0.1.9".into(),
+        version: v(9),
         asset: "babysit-app-0.1.9-arm64.dmg".into(),
         url: "https://example.invalid/dmg".into(),
         size: 4000,

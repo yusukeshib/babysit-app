@@ -388,33 +388,29 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                 (path, checker)
             });
             // Scripted checks of the update toast and menu items
-            // (`--features driver` only): `BABYSIT_APP_DRIVER_UPDATE=<N>`
-            // offers a fake 0.1.<N> whose staged app and bundle do not
+            // (`--features driver` only): `BABYSIT_APP_DRIVER_UPDATE=<X.Y.Z>`
+            // offers a fake version X.Y.Z whose staged app and bundle do not
             // exist, so Restart to Update fails without installing or
             // restarting anything; Check for Updates… then reports, after a
             // second, what `BABYSIT_APP_DRIVER_UPDATE_CHECK` says: `up_to_date`
-            // (the default), `failed`, or a build number to offer. With
-            // `<N>` 0 nothing is offered at launch.
+            // (the default), `failed`, or a version to offer. With a value
+            // that is no version (`0`) nothing is offered at launch.
             #[cfg(feature = "driver")]
-            if let Some(build) = std::env::var("BABYSIT_APP_DRIVER_UPDATE")
-                .ok()
-                .and_then(|b| b.parse::<u64>().ok())
-            {
+            if let Ok(offer) = std::env::var("BABYSIT_APP_DRIVER_UPDATE") {
                 let dir = std::env::temp_dir()
                     .join(format!("babysit-app-driver-update-{}", std::process::id()))
                     .join("missing");
-                let fake = |build: u64| update::Staged {
-                    build,
-                    version: format!("0.1.{build}"),
+                let fake = |version: update::Version| update::Staged {
+                    version,
                     app: dir.join("staged/Babysit.app"),
                 };
                 let (checker, requests) = update::Checker::channel();
                 let answer = std::env::var("BABYSIT_APP_DRIVER_UPDATE_CHECK").unwrap_or_default();
                 let report = match answer.as_str() {
                     "failed" => update::Report::Failed("driver: the check failed".into()),
-                    b => match b.parse::<u64>() {
-                        Ok(b) => update::Report::Ready(fake(b)),
-                        Err(_) => update::Report::UpToDate {
+                    v => match update::Version::parse(v) {
+                        Some(v) => update::Report::Ready(fake(v)),
+                        None => update::Report::UpToDate {
                             version: env!("CARGO_PKG_VERSION").into(),
                         },
                     },
@@ -428,8 +424,8 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                         }
                     }
                 });
-                if build > 0 {
-                    let _ = tx.unbounded_send(update::Report::Ready(fake(build)));
+                if let Some(version) = update::Version::parse(&offer) {
+                    let _ = tx.unbounded_send(update::Report::Ready(fake(version)));
                 }
                 updates = Some((dir.join("Babysit.app"), checker));
             }
