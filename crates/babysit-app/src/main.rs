@@ -20,6 +20,8 @@ mod ios;
 #[cfg(target_os = "ios")]
 mod ios_files;
 #[cfg(target_os = "ios")]
+mod ios_list_swipe;
+#[cfg(target_os = "ios")]
 mod ios_network;
 #[cfg(target_os = "ios")]
 mod ios_pinch;

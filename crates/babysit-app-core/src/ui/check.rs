@@ -740,23 +740,41 @@ impl Checker {
                 Some("a container in `layout`".into()),
             );
         }
-        if !(r.min.is_finite() && r.max.is_finite() && r.min > 0. && r.min <= r.max) {
+        let max = r.max.unwrap_or(Px::INFINITY);
+        if !(r.min.is_finite() && r.max.is_none_or(|m| m.is_finite()) && r.min > 0. && r.min <= max)
+        {
             self.error(
                 &at,
-                format!("invalid limits: min {} and max {}", r.min, r.max),
+                format!("invalid limits: min {} and max {max}", r.min),
                 Some("0 < min <= max".into()),
+            );
+        }
+        if r.max.is_none() && r.leave.is_none() {
+            self.error(
+                &at,
+                "`resizable` needs `max` or `leave` (it would grow over the whole window)",
+                Some("`max`, `leave`, or both".into()),
+            );
+        }
+        if let Some(l) = r.leave
+            && !(l.is_finite() && l >= 0.)
+        {
+            self.error(
+                &format!("{at}/leave"),
+                format!("invalid leave {l}"),
+                Some("a width of 0 or more".into()),
             );
         }
         match width {
             None => self.error(
                 &at,
                 "`resizable` needs a fixed `width`",
-                Some(format!("`width` between {} and {}", r.min, r.max)),
+                Some(format!("`width` between {} and {max}", r.min)),
             ),
-            Some(w) if !(r.min <= w && w <= r.max) => self.error(
+            Some(w) if !(r.min <= w && w <= max) => self.error(
                 &format!("{ptr}/width"),
-                format!("width {w} is outside `resizable` ({} to {})", r.min, r.max),
-                Some(format!("min <= width <= max ({} to {})", r.min, r.max)),
+                format!("width {w} is outside `resizable` ({} to {max})", r.min),
+                Some(format!("min <= width <= max ({} to {max})", r.min)),
             ),
             Some(_) => {}
         }
@@ -2590,7 +2608,8 @@ mod tests {
         };
         let ok = def(
             r#"{"id": "a", "type": "column", "width": 260, "resizable": {"min": 200, "max": 480}},
-            {"id": "b", "type": "row", "width": 200, "resizable": {"min": 200, "max": 200}}"#,
+            {"id": "b", "type": "row", "width": 200, "resizable": {"min": 200, "max": 200}},
+            {"id": "h", "type": "column", "width": 260, "resizable": {"min": 200, "leave": 400}}"#,
         );
         let p = pointers(&ok);
         let e = |s: &str| (Severity::Error, s.to_owned());
@@ -2613,7 +2632,7 @@ mod tests {
             "/layout/children/1/width",
             "/layout/children/2/resizable",
             "/layout/children/3/resizable",
-            "/layout/children/4",
+            "/layout/children/4/resizable",
             "/layout/children/5/resizable",
         ] {
             assert!(p.contains(&e(ptr)), "{ptr}: {p:?}");
@@ -2709,11 +2728,22 @@ mod tests {
     fn resizable_clamps_to_its_limits() {
         let r = Resizable {
             min: 200.,
-            max: 480.,
+            max: Some(480.),
+            leave: None,
         };
-        assert_eq!(r.clamp(100.), 200.);
-        assert_eq!(r.clamp(300.), 300.);
-        assert_eq!(r.clamp(900.), 480.);
+        assert_eq!(r.clamp(100., 1000.), 200.);
+        assert_eq!(r.clamp(300., 1000.), 300.);
+        assert_eq!(r.clamp(900., 1000.), 480.);
+        // Without `max`, the window less `leave` bounds it, never under
+        // `min`.
+        let r = Resizable {
+            min: 200.,
+            max: None,
+            leave: Some(400.),
+        };
+        assert_eq!(r.clamp(900., 1600.), 900.);
+        assert_eq!(r.clamp(900., 1000.), 600.);
+        assert_eq!(r.clamp(900., 500.), 200.);
     }
 
     #[test]

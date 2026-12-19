@@ -4830,7 +4830,7 @@ fn the_leading_edge_swipe_opens_the_list_on_a_phone(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |v, _| v.drawer_shown()), "the list");
     assert_eq!(shown(cx).as_deref(), Some("s1"), "no step back");
 
-    view.update(cx, |v, cx| v.close_drawer(cx));
+    view.update(cx, |v, cx| v.swipe_on_drawer(cx));
     open(cx, "s2");
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
     redraw(cx);

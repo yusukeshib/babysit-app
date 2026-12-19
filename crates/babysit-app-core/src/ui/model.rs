@@ -297,14 +297,27 @@ pub struct ContainerProps {
 pub struct Resizable {
     /// Narrowest width.
     pub min: Px,
-    /// Widest width.
-    pub max: Px,
+    /// Widest width (none: as wide as `leave` allows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<Px>,
+    /// Width kept for the rest of the window: the container is never
+    /// wider than the window less this (but never under `min`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leave: Option<Px>,
 }
 
 impl Resizable {
-    /// `width` limited to `[min, max]`.
-    pub fn clamp(&self, width: Px) -> Px {
-        width.max(self.min).min(self.max)
+    /// The widest width in a window `window` wide.
+    pub fn widest(&self, window: Px) -> Px {
+        let max = self.max.unwrap_or(Px::INFINITY);
+        let room = self.leave.map_or(Px::INFINITY, |l| window - l);
+        max.min(room).max(self.min)
+    }
+
+    /// `width` limited to `min` and [`Self::widest`] in a window `window`
+    /// wide.
+    pub fn clamp(&self, width: Px, window: Px) -> Px {
+        width.max(self.min).min(self.widest(window))
     }
 }
 

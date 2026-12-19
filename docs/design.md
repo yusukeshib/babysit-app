@@ -122,7 +122,7 @@ skipped.
 ## Layout
 
 - **Sidebar**: 260 pt wide by default; dragging its right edge resizes it
-  (200 to 480 pt), and the width is remembered across restarts. One
+  (at least 200 pt, and up to the window width less 400 pt for the session), and the width is remembered across restarts. One
   collapsible section per host (This Mac, then tailnet hosts). Within a
   host, agents the app started come first, then subagents, then
   processes, each group newest first or by label (no group headers). Group By in the
@@ -563,7 +563,10 @@ the same on both. The UI definition names the differing ones by role
 - **Layout**: on iPhone (compact width) the session fills the screen and
   the list is a drawer: a swipe to the right from the leading edge slides
   it in from the left over the whole screen (280 ms), as in Slack.
-  Opening a session or a swipe to the left on it closes it. While no session is shown, the drawer is open. iPad in
+  Opening a session or a swipe to the left on it closes it (UIKit's pan
+  recognizer on the window, so the list still scrolls and its rows take
+  taps). The open session's row is highlighted in the accent color, as on
+  the Mac. While no session is shown, the drawer is open. iPad in
   a regular width shows both side by side, as the Mac does, with iOS
   values.
 - **Stack navigation (iPhone)**: a session opened from within the one

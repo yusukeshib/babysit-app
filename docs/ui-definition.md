@@ -131,11 +131,15 @@ refused.
   JSON). The two fonts are SF Pro and SF Mono unless the user chose others
   in Settings (`set_font`); a definition names no family.
 - **Resizable containers**: a `row` or `column` with a fixed `width` can
-  have `"resizable": {"min": 200, "max": 480}`. The user then resizes it
+  have `"resizable": {"min": 200, "max": 480}` or
+  `"resizable": {"min": 200, "leave": 400}`. The user then resizes it
   by dragging its right edge (a 6 px handle inside the edge with the
   column-resize cursor; it draws nothing, so the edge looks like its
-  `separator`). The width stays within `min` and `max`; `width` is the
-  default and must lie within them (`ui check` reports an error
+  `separator`). The width stays at least `min` and at most `max` (when
+  given) and the window's width less `leave` (when given; never under
+  `min`). A narrower window narrows it while it is that narrow; the
+  user's width stays saved. `width` is the default and must lie within
+  `min` and `max` (`ui check` reports an error
   otherwise, as for `resizable` on a `scroll`, without a `width` or inside
   a template). The app saves the width by node `id` in
   `~/.config/babysit-app/window.json` when a drag ends and applies it at the

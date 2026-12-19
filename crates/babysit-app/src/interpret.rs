@@ -93,6 +93,9 @@ pub struct Env {
     /// and the keyboard; zero on the Mac): a sheet's backdrop covers them,
     /// and a bottom sheet keeps its content above them.
     pub safe_area: Edges<Pixels>,
+    /// The window's width: a `resizable` container leaves its `leave`
+    /// for the rest of the window.
+    pub window_width: f32,
     /// Inside a collapsible's header: the collapsible's toggle, whose
     /// target node ([`Toggle::target`]) is drawn as a button toggling it.
     pub toggle: Option<Rc<Toggle>>,
@@ -521,7 +524,12 @@ fn container_node(
     let mut handle = None;
     let fill = env.condition(&props.fill);
     if let (Some(limits), Some(default), false) = (props.resizable, props.width, fill) {
-        let width = limits.clamp(env.widths.get(&node.id).copied().unwrap_or(default));
+        // The user's width stays saved; a narrower window narrows the
+        // container only while it is that narrow.
+        let width = limits.clamp(
+            env.widths.get(&node.id).copied().unwrap_or(default),
+            env.window_width,
+        );
         d = d.w(px(width)).relative();
         handle = env
             .view
@@ -580,12 +588,15 @@ fn resize_handle(
     };
     let drag = {
         let (view, id) = (view.clone(), id.clone());
-        move |e: &DragMoveEvent<ResizeDrag>, _: &mut Window, cx: &mut App| {
+        move |e: &DragMoveEvent<ResizeDrag>, window: &mut Window, cx: &mut App| {
             if e.drag(cx).0 != id {
                 return;
             }
             let x = e.event.position.x;
-            let _ = view.update(cx, |v, cx| v.drag_resize_edge(&id, x, limits, cx));
+            let window_width = f32::from(window.viewport_size().width);
+            let _ = view.update(cx, |v, cx| {
+                v.drag_resize_edge(&id, x, limits, window_width, cx)
+            });
         }
     };
     let release = move |_: &MouseUpEvent, window: &mut Window, cx: &mut App| {
@@ -2371,10 +2382,10 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             inner.dimmed = dimmed;
             // A row is clicked, not selected from.
             inner.selectable = false;
-            // On a touch screen the list and the session are separate pages
-            // (iPhone) or the selection is shown by the content (iPad): rows
-            // are not highlighted, as in Mail.
-            if style == PressStyle::Row && selected && !env.touch {
+            // The open session's row is highlighted on every platform: on
+            // an iPhone the list is a drawer over the session, so it shows
+            // where you are.
+            if style == PressStyle::Row && selected {
                 if env.window_active {
                     d = d.bg(pal.accent);
                     inner.on_accent = true;
