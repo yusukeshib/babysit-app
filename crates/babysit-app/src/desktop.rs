@@ -296,9 +296,12 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
             WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(820.)), cx))
         });
         let saved_widths = saved.widths;
-        // An older app kept the text size in `window.json`: it moves to
-        // `settings.json` (see `keep_settings`).
+        // An older app kept the settings in `settings.json`, and the text
+        // size in `window.json` before that: the engine takes them once.
         let legacy_text_size = window_state::take_text_size(&window_path);
+        let legacy_settings = crate::settings::legacy(&crate::settings::path(), legacy_text_size);
+        let (platform, platform_requests) = crate::platform::AppPlatform::new(false);
+        let engine_platform: engine::SharedPlatform = platform.clone();
         let opening = gpui_kit::open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -318,15 +321,15 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                     let engine = Engine::spawn_with(
                         transport,
                         engine::Options {
+                            platform: Some(engine_platform),
+                            legacy_settings,
                             state: Some(StateFile::read_write(dir.join("state.json"))),
                             store: Some(dir.join("store")),
                             observe_only: false,
                         },
                     );
                     let mut v = WindowView::new(first, Some(engine), window, cx);
-                    // The settings (text size, fonts), before the first
-                    // render.
-                    v.keep_settings(crate::settings::path(), legacy_text_size, cx);
+                    v.serve_platform(platform_requests, cx);
                     if !first_errors.is_empty() {
                         v.set_ui_errors(first_errors, cx);
                     }
@@ -431,11 +434,12 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
             }
             drop(tx);
             if let Some((path, checker)) = updates {
+                platform.set_checker(checker.clone());
                 // Activating the window checks again after a long gap. A
                 // closed window is noticed below.
                 let _ = cx.update_window(handle, {
                     let view = view.clone();
-                    move |_, _, cx| view.update(cx, |v, cx| v.watch_updates(checker, cx))
+                    move |_, _, cx| view.update(cx, |v, cx| v.watch_updates(path, checker, cx))
                 });
                 // Driver only: `BABYSIT_APP_DRIVER_CHECK_NOW=1` runs Check for
                 // Updates… two seconds after launch, as the menu item does
@@ -454,10 +458,9 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                 cx.spawn(async move |cx| {
                     use futures::StreamExt as _;
                     while let Some(report) = rx.next().await {
-                        let path = path.clone();
                         let view = view.clone();
                         let shown = cx.update_window(handle, move |_, _, cx| {
-                            view.update(cx, |v, cx| v.update_reported(path, report, cx))
+                            view.update(cx, |v, _| v.update_reported(report))
                         });
                         if shown.is_err() {
                             break;
@@ -666,6 +669,7 @@ fn live_data(
             state: Some(StateFile::read_only(state)),
             store: None,
             observe_only: true,
+            ..Default::default()
         },
     );
     engine.set_uses(uses);

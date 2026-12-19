@@ -174,6 +174,10 @@ pub(super) struct SessionList {
     pub(super) process_view: crate::filter::SavedView,
     /// The session opened last (persisted).
     pub(super) last_session: Option<SessionRef>,
+    /// The app's settings (`$.app.settings`, persisted).
+    pub(super) settings: crate::ui::data::AppSettings,
+    /// The state file has no settings yet (see [`Self::migrate_settings`]).
+    settings_missing: bool,
     /// Hosts whose last list report was not an error.
     pub(super) healthy_hosts: HashSet<String>,
     /// The hosts' labels as read from them (see [`crate::host_labels`]).
@@ -254,6 +258,8 @@ impl SessionList {
             collapsibles: state.collapsibles,
             process_view: state.process_view,
             last_session: state.last_session.map(|s| SessionRef::new(s.host, s.id)),
+            settings_missing: state.settings.is_none(),
+            settings: state.settings.unwrap_or_default(),
             healthy_hosts: HashSet::new(),
             host_labels: HostLabels::default(),
             labels_read: BTreeMap::new(),
@@ -502,6 +508,21 @@ impl SessionList {
         }
     }
 
+    /// Takes the settings an earlier app kept in its own file, when the
+    /// state file has none yet, and saves them there (once: the state
+    /// file has them from then on).
+    pub(super) fn migrate_settings(&mut self, legacy: Option<crate::ui::data::AppSettings>) {
+        if !self.settings_missing {
+            return;
+        }
+        let Some(legacy) = legacy else { return };
+        self.settings = legacy.normalized();
+        self.settings_missing = false;
+        if let Err(e) = self.save() {
+            eprintln!("babysit-app: {e}");
+        }
+    }
+
     /// The rows the filter shows, in list order.
     pub(super) fn shown(&self) -> Vec<&SessionInfo> {
         let active = self.filter.active_hosts(&self.sessions);
@@ -534,6 +555,7 @@ impl SessionList {
             hidden_hosts: self.hidden_hosts.clone(),
             show_quiet_records: self.quiet_shown,
             collapsibles: self.collapsibles.clone(),
+            settings: Some(self.settings.clone()),
         };
         // Whole or not at all: a crash or a full disk while writing leaves
         // the old file, never a part.

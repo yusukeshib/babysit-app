@@ -348,15 +348,39 @@ fn open_window<'a>(
     fake: &Fake,
     state: Option<std::path::PathBuf>,
 ) -> (Entity<WindowView>, &'a mut VisualTestContext) {
+    open_window_with(cx, fake, state, None, false)
+}
+
+/// [`open_window`] with the settings of an earlier app's file
+/// (`legacy`), on a touch screen or not.
+fn open_window_with<'a>(
+    cx: &'a mut TestAppContext,
+    fake: &Fake,
+    state: Option<std::path::PathBuf>,
+    legacy: Option<babysit_app_core::ui::data::AppSettings>,
+    touch: bool,
+) -> (Entity<WindowView>, &'a mut VisualTestContext) {
     // The engine runs on its own thread and wakes the window's tasks.
     cx.executor().allow_parking();
     cx.update(gpui_kit::init);
-    let engine = Engine::spawn(
-        SharedTransport::new(fake.clone()),
-        state.map(babysit_app_core::engine::StateFile::read_write),
-    );
+    let (platform, requests) = crate::platform::AppPlatform::new(touch);
+    let engine = {
+        Engine::spawn_with(
+            SharedTransport::new(fake.clone()),
+            babysit_app_core::engine::Options {
+                platform: Some(platform.clone()),
+                legacy_settings: legacy,
+                state: state.map(babysit_app_core::engine::StateFile::read_write),
+                ..Default::default()
+            },
+        )
+    };
     let (view, cx) = cx.add_window_view(|window, cx| {
-        WindowView::new(crate::definition::builtin(), Some(engine), window, cx)
+        let mut v = WindowView::new(crate::definition::builtin(), Some(engine), window, cx);
+        v.serve_platform(requests, cx);
+        v.test_platform = Some(platform);
+        v.touch = touch;
+        v
     });
     settle(cx, &view, "the first list", |v, _| {
         v.data()["deck"]["list_loaded"] == true
@@ -389,7 +413,23 @@ fn action(cx: &mut VisualTestContext, view: &Entity<WindowView>, spec: Value, it
             v.run_action(&spec, None, item.as_ref(), window, cx)
         })
     });
+    answered(cx, view);
+}
+
+/// [`action`] without waiting for the engine's answer (one that waits for
+/// the agent, which the test answers after).
+fn action_sent(cx: &mut VisualTestContext, view: &Entity<WindowView>, spec: Value) {
+    let spec: ActionProp = serde_json::from_value(spec).unwrap();
+    cx.update(|window, cx| view.update(cx, |v, cx| v.run_action(&spec, None, None, window, cx)));
     cx.run_until_parked();
+}
+
+/// Runs the window until the engine answered every action sent, and the
+/// data shows what it answered.
+fn answered(cx: &mut VisualTestContext, view: &Entity<WindowView>) {
+    settle(cx, view, "the engine's answers", |v, _| {
+        v.in_flight.0 == 0 && v.rev >= v.in_flight.1
+    });
 }
 
 fn data(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> Value {
@@ -523,7 +563,7 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
         json!({"name": "begin_new_session", "host": "local"}),
         None,
     );
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     settle(cx, &view, "the new session", |v, _| {
         v.data()["session"]["id"] == "new1"
     });
@@ -535,13 +575,19 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
     // the open session's host chosen first; Cancel closes it, starting
     // nothing.
     action(cx, &view, json!("begin_new_session"), None);
-    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
+    assert_eq!(
+        data(cx, &view)["app"]["sheets"]["new_session"]["host"],
+        "local"
+    );
     action(cx, &view, json!("cancel_new_session"), None);
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     assert_eq!(fake.log(|l| l.runs.len()), 1);
 
     // On a touch screen the sheet chooses the host; starting closes it.
     view.update(cx, |v, _| v.touch = true);
+    if let Some(p) = view.read_with(cx, |v, _| v.test_platform.clone()) {
+        p.set_touch(true);
+    }
     action(
         cx,
         &view,
@@ -549,7 +595,7 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
         None,
     );
     let d = data(cx, &view);
-    assert_eq!(d["view"]["new_session"]["host"], "local");
+    assert_eq!(d["app"]["sheets"]["new_session"]["host"], "local");
     // The engine's data model has no sheet; a patch keeps it.
     action(
         cx,
@@ -564,10 +610,13 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
             .iter()
             .any(|i| i["key"] == "host:ts://h1" && i["collapsed"] == true)
     });
-    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
-    let form = json!({"name": "new_session", "host": "{{ $.view.new_session.host }}"});
+    assert_eq!(
+        data(cx, &view)["app"]["sheets"]["new_session"]["host"],
+        "local"
+    );
+    let form = json!({"name": "new_session", "host": "{{ $.app.sheets.new_session.host }}"});
     action(cx, &view, form, None);
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     settle(cx, &view, "the second new session", |v, _| {
         v.data()["session"]["id"] == "new2"
     });
@@ -1193,11 +1242,12 @@ fn filter_controls_show_saved_and_reset_values(cx: &mut TestAppContext) {
 fn update_notice(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
-    assert_eq!(data(cx, &view)["view"]["update"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["update"], Value::Null);
     // Nothing offered: apply_update only says so.
     action(cx, &view, json!("apply_update"), None);
-    assert_eq!(data(cx, &view)["view"]["update"], Value::Null);
-    assert_eq!(view_notice(&data(cx, &view))["error"], true);
+    assert_eq!(data(cx, &view)["app"]["update"], Value::Null);
+    // (The engine refuses it: its notice.)
+    assert_eq!(data(cx, &view)["deck"]["notices"][0]["error"], true);
 
     let dir =
         std::env::temp_dir().join(format!("babysit-app-window-update-{}", std::process::id()));
@@ -1205,10 +1255,8 @@ fn update_notice(cx: &mut TestAppContext) {
         version: crate::update::Version::parse("0.1.99").unwrap(),
         app: dir.join("missing/babysit.app"),
     };
-    view.update(cx, |v, cx| {
-        v.offer_update(dir.join("babysit.app"), staged, cx)
-    });
-    let u = data(cx, &view)["view"]["update"].clone();
+    offer_update(cx, &view, dir.join("babysit.app"), staged);
+    let u = data(cx, &view)["app"]["update"].clone();
     assert_eq!(
         u,
         json!({"version": "0.1.99", "state": "ready", "ready": true, "installing": false,
@@ -1218,12 +1266,46 @@ fn update_notice(cx: &mut TestAppContext) {
     // offers it again; nothing quits.
     action(cx, &view, json!("apply_update"), None);
     settle(cx, &view, "the failed install", |v, _| {
-        v.data()["view"]["update"]["state"] == "failed"
+        v.data()["app"]["update"]["state"] == "failed"
     });
-    let u = data(cx, &view)["view"]["update"].clone();
+    let u = data(cx, &view)["app"]["update"].clone();
     assert_eq!(u["installing"], false);
     assert_eq!(u["failed"], true);
     assert!(u["error"].as_str().is_some_and(|e| !e.is_empty()), "{u}");
+}
+
+/// The update thread of `bundle` is `checker` (as in a release app
+/// bundle).
+fn watch_updates(
+    cx: &mut VisualTestContext,
+    view: &Entity<WindowView>,
+    bundle: std::path::PathBuf,
+    checker: crate::update::Checker,
+) {
+    view.update(cx, |v, cx| {
+        if let Some(p) = &v.test_platform {
+            p.set_checker(checker.clone());
+        }
+        v.watch_updates(bundle, checker, cx)
+    });
+    answered(cx, view);
+}
+
+/// The update thread verified and staged `staged`, an update of `bundle`.
+fn offer_update(
+    cx: &mut VisualTestContext,
+    view: &Entity<WindowView>,
+    bundle: std::path::PathBuf,
+    staged: crate::update::Staged,
+) {
+    if view.read_with(cx, |v, _| v.updates.is_none()) {
+        let (checker, _) = crate::update::Checker::channel();
+        watch_updates(cx, view, bundle, checker);
+    }
+    view.update(cx, |v, _| {
+        v.update_reported(crate::update::Report::Ready(staged))
+    });
+    answered(cx, view);
 }
 
 /// The babysit menu's items: name and whether it is disabled.
@@ -1280,7 +1362,8 @@ fn update_toast(cx: &mut TestAppContext) {
     assert!(tb(cx, "toast").is_none(), "no toast without an update");
     // Dismissing with nothing offered only says so.
     action(cx, &view, json!("dismiss_update"), None);
-    assert_eq!(view_notice(&data(cx, &view))["error"], true);
+    // (The engine refuses it: its notice.)
+    assert_eq!(data(cx, &view)["deck"]["notices"][0]["error"], true);
 
     let dir = std::env::temp_dir().join(format!("babysit-app-window-toast-{}", std::process::id()));
     let offer = |cx: &mut VisualTestContext, patch: u64| {
@@ -1293,7 +1376,7 @@ fn update_toast(cx: &mut TestAppContext) {
             app: dir.join("missing/babysit.app"),
         };
         let bundle = dir.join("missing/bundle/babysit.app");
-        view.update(cx, |v, cx| v.offer_update(bundle, staged, cx));
+        offer_update(cx, &view, bundle, staged);
         redraw(cx, &view);
     };
     offer(cx, 99);
@@ -1324,7 +1407,7 @@ fn update_toast(cx: &mut TestAppContext) {
     // staged) and the toast says so, still offering it.
     tclick(cx, "toast-restart");
     settle(cx, &view, "the failed install", |v, _| {
-        v.data()["view"]["update"]["failed"] == true
+        v.data()["app"]["update"]["failed"] == true
     });
     redraw(cx, &view);
     let failed = tb(cx, "toast").expect("the toast stays");
@@ -1335,32 +1418,30 @@ fn update_toast(cx: &mut TestAppContext) {
     // The close button hides the toast; the update stays offered in the
     // app menu, whose item retries (failing again, shown in the toast).
     tclick(cx, "toast-dismiss");
-    assert_eq!(data(cx, &view)["view"]["update"]["toast"], false);
+    assert_eq!(data(cx, &view)["app"]["update"]["toast"], false);
     assert!(tb(cx, "toast").is_none(), "dismissed");
-    assert_eq!(data(cx, &view)["view"]["update"]["version"], "0.1.99");
+    assert_eq!(data(cx, &view)["app"]["update"]["version"], "0.1.99");
     assert!(app_menu(cx).contains(&("Restart to Update (0.1.99)…".into(), false)));
     assert!(available(cx, &super::keys::RestartToUpdate));
     // The menu item runs apply_update: it fails again, and the toast
     // shows the error again.
-    view.update(cx, |v, _| {
-        if let Some(u) = &mut v.update {
-            u.state = super::UpdateState::Failed("stale".into());
-        }
-    });
     cx.dispatch_action(super::keys::RestartToUpdate);
     settle(cx, &view, "the failed retry", |v, _| {
-        v.data()["view"]["update"]["failed"] == true
-            && v.data()["view"]["update"]["error"] != "stale"
+        v.data()["app"]["update"]["failed"] == true && v.data()["app"]["update"]["toast"] == true
     });
     redraw(cx, &view);
     assert!(tb(cx, "toast").is_some(), "the error shows");
     // While installing: Installing Update…, disabled, not handled.
-    view.update(cx, |v, cx| {
-        if let Some(u) = &mut v.update {
-            u.state = super::UpdateState::Installing;
-        }
-        v.update_changed(cx);
-    });
+    // (As the engine's header says while it installs.)
+    let stage = |cx: &mut VisualTestContext, stage| {
+        view.update(cx, |v, cx| {
+            v.header.app.update = Some(babysit_app_core::ui::data::UpdateData::new(
+                "0.1.99", stage, true,
+            ));
+            v.update_changed(cx);
+        })
+    };
+    stage(cx, babysit_app_core::ui::data::UpdateStage::Installing);
     redraw(cx, &view);
     let menu = app_menu(cx);
     assert!(
@@ -1369,19 +1450,14 @@ fn update_toast(cx: &mut TestAppContext) {
     );
     assert!(!menu.iter().any(|(n, _)| n.starts_with("Restart to Update")));
     assert!(!available(cx, &super::keys::RestartToUpdate));
-    view.update(cx, |v, cx| {
-        if let Some(u) = &mut v.update {
-            u.state = super::UpdateState::Ready;
-        }
-        v.update_changed(cx);
-    });
+    stage(cx, babysit_app_core::ui::data::UpdateStage::Ready);
     tclick(cx, "toast-dismiss");
     // The same version offered again stays dismissed; a newer one shows.
     offer(cx, 99);
     assert!(tb(cx, "toast").is_none(), "still dismissed");
     offer(cx, 100);
     assert!(tb(cx, "toast").is_some(), "a newer version shows");
-    assert_eq!(data(cx, &view)["view"]["update"]["toast"], true);
+    assert_eq!(data(cx, &view)["app"]["update"]["toast"], true);
 }
 
 /// babysit > Check for Updates… is always there: disabled without an
@@ -1417,16 +1493,18 @@ fn check_for_updates(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.update_changed(cx));
     assert_eq!(check_item(cx), Some(true));
     assert!(!available(cx, &super::keys::CheckForUpdates));
-    assert_eq!(data(cx, &view)["view"]["update_check"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["update_check"], Value::Null);
 
     let (checker, requests) = crate::update::Checker::channel();
-    view.update(cx, |v, cx| v.watch_updates(checker, cx));
+    let bundle = std::env::temp_dir().join("babysit-app-window-check-bundle/babysit.app");
+    watch_updates(cx, &view, bundle, checker);
     redraw(cx, &view);
     assert_eq!(check_item(cx), Some(false));
     assert!(available(cx, &super::keys::CheckForUpdates));
     cx.dispatch_action(super::keys::CheckForUpdates);
+    answered(cx, &view);
     assert_eq!(requests.try_recv(), Ok(crate::update::Request::CheckNow));
-    assert_eq!(data(cx, &view)["view"]["update_check"]["checking"], true);
+    assert_eq!(data(cx, &view)["app"]["update_check"]["checking"], true);
     // A toast at once, with a spinner.
     assert!(drawn(cx, "update-check"), "a toast while checking");
     let t = toast(cx, "update-check");
@@ -1437,10 +1515,9 @@ fn check_for_updates(cx: &mut TestAppContext) {
     assert!(!available(cx, &super::keys::CheckForUpdates));
 
     let dir = std::env::temp_dir().join(format!("babysit-app-window-check-{}", std::process::id()));
-    let bundle = dir.join("missing/bundle/babysit.app");
     let report = |cx: &mut VisualTestContext, r: crate::update::Report| {
-        let bundle = bundle.clone();
-        view.update(cx, |v, cx| v.update_reported(bundle, r, cx));
+        view.update(cx, |v, _| v.update_reported(r));
+        answered(cx, &view);
         redraw(cx, &view);
     };
     // The download's progress, then verifying: the same toast.
@@ -1491,31 +1568,33 @@ fn check_for_updates(cx: &mut TestAppContext) {
             version: "0.1.50".into(),
         },
     );
-    let c = data(cx, &view)["view"]["update_check"].clone();
+    let c = data(cx, &view)["app"]["update_check"].clone();
     assert_eq!(c["up_to_date"], true, "{c}");
     assert_eq!(c["version"], "0.1.50");
     assert!(drawn(cx, "update-check"));
     assert_eq!(check_item(cx), Some(false));
     action(cx, &view, json!("dismiss_update"), None);
-    assert_eq!(data(cx, &view)["view"]["update_check"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["update_check"], Value::Null);
     assert!(!drawn(cx, "update-check"));
 
     // An error: shown in the toast.
     cx.dispatch_action(super::keys::CheckForUpdates);
+    answered(cx, &view);
     report(cx, crate::update::Report::Failed("offline".into()));
     assert!(drawn(cx, "update-check"));
-    assert_eq!(data(cx, &view)["view"]["update_check"]["error"], "offline");
+    assert_eq!(data(cx, &view)["app"]["update_check"]["error"], "offline");
 
     // An update: offered as usual (toast and menu item), the check's
     // toast gone.
     cx.dispatch_action(super::keys::CheckForUpdates);
+    answered(cx, &view);
     let staged = crate::update::Staged {
         version: crate::update::Version::parse("0.1.51").unwrap(),
         app: dir.join("missing/babysit.app"),
     };
     report(cx, crate::update::Report::Ready(staged));
-    assert_eq!(data(cx, &view)["view"]["update_check"], Value::Null);
-    assert_eq!(data(cx, &view)["view"]["update"]["toast"], true);
+    assert_eq!(data(cx, &view)["app"]["update_check"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["update"]["toast"], true);
     assert!(drawn(cx, "update"));
     assert!(app_menu(cx).contains(&("Restart to Update (0.1.51)…".into(), false)));
     // Its toast closed, checking again with nothing newer shows the
@@ -1523,13 +1602,14 @@ fn check_for_updates(cx: &mut TestAppContext) {
     action(cx, &view, json!("dismiss_update"), None);
     assert!(!drawn(cx, "update"));
     cx.dispatch_action(super::keys::CheckForUpdates);
+    answered(cx, &view);
     report(
         cx,
         crate::update::Report::UpToDate {
             version: "0.1.50".into(),
         },
     );
-    assert_eq!(data(cx, &view)["view"]["update_check"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["update_check"], Value::Null);
     assert!(drawn(cx, "update"));
     assert_eq!(requests.try_iter().count(), 3);
 }
@@ -1557,11 +1637,11 @@ fn rename_sheet(cx: &mut TestAppContext) {
     let r = row(cx);
     action(cx, &view, json!("begin_rename"), Some(r));
     let d = data(cx, &view);
-    assert_eq!(d["view"]["rename"]["id"], "s1");
-    assert_eq!(d["view"]["rename"]["label"], "s1");
-    assert_eq!(d["view"]["rename"]["title"], Value::Null);
+    assert_eq!(d["app"]["sheets"]["rename"]["id"], "s1");
+    assert_eq!(d["app"]["sheets"]["rename"]["label"], "s1");
+    assert_eq!(d["app"]["sheets"]["rename"]["title"], Value::Null);
     action(cx, &view, json!("cancel_rename"), None);
-    assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
     assert!(fake.log(|l| l.titles.is_empty()));
 
     // Renaming closes the sheet, sets the title, and the row shows it.
@@ -1573,7 +1653,7 @@ fn rename_sheet(cx: &mut TestAppContext) {
         json!({"name": "rename_session", "host": "local", "session": "s1", "value": "  Fix the build  "}),
         None,
     );
-    assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
     settle(cx, &view, "the new label", |v, _| {
         v.data()["sessions"]
             .as_array()
@@ -1588,7 +1668,10 @@ fn rename_sheet(cx: &mut TestAppContext) {
     // The sheet starts from the current title.
     let r = row(cx);
     action(cx, &view, json!("begin_rename"), Some(r));
-    assert_eq!(data(cx, &view)["view"]["rename"]["title"], "Fix the build");
+    assert_eq!(
+        data(cx, &view)["app"]["sheets"]["rename"]["title"],
+        "Fix the build"
+    );
 
     // An empty title removes it: the row shows the id again.
     action(
@@ -1636,12 +1719,12 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     action(cx, &view, json!("begin_rename_host"), Some(row.clone()));
     let d = data(cx, &view);
     assert_eq!(
-        d["view"]["rename_host"],
+        d["app"]["sheets"]["rename_host"],
         json!({"host": "local", "name": "This Mac", "label": "This Mac", "custom_label": null})
     );
-    assert_eq!(d["view"]["rename"], Value::Null);
+    assert_eq!(d["app"]["sheets"]["rename"], Value::Null);
     action(cx, &view, json!("cancel_rename"), None);
-    assert_eq!(data(cx, &view)["view"]["rename_host"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["rename_host"], Value::Null);
 
     // Renaming closes the sheet; the header shows the name, and its own
     // name beside it.
@@ -1650,11 +1733,11 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     action(
         cx,
         &view,
-        json!({"name": "rename_host", "host": "{{ $.view.rename_host.host }}",
+        json!({"name": "rename_host", "host": "{{ $.app.sheets.rename_host.host }}",
                "value": "{{ $.input.rename-host-label }}"}),
         None,
     );
-    assert_eq!(data(cx, &view)["view"]["rename_host"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["rename_host"], Value::Null);
     settle(cx, &view, "the new name", |v, _| {
         host_row(v.data())["label"] == "Studio"
     });
@@ -1666,7 +1749,7 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     let row = host_row(&data(cx, &view));
     action(cx, &view, json!("begin_rename_host"), Some(row));
     assert_eq!(
-        data(cx, &view)["view"]["rename_host"]["custom_label"],
+        data(cx, &view)["app"]["sheets"]["rename_host"]["custom_label"],
         "Studio"
     );
     assert_eq!(input_text(cx, &view, "rename-host-label"), "Studio");
@@ -1841,10 +1924,10 @@ fn interrupt_puts_the_queue_back_in_the_composer(cx: &mut TestAppContext) {
     // A sheet is open: Esc closes it and interrupts nothing.
     action(cx, &view, json!("begin_rename"), None);
     redraw(cx, &view);
-    assert_ne!(data(cx, &view)["view"]["rename"], Value::Null);
+    assert_ne!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
     assert_eq!(count("clear_queue") + count("abort"), 0);
     // The Filter has focus: Esc there does not interrupt either.
     cx.simulate_keystrokes("cmd-f");
@@ -1902,7 +1985,7 @@ fn interrupt_puts_the_queue_back_in_the_composer(cx: &mut TestAppContext) {
     assert_eq!(input_text(cx, &view, "input"), "three");
 
     // The `abort` action and ⌘. do the same as Esc.
-    action(cx, &view, json!("abort"), None);
+    action_sent(cx, &view, json!("abort"));
     settle(cx, &view, "the action's interrupt", |_, _| {
         count("clear_queue") == 4 && count("abort") == 2
     });
@@ -2095,7 +2178,7 @@ fn the_composer_keeps_focus(cx: &mut TestAppContext) {
     assert!(focused(cx, &view, "rename-title"));
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
     assert!(focused(cx, &view, "input"));
     // Cancel (a button or a click outside the sheet) does the same.
     action(cx, &view, json!("begin_rename"), None);
@@ -2668,46 +2751,68 @@ fn text_size_steps_and_is_saved(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("babysit-app-text-size-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let window_path = dir.join("window.json");
-    let path = dir.join("settings.json");
-    // An older app kept the text size in `window.json`: it moves to
-    // `settings.json`.
+    let state = dir.join("state.json");
+    // An older app kept the text size in `window.json`: the engine takes
+    // it into `state.json`.
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         &window_path,
         r#"{"mode": "windowed", "x": 0, "y": 0, "width": 900, "height": 600, "text_size": 16}"#,
     )
     .unwrap();
-    let fake = Fake::new();
-    let (view, cx) = open_window(cx, &fake, None);
-    cx.update(|_, cx| super::bind_keys(cx));
     let legacy = crate::window_state::take_text_size(&window_path);
-    view.update(cx, |v, cx| {
-        v.keep_window_state(window_path.clone(), Default::default());
-        v.keep_settings(path.clone(), legacy, cx);
+    let legacy = crate::settings::legacy(&dir.join("settings.json"), legacy);
+    let fake = Fake::new();
+    let (view, cx) = open_window_with(cx, &fake, Some(state.clone()), legacy, false);
+    cx.update(|_, cx| super::bind_keys(cx));
+    view.update(cx, |v, _| {
+        v.keep_window_state(window_path.clone(), Default::default())
     });
     let read = |p: &std::path::Path| -> Value {
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
     };
     let size = |cx: &mut VisualTestContext| cx.update(|_, cx| TextSize::global(cx).0);
     assert_eq!(size(cx), 16.);
-    assert_eq!(read(&path)["text_size"], 16.);
+    assert_eq!(read(&state)["settings"]["text_size"], 16);
     assert!(read(&window_path).get("text_size").is_none());
     live_s1(cx, &view, &fake);
     redraw(cx, &view);
-    cx.simulate_keystrokes("cmd-- cmd--");
+    let keys = |cx: &mut VisualTestContext, k: &str| {
+        cx.simulate_keystrokes(k);
+        answered(cx, &view);
+    };
+    keys(cx, "cmd-- cmd--");
     assert_eq!(size(cx), 14.);
-    assert_eq!(read(&path)["text_size"], 14.);
-    cx.simulate_keystrokes("cmd-=");
+    assert_eq!(read(&state)["settings"]["text_size"], 14);
+    keys(cx, "cmd-=");
     assert_eq!(size(cx), 15.);
-    cx.simulate_keystrokes("cmd-0");
+    keys(cx, "cmd-0");
     assert_eq!(size(cx), 13.);
-    // The default is not written, and the window's file never has it.
-    assert!(read(&path).get("text_size").is_none(), "{}", read(&path));
+    assert_eq!(read(&state)["settings"]["text_size"], 13);
+    // The window's file never has it.
     view.update_in(cx, |v, window, _| v.save_window_state(window));
     assert!(read(&window_path).get("text_size").is_none());
-    // A later start does not take the old size again.
-    view.update(cx, |v, cx| v.keep_settings(path.clone(), None, cx));
-    assert_eq!(size(cx), 13.);
+    // A later start does not take the old settings again.
+    let engine = Engine::spawn_with(
+        SharedTransport::new(fake.clone()),
+        babysit_app_core::engine::Options {
+            state: Some(babysit_app_core::engine::StateFile::read_write(
+                state.clone(),
+            )),
+            legacy_settings: Some(babysit_app_core::ui::data::AppSettings {
+                text_size: 16,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let mut events = engine.subscribe();
+    match futures::executor::block_on(futures::StreamExt::next(&mut events)) {
+        Some(babysit_app_core::engine::Event::Snapshot { header, .. }) => {
+            assert_eq!(header.app.settings.text_size, 13)
+        }
+        other => panic!("no snapshot: {other:?}"),
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2719,16 +2824,16 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
     use crate::style::TextSize;
     let dir = std::env::temp_dir().join(format!("babysit-app-mac-settings-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let path = dir.join("settings.json");
+    let state = dir.join("state.json");
     let fake = Fake::new();
-    let (view, cx) = open_window(cx, &fake, None);
+    let (view, cx) = open_window(cx, &fake, Some(state.clone()));
     cx.update(|_, cx| super::bind_keys(cx));
-    view.update(cx, |v, cx| v.keep_settings(path.clone(), None, cx));
     live_s1(cx, &view, &fake);
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"], Value::Null);
     cx.simulate_keystrokes("cmd-,");
-    let s = data(cx, &view)["view"]["settings"].clone();
+    answered(cx, &view);
+    let s = data(cx, &view)["app"]["sheets"]["settings"].clone();
     assert_eq!(
         s["text_size"],
         json!({"text": "13 pt", "smaller": true, "larger": true, "normal": true})
@@ -2742,7 +2847,7 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
     // The default definition's buttons step the window's text size.
     action(cx, &view, json!("make_text_bigger"), None);
     assert_eq!(cx.update(|_, cx| TextSize::global(cx).0), 14.);
-    let s = data(cx, &view)["view"]["settings"]["text_size"].clone();
+    let s = data(cx, &view)["app"]["sheets"]["settings"]["text_size"].clone();
     assert_eq!(
         (s["text"].clone(), s["normal"].clone()),
         (json!("14 pt"), json!(false))
@@ -2758,23 +2863,23 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
         json!({"name": "set_font", "role": "ui", "value": "No Such Font 4711"}),
         None,
     );
-    assert_eq!(data(cx, &view)["view"]["settings"]["ui_font"], "");
+    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"]["ui_font"], "");
     assert_eq!(crate::style::chosen_fonts().ui, None);
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved["ui_font"], "No Such Font 4711");
-    // Back to the system's: nothing saved.
+    let saved =
+        || -> Value { serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap() };
+    assert_eq!(saved()["settings"]["ui_font"], "No Such Font 4711");
+    // Back to the system's.
     action(
         cx,
         &view,
         json!({"name": "set_font", "role": "ui", "value": ""}),
         None,
     );
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert!(saved.get("ui_font").is_none(), "{saved}");
+    assert!(saved()["settings"]["ui_font"].is_null(), "{}", saved());
 
     // Done closes it.
     action(cx, &view, json!("hide_settings"), None);
-    assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"], Value::Null);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2785,18 +2890,19 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
         std::env::temp_dir().join(format!("babysit-app-settings-sheet-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("settings.json");
+    let state = dir.join("state.json");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(&path, r#"{"text_scale": 120}"#).unwrap();
     let fake = Fake::new();
-    let (view, cx) = open_window(cx, &fake, None);
-    // The saved scale is applied at once.
-    view.update(cx, |v, cx| v.keep_settings(path.clone(), None, cx));
+    // The saved scale (an earlier app's file) is applied at once.
+    let legacy = crate::settings::legacy(&path, None);
+    let (view, cx) = open_window_with(cx, &fake, Some(state.clone()), legacy, true);
     let scale = |cx: &mut VisualTestContext| cx.update(|_, cx| TextScale::global(cx).0);
     assert_eq!(scale(cx), 120);
-    assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"], Value::Null);
 
     action(cx, &view, json!("show_settings"), None);
-    let s = data(cx, &view)["view"]["settings"].clone();
+    let s = data(cx, &view)["app"]["sheets"]["settings"].clone();
     assert_eq!(s["text_scale"], 120);
     assert_eq!(s["text_scale_text"], "120%");
     assert_eq!(
@@ -2807,14 +2913,18 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
 
     // The default definition's buttons: larger up to the end, where it
     // has no next step.
-    let larger = json!({"name": "set_text_scale", "value": "{{ $.view.settings.larger }}"});
+    let larger = json!({"name": "set_text_scale", "value": "{{ $.app.sheets.settings.larger }}"});
     action(cx, &view, larger.clone(), None);
     action(cx, &view, larger.clone(), None);
     assert_eq!(scale(cx), 150);
-    assert_eq!(data(cx, &view)["view"]["settings"]["larger"], Value::Null);
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved["text_scale"], 150);
-    // Reset: 100 matches the system and is not written.
+    assert_eq!(
+        data(cx, &view)["app"]["sheets"]["settings"]["larger"],
+        Value::Null
+    );
+    let saved =
+        || -> Value { serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap() };
+    assert_eq!(saved()["settings"]["text_scale"], 150);
+    // Reset: 100 matches the system.
     action(
         cx,
         &view,
@@ -2822,14 +2932,16 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
         None,
     );
     assert_eq!(scale(cx), 100);
-    assert_eq!(data(cx, &view)["view"]["settings"]["matches_system"], true);
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert!(saved.get("text_scale").is_none(), "{saved}");
+    assert_eq!(
+        data(cx, &view)["app"]["sheets"]["settings"]["matches_system"],
+        true
+    );
+    assert_eq!(saved()["settings"]["text_scale"], 100);
     // The Mac's text size is its own.
     assert_eq!(cx.update(|_, cx| TextSize::global(cx)), TextSize::default());
 
     action(cx, &view, json!("hide_settings"), None);
-    assert_eq!(data(cx, &view)["view"]["settings"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"], Value::Null);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2844,6 +2956,9 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     // A sheet (the new-session one, on a touch screen), a notice of the
     // window's own, and the rename sheet.
     view.update(cx, |v, _| v.touch = true);
+    if let Some(p) = view.read_with(cx, |v, _| v.test_platform.clone()) {
+        p.set_touch(true);
+    }
     action(
         cx,
         &view,
@@ -2857,7 +2972,7 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
         None,
     );
     let d = data(cx, &view);
-    assert_eq!(d["view"]["new_session"]["host"], "local");
+    assert_eq!(d["app"]["sheets"]["new_session"]["host"], "local");
     assert_eq!(view_notice(&d)["error"], true);
     assert_eq!(d["view"]["ui"]["status"], "ok");
     let engine = view.read_with(cx, |v, _| v.engine.clone().unwrap());
@@ -2896,7 +3011,7 @@ fn button_action(id: &str) -> ActionProp {
 fn press(cx: &mut VisualTestContext, view: &Entity<WindowView>, id: &str) {
     let prop = button_action(id);
     cx.update(|window, cx| view.update(cx, |v, cx| v.run_action(&prop, None, None, window, cx)));
-    cx.run_until_parked();
+    answered(cx, view);
 }
 
 /// The value the select `id` has.
@@ -2942,7 +3057,7 @@ fn definition_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-n");
     redraw(cx, &view);
     // No session open: no host is chosen, and Create starts nothing.
-    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "");
+    assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"]["host"], "");
     assert_eq!(select_value(cx, &view, "new-host"), "");
     press(cx, &view, "new-create");
     assert!(fake.log(|l| l.runs.is_empty()));
@@ -2955,7 +3070,7 @@ fn definition_keys(cx: &mut TestAppContext) {
         })
     });
     press(cx, &view, "new-create");
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     settle(cx, &view, "the new session", |v, _| {
         v.data()["session"]["id"] == "new1"
     });
@@ -2970,18 +3085,21 @@ fn definition_keys(cx: &mut TestAppContext) {
     // action: the sheet, the open session's host chosen in its select.
     cx.dispatch_action(super::NewSessionSheet);
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
+    assert_eq!(
+        data(cx, &view)["app"]["sheets"]["new_session"]["host"],
+        "local"
+    );
     assert_eq!(select_value(cx, &view, "new-host"), "local");
     // Esc cancels it.
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     assert_eq!(fake.log(|l| l.runs.len()), 1);
     // Again, and Create starts it on that host.
     cx.dispatch_action(super::NewSessionSheet);
     redraw(cx, &view);
     press(cx, &view, "new-create");
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     settle(cx, &view, "the second new session", |v, _| {
         v.data()["session"]["id"] == "new2"
     });
@@ -3108,7 +3226,7 @@ fn opening_a_sheet_sets_and_focuses_its_field(cx: &mut TestAppContext) {
     action(cx, &view, json!("begin_rename"), Some(row));
     redraw(cx, &view);
     let d = data(cx, &view);
-    assert_eq!(d["view"]["rename"]["label"], "Fix the build");
+    assert_eq!(d["app"]["sheets"]["rename"]["label"], "Fix the build");
     assert!(focused(cx, &view, "rename-title"));
     assert_eq!(input_text(cx, &view, "rename-title"), "Fix the build");
     let selected = view.read_with(cx, |v, cx| {
@@ -3203,9 +3321,9 @@ fn shown(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> String {
         .to_owned()
 }
 
-/// `$.view.nav.can_go_back`, what the Back buttons' `disabled` read.
+/// `$.app.nav.can_go_back`, what the Back buttons' `disabled` read.
 fn can_go_back(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> bool {
-    data(cx, view)["view"]["nav"]["can_go_back"] == true
+    data(cx, view)["app"]["nav"]["can_go_back"] == true
 }
 
 /// Sets the `parent` of the fake's row `host`/`id` (before the window
@@ -3384,7 +3502,7 @@ fn back_to_the_parent_and_keys(cx: &mut TestAppContext) {
         v.data()["session"]["id"] == row["id"]
     });
     settle(cx, &view, "its parent", |v, _| {
-        v.data()["view"]["nav"]["can_go_back"] == true
+        v.data()["app"]["nav"]["can_go_back"] == true
     });
     redraw(cx, &view);
     assert!(!focused(cx, &view, "input"));
@@ -3458,7 +3576,10 @@ fn back_without_a_parent_shows_the_list(cx: &mut TestAppContext) {
     );
     settle(cx, &view, "s1", |v, _| v.data()["session"]["id"] == "s1");
     redraw(cx, &view);
-    assert!(can_go_back(cx, &view), "compact: Back shows the list");
+    // Compact: Back (the compact one, enabled with a session open) shows
+    // the list.
+    assert!(!can_go_back(cx, &view), "no parent");
+    assert_eq!(data(cx, &view)["session"]["open"], true);
     assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
     action(cx, &view, json!("go_back"), None);
     assert!(view.read_with(cx, |v, _| v.drawer_shown()), "the list");
@@ -4218,13 +4339,13 @@ fn keys_do_not_reach_behind_a_sheet(cx: &mut TestAppContext) {
         None,
     );
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["rename"]["id"], "s1");
+    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"]["id"], "s1");
     // ⌘., ⌘N and ⌘[ (`shortcuts`).
     cx.simulate_keystrokes("cmd-. cmd-n cmd-[");
     idle(cx);
     let d = data(cx, &view);
-    assert_eq!(d["view"]["rename"]["id"], "s1");
-    assert_eq!(d["view"]["new_session"], Value::Null);
+    assert_eq!(d["app"]["sheets"]["rename"]["id"], "s1");
+    assert_eq!(d["app"]["sheets"]["new_session"], Value::Null);
     assert_eq!(d["session"]["id"], "s1");
     assert!(fake.log(|l| !l.writes.iter().any(|w| w["type"] == "abort")));
     // Closed, ⌘. interrupts again.
@@ -4254,7 +4375,10 @@ fn return_presses_a_sheets_default_button(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("cmd-n");
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
+    assert_eq!(
+        data(cx, &view)["app"]["sheets"]["new_session"]["host"],
+        "local"
+    );
     view.read_with(cx, |v, cx| {
         assert!(v.sheet_default_action(cx).is_some(), "Create is enabled")
     });
@@ -4262,7 +4386,7 @@ fn return_presses_a_sheets_default_button(cx: &mut TestAppContext) {
     settle(cx, &view, "the new session", |v, _| {
         v.data()["session"]["id"] == "new1"
     });
-    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     let runs = fake.log(|l| l.runs.clone());
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].host, "local");
@@ -4517,7 +4641,7 @@ fn a_compact_window_pushes_and_pops_sessions(cx: &mut TestAppContext) {
     let back_buttons = |cx: &mut VisualTestContext| {
         cx.update(|window, _| {
             let mut xs: Vec<f32> =
-                gpui_kit::base::test_support::find_all(window, &[], &"nav-go-back".into())
+                gpui_kit::base::test_support::find_all(window, &[], &"nav-go-back-compact".into())
                     .iter()
                     .map(|e| f32::from(e.bounds().origin.x))
                     .collect();
@@ -4770,7 +4894,7 @@ fn a_double_click_on_a_session_row_does_not_rename(cx: &mut TestAppContext) {
     settle(cx, &view, "s1", |v, _| v.data()["session"]["id"] == "s1");
     idle(cx);
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["view"]["rename"], Value::Null);
+    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
 }
 
 /// On a touch screen a long press on a row opens its context menu (a
@@ -4933,7 +5057,7 @@ fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext
     let drawn = |cx: &mut VisualTestContext, id: &'static str| {
         cx.update(|window, _| find(window, &[], &id.into()).map(|e| e.bounds()))
     };
-    let back = drawn(cx, "nav-go-back").expect("Back");
+    let back = drawn(cx, "nav-go-back-compact").expect("Back");
     assert!(back.origin.x < b.origin.x, "Back on the leading side");
 }
 

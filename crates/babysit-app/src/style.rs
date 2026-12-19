@@ -4,9 +4,7 @@
 //! everything concrete lives here. Colors follow the system appearance
 //! (light or dark) and the user's accent color.
 
-use babysit_app_core::ui::data::{
-    DEFAULT_TEXT_SCALE, TextSizeData, is_text_scale, next_text_scale,
-};
+use babysit_app_core::ui::data::{DEFAULT_TEXT_SCALE, is_text_scale};
 use babysit_app_core::ui::{Surface, TextStyle, Tint};
 use gpui_kit::component::Theme;
 use gpui_kit::*;
@@ -242,10 +240,6 @@ pub const ROW_HEIGHT: f32 = 28.;
 
 /// The body text size by default, in points.
 pub const DEFAULT_TEXT_SIZE: f32 = 13.;
-/// The body text sizes ⌘+ and ⌘- step through (as in Mail and Terminal,
-/// whole points up to 16, then 2 pt steps).
-const TEXT_SIZES: [f32; 9] = [10., 11., 12., 13., 14., 15., 16., 18., 20.];
-
 /// The window's text size: the body size every role is scaled from. Text
 /// fields and menus (GPUI Kit's rem-sized controls) follow through the
 /// theme's font size.
@@ -264,43 +258,6 @@ impl TextSize {
     /// The window's text size (the default before one is set).
     pub fn global(cx: &App) -> Self {
         cx.try_global::<TextSize>().copied().unwrap_or_default()
-    }
-
-    /// `size` limited to the sizes there are steps for.
-    pub fn clamped(size: f32) -> Self {
-        let (min, max) = (TEXT_SIZES[0], TEXT_SIZES[TEXT_SIZES.len() - 1]);
-        Self(if size.is_finite() {
-            size.clamp(min, max)
-        } else {
-            DEFAULT_TEXT_SIZE
-        })
-    }
-
-    /// The next step up, or this size at the largest.
-    pub fn bigger(self) -> Self {
-        Self(
-            TEXT_SIZES
-                .iter()
-                .copied()
-                .find(|s| *s > self.0 + 0.01)
-                .unwrap_or(self.0),
-        )
-    }
-
-    /// The next step down, or this size at the smallest.
-    pub fn smaller(self) -> Self {
-        Self(
-            TEXT_SIZES
-                .iter()
-                .rev()
-                .copied()
-                .find(|s| *s < self.0 - 0.01)
-                .unwrap_or(self.0),
-        )
-    }
-
-    pub fn is_default(self) -> bool {
-        (self.0 - DEFAULT_TEXT_SIZE).abs() < 0.01
     }
 
     /// How much larger than the default every text role is.
@@ -350,26 +307,6 @@ impl TextScale {
     /// The factor the system's sizes are multiplied by.
     pub fn factor(self) -> f32 {
         f32::from(self.0) / 100.
-    }
-}
-
-/// The text size as the Settings sheet shows it: points of
-/// [`TextSize`] on the Mac, percent of [`TextScale`] on iOS.
-pub fn text_size_data(size: TextSize, scale: TextScale) -> TextSizeData {
-    if cfg!(target_os = "ios") {
-        TextSizeData {
-            text: format!("{}%", scale.0),
-            smaller: next_text_scale(scale.0, false).is_some(),
-            larger: next_text_scale(scale.0, true).is_some(),
-            normal: scale == TextScale::default(),
-        }
-    } else {
-        TextSizeData {
-            text: format!("{} pt", size.0.round()),
-            smaller: size.smaller() != size,
-            larger: size.bigger() != size,
-            normal: size.is_default(),
-        }
     }
 }
 
@@ -962,7 +899,7 @@ pub fn apply_appearance(accent: Accent, window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_TEXT_SIZE, TextScale, TextSize, installed, text_size_data};
+    use super::{TextScale, TextSize, installed};
 
     #[test]
     fn only_installed_fonts_are_used() {
@@ -972,21 +909,6 @@ mod tests {
         assert_eq!(installed(None, &families), None);
         // Before the families are listed.
         assert_eq!(installed(Some("Lato"), &[]), None);
-    }
-
-    #[cfg(not(target_os = "ios"))]
-    #[test]
-    fn the_mac_text_size_is_shown_in_points() {
-        let d = text_size_data(TextSize(13.), TextScale(150));
-        assert_eq!(
-            (d.text.as_str(), d.smaller, d.larger, d.normal),
-            ("13 pt", true, true, true)
-        );
-        let d = text_size_data(TextSize(20.), TextScale(100));
-        assert_eq!(
-            (d.text.as_str(), d.smaller, d.larger, d.normal),
-            ("20 pt", true, false, false)
-        );
     }
 
     #[test]
@@ -1000,20 +922,7 @@ mod tests {
     }
 
     #[test]
-    fn text_size_steps_and_limits() {
-        let d = TextSize::default();
-        assert!(d.is_default());
-        assert_eq!(d.bigger(), TextSize(14.));
-        assert_eq!(d.smaller(), TextSize(12.));
-        assert_eq!(TextSize(16.).bigger(), TextSize(18.));
-        assert_eq!(TextSize(20.).bigger(), TextSize(20.));
-        assert_eq!(TextSize(10.).smaller(), TextSize(10.));
-        // Sizes between steps go to the next step.
-        assert_eq!(TextSize(13.5).bigger(), TextSize(14.));
-        assert_eq!(TextSize(13.5).smaller(), TextSize(13.));
-        assert_eq!(TextSize::clamped(50.), TextSize(20.));
-        assert_eq!(TextSize::clamped(2.), TextSize(10.));
-        assert_eq!(TextSize::clamped(f32::NAN), TextSize(DEFAULT_TEXT_SIZE));
+    fn text_size_scales_every_role() {
         assert!((TextSize(26.).scale() - 2.).abs() < 1e-6);
     }
 }

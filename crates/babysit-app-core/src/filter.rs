@@ -475,6 +475,11 @@ pub struct SavedState {
     /// [`SavedCollapsible::KEPT`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub collapsibles: Vec<SavedCollapsible>,
+    /// The app's settings (`$.app.settings`): the text size and fonts.
+    /// `None` in a state file of a version that kept them in
+    /// `settings.json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<crate::ui::data::AppSettings>,
 }
 
 /// A collapsible the user toggled on a session's page, as saved in the
@@ -543,6 +548,7 @@ impl SavedState {
             "hidden_hosts",
             "show_quiet_records",
             "collapsibles",
+            "settings",
         ];
         known.extend(Self::RETIRED_FIELDS);
         let mut dropped = unknown_keys(&fields, &known, "");
@@ -583,6 +589,13 @@ impl SavedState {
             .unwrap_or_default(),
             collapsibles: field(&fields, "collapsibles", "collapsibles", &mut dropped)
                 .unwrap_or_default(),
+            settings: field::<crate::ui::data::AppSettings>(
+                &fields,
+                "settings",
+                "settings",
+                &mut dropped,
+            )
+            .map(crate::ui::data::AppSettings::normalized),
         };
         Ok((state, dropped))
     }

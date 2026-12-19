@@ -99,6 +99,23 @@ action_kinds! {
     DismissNotice = "dismiss_notice",
     SetView = "set_view",
     LoadEarlier = "load_earlier",
+    GoBack = "go_back",
+    BeginNewSession = "begin_new_session",
+    CancelNewSession = "cancel_new_session",
+    BeginRename = "begin_rename",
+    BeginRenameHost = "begin_rename_host",
+    CancelRename = "cancel_rename",
+    ShowSettings = "show_settings",
+    HideSettings = "hide_settings",
+    MakeTextBigger = "make_text_bigger",
+    MakeTextSmaller = "make_text_smaller",
+    MakeTextNormalSize = "make_text_normal_size",
+    SetTextScale = "set_text_scale",
+    SetFont = "set_font",
+    CheckForUpdates = "check_for_updates",
+    ApplyUpdate = "apply_update",
+    DismissUpdate = "dismiss_update",
+    CopyText = "copy_text",
 }
 
 impl ActionKind {
@@ -149,7 +166,27 @@ impl ActionKind {
             | K::Flush
             | K::DismissNotice
             | K::SetView
-            | K::LoadEarlier => false,
+            | K::LoadEarlier
+            // The app's own state: sheets, settings, the app update, the
+            // clipboard. (`begin_new_session` that starts a session at
+            // once runs as `new_session`, with its guard.)
+            | K::GoBack
+            | K::BeginNewSession
+            | K::CancelNewSession
+            | K::BeginRename
+            | K::BeginRenameHost
+            | K::CancelRename
+            | K::ShowSettings
+            | K::HideSettings
+            | K::MakeTextBigger
+            | K::MakeTextSmaller
+            | K::MakeTextNormalSize
+            | K::SetTextScale
+            | K::SetFont
+            | K::CheckForUpdates
+            | K::ApplyUpdate
+            | K::DismissUpdate
+            | K::CopyText => false,
         }
     }
 }
@@ -360,6 +397,14 @@ impl Engine {
                     .then(|| Refusal::quiet("retry_outbox: the session takes no messages"))
             }),
             K::SetView | K::LoadEarlier => self.no_session(),
+            K::GoBack => self.no_session().or_else(|| {
+                self.go_back_target()
+                    .is_none()
+                    .then(|| Refusal::quiet("go_back: the open session has no listed parent"))
+            }),
+            K::CheckForUpdates => self.check_refusal().map(Refusal::quiet),
+            K::ApplyUpdate => self.apply_refusal().map(Refusal::error),
+            K::DismissUpdate => self.dismiss_update_refusal().map(Refusal::error),
             K::OpenSession
             | K::OpenLink
             | K::OpenAdjacentSession
@@ -380,7 +425,20 @@ impl Engine {
             | K::Reconnect
             | K::NetworkChanged
             | K::Flush
-            | K::DismissNotice => None,
+            | K::DismissNotice
+            | K::BeginNewSession
+            | K::CancelNewSession
+            | K::BeginRename
+            | K::BeginRenameHost
+            | K::CancelRename
+            | K::ShowSettings
+            | K::HideSettings
+            | K::MakeTextBigger
+            | K::MakeTextSmaller
+            | K::MakeTextNormalSize
+            | K::SetTextScale
+            | K::SetFont
+            | K::CopyText => None,
         }
     }
 
