@@ -701,7 +701,8 @@ refused.
   neither key, from the composer's round Stop button (`touch-stop`, shown
   while `$.session.can_abort`, before Send). A confirming
   `stop_session` less than 500 ms after the first is ignored (the second
-  click of a double-click); the Stop stays pending.
+  click of a double-click); the Stop stays pending. `stop_session` with
+  `"confirmed": true` kills at once, without asking.
 - **Data model**: `$.sessions` (the sidebar, divided as `$.group_by`
   says: `host` (the default; `$.group_by_host` true), a `host` item per
   host, then its filtered `session` rows by kind, each kind in
@@ -841,7 +842,12 @@ refused.
   down 60 s (it is still tried again);
   busy, `notices`: the engine's notices, newest first, at most 3, each
   with `key`, `id`, `level`, `error`, `warning` and `text`, until
-  dismissed; pending Stop), `$.input.<id>` (controls) and
+  dismissed; pending Stop), `$.actions.<name>` (every engine action,
+  by name, as `{enabled, reason}`: whether it can run now, and why not,
+  the error it is refused with; the engine decides it from its state
+  alone, so an enabled action may still be refused for its arguments,
+  e.g. a model not offered; window-only actions are not there),
+  `$.input.<id>` (controls) and
   `$.view`, the window's own state: `toasts` (see Toasts), the open `new_session`, `rename` and
   `rename_host` sheets,
   `update` (a verified app update with `version`, `state` (`ready`,

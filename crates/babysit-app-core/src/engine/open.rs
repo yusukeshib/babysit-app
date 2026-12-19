@@ -1838,9 +1838,9 @@ impl Engine {
 
     /// Sends a command to the open (deck) session on the live path: the
     /// driver writes it to the attachment, and the reply comes once it did
-    /// (or failed to). Refused, never queued, while the session is not live
-    /// (connecting, reconnecting, exited) or read-only (nothing is ever
-    /// written to a read-only session), and a prompt while the outbox has
+    /// (or failed to). Refused, never queued, while the live path does not
+    /// take commands ([`Self::live_refusal`]; the actions' guards refuse
+    /// those that take only it then), and a prompt while the outbox has
     /// unsent entries for the session (see [`super::outbox`]), which it
     /// would overtake. A refusal or failure
     /// is a warning notice (`$.deck.notices`, a toast) and the action's
@@ -1867,20 +1867,16 @@ impl Engine {
 
     /// Sends a raw command in the open session's agent's format (see
     /// [`super::Action::SendRpc`]) on the live path ([`Self::send`]).
+    /// (Its guard needs an agent taking raw commands, and the live path.)
     pub(super) fn send_rpc(&mut self, rpc: Value, reply: Reply) {
-        if let Some(text) = self.unsupported(|c| c.raw_commands, "raw commands") {
-            return self.done(reply, Err(text));
-        }
         self.send(AgentCommand::Raw(&rpc), reply);
     }
 
     /// Switches the open session's model (see
     /// [`super::Action::SetModel`]) on the live path ([`Self::send`]):
-    /// only to a model its agent offers now.
+    /// only to a model its agent offers now. (Its guard needs an agent
+    /// taking model changes, and the live path.)
     pub(super) fn set_model(&mut self, value: &str, reply: Reply) {
-        if let Some(text) = self.unsupported(|c| c.set_model, "model changes") {
-            return self.done(reply, Err(text));
-        }
         if self.offered().is_some_and(|s| !s.offers_model(value)) {
             let text = format!("model `{value}` is not offered: not sent");
             self.notify(NoticeLevel::Warning, text.clone());
@@ -1892,9 +1888,6 @@ impl Engine {
     /// Switches the open session's thinking level (see
     /// [`super::Action::SetThinking`]), as [`Self::set_model`].
     pub(super) fn set_thinking(&mut self, value: &str, reply: Reply) {
-        if let Some(text) = self.unsupported(|c| c.set_thinking, "thinking level changes") {
-            return self.done(reply, Err(text));
-        }
         if self.offered().is_some_and(|s| !s.offers_thinking(value)) {
             let text = format!("thinking level `{value}` is not offered: not sent");
             self.notify(NoticeLevel::Warning, text.clone());
@@ -1903,15 +1896,11 @@ impl Engine {
         self.send(AgentCommand::SetThinking { value }, reply);
     }
 
-    /// What the open session's agent offers to switch to, when the live
-    /// path would take a command (otherwise [`Self::submit`] says why it
-    /// does not: read-only, keyed sends only, not connected).
+    /// What the open session's agent offers to switch to (the guards of
+    /// `set_model` and `set_thinking` let them run only while the live
+    /// path takes commands).
     fn offered(&self) -> Option<crate::agent::ModelSettingsData> {
-        let open = self
-            .open
-            .as_ref()
-            .filter(|o| o.conn.control && !o.conn.keyed && o.conn.is_live())?;
-        Some(open.transcript.model_settings())
+        Some(self.open.as_ref()?.transcript.model_settings())
     }
 
     /// `cmd` in the open session's agent's format, with command id `id`
@@ -1932,36 +1921,15 @@ impl Engine {
         Ok((agent, encoded))
     }
 
-    /// Why the open session, controlled, does not take `what` (its agent's
-    /// [`Capabilities`](crate::agent::Capabilities) lack it): a warning
-    /// notice too. A session that is not controlled is refused as
-    /// read-only by [`Self::submit`] instead.
-    fn unsupported(
-        &mut self,
-        takes: impl Fn(crate::agent::Capabilities) -> bool,
-        what: &str,
-    ) -> Option<String> {
-        let open = self.open.as_ref().filter(|o| o.conn.class.controlled())?;
-        let class = open.conn.class;
-        if takes(class.capabilities()) {
-            return None;
-        }
-        let text = format!("{} sessions take no {what}: not sent", class.label());
-        self.notify(NoticeLevel::Warning, text.clone());
-        Some(text)
-    }
-
     /// Answers the open session's pending dialog `request_id` (see
     /// [`super::Action::AnswerDialog`]) through the outbox (see
     /// [`super::outbox`]), or on the live path where the outbox does not
     /// take it. A dialog that is not shown, no longer pending, already
     /// being answered (its answer not sent yet) or of a method that does
-    /// not take `answer` is refused (a warning notice), as the live path
-    /// refuses any command when the session is not connected.
+    /// not take `answer` is refused (a warning notice). (Its guard needs
+    /// an agent taking dialog answers, a dialog that waits, and the outbox
+    /// or the live path.)
     pub(super) fn answer_dialog(&mut self, request_id: String, answer: Answer, reply: Reply) {
-        if let Some(text) = self.unsupported(|c| c.dialogs, "dialog answers") {
-            return self.done(reply, Err(text));
-        }
         let refused = match self
             .open
             .as_ref()
@@ -2116,27 +2084,33 @@ impl Engine {
     }
 
     /// Gives a command (encoded) to the open deck session's driver; the
-    /// receiver says whether it was written. Refused (see [`Self::send`])
-    /// with the error, shown as a warning notice when a session is open.
+    /// receiver says whether it was written. Refused (see [`Self::send`]
+    /// and [`Self::live_refusal`]) with the error, shown as a warning
+    /// notice when a session is open.
     fn submit(&mut self, cmd: &Value) -> Result<oneshot::Receiver<Result<(), String>>, String> {
-        let Some(open) = self.open.as_mut() else {
+        let Some(open) = self.open.as_ref() else {
             return Err("no session is open: not sent".into());
         };
         let ty = open.transcript.agent().command_name(cmd);
+        if let Some(refused) = self.live_refusal(&ty) {
+            self.notify(NoticeLevel::Warning, refused.clone());
+            return Err(refused);
+        }
+        let Some(open) = self.open.as_ref() else {
+            return Err("no session is open: not sent".into());
+        };
         let refused = match &open.body {
             // A one-off keyed send (an interrupt): never queued, as one
             // written late would end a later run; the key (the command's
             // `request_id`) keeps babysit's own retry of it idempotent.
-            _ if open.conn.keyed && open.conn.is_live() => {
+            _ if open.conn.keyed => {
                 let session = open.session.clone();
                 let key = cmd
                     .get("request_id")
                     .and_then(Value::as_str)
                     .map_or_else(live_key, str::to_owned);
                 let line = cmd.to_string();
-                let Some(transport) = self.transport.clone() else {
-                    return Err(format!("no transport: {ty} not sent"));
-                };
+                let transport = self.guarded_transport();
                 let (tx, rx) = oneshot::channel();
                 self.spawn_task(|weak| async move {
                     let r = match transport.send_keyed(&session, &key, &line).await {
@@ -2162,13 +2136,6 @@ impl Engine {
                 .detach();
                 return Ok(rx);
             }
-            _ if open.conn.keyed => {
-                format!("not connected ({}): {ty} not sent", open.conn.status().1)
-            }
-            _ if !open.conn.control => format!("read-only session: {ty} not sent"),
-            _ if !open.conn.is_live() => {
-                format!("not connected ({}): {ty} not sent", open.conn.status().1)
-            }
             Body::Deck { commands, .. } => {
                 let (command, written) = Command::new(cmd.clone());
                 match commands.unbounded_send(command) {
@@ -2176,6 +2143,7 @@ impl Engine {
                     Err(_) => format!("not connected: {ty} not sent"),
                 }
             }
+            // `live_refusal` refused these already.
             Body::Replay(_) | Body::Process(_) => format!("not connected: {ty} not sent"),
         };
         self.notify(NoticeLevel::Warning, refused.clone());
@@ -2187,17 +2155,12 @@ impl Engine {
     /// interrupts the run ([`AgentCommand::Abort`], also when taking the
     /// queue fails), as pi's TUI does on Esc (an interrupt alone would go
     /// on with the queued messages). Replies with the texts taken (see
-    /// [`super::Action::Abort`] and [`super::Action::Dequeue`]).
+    /// [`super::Action::Abort`] and [`super::Action::Dequeue`]). (Their
+    /// guards need an agent taking them, and the live path.)
     pub(super) fn take_queue(&mut self, abort: bool, reply: Reply) {
         // An agent that takes the queue back is asked to first; one that
         // only interrupts (Claude: what was written mid-turn stays and runs
         // after the interrupt) only interrupts, and answers no texts.
-        let takes = |c: crate::agent::Capabilities| {
-            if abort { c.abort } else { c.dequeue }
-        };
-        if let Some(text) = self.unsupported(takes, "interrupts") {
-            return self.done(reply, Err(text));
-        }
         let dequeue = self
             .open
             .as_ref()

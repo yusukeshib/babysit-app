@@ -557,6 +557,7 @@ impl Checker {
         | ActionSpec::StopSession {
             host: None,
             session: Some(_),
+            ..
         }
         | ActionSpec::BeginRename {
             host: None,
