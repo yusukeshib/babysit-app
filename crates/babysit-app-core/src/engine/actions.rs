@@ -168,22 +168,29 @@ impl Engine {
         self.done(reply, r.map(|()| json!({})));
     }
 
+    /// The transport of an action whose guard needs one (see
+    /// [`super::guard`]): it ran, so there is one.
+    pub(super) fn guarded_transport(&self) -> SharedTransport {
+        self.transport
+            .clone()
+            .expect("the action's guard needs a transport")
+    }
+
     /// Drops a Stop waiting for its confirmation.
     pub(super) fn cancel_pending_stop(&mut self) {
         self.pending_stop = None;
     }
 
     /// Sets (or with `None` removes) `session`'s title. A session renamed
-    /// here is never titled from a prompt afterwards.
+    /// here is never titled from a prompt afterwards. (Its guard needs a
+    /// transport.)
     pub(super) fn rename_session(
         &mut self,
         session: SessionRef,
         title: Option<String>,
         reply: Reply,
     ) {
-        let Some(transport) = self.transport.clone() else {
-            return self.fail_reply(reply, "cannot rename sessions here (no transport)");
-        };
+        let transport = self.guarded_transport();
         let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
         self.titled.insert(session.clone());
         self.spawn_task(|weak| async move {
@@ -237,15 +244,10 @@ impl Engine {
     /// opens it (New Session starts pi only, see
     /// [`sessions::new_session_spec`]). The session gets an id of the app's own (`run --id`), so
     /// a `run` whose answer was lost is repeated with it (see
-    /// [`run_once`]): it never starts two sessions.
+    /// [`run_once`]): it never starts two sessions. (Its guard needs a
+    /// transport and no started action in progress.)
     pub(super) fn new_session(&mut self, host: String, reply: Reply) {
-        let Some(transport) = self.transport.clone() else {
-            return self.fail_reply(reply, "cannot start sessions here (no transport)");
-        };
-        if let Some(busy) = &self.busy {
-            let text = format!("busy: {busy}");
-            return self.fail_reply(reply, text);
-        }
+        let transport = self.guarded_transport();
         let spec = sessions::new_session_spec(&host);
         let class = SessionClass::Agent {
             agent: AgentId::Pi,
@@ -291,17 +293,14 @@ impl Engine {
     /// first: a sooner one is the second click of a double-click, and is
     /// ignored (the Stop stays pending). While it waits,
     /// `$.deck.confirm_stop` names it (the default definition asks in a
-    /// sheet).
-    pub(super) fn stop_session(&mut self, session: SessionRef, reply: Reply) {
-        let Some(transport) = self.transport.clone() else {
-            return self.fail_reply(reply, "cannot stop sessions here (no transport)");
-        };
-        if let Some(busy) = &self.busy {
-            let text = format!("busy: {busy}");
-            return self.fail_reply(reply, text);
-        }
+    /// sheet). `confirmed`: the caller asked already; killed at once,
+    /// as by a confirming call. (Its guard needs a transport and no
+    /// started action in progress.)
+    pub(super) fn stop_session(&mut self, session: SessionRef, confirmed: bool, reply: Reply) {
+        let transport = self.guarded_transport();
         let pending = self.pending_stop.as_ref().filter(|p| p.session == session);
         match pending {
+            _ if confirmed => {}
             // The second click of a double-click.
             Some(p) if p.at.elapsed() < CONFIRM_DELAY => {
                 return self.done(reply, Ok(json!({"confirm": true})));

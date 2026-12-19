@@ -259,6 +259,10 @@ pub enum ActionSpec {
         /// Session id. Default: the template item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
+        /// `true`: the user confirmed already; the session is killed at
+        /// once, without a confirming Stop.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirmed: bool,
     },
     /// Drop a Stop waiting for its confirmation (`$.deck.confirm_stop`).
     /// Any other action drops it too.
@@ -1054,7 +1058,7 @@ impl ActionSpec {
         };
         // A `host` names the host of a `session`: alone it is ignored.
         if let ActionSpec::OpenSession { host, session }
-        | ActionSpec::StopSession { host, session }
+        | ActionSpec::StopSession { host, session, .. }
         | ActionSpec::BeginRename { host, session, .. }
         | ActionSpec::RenameSession { host, session, .. } = self
             && host.is_some()
@@ -1435,11 +1439,14 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             },
         }),
         ActionSpec::CancelNewSession {} => Local(LocalAction::CancelNewSession),
-        ActionSpec::StopSession { host, .. } => {
+        ActionSpec::StopSession {
+            host, confirmed, ..
+        } => {
             let s = target_or_open(host, "no session is open")?;
             Engine(Action::StopSession {
                 host: s.host,
                 id: s.id,
+                confirmed: *confirmed,
             })
         }
         ActionSpec::CancelStop {} => Engine(Action::CancelStop),
@@ -2027,6 +2034,7 @@ mod tests {
         let stop = |host: &str, id: &str| Action::StopSession {
             host: host.into(),
             id: id.into(),
+            confirmed: false,
         };
 
         assert_eq!(

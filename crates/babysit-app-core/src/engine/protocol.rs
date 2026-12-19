@@ -111,9 +111,14 @@ pub enum Action {
     /// in between, at least [`super::CONFIRM_DELAY`] after the first (an earlier one is the second
     /// click of a double-click and is ignored). The first call sets
     /// `$.deck.confirm_stop` (the default definition's confirmation sheet).
+    /// `confirmed`: the caller has asked already (a CLI's `--yes`): the
+    /// session is killed at once, as by a confirming call, without a
+    /// first one and its delay.
     StopSession {
         host: String,
         id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirmed: bool,
     },
     /// Drop a Stop waiting for its confirmation (`$.deck.confirm_stop`).
     CancelStop,
@@ -335,53 +340,10 @@ pub enum Action {
 
 impl Action {
     /// The action writes to, starts, stops or renames a session: an engine
-    /// that only observes (`ui render --live`) refuses it. Every action is
-    /// classified here, without a catch-all, so a new one must be.
+    /// that only observes (`ui render --live`) refuses it (see
+    /// [`super::ActionKind::writes_session`]).
     pub fn writes_session(&self) -> bool {
-        match self {
-            Action::NewSession { .. }
-            | Action::StopSession { .. }
-            | Action::RenameSession { .. }
-            | Action::SendPrompt { .. }
-            | Action::Abort { .. }
-            | Action::Dequeue { .. }
-            | Action::SendRpc { .. }
-            | Action::SetModel { .. }
-            | Action::SetThinking { .. }
-            | Action::AnswerDialog { .. }
-            | Action::RetryOutbox { .. }
-            // Writes the host's label (`babysit host-label`).
-            | Action::RenameHost { .. } => true,
-            // Reading sessions, and the app's own state (the filter,
-            // collapsed hosts are in `state.json`).
-            Action::OpenSession { .. }
-            | Action::OpenLink { .. }
-            | Action::OpenAdjacentSession { .. }
-            | Action::RestoreSession
-            | Action::CancelStop
-            // Takes an entry out of the outbox; writes nothing.
-            | Action::CancelOutbox { .. }
-            | Action::SetFilter { .. }
-            | Action::ToggleFilter { .. }
-            | Action::ResetFilter
-            | Action::ToggleHost { .. }
-            | Action::SetGroupBy { .. }
-            | Action::SetSortBy { .. }
-            | Action::ToggleGroup { .. }
-            | Action::SetCollapsible { .. }
-            | Action::HideHost { .. }
-            | Action::ShowHost { .. }
-            | Action::ShowQuietRecords { .. }
-            | Action::ToggleQuietRecords
-            | Action::AddHost { .. }
-            | Action::Reconnect
-            | Action::NetworkChanged
-            // The app's own store, not a session.
-            | Action::Flush
-            | Action::DismissNotice { .. }
-            | Action::SetView { .. }
-            | Action::LoadEarlier { .. } => false,
-        }
+        self.kind().writes_session()
     }
 
     /// The session an action on the open session names.
@@ -597,6 +559,15 @@ mod tests {
                 Action::StopSession {
                     host: "local".into(),
                     id: "x".into(),
+                    confirmed: false,
+                },
+            ),
+            (
+                json!({"name": "stop_session", "host": "local", "id": "x", "confirmed": true}),
+                Action::StopSession {
+                    host: "local".into(),
+                    id: "x".into(),
+                    confirmed: true,
                 },
             ),
             (
@@ -761,11 +732,41 @@ mod tests {
                 },
             ),
         ];
+        let mut kinds = std::collections::BTreeSet::new();
         for (json, expected) in cases {
             assert_eq!(action(json.clone()), expected, "{json}");
             // And back to the same JSON.
             assert_eq!(serde_json::to_value(&expected).unwrap(), json);
+            // Its kind has its name.
+            assert_eq!(expected.kind().name(), json["name"], "{json}");
+            kinds.insert(expected.kind());
         }
+        // The kinds of the actions without arguments, and of those the
+        // cases above leave out.
+        for json in [
+            json!({"name": "open_adjacent_session", "direction": "next"}),
+            json!({"name": "rename_session", "host": "local", "id": "x"}),
+            json!({"name": "restore_session"}),
+            json!({"name": "set_model", "host": "local", "id": "x", "value": "m"}),
+            json!({"name": "set_thinking", "host": "local", "id": "x", "value": "t"}),
+            json!({"name": "set_sort_by", "value": "label"}),
+            json!({"name": "set_collapsible", "host": "local", "id": "x", "key": "k", "open": true}),
+            json!({"name": "add_host", "host": "ts://h"}),
+            json!({"name": "show_quiet_records", "shown": true}),
+            json!({"name": "toggle_quiet_records"}),
+            json!({"name": "reconnect"}),
+            json!({"name": "network_changed"}),
+            json!({"name": "flush"}),
+        ] {
+            let a = action(json.clone());
+            assert_eq!(a.kind().name(), json["name"], "{json}");
+            kinds.insert(a.kind());
+        }
+        // Every kind, so every name was checked.
+        assert_eq!(
+            kinds.into_iter().collect::<Vec<_>>(),
+            super::super::ActionKind::ALL.to_vec()
+        );
         // Required arguments.
         for bad in [
             json!({"name": "open_session", "host": "local"}),

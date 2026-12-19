@@ -335,6 +335,7 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
         Action::StopSession {
             host: pi.host.clone(),
             id: pi.id.clone(),
+            confirmed: false,
         },
     )
     .unwrap();

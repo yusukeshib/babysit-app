@@ -47,6 +47,7 @@ pub const DEFAULT_DEFINITION: &str = include_str!("default.json");
 /// Top-level names under `$`. The engine builds all but `input` and
 /// `view`, which are the window's.
 pub const DATA_ROOTS: &[&str] = &[
+    "actions",
     "session",
     "current",
     "children",

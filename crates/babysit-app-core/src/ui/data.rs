@@ -135,6 +135,13 @@ pub struct DataModel {
     hidden_hosts: Vec<HiddenHostItem>,
     /// Session list and action status.
     deck: DeckData<'static>,
+    /// Whether each engine action can run now, by name (`enabled`), and
+    /// why not (`reason`, the error it is refused with). The engine
+    /// decides it from its state alone: an action it allows may still be
+    /// refused for its arguments (a model not offered, another session
+    /// than the open one). Window-only actions (sheets, text size, ...)
+    /// are not here.
+    actions: crate::engine::ActionsData,
     /// The window's own state: its sheets, its toasts, the app update,
     /// the definition's load status and the history of sessions shown (set
     /// by the window; the engine never sees it).
@@ -1196,6 +1203,8 @@ mod tests {
             "$.input.anything",
             "$.log.lines[3].text",
             "$.view.ui.errors[0].pointer",
+            "$.actions.send_prompt.enabled",
+            "$.actions.stop_session.reason",
         ] {
             assert_eq!(resolve(ok), Ok(()), "{ok}");
         }
@@ -1212,6 +1221,10 @@ mod tests {
         assert_eq!(
             unknown("$.session.can_stopp"),
             (1, "can_stopp".into(), Some("can_stop".into()))
+        );
+        assert_eq!(
+            unknown("$.actions.send_promt.enabled"),
+            (1, "send_promt".into(), Some("send_prompt".into()))
         );
         assert_eq!(
             unknown("$.current.items[0].tool_nam"),

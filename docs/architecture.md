@@ -95,6 +95,16 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     window shows as toasts; the open session's connection state is its
     header's (`$.session.status_text`, `$.session.connection_note`), and
     only its exit is a notice in its transcript, besides pi's own.
+    `guard` decides whether each action can run now, from the engine's
+    state alone (a transport, not busy, the open session's agent taking
+    it, a connection that takes it, a waiting dialog, outbox entries,
+    not an engine that only observes), one guard per kind of action. The
+    same guard makes `$.actions.<name>` (`enabled`, `reason`) and the
+    refusal of an action that cannot run, with that reason as its
+    error, after the check that it names the open session; handlers
+    check only their arguments. Some `$.session.can_*` flags are built
+    from the guards (`can_abort`, `can_set_model`, `can_set_thinking`);
+    every engine test checks each action's outcome against its guard.
   - `engine::protocol`: the in-process API of `EngineHandle`: requests
     (`state`, `action`, `uses`), each with one response, and the events of
     `EngineHandle::subscribe`. A subscription gets a snapshot,

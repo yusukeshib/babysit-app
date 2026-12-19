@@ -77,7 +77,10 @@
 //! changed), and for the item kind `extension_ui` renamed `request`
 //! (nothing else changed), and for the sidebar grouped by parent
 //! (`$.group_by_host` before and `$.group_by_parent` after
-//! `$.group_by_kind`; nothing else changed).
+//! `$.group_by_kind`; nothing else changed), and for the actions' guards
+//! (`$.actions` after `$.deck`, and the failed action's notice, a
+//! `send_rpc` refused by its guard, names no command: `read-only session:
+//! command not sent`; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 
