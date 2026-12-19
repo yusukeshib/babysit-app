@@ -20,8 +20,8 @@
 # target/ios/babysit.ipa from it and uploads that.
 #
 # Version: BABYSIT_APP_VERSION (CFBundleShortVersionString) and
-# BABYSIT_APP_BUILD_NUMBER (CFBundleVersion). Without them: 0.1.<N> and <N>,
-# N = `git rev-list --count HEAD`, as the Mac release. --upload checks that
+# BABYSIT_APP_BUILD_NUMBER (CFBundleVersion). Without them: the Cargo.toml
+# workspace version and `git rev-list --count HEAD`, as the Mac release. --upload checks that
 # the app has them. App Store Connect takes each version and build number
 # once.
 #
@@ -85,9 +85,8 @@ $check && exit 0
 [ "$(uname -s)" = Darwin ] || die "macOS only"
 
 if ! set_ BABYSIT_APP_VERSION; then
-  n=$(git rev-list --count HEAD)
-  BABYSIT_APP_VERSION=0.1.$n
-  BABYSIT_APP_BUILD_NUMBER=${BABYSIT_APP_BUILD_NUMBER:-$n}
+  BABYSIT_APP_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  BABYSIT_APP_BUILD_NUMBER=${BABYSIT_APP_BUILD_NUMBER:-$(git rev-list --count HEAD)}
 fi
 set_ BABYSIT_APP_BUILD_NUMBER || die "BABYSIT_APP_VERSION is set without BABYSIT_APP_BUILD_NUMBER"
 export BABYSIT_APP_VERSION BABYSIT_APP_BUILD_NUMBER

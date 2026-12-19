@@ -1,10 +1,12 @@
 name: Release
 
-# Every push to main whose CI run succeeds publishes v0.1.<N> (N = commits
-# on main) as a GitHub Release with a signed, notarized and stapled DMG for
-# Apple silicon: installed apps offer it as an update, so a commit that
-# fails CI is never published. The same version of the iOS app goes to
-# TestFlight. Pull requests that change the release tooling or what the
+# A push to main whose CI run succeeds and whose Cargo.toml workspace
+# version has no tag yet (a version bump) publishes v<version> as a GitHub
+# Release with a signed, notarized and stapled DMG for Apple silicon:
+# installed apps offer it as an update, so a commit that fails CI is never
+# published. Other pushes publish nothing. The same version of the iOS app
+# goes to TestFlight. The build number (CFBundleVersion) is the number of
+# commits on main, which only grows, as App Store Connect requires. Pull requests that change the release tooling or what the
 # builds depend on build an unsigned DMG and an unsigned iOS app to check
 # that the builds and packaging still work, as does a manual run.
 
@@ -69,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 0 # the version counts every commit on main
+          fetch-depth: 0 # the build number counts every commit on main
           persist-credentials: false
 
       # `latest`: CI runs of two pushes can finish out of order; an older
@@ -80,11 +82,16 @@ jobs:
         env:
           PUBLISHING: ${{ github.event_name == 'workflow_run' }}
         run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Cargo.toml version '$version' is not MAJOR.MINOR.PATCH"
+            exit 1
+          fi
           n=$(git rev-list --count HEAD)
-          tag="v0.1.$n"
+          tag="v$version"
           {
             echo "number=$n"
-            echo "version=0.1.$n"
+            echo "version=$version"
             echo "tag=$tag"
             echo "sha=$(git rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
@@ -97,9 +104,12 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
             echo "will publish $tag"
           fi
-          newest=$(git ls-remote --tags origin 'refs/tags/v0.1.*' |
-            sed -n 's|.*refs/tags/v0\.1\.\([0-9][0-9]*\)$|\1|p' | sort -n | tail -n 1)
-          if [ -n "$newest" ] && [ "$newest" -gt "$n" ]; then
+          newest=$(git ls-remote --tags origin 'refs/tags/v*' |
+            sed -n 's|.*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' |
+            sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+          if [ -n "$newest" ] && [ "$newest" != "$version" ] &&
+            [ "$(printf '%s\n%s\n' "$newest" "$version" |
+              sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$newest" ]; then
             echo "latest=false" >> "$GITHUB_OUTPUT"
           else
             echo "latest=true" >> "$GITHUB_OUTPUT"
