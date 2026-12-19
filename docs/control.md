@@ -6,7 +6,7 @@ and ask the app the human is looking at. The window and every client share one
 engine: one open session, one set of sheets. The iOS app has no socket.
 
 The `babysit-app` command line (`action`, `actions`, `schema`, `state`,
-`watch`, `wait`; see [the README](../README.md#command-line)) is a client
+`watch`, `wait`, `view`, `screenshot`; see [the README](../README.md#command-line)) is a client
 of this socket: each command connects, says `hello` with its actor and
 sends its requests. Its `--socket <path>` (hidden) connects to another
 socket, as its tests do.
@@ -72,6 +72,51 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   missing is `true`); by default it gets every field. A subscribed
   connection takes no other request (each gets an error); open another
   connection for them.
+- `view {node?: string, all?: bool}`: what the window shows now. The
+  window draws one frame for the request and records each node of the UI
+  definition as it draws it (the same evaluation as the pixels; nothing
+  is recorded between requests). The result:
+
+  ```json
+  {"rev": 12, "window": {"width": 1200, "height": 820, "scale": 2},
+   "root": {"id": "root", "type": "row", "visible": true, "disabled": false,
+            "bounds": [0, 0, 1200, 820], "children": [...]},
+   "shortcuts": [...], "context_menu": {"actions": [...]}}
+  ```
+
+  A node has `id`, `type`, `element_id` (its id made unique in a list
+  row or `for_each`, when it differs), `visible`, `disabled`, what it
+  shows (`text`, `label`, `tooltip`, `value` of a text field or select,
+  `placeholder`, `symbol`, `open` of a collapsible, `selected`, ...),
+  `bounds` (`[x, y, width, height]` in points, in the window;
+  `shown_bounds`: its part not clipped, when it differs), `actions` and
+  `children`. Each action is `{on, kind, action, enabled?, reason?,
+  label?, when?, error?}`: `on` says what runs it (`click`, `submit`,
+  `change`, `dismiss`, `reach_start`, `menu`, `context_menu`, `key
+  <key>`), `action` is resolved as running it now would resolve it
+  (`{"name": ..., ...}`), and `kind` is `engine` (an action the socket's
+  `action` runs too; `enabled` and `reason` are its `$.actions` entry),
+  `local` (only the window carries it out: `send_prompt` from a text
+  field, `dismiss_toast`, `attach_files`, `show_list`, `hide_list`, a
+  menu's `download` or `select`), `none` (it does nothing now), `error`
+  or `invalid`. A `virtual_list` has the rows drawn on screen only, each
+  with its `index`, and `rows: {first, last, count}`. `shortcuts` are the
+  definition's keys, `context_menu` an open context menu. With `node`
+  (an id, else an element id), the result's `root` is that node's
+  subtree (an error when no such node is drawn); with `all`, the nodes
+  whose `visible` is false come too (`"visible": false`, no bounds).
+- `screenshot {node?: string, scale?: number}`: what the window shows
+  now as a PNG, `{rev, width, height, scale, screen_hash, png_base64}`.
+  The window draws one frame for the request and its renderer renders
+  the frame's scene into an offscreen texture (as `ui render` does; not
+  a capture of the screen): sheets, toasts, text fields, scroll
+  positions and the window's size as shown. `scale` is pixels per point
+  (default: the window's); `node` cuts the image to that node's part of
+  the window. `screen_hash` is a hash of the pixels: the same image, the
+  same hash.
+
+  Only the window answers `view` and `screenshot`: an app served without
+  one answers `no window`.
 - `activate {session?: {host, id}}`: internal, for a second start of the
   app: brings the window forward and, with `session`, opens it as a
   `babysit://` link from outside would (the human's action).

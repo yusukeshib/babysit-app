@@ -83,6 +83,45 @@ pub enum Control {
     /// Wait until the value at --path holds; print `{rev, value}`. Exit
     /// status 4 on timeout.
     Wait(WaitArgs),
+    /// Print what the window shows now: the UI definition as drawn, one
+    /// node a line (`type#id "text" [disabled] -> action(args)`).
+    View(ViewArgs),
+    /// Save what the window shows now as a PNG, drawn offscreen (not a
+    /// capture of the screen), and print its path.
+    Screenshot(ScreenshotArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ViewArgs {
+    /// Only the subtree of this node (an id, or an element id).
+    #[arg(long, value_name = "ID")]
+    node: Option<String>,
+    /// Nodes whose `visible` is false too.
+    #[arg(long)]
+    all: bool,
+    /// Print the tree as JSON.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    conn: Conn,
+}
+
+#[derive(Args, Debug)]
+pub struct ScreenshotArgs {
+    /// The PNG to write (default: a new file in the temporary folder).
+    #[arg(short, long, value_name = "PNG")]
+    out: Option<PathBuf>,
+    /// Only this node's part of the window (an id, or an element id).
+    #[arg(long, value_name = "ID")]
+    node: Option<String>,
+    /// Pixels per point (default: the window's, 2 on a Retina display).
+    #[arg(long, value_name = "N")]
+    scale: Option<f32>,
+    /// Print `{path, rev, width, height, scale, screen_hash}`.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    conn: Conn,
 }
 
 #[derive(Args, Debug)]
@@ -227,6 +266,8 @@ pub fn run(command: Control) -> ExitCode {
         Control::State(a) => state(a),
         Control::Watch(a) => follow::watch(a),
         Control::Wait(a) => follow::wait(a),
+        Control::View(a) => view(a),
+        Control::Screenshot(a) => screenshot(a),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -516,9 +557,221 @@ fn state(a: StateArgs) -> Result<(), Failure> {
     print_json(&out, a.json)
 }
 
+fn view(a: ViewArgs) -> Result<(), Failure> {
+    let mut client = connect(&a.conn)?;
+    let r = request(
+        &mut client,
+        Call::View {
+            node: a.node,
+            all: a.all,
+        },
+    )?;
+    if a.json {
+        return print_json(&r, false);
+    }
+    emit(view_text(&r).trim_end())
+}
+
+/// The human view: one node a line, indented by depth.
+fn view_text(r: &Value) -> String {
+    let mut out = String::new();
+    tree_text(&r["root"], 0, &mut out);
+    for other in r["others"].as_array().into_iter().flatten() {
+        tree_text(other, 0, &mut out);
+    }
+    for (key, title) in [("shortcuts", "keys"), ("context_menu", "context menu")] {
+        let actions = match key {
+            "shortcuts" => r[key].as_array(),
+            _ => r[key]["actions"].as_array(),
+        };
+        let Some(actions) = actions else { continue };
+        out.push_str(&format!("{title}:\n"));
+        for a in actions {
+            out.push_str(&format!("  {}\n", action_line(a)));
+        }
+    }
+    out
+}
+
+fn tree_text(n: &Value, depth: usize, out: &mut String) {
+    if n.is_null() {
+        return;
+    }
+    let indent = "  ".repeat(depth);
+    let mut line = format!("{indent}{}", n["type"].as_str().unwrap_or("?"));
+    if let Some(id) = n["id"].as_str().filter(|i| !i.is_empty()) {
+        line.push_str(&format!("#{id}"));
+    }
+    if let Some(ix) = n["index"].as_u64() {
+        line.push_str(&format!("[{ix}]"));
+    }
+    for key in ["label", "text", "value", "tooltip"] {
+        if let Some(t) = n[key].as_str().filter(|t| !t.is_empty()) {
+            line.push_str(&format!(" {}", short(t)));
+            break;
+        }
+    }
+    if n["visible"] == false {
+        line.push_str(" [hidden]");
+    }
+    if n["disabled"] == true {
+        line.push_str(" [disabled]");
+    }
+    for flag in ["selected", "hidden_until_hover"] {
+        if n[flag] == true {
+            line.push_str(&format!(" [{flag}]"));
+        }
+    }
+    if let Some(open) = n["open"].as_bool() {
+        line.push_str(if open { " [open]" } else { " [closed]" });
+    }
+    if let Some(rows) = n.get("rows") {
+        match (rows["first"].as_u64(), rows["last"].as_u64()) {
+            (Some(f), Some(l)) => line.push_str(&format!(" (rows {f}-{l} of {})", rows["count"])),
+            _ => line.push_str(&format!(" (no rows drawn of {})", rows["count"])),
+        }
+    }
+    let actions = n["actions"].as_array().cloned().unwrap_or_default();
+    if let [a] = actions.as_slice() {
+        line.push_str(&format!(" {}", action_line(a)));
+    }
+    out.push_str(&line);
+    out.push('\n');
+    if actions.len() > 1 {
+        for a in &actions {
+            out.push_str(&format!("{indent}    {}\n", action_line(a)));
+        }
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        tree_text(c, depth + 1, out);
+    }
+}
+
+/// Text quoted on one line, cut at 60 characters.
+fn short(t: &str) -> String {
+    let one: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = one.chars().take(60).collect();
+    let cut = if cut.len() < one.len() {
+        format!("{cut}…")
+    } else {
+        cut
+    };
+    serde_json::to_string(&cut).expect("JSON")
+}
+
+/// `on: -> name(arg=value, ...)`, the action's kind and availability.
+fn action_line(a: &Value) -> String {
+    let mut s = String::new();
+    if let Some(l) = a["label"].as_str() {
+        s.push_str(&format!("{} ", short(l)));
+    }
+    let on = a["on"].as_str().unwrap_or("");
+    if on != "click" {
+        s.push_str(&format!("{on}: "));
+    }
+    let action = &a["action"];
+    let name = action["name"]
+        .as_str()
+        .or(a["name"].as_str())
+        .unwrap_or("?");
+    let args: Vec<String> = action
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| k.as_str() != "name")
+        .map(|(k, v)| match v {
+            Value::String(s) => format!("{k}={s}"),
+            v => format!("{k}:={v}"),
+        })
+        .collect();
+    s.push_str(&format!("-> {name}({})", args.join(", ")));
+    match a["kind"].as_str() {
+        Some("local") => s.push_str(" [window]"),
+        Some("none") => s.push_str(" [does nothing now]"),
+        Some("error" | "invalid") => s.push_str(&format!(
+            " [error: {}]",
+            a["error"].as_str().unwrap_or_default()
+        )),
+        _ => {}
+    }
+    if a["enabled"] == false {
+        match a["reason"].as_str() {
+            Some(r) => s.push_str(&format!(" [not now: {r}]")),
+            None => s.push_str(" [not now]"),
+        }
+    }
+    if a["checked"] == true {
+        s.push_str(" [checked]");
+    }
+    if a["when"] == false {
+        s.push_str(" [off]");
+    }
+    s
+}
+
+fn screenshot(a: ScreenshotArgs) -> Result<(), Failure> {
+    use base64::Engine as _;
+    let mut client = connect(&a.conn)?;
+    let r = request(
+        &mut client,
+        Call::Screenshot {
+            node: a.node,
+            scale: a.scale,
+        },
+    )?;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(r["png_base64"].as_str().unwrap_or_default())
+        .map_err(|e| Failure::new(REFUSED, format!("the app's PNG: {e}")))?;
+    let path = match a.out {
+        Some(p) => p,
+        None => std::env::temp_dir().join(format!(
+            "babysit-app-screenshot-{}-{}.png",
+            r["rev"],
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis())
+        )),
+    };
+    std::fs::write(&path, png)
+        .map_err(|e| Failure::new(REFUSED, format!("writing {}: {e}", path.display())))?;
+    if a.json {
+        return print_json(
+            &json!({
+                "path": path,
+                "rev": r["rev"],
+                "width": r["width"],
+                "height": r["height"],
+                "scale": r["scale"],
+                "screen_hash": r["screen_hash"],
+            }),
+            false,
+        );
+    }
+    emit(&path.display().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn views_read_one_node_a_line() {
+        let r = json!({"root": {"id": "root", "type": "column", "visible": true,
+            "disabled": false, "children": [
+            {"id": "go", "type": "button", "label": "Back", "visible": true,
+             "disabled": true, "actions": [{"on": "click", "kind": "engine",
+             "action": {"name": "go_back", "host": "local"},
+             "enabled": false, "reason": "nothing to go back to"}]},
+            {"id": "composer", "type": "textarea", "value": "hi", "visible": true,
+             "disabled": false, "actions": [
+                {"on": "submit", "kind": "local", "action": {"name": "send_prompt", "input": "composer"}},
+                {"on": "key escape", "kind": "engine", "action": {"name": "abort"}, "when": false}]}
+        ]}});
+        assert_eq!(
+            view_text(&r),
+            "column#root\n  button#go \"Back\" [disabled] -> go_back(host=local) [not now: nothing to go back to]\n  textarea#composer \"hi\"\n      submit: -> send_prompt(input=composer) [window]\n      key escape: -> abort() [off]\n"
+        );
+    }
 
     #[test]
     fn an_actions_schema_comes_with_its_definitions() {

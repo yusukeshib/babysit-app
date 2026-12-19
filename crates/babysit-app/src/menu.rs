@@ -74,6 +74,21 @@ pub enum Row {
     Separator,
 }
 
+/// The rows of a menu of `entries` for `item`, as [`ContextMenuState::rows`]
+/// makes them when it opens (unfiltered).
+pub fn entry_rows(entries: &[MenuEntry], item: Option<Rc<Value>>, env: &Env) -> Vec<Row> {
+    ContextMenuState {
+        at: Point::default(),
+        corner: gpui::Anchor::TopLeft,
+        entries: entries.to_vec(),
+        item,
+        highlighted: None,
+        commands: Vec::new(),
+        filter: None,
+    }
+    .all_rows(env)
+}
+
 impl ContextMenuState {
     /// The rows shown now: hidden entries left out, separators only
     /// between shown rows, a header before each group of a grouped

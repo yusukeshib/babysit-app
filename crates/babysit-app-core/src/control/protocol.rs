@@ -56,6 +56,28 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uses: Option<DataUses>,
     },
+    /// What the window shows now: the UI definition as it was drawn in a
+    /// frame drawn for the request, as a tree of nodes (see
+    /// `docs/control.md`). `node`: the subtree of the node with this id
+    /// (or element id); `all`: nodes whose `visible` is false too. Only
+    /// the window answers: without one, the error is `no window`.
+    View {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// The window's pixels now, drawn offscreen from a frame drawn for the
+    /// request: `{rev, width, height, scale, screen_hash, png_base64}`.
+    /// `node`: only that node's part of the window; `scale`: pixels per
+    /// point (default: the window's). Without a window, the error is `no
+    /// window`.
+    Screenshot {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+    },
     /// Internal, not part of the interface for agents: a second start of
     /// the app hands over to the running one, which brings its window
     /// forward and, with `session`, opens it as a `babysit://` link from
@@ -66,6 +88,24 @@ pub enum Call {
         session: Option<SessionRef>,
     },
 }
+
+/// A question only the window can answer ([`Call::View`],
+/// [`Call::Screenshot`]), asked on its thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WindowQuery {
+    View {
+        node: Option<String>,
+        all: bool,
+    },
+    Screenshot {
+        node: Option<String>,
+        scale: Option<f32>,
+    },
+}
+
+/// The error of a [`WindowQuery`] when the app has no window (tests, an
+/// engine served without one).
+pub const NO_WINDOW: &str = "no window";
 
 /// The schemas [`Call::Schema`] gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +220,25 @@ mod tests {
             panic!("{r:?}")
         };
         assert!(!uses.session_raw && uses.args);
+        let r: Request = serde_json::from_value(json!({"id": 4, "method": "view"})).unwrap();
+        assert_eq!(
+            r.call,
+            Call::View {
+                node: None,
+                all: false
+            }
+        );
+        let r: Request = serde_json::from_value(
+            json!({"id": 4, "method": "screenshot", "node": "composer", "scale": 1}),
+        )
+        .unwrap();
+        assert_eq!(
+            r.call,
+            Call::Screenshot {
+                node: Some("composer".into()),
+                scale: Some(1.)
+            }
+        );
         assert_eq!(
             serde_json::to_value(Response {
                 id: Some(2),

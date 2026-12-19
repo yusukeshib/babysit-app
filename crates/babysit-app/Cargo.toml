@@ -20,6 +20,9 @@ babysit-app-core.workspace = true
 anyhow.workspace = true
 base64 = "0.22"
 imagesize = "0.15"
+# The control socket's `screenshot`: cutting, scaling and PNG encoding the
+# frame GPUI renders (the version GPUI's `RgbaImage` is).
+image = { version = "0.25", default-features = false, features = ["png"] }
 futures.workspace = true
 # The SIGTERM handler, the pid check and the atomic bundle swap of updates.
 libc = "0.2"

@@ -225,6 +225,8 @@ impl WindowView {
         env.hovered = None;
         env.selectable = false;
         env.inert = true;
+        // Not what the window shows now.
+        env.record = None;
         div()
             .absolute()
             .top_0()

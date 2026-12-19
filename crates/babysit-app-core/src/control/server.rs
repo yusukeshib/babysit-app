@@ -11,7 +11,9 @@ use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use serde_json::{Value, json};
 
-use super::protocol::{Call, HelloResult, Outcome, PROTOCOL, Request, Response, StateResult};
+use super::protocol::{
+    Call, HelloResult, NO_WINDOW, Outcome, PROTOCOL, Request, Response, StateResult, WindowQuery,
+};
 use super::{APP_VERSION, Client};
 use crate::engine::{Action, Actor, EngineHandle, Event, Method};
 
@@ -66,13 +68,41 @@ pub fn bind_or_connect(path: &Path) -> io::Result<Bound> {
 pub struct Hooks {
     /// Brings the app's window forward ([`Call::Activate`]).
     pub activate: Box<dyn Fn() + Send + Sync>,
+    /// Asks the window ([`Call::View`], [`Call::Screenshot`]): it answers
+    /// on its own thread through the sender (dropping it unanswered is
+    /// [`NO_WINDOW`]). `None`: there is no window.
+    pub window: Option<Box<dyn Fn(WindowQuery, WindowReply) + Send + Sync>>,
 }
 
+/// Where the window sends its answer to a [`WindowQuery`].
+pub type WindowReply = std::sync::mpsc::Sender<Result<Value, String>>;
+
+/// How long a request waits for the window's answer (a window that hangs
+/// must not hang its clients with it).
+const WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl Hooks {
-    /// Nothing to bring forward (tests).
+    /// Nothing to bring forward, no window (tests).
     pub fn none() -> Self {
         Self {
             activate: Box::new(|| {}),
+            window: None,
+        }
+    }
+
+    /// The window's answer to `query`.
+    fn ask_window(&self, query: WindowQuery) -> Result<Value, String> {
+        let Some(ask) = &self.window else {
+            return Err(NO_WINDOW.to_owned());
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        ask(query, tx);
+        match rx.recv_timeout(WINDOW_WAIT) {
+            Ok(answer) => answer,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(NO_WINDOW.to_owned()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(format!("the window did not answer in {WINDOW_WAIT:?}"))
+            }
         }
     }
 }
@@ -293,6 +323,14 @@ impl Connection {
                 Ok(serde_json::to_value(StateResult { rev, value }).expect("a state result"))
             }
             Call::Schema { which } => Ok(super::schema(which)),
+            Call::View { node, all } => self.hooks.ask_window(WindowQuery::View { node, all }),
+            Call::Screenshot { node, scale } => {
+                if scale.is_some_and(|s| !(s.is_finite() && s > 0. && s <= 8.)) {
+                    return Err("scale: a number of pixels per point, above 0 and up to 8".into());
+                }
+                self.hooks
+                    .ask_window(WindowQuery::Screenshot { node, scale })
+            }
             Call::Subscribe { .. } => unreachable!("served by `serve`"),
             Call::Activate { session } => {
                 // The human's: the app was started again.

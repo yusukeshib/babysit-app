@@ -5254,3 +5254,203 @@ fn a_busy_row_steps_its_dots_by_a_timer(cx: &mut TestAppContext) {
     assert_eq!(dots(cx), Vec::<usize>::new());
     assert!(!waiting(cx));
 }
+
+/// The control socket's `view` of the window now.
+fn view_of(
+    cx: &mut VisualTestContext,
+    view: &Entity<WindowView>,
+    node: Option<&str>,
+    all: bool,
+) -> Result<Value, String> {
+    use babysit_app_core::control::protocol::WindowQuery;
+    let query = WindowQuery::View {
+        node: node.map(str::to_owned),
+        all,
+    };
+    cx.update(|window, cx| crate::inspect::answer(view, query, window, cx))
+}
+
+/// Every node of `tree`, depth first.
+fn nodes_of(tree: &Value) -> Vec<&Value> {
+    let mut out = vec![tree];
+    for c in tree["children"].as_array().into_iter().flatten() {
+        out.extend(nodes_of(c));
+    }
+    out
+}
+
+#[gpui_kit::test]
+fn view_shows_an_open_sheet_with_its_actions(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let before = view_of(cx, &view, None, false).unwrap();
+    assert!(
+        !nodes_of(&before["root"])
+            .iter()
+            .any(|n| n["id"] == "settings-sheet"),
+        "no sheet yet"
+    );
+    // Hidden nodes only with `all`, marked so.
+    let all = view_of(cx, &view, None, true).unwrap();
+    let hidden = nodes_of(&all["root"])
+        .into_iter()
+        .find(|n| n["id"] == "settings-sheet")
+        .expect("the hidden sheet with --all");
+    assert_eq!(hidden["visible"], false);
+
+    action(cx, &view, json!("show_settings"), None);
+    let after = view_of(cx, &view, None, false).unwrap();
+    assert_eq!(after["rev"], json!(view.read_with(cx, |v, _| v.rev)));
+    let sheet = nodes_of(&after["root"])
+        .into_iter()
+        .find(|n| n["id"] == "settings-sheet")
+        .expect("the settings sheet is drawn");
+    assert_eq!(sheet["visible"], true);
+    assert!(sheet["bounds"].is_array(), "{sheet}");
+    // Its dismiss action, resolved for the engine.
+    let actions: Vec<&Value> = nodes_of(sheet)
+        .into_iter()
+        .flat_map(|n| n["actions"].as_array().into_iter().flatten())
+        .collect();
+    assert!(
+        actions
+            .iter()
+            .any(|a| a["kind"] == "engine" && a["action"]["name"].is_string()),
+        "{actions:?}"
+    );
+
+    // Each engine action says what `$.actions` says of it, and a disabled
+    // node is so in the view as it is drawn.
+    let d = data(cx, &view);
+    let mut checked = 0;
+    for n in nodes_of(&after["root"]) {
+        for a in n["actions"].as_array().into_iter().flatten() {
+            if a["kind"] != "engine" {
+                continue;
+            }
+            let name = a["action"]["name"].as_str().unwrap();
+            let guard = &d["actions"][name];
+            if guard.is_null() {
+                continue;
+            }
+            assert_eq!(a["enabled"], guard["enabled"], "{name}: {a}");
+            assert_eq!(a["reason"], guard["reason"], "{name}: {a}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "some engine actions have guards");
+
+    // `node`: that subtree only.
+    let sub = view_of(cx, &view, Some("settings-sheet"), false).unwrap();
+    assert_eq!(sub["root"]["id"], "settings-sheet");
+    assert_eq!(sub["root"], *sheet);
+    let missing = view_of(cx, &view, Some("no-such-node"), false);
+    assert!(missing.unwrap_err().contains("no-such-node"));
+}
+
+#[gpui_kit::test]
+fn view_disabled_follows_the_definition(cx: &mut TestAppContext) {
+    // A button disabled by `$.actions` in a definition of its own.
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let def = babysit_app_core::ui::check(
+        &json!({"version": 1, "layout": {"id": "root", "type": "column", "children": [
+            {"id": "back", "type": "button", "label": "Back", "action": "go_back",
+             "disabled": "!$.actions.go_back.enabled"}
+        ]}})
+        .to_string(),
+    )
+    .definition
+    .expect("a valid definition");
+    cx.update(|window, cx| view.update(cx, |v, cx| v.set_definition(def, Vec::new(), window, cx)));
+    let r = view_of(cx, &view, Some("back"), false).unwrap();
+    let enabled = data(cx, &view)["actions"]["go_back"]["enabled"].clone();
+    assert_eq!(r["root"]["disabled"], json!(enabled != true), "{r}");
+    assert_eq!(r["root"]["label"], "Back");
+}
+
+/// `screenshot` renders the window's frame offscreen: the same pixels the
+/// same hash, a change another; a node is its part of the window. Needs
+/// a GPU renderer (Metal on the Mac); skipped where there is none.
+#[test]
+fn screenshot_hash_follows_what_is_shown() {
+    use babysit_app_core::control::protocol::WindowQuery;
+    use gpui_kit::{AppContext as _, HeadlessAppContext, size};
+    if !matches!(gpui_kit::platform::current_headless_renderer(), Ok(Some(_))) {
+        eprintln!("skipped: no headless renderer here");
+        return;
+    }
+    let mut cx = HeadlessAppContext::with_platform(
+        // Text is not drawn (the Mac's text system needs the main
+        // thread): the box below changes what is shown.
+        std::sync::Arc::new(gpui_kit::NoopTextSystem),
+        std::sync::Arc::new(gpui_kit::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(gpui_kit::init);
+    let def = babysit_app_core::ui::check(
+        &json!({"version": 1, "layout": {"id": "root", "type": "column", "padding": 20,
+        "children": [
+            {"id": "box", "type": "column", "surface": "accent_band", "width": 100,
+             "height": 50, "hidden": "$.deck.list_loaded", "children": []},
+            {"id": "fill", "type": "column", "grow": true, "children": []}
+        ]}})
+        .to_string(),
+    )
+    .definition
+    .expect("a valid definition");
+    let mut entity = None;
+    let handle = cx
+        .open_window(size(px(400.), px(300.)), |window, cx| {
+            let v = cx.new(|cx| {
+                let mut v = WindowView::new(def, None, window, cx);
+                v.show_data(
+                    json!({"deck": {"list_loaded": false}}),
+                    Default::default(),
+                    window,
+                    cx,
+                );
+                v
+            });
+            entity = Some(v.clone());
+            v
+        })
+        .unwrap();
+    let view = entity.unwrap();
+    cx.run_until_parked();
+    let shot = |cx: &mut HeadlessAppContext, node: Option<&str>| -> Value {
+        let query = WindowQuery::Screenshot {
+            node: node.map(str::to_owned),
+            scale: None,
+        };
+        cx.update_window(handle.into(), |_, window, cx| {
+            crate::inspect::answer(&view, query, window, cx)
+        })
+        .unwrap()
+        .unwrap()
+    };
+    let a = shot(&mut cx, None);
+    let b = shot(&mut cx, None);
+    assert!(a["png_base64"].as_str().is_some_and(|p| !p.is_empty()));
+    assert_eq!(a["screen_hash"], b["screen_hash"], "nothing changed");
+    let scale = a["scale"].as_f64().unwrap();
+    assert_eq!(a["width"].as_f64().unwrap(), (400. * scale).round());
+    // A node: its bounds only.
+    let part = shot(&mut cx, Some("box"));
+    assert!(part["width"].as_u64() < a["width"].as_u64(), "{part}");
+    assert!(part["height"].as_u64() < a["height"].as_u64(), "{part}");
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.show_data(
+                json!({"deck": {"list_loaded": true}}),
+                Default::default(),
+                window,
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let c = shot(&mut cx, None);
+    assert_ne!(a["screen_hash"], c["screen_hash"], "the box is gone");
+}

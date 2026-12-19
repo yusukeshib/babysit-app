@@ -498,3 +498,23 @@ fn no_app_exits_3() {
         assert_eq!(code(&out), 0, "{args:?}");
     }
 }
+
+#[test]
+fn view_and_screenshot_need_a_window() {
+    // An engine served without a window (as here): `no window`, exit 1.
+    let app = App::new("nowindow");
+    for args in [
+        &["view"][..],
+        &["view", "--json", "--node", "composer"],
+        &["screenshot", "--json"],
+    ] {
+        let out = app.run(args);
+        assert_eq!(code(&out), 1, "{args:?}");
+        assert!(text(&out.stdout).is_empty(), "{args:?}");
+        assert!(
+            text(&out.stderr).contains("no window"),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+    }
+}

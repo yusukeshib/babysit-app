@@ -58,9 +58,9 @@ impl SearchableListItem for SelectOption {
 pub(super) struct ItemInput {
     pub(super) state: Entity<TextareaState>,
     /// The key of its list item (`item_key`).
-    item_key: String,
+    pub(super) item_key: String,
     /// The textarea's node id (its `$.input.<id>` in the item's actions).
-    node: String,
+    pub(super) node: String,
     props: TextareaProps,
     /// The list it is in.
     list: String,

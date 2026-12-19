@@ -16,6 +16,9 @@ mod definition;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod drag_out;
+// The control socket's `view` and `screenshot` (no socket on iOS).
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+mod inspect;
 mod interpret;
 #[cfg(target_os = "ios")]
 mod ios;

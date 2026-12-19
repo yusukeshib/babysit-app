@@ -33,9 +33,82 @@ fn serve(deck: &Deck, name: &str) -> (std::path::PathBuf, Arc<AtomicUsize>) {
             activate: Box::new(move || {
                 count.fetch_add(1, Ordering::SeqCst);
             }),
+            window: None,
         },
     );
     (path, activated)
+}
+
+#[test]
+fn the_window_answers_view_and_screenshot() {
+    use crate::control::protocol::WindowQuery;
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    // Without a window: an error, `no window`.
+    let (path, _) = serve(&deck, "nowindow");
+    let mut c = Client::connect(&path).unwrap();
+    let none = call(
+        &mut c,
+        Call::View {
+            node: None,
+            all: false,
+        },
+    );
+    assert_eq!(none, Err("no window".to_owned()));
+    let none = call(
+        &mut c,
+        Call::Screenshot {
+            node: None,
+            scale: None,
+        },
+    );
+    assert_eq!(none, Err("no window".to_owned()));
+    // With one: its answer, on its own thread; a sender dropped
+    // unanswered is `no window` too.
+    let path = socket("window");
+    let Bound::Listening(listener) = bind_or_connect(&path).unwrap() else {
+        panic!("no app answers yet");
+    };
+    listener.serve(
+        deck.h.clone(),
+        Hooks {
+            activate: Box::new(|| {}),
+            window: Some(Box::new(|query, reply| {
+                std::thread::spawn(move || match query {
+                    WindowQuery::View { node, all } => {
+                        let _ = reply.send(Ok(json!({"node": node, "all": all})));
+                    }
+                    WindowQuery::Screenshot { .. } => drop(reply),
+                });
+            })),
+        },
+    );
+    let mut c = Client::connect(&path).unwrap();
+    let view = call(
+        &mut c,
+        Call::View {
+            node: Some("composer".into()),
+            all: true,
+        },
+    );
+    assert_eq!(view, Ok(json!({"node": "composer", "all": true})));
+    let shot = call(
+        &mut c,
+        Call::Screenshot {
+            node: None,
+            scale: None,
+        },
+    );
+    assert_eq!(shot, Err("no window".to_owned()));
+    // A scale out of range is refused before asking.
+    let bad = call(
+        &mut c,
+        Call::Screenshot {
+            node: None,
+            scale: Some(0.),
+        },
+    );
+    assert!(bad.unwrap_err().contains("scale"));
 }
 
 fn call(c: &mut Client, call: Call) -> Result<Value, String> {
