@@ -199,9 +199,18 @@ installed apps offer every release as an update. To release, bump
   app's `CFBundleShortVersionString` is the version and `CFBundleVersion`
   is N, the number of commits on `main` (`git rev-list --count HEAD`),
   which only grows. When the tag exists already (no bump), the run
-  publishes nothing, so other pushes and re-runs are safe. The release is built from the
-  commit CI checked; when CI runs finish out of order, an older release
-  published after a newer one is not marked as the latest.
+  publishes nothing, so other pushes and re-runs are safe. The release is
+  built from the commit CI checked; when CI runs finish out of order, an
+  older version published after a newer one does not go to TestFlight.
+- These releases are not marked as GitHub's latest release. That stays
+  the bridge release `v0.1.<N>`: apps 0.1.168 and older read
+  `releases/latest`, and those before 0.1.168 only understand
+  `v0.1.<N>` tags, so the bridge is the one release they can update to;
+  from it on, apps read the releases list and take its greatest version.
+  A manual run of the Release workflow on `main` with `bridge` set to N
+  (greater than every `v0.1.<N>` tag) publishes main's macOS app as
+  `v0.1.<N>` (version `0.1.N`, `CFBundleVersion` N), marked latest, and
+  no iOS app. It is needed again only if the bridge must change.
 - The `build` job runs `scripts/release.sh --build`, which builds the
   release and bundles `Babysit.app`. It holds none of the secrets below
   and no token that can write to the repository (the checkout keeps no
@@ -274,9 +283,12 @@ release build). `cargo run`, a local `scripts/bundle.sh` build (its
 `CFBundleVersion` is the Cargo version) and a translocated copy never
 check.
 
-- **Check**: 15 s after launch and then every 30 minutes (releases are
-  cut on every merge), the app asks the GitHub API (unauthenticated) for
-  the `releases/latest` of `yusukeshib/babysit-app`. It also checks when the
+- **Check**: 15 s after launch and then every 30 minutes, the app asks
+  the GitHub API (unauthenticated) for the 30 most recent `releases` of
+  `yusukeshib/babysit-app` and takes the greatest version among them, not
+  `releases/latest`: GitHub's latest release stays the `v0.1.<N>` bridge
+  release (see Releases), the one apps from 0.1.168 and older can reach.
+  It also checks when the
   window becomes active and the last successful check is 30 minutes old
   or older (for example after the Mac slept), at most once every 5
   minutes. Drafts, prereleases and tags other than `vX.Y.Z` are

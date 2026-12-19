@@ -6,9 +6,20 @@ name: Release
 # installed apps offer it as an update, so a commit that fails CI is never
 # published. Other pushes publish nothing. The same version of the iOS app
 # goes to TestFlight. The build number (CFBundleVersion) is the number of
-# commits on main, which only grows, as App Store Connect requires. Pull requests that change the release tooling or what the
-# builds depend on build an unsigned DMG and an unsigned iOS app to check
-# that the builds and packaging still work, as does a manual run.
+# commits on main, which only grows, as App Store Connect requires.
+#
+# These releases are not marked as GitHub's latest release: that stays the
+# `v0.1.<N>` bridge release, the only kind apps 0.1.168 and older can
+# update to (they read `releases/latest`, and those before 0.1.168 only
+# understand `v0.1.<N>` tags). Apps from the bridge on read the releases
+# list and take its greatest version. A manual run on main with `bridge`
+# set to N publishes such a bridge: the macOS app of main's commit as
+# v0.1.<N> (version 0.1.N, build number N, as the earlier scheme had),
+# marked latest; no iOS app.
+#
+# Pull requests that change the release tooling or what the builds depend
+# on build an unsigned DMG and an unsigned iOS app to check that the
+# builds and packaging still work, as does a manual run without `bridge`.
 
 on:
   workflow_run:
@@ -31,6 +42,14 @@ on:
       - crates/*/Cargo.toml
       - rust-toolchain.toml
   workflow_dispatch:
+    inputs:
+      bridge:
+        description: >-
+          Publish the macOS app of main as the bridge release v0.1.<N>
+          (marked latest): N, greater than every v0.1.<N> tag. Empty:
+          unsigned builds only.
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -64,6 +83,8 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       sha: ${{ steps.version.outputs.sha }}
       latest: ${{ steps.version.outputs.latest }}
+      bridge: ${{ steps.version.outputs.bridge }}
+      current: ${{ steps.version.outputs.current }}
     steps:
       # A workflow_run event's own commit is the latest on main, which may
       # be newer than the one CI checked. No credentials are left in the
@@ -74,14 +95,46 @@ jobs:
           fetch-depth: 0 # the build number counts every commit on main
           persist-credentials: false
 
-      # `latest`: CI runs of two pushes can finish out of order; an older
-      # build published after a newer one must not become the latest
-      # release that the apps read.
+      # `latest`: only a bridge release is marked latest (see the top).
+      # `current`: no greater version is tagged. CI runs of two pushes can
+      # finish out of order; an older version published after a newer one
+      # must not go to TestFlight, which would offer it as the newest.
       - name: Version
         id: version
         env:
           PUBLISHING: ${{ github.event_name == 'workflow_run' }}
+          BRIDGE: ${{ github.event_name == 'workflow_dispatch' && inputs.bridge || '' }}
         run: |
+          if [ -n "$BRIDGE" ]; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::a bridge release is published from main only"
+              exit 1
+            fi
+            if ! printf '%s\n' "$BRIDGE" | grep -Eq '^[1-9][0-9]*$'; then
+              echo "::error::bridge '$BRIDGE' is not a number"
+              exit 1
+            fi
+            newest=$(git ls-remote --tags origin 'refs/tags/v0.1.*' |
+              sed -n 's|.*refs/tags/v0\.1\.\([0-9][0-9]*\)$|\1|p' | sort -n | tail -n 1)
+            if [ -n "$newest" ] && [ "$BRIDGE" -le "$newest" ]; then
+              echo "::error::bridge $BRIDGE is not greater than v0.1.$newest"
+              exit 1
+            fi
+            {
+              echo "number=$BRIDGE"
+              echo "version=0.1.$BRIDGE"
+              echo "tag=v0.1.$BRIDGE"
+              echo "sha=$(git rev-parse HEAD)"
+              echo "publish=true"
+              echo "latest=true"
+              echo "bridge=true"
+              echo "current=false"
+            } >> "$GITHUB_OUTPUT"
+            echo "will publish the bridge release v0.1.$BRIDGE"
+            exit 0
+          fi
+          echo "bridge=false" >> "$GITHUB_OUTPUT"
+          echo "latest=false" >> "$GITHUB_OUTPUT"
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::Cargo.toml version '$version' is not MAJOR.MINOR.PATCH"
@@ -110,9 +163,9 @@ jobs:
           if [ -n "$newest" ] && [ "$newest" != "$version" ] &&
             [ "$(printf '%s\n%s\n' "$newest" "$version" |
               sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$newest" ]; then
-            echo "latest=false" >> "$GITHUB_OUTPUT"
+            echo "current=false" >> "$GITHUB_OUTPUT"
           else
-            echo "latest=true" >> "$GITHUB_OUTPUT"
+            echo "current=true" >> "$GITHUB_OUTPUT"
           fi
 
   # Builds the app. The build runs third-party code (cargo build scripts
@@ -166,7 +219,7 @@ jobs:
           shared-key: release
 
       - name: Build unsigned DMG
-        if: github.event_name != 'workflow_run'
+        if: github.event_name != 'workflow_run' && needs.version.outputs.publish != 'true'
         env:
           BABYSIT_APP_VERSION: ${{ needs.version.outputs.version }}
           BABYSIT_APP_BUILD_NUMBER: ${{ needs.version.outputs.number }}
@@ -256,10 +309,12 @@ jobs:
   # uploaded: TestFlight would then offer it as the newest build.
   ios-build:
     needs: version
+    # A bridge release has no iOS app.
     if: >-
-      github.event_name != 'workflow_run' || (
-        needs.version.outputs.publish == 'true' &&
-        needs.version.outputs.latest == 'true')
+      needs.version.outputs.bridge != 'true' && (
+        github.event_name != 'workflow_run' || (
+          needs.version.outputs.publish == 'true' &&
+          needs.version.outputs.current == 'true'))
     # Xcode 26 or later compiles the Icon Composer app icon.
     runs-on: macos-26
     timeout-minutes: 120

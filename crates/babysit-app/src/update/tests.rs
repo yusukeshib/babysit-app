@@ -202,6 +202,30 @@ fn running_pids_match_the_exact_executable() {
     assert_eq!(pids_running(ps, spaced, 1), [505]);
 }
 
+/// The releases list: the greatest usable version wins, whichever GitHub
+/// marks latest (the `v0.1.<N>` bridge) and in whatever order.
+#[test]
+fn the_newest_release_of_the_list_is_taken() {
+    let release = |tag: &str, dmg: &str| {
+        let mut j = latest();
+        j["tag_name"] = json!(tag);
+        j["assets"][0]["name"] = json!(dmg);
+        j
+    };
+    let bridge = release("v0.1.170", "babysit-app-0.1.170-arm64.dmg");
+    let v020 = release("v0.2.0", "babysit-app-0.2.0-arm64.dmg");
+    let v021 = release("v0.2.1", "babysit-app-0.2.1-arm64.dmg");
+    let mut draft = release("v0.3.0", "babysit-app-0.3.0-arm64.dmg");
+    draft["draft"] = json!(true);
+    let no_dmg = release("v0.4.0", "other.zip");
+    let list = json!([bridge, v021, draft, v020, no_dmg]).to_string();
+    let r = newest_release(list.as_bytes()).unwrap().unwrap();
+    assert_eq!(r.version, version(0, 2, 1));
+    assert_eq!(r.asset, "babysit-app-0.2.1-arm64.dmg");
+    assert_eq!(newest_release(b"[]").unwrap(), None);
+    assert!(newest_release(LATEST.as_bytes()).is_err());
+}
+
 #[test]
 fn malformed_json_is_an_error() {
     assert!(newer_release(b"{\"message\": \"API rate limit exceeded\"}", v(1)).is_err());
