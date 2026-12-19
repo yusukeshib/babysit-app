@@ -62,7 +62,7 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 gpui_platform_ios = "=0.3.0"
 # Dynamic Type text sizes (`UIFont.preferredFont(forTextStyle:)`); the
 # document picker that attaches files (see src/ios_files.rs).
-objc2-ui-kit = { version = "0.3.2", features = ["block2", "UIDocumentPickerViewController", "UIFont", "UIFontDescriptor", "UIGestureRecognizer", "UIPanGestureRecognizer", "UIPinchGestureRecognizer", "UIScreenEdgePanGestureRecognizer", "UIGeometry", "UITraitCollection", "UIResponder", "UIView", "UIViewController", "UIWindow", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
+objc2-ui-kit = { version = "0.3.2", features = ["block2", "UIDocumentPickerViewController", "UIFont", "UIFontDescriptor", "UIGestureRecognizer", "UIPinchGestureRecognizer", "UIGeometry", "UITraitCollection", "UIResponder", "UIView", "UIViewController", "UIWindow", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
 # The document picker's content type (`UTTypeItem`).
 objc2-uniform-type-identifiers = { version = "0.3.2", features = ["UTCoreTypes", "UTType"] }
 # The network path monitor's handler, a block (see src/ios_network.rs).

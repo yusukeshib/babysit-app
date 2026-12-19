@@ -4737,9 +4737,9 @@ fn a_long_toast_wraps_inside_a_narrow_window(cx: &mut TestAppContext) {
     assert!(bounds.size.height > px(40.), "wrapped: {bounds:?}");
 }
 
-/// The iPhone navigation bar: Back on the leading side, the session list
-/// on the trailing side (no Forward), and the titles centered between
-/// them, a long one cut there.
+/// The iPhone navigation bar: Back on the leading side (no Forward, no
+/// list button: the leading edge swipe brings the list), and the titles
+/// centered, a long one cut there.
 #[gpui_kit::test]
 fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
@@ -4789,20 +4789,22 @@ fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext
         "no Forward on an iPhone"
     );
     let back = drawn(cx, "nav-go-back").expect("Back");
-    let list = drawn(cx, "nav-list").expect("the list button");
     assert!(back.origin.x < b.origin.x, "Back on the leading side");
-    assert!(
-        list.origin.x > b.origin.x + b.size.width,
-        "the list on the trailing side"
-    );
 }
 
-/// A swipe from the trailing edge (iOS) goes forward in the history, as
-/// the leading edge's goes back; not while the drawer is over the session.
+/// The leading edge swipe (iOS) opens the list drawer in a compact window
+/// and keeps the history where it is; in a wide one it goes back.
 #[gpui_kit::test]
-fn a_trailing_edge_swipe_goes_forward(cx: &mut TestAppContext) {
+fn the_leading_edge_swipe_opens_the_list_on_a_phone(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    view.update(cx, |v, _| v.touch = true);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
+    redraw(cx);
     let open = |cx: &mut VisualTestContext, id: &str| {
         action(
             cx,
@@ -4821,11 +4823,20 @@ fn a_trailing_edge_swipe_goes_forward(cx: &mut TestAppContext) {
         v.data()["session"]["id"] == "s1"
     });
     assert_eq!(shown(cx).as_deref(), Some("s1"));
-    view.update(cx, |v, cx| v.swipe_forward(cx));
-    settle(cx, &view, "forward to s2", |v, _| {
-        v.data()["session"]["id"] == "s2"
+    assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
+    view.update(cx, |v, cx| v.swipe_from_leading_edge(cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.drawer_shown()), "the list");
+    assert_eq!(shown(cx).as_deref(), Some("s1"), "no step back");
+
+    view.update(cx, |v, cx| v.close_drawer(cx));
+    open(cx, "s2");
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
+    redraw(cx);
+    view.update(cx, |v, cx| v.swipe_from_leading_edge(cx));
+    settle(cx, &view, "wide: back to s1", |v, _| {
+        v.data()["session"]["id"] == "s1"
     });
-    assert_eq!(shown(cx).as_deref(), Some("s2"));
 }
 
 /// Sets session `id`'s `activity` on the local host (`None`: no field)

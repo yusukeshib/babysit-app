@@ -89,14 +89,6 @@ pub fn run() {
             cx.update_window(handle, |_, window, cx| {
                 crate::ios_pinch::install(window, cx)
             })?;
-            // Forward with a swipe from the trailing edge, as in Safari:
-            // GPUI's iOS platform recognizes only the leading one (back).
-            {
-                let view = view.clone();
-                cx.update_window(handle, |_, window, cx| {
-                    crate::ios_forward::install(window, view, cx)
-                })?;
-            }
             // iOS drops a suspended app's connections: back in the
             // foreground, connect again at once instead of after the retry
             // backoff.
