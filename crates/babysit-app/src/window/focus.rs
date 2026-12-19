@@ -97,7 +97,8 @@ impl WindowView {
         // still reaches the composer (`on_key_down`).
         let idle = hidden
             || (self.focus_is_idle(window, cx)
-                && !(self.focus_in_text_view(window) && TextSelection::has_selection(window, cx)));
+                && !(self.focus_in_text_view(window, cx)
+                    && TextSelection::has_selection(window, cx)));
         match self.composer(cx) {
             // A touch screen opens its keyboard for a focused text field:
             // the composer takes focus only when tapped.
@@ -149,11 +150,14 @@ impl WindowView {
     /// a text field, menu or other control.
     /// Whether focus is in a transcript text view (a selection gesture
     /// focuses the view it starts in).
-    fn focus_in_text_view(&self, window: &Window) -> bool {
-        window
-            .context_stack()
-            .last()
-            .is_some_and(|c| c.contains(TEXT_VIEW_CONTEXT))
+    fn focus_in_text_view(&self, window: &Window, cx: &App) -> bool {
+        // The context stack is read only with an element focused: with
+        // none (at launch) GPUI's dispatch path is empty.
+        window.focused(cx).is_some_and(|f| f != self.focus_handle)
+            && window
+                .context_stack()
+                .last()
+                .is_some_and(|c| c.contains(TEXT_VIEW_CONTEXT))
     }
 
     fn focus_is_idle(&self, window: &Window, cx: &App) -> bool {
