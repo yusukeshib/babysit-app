@@ -6,12 +6,14 @@
 //! asks the GitHub API for the latest release shortly after launch, then
 //! every 30 minutes, and when the window becomes active after 30 minutes
 //! without a check, or at once for Check for Updates… in the app menu,
-//! which reports its result either way (see [`Checker`]). When its build number N (tag `v0.1.<N>`) is greater than
-//! the running bundle's `CFBundleVersion`, it downloads the release's
-//! `babysit-app-0.1.<N>-arm64.dmg` into `~/Library/Caches/babysit-app/updates`,
+//! which reports its result either way (see [`Checker`]). When its version
+//! X.Y.Z (tag `vX.Y.Z`, see [`Version`]) is greater than the running
+//! bundle's `CFBundleShortVersionString`, it downloads the release's
+//! `babysit-app-X.Y.Z-arm64.dmg` into `~/Library/Caches/babysit-app/updates`,
 //! copies `Babysit.app` out of it and verifies the copy: a valid, strict
 //! code signature that satisfies [`code_requirement`] (Apple's CA, team
-//! `4TZUUASNPN`, identifier `dev.yusukeshib.babysit`), `CFBundleVersion` N,
+//! `4TZUUASNPN`, identifier `dev.yusukeshib.babysit`),
+//! `CFBundleShortVersionString` X.Y.Z with a numeric `CFBundleVersion`,
 //! and accepted by Gatekeeper as notarized. Only then is it offered
 //! ([`Staged`]); a build that fails any check is discarded and never
 //! offered. A download that fails or is cut short, or a copy that fails,
@@ -92,20 +94,57 @@ const PLUTIL: &str = "/usr/bin/plutil";
 const SHASUM: &str = "/usr/bin/shasum";
 const OPEN: &str = "/usr/bin/open";
 
+/// A release version `major.minor.patch`: the Cargo workspace version a
+/// release is cut from, its tag `v<version>` and the app's
+/// `CFBundleShortVersionString`. Releases are ordered by it. Releases of
+/// the earlier scheme, `v0.1.<N>` with N the commit count, are versions
+/// like any other (0.1.N).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl Version {
+    /// `major.minor.patch`: exactly three non-empty components of ASCII
+    /// digits (no pre-release or build metadata).
+    pub fn parse(s: &str) -> Option<Version> {
+        let mut parts = s.split('.').map(|p| {
+            (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| p.parse::<u64>().ok())
+                .flatten()
+        });
+        let version = Version {
+            major: parts.next()??,
+            minor: parts.next()??,
+            patch: parts.next()??,
+        };
+        parts.next().is_none().then_some(version)
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
 /// The running app bundle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bundle {
     /// `…/Babysit.app`.
     pub path: PathBuf,
-    /// Its `CFBundleVersion`: the release's N.
-    pub build: u64,
+    /// Its `CFBundleShortVersionString`.
+    pub version: Version,
 }
 
 impl Bundle {
     /// The bundle the app runs from, when it runs from one that can be
     /// updated: not a plain binary (`cargo run`), not a translocated copy
-    /// (read-only), and with a numeric `CFBundleVersion` (a local
-    /// `scripts/bundle.sh` build has the Cargo version there).
+    /// (read-only), with a numeric `CFBundleVersion` (what marks a release
+    /// build: a local `scripts/bundle.sh` build has the Cargo version
+    /// there) and a [`Version`] as its `CFBundleShortVersionString`.
     pub fn running() -> Option<Bundle> {
         let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
         let path = bundle_of_executable(&exe)?;
@@ -119,8 +158,8 @@ impl Bundle {
             ));
             return None;
         }
-        match bundle_build(&path) {
-            Ok(build) => Some(Bundle { path, build }),
+        match bundle_version(&path) {
+            Ok(version) => Some(Bundle { path, version }),
             Err(e) => {
                 log(format!("no update checks for {}: {e:#}", path.display()));
                 None
@@ -142,19 +181,37 @@ pub fn bundle_of_executable(exe: &Path) -> Option<PathBuf> {
         .then(|| app.to_path_buf())
 }
 
-/// `CFBundleVersion` of an XML property list.
-pub fn plist_bundle_version(plist: &str) -> Option<&str> {
-    let key = plist.find("<key>CFBundleVersion</key>")? + "<key>CFBundleVersion</key>".len();
-    let rest = plist[key..].trim_start();
+/// The string value of `key` in an XML property list.
+pub fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
+    let tag = format!("<key>{key}</key>");
+    let start = plist.find(&tag)? + tag.len();
+    let rest = plist[start..].trim_start();
     let value = rest.strip_prefix("<string>")?;
     let end = value.find("</string>")?;
     Some(value[..end].trim())
 }
 
-/// The numeric `CFBundleVersion` of the bundle at `app`.
-pub fn bundle_build(app: &Path) -> Result<u64> {
+/// The version of the release build at `app`: its
+/// `CFBundleShortVersionString`, when its `CFBundleVersion` is a build
+/// number (numeric), which only release builds have.
+pub fn bundle_version(app: &Path) -> Result<Version> {
     let path = app.join("Contents/Info.plist");
-    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    let xml = read_plist(&path)?;
+    let build = plist_string(&xml, "CFBundleVersion")
+        .with_context(|| format!("no CFBundleVersion in {}", path.display()))?;
+    ensure!(
+        !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit()),
+        "CFBundleVersion {build:?} is not a release build number"
+    );
+    let version = plist_string(&xml, "CFBundleShortVersionString")
+        .with_context(|| format!("no CFBundleShortVersionString in {}", path.display()))?;
+    Version::parse(version)
+        .with_context(|| format!("CFBundleShortVersionString {version:?} is not a release version"))
+}
+
+/// The property list at `path` as XML.
+fn read_plist(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     // A binary property list (bundle.sh writes XML, but a copy may have
     // been converted) is converted to XML first.
     let xml = if bytes.starts_with(b"bplist") {
@@ -169,23 +226,17 @@ pub fn bundle_build(app: &Path) -> Result<u64> {
     } else {
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    let version = plist_bundle_version(&xml)
-        .with_context(|| format!("no CFBundleVersion in {}", path.display()))?;
-    version
-        .parse()
-        .map_err(|_| anyhow!("CFBundleVersion {version:?} is not a release build number"))
+    Ok(xml)
 }
 
 // ---------------------------------------------------------------------------
 // Releases
 
-/// A release with a build newer than the running one.
+/// A release with its arm64 DMG.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
-    /// N of `v0.1.<N>`.
-    pub build: u64,
-    /// `0.1.<N>`.
-    pub version: String,
+    /// Of its tag `v<version>`.
+    pub version: Version,
     /// The DMG's name, download URL, size and SHA-256 (when GitHub reports
     /// a digest).
     pub asset: String,
@@ -216,39 +267,35 @@ struct GhAsset {
     digest: Option<String>,
 }
 
-/// N of a release tag `v0.1.<N>`.
-pub fn tag_build(tag: &str) -> Option<u64> {
-    let n = tag.strip_prefix("v0.1.")?;
-    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| n.parse().ok())
-        .flatten()
+/// The version of a release tag `v<major>.<minor>.<patch>`.
+pub fn tag_version(tag: &str) -> Option<Version> {
+    Version::parse(tag.strip_prefix('v')?)
 }
 
 /// The release in `json` (GitHub's `releases/latest`) when it is newer than
-/// build `than` and has the arm64 DMG; `None` for an older or equal build
-/// or no usable release (see [`latest_release`]).
+/// version `than` and has the arm64 DMG; `None` for an older or equal
+/// version or no usable release (see [`latest_release`]).
 #[cfg(test)]
-pub fn newer_release(json: &[u8], than: u64) -> Result<Option<Release>> {
+pub fn newer_release(json: &[u8], than: Version) -> Result<Option<Release>> {
     Ok(latest_release(json)?.filter(|r| is_update(than, r)))
 }
 
-/// Whether `release` updates build `installed`.
-pub fn is_update(installed: u64, release: &Release) -> bool {
-    release.build > installed
+/// Whether `release` updates version `installed`.
+pub fn is_update(installed: Version, release: &Release) -> bool {
+    release.version > installed
 }
 
 /// The release in `json` (GitHub's `releases/latest`) with its arm64 DMG;
-/// `None` for a draft, a prerelease, a tag that is not `v0.1.<N>`, or no
-/// uploaded DMG.
+/// `None` for a draft, a prerelease, a tag that is not `v<version>` (see
+/// [`tag_version`]), or no uploaded DMG.
 pub fn latest_release(json: &[u8]) -> Result<Option<Release>> {
     let release: GhRelease = serde_json::from_slice(json).context("parsing the release")?;
     if release.draft || release.prerelease {
         return Ok(None);
     }
-    let Some(build) = tag_build(&release.tag_name) else {
+    let Some(version) = tag_version(&release.tag_name) else {
         return Ok(None);
     };
-    let version = format!("0.1.{build}");
     let name = format!("babysit-app-{version}-arm64.dmg");
     let Some(asset) = release
         .assets
@@ -263,7 +310,6 @@ pub fn latest_release(json: &[u8]) -> Result<Option<Release>> {
         .and_then(|d| d.strip_prefix("sha256:"))
         .map(str::to_ascii_lowercase);
     Ok(Some(Release {
-        build,
         version,
         asset: asset.name,
         url: asset.browser_download_url,
@@ -278,9 +324,7 @@ pub fn latest_release(json: &[u8]) -> Result<Option<Release>> {
 /// A verified update, staged for [`install`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Staged {
-    pub build: u64,
-    /// `0.1.<N>`.
-    pub version: String,
+    pub version: Version,
     /// The verified `Babysit.app`.
     pub app: PathBuf,
 }
@@ -291,16 +335,16 @@ pub enum Failure {
     /// Try again later (offline, rate limited, a download that failed, was
     /// cut short or removed, a DMG that could not be mounted or copied).
     Retry(anyhow::Error),
-    /// This build failed verification (a download larger than the
+    /// This version failed verification (a download larger than the
     /// release's or with another SHA-256, the signature, team,
     /// notarization or version): never offer it.
-    Reject(u64, anyhow::Error),
-    /// Gatekeeper refused this build although its signature passed
+    Reject(Version, anyhow::Error),
+    /// Gatekeeper refused this version although its signature passed
     /// ([`Assessment::Refused`]). That can be transient (spctl asks Apple
     /// online), so the update thread retries it like [`Failure::Retry`],
-    /// and rejects the build once Gatekeeper refused it
+    /// and rejects the version once Gatekeeper refused it
     /// [`GATEKEEPER_TRIES`] times ([`Checks::finish`]).
-    Gatekeeper(u64, anyhow::Error),
+    Gatekeeper(Version, anyhow::Error),
 }
 
 /// How many times Gatekeeper may refuse a build whose signature passed
@@ -311,9 +355,9 @@ impl Failure {
     pub fn into_error(self) -> anyhow::Error {
         match self {
             Failure::Retry(e) => e,
-            Failure::Reject(build, e) => e.context(format!("0.1.{build} failed verification")),
-            Failure::Gatekeeper(build, e) => e.context(format!(
-                "Gatekeeper refused 0.1.{build} (this can pass; try again later)"
+            Failure::Reject(version, e) => e.context(format!("{version} failed verification")),
+            Failure::Gatekeeper(version, e) => e.context(format!(
+                "Gatekeeper refused {version} (this can pass; try again later)"
             )),
         }
     }
@@ -324,8 +368,8 @@ impl Failure {
 pub enum Report {
     /// A verified update newer than the last one offered (any check).
     Ready(Staged),
-    /// Nothing newer than the newest build offered or running; `version`
-    /// is the running one (`0.1.<N>`). Only for [`Checker::check_now`].
+    /// Nothing newer than the newest version offered or running; `version`
+    /// is the running one (`X.Y.Z`). Only for [`Checker::check_now`].
     UpToDate { version: String },
     /// The check failed. Only for [`Checker::check_now`] (periodic checks
     /// only log failures).
@@ -441,7 +485,7 @@ pub fn cache_dir() -> PathBuf {
 
 fn check_forever(bundle: Bundle, requests: mpsc::Receiver<Request>, report: impl Fn(Report)) {
     let dir = cache_dir();
-    let mut checks = Checks::new(bundle.build);
+    let mut checks = Checks::new(bundle.version);
     // Activations before the first check are dropped: it is recent. Check
     // for Updates… does not wait for it.
     let mut wake = wait_for_first(&requests);
@@ -480,7 +524,7 @@ fn check_forever(bundle: Bundle, requests: mpsc::Receiver<Request>, report: impl
 /// What a check the user asked for reports of `step` of preparing
 /// `release` (nothing for a line to tell).
 fn progress_of(release: &Release, step: Step<'_>) -> Option<Progress> {
-    let version = release.version.clone();
+    let version = release.version.to_string();
     match step {
         Step::Say(_) => None,
         Step::Downloaded { received, total } => Some(Progress::Downloading {
@@ -505,22 +549,24 @@ enum Wake {
 
 /// What the update thread keeps between checks.
 struct Checks {
-    /// The running build.
-    running: u64,
-    /// The newest build offered (or running): only newer ones are offered.
-    offered: u64,
-    /// The builds that failed verification, with why: never offered again,
-    /// and Check for Updates… says why when the latest is one of them.
-    rejected: HashMap<u64, String>,
-    /// How many times Gatekeeper refused each build whose signature passed
-    /// ([`Failure::Gatekeeper`]).
-    refused: HashMap<u64, u32>,
+    /// The running version.
+    running: Version,
+    /// The newest version offered (or running): only newer ones are
+    /// offered.
+    offered: Version,
+    /// The versions that failed verification, with why: never offered
+    /// again, and Check for Updates… says why when the latest is one of
+    /// them.
+    rejected: HashMap<Version, String>,
+    /// How many times Gatekeeper refused each version whose signature
+    /// passed ([`Failure::Gatekeeper`]).
+    refused: HashMap<Version, u32>,
     /// The wait after the next failed check.
     retry: Duration,
 }
 
 impl Checks {
-    fn new(running: u64) -> Checks {
+    fn new(running: Version) -> Checks {
         Checks {
             running,
             offered: running,
@@ -554,13 +600,13 @@ impl Checks {
                     staged.version,
                     staged.app.display()
                 ));
-                self.offered = staged.build;
+                self.offered = staged.version;
                 self.retry = RETRY;
                 (Some(Report::Ready(staged)), INTERVAL)
             }
             Ok(None) => {
                 self.retry = RETRY;
-                let version = format!("0.1.{}", self.running);
+                let version = self.running.to_string();
                 (manual.then_some(Report::UpToDate { version }), INTERVAL)
             }
             Err(Failure::Retry(e)) => {
@@ -572,29 +618,28 @@ impl Checks {
                 self.retry = (self.retry * 2).min(INTERVAL);
                 (manual.then(|| Report::Failed(format!("{e:#}"))), wait)
             }
-            Err(Failure::Reject(build, e)) => {
-                if !self.rejected.contains_key(&build) {
+            Err(Failure::Reject(version, e)) => {
+                if !self.rejected.contains_key(&version) {
                     log(format!(
-                        "0.1.{build} discarded, it failed verification: {e:#}"
+                        "{version} discarded, it failed verification: {e:#}"
                     ));
                 }
-                let reason = self.rejected.entry(build).or_insert(format!("{e:#}"));
+                let reason = self.rejected.entry(version).or_insert(format!("{e:#}"));
                 self.retry = RETRY;
-                let failed =
-                    || Report::Failed(format!("0.1.{build} failed verification: {reason}"));
+                let failed = || Report::Failed(format!("{version} failed verification: {reason}"));
                 (manual.then(failed), INTERVAL)
             }
-            Err(Failure::Gatekeeper(build, e)) => {
-                let tries = self.refused.entry(build).or_insert(0);
+            Err(Failure::Gatekeeper(version, e)) => {
+                let tries = self.refused.entry(version).or_insert(0);
                 *tries += 1;
                 let failure = if *tries >= GATEKEEPER_TRIES {
                     Failure::Reject(
-                        build,
+                        version,
                         e.context(format!("Gatekeeper refused it {GATEKEEPER_TRIES} times")),
                     )
                 } else {
                     Failure::Retry(e.context(format!(
-                        "Gatekeeper refused 0.1.{build} ({tries} of {GATEKEEPER_TRIES} tries)"
+                        "Gatekeeper refused {version} ({tries} of {GATEKEEPER_TRIES} tries)"
                     )))
                 };
                 self.finish(Err(failure), manual)
@@ -657,12 +702,12 @@ fn wait_for_next(
 
 /// One check, given the latest release (or why it could not be read): the
 /// release staged by `prepare` when it is newer than `than`, `None` when
-/// it is not, and the rejection again for a build that failed
+/// it is not, and the rejection again for a version that failed
 /// verification before (so Check for Updates… says why instead of "up to
 /// date", while periodic checks stay quiet and do not download it again).
 fn check(
-    than: u64,
-    rejected: &HashMap<u64, String>,
+    than: Version,
+    rejected: &HashMap<Version, String>,
     latest: Result<Option<Release>>,
     prepare: impl FnOnce(&Release) -> Result<Staged, Failure>,
 ) -> Result<Option<Staged>, Failure> {
@@ -670,8 +715,8 @@ fn check(
         Some(r) if is_update(than, &r) => r,
         _ => return Ok(None),
     };
-    if let Some(reason) = rejected.get(&release.build) {
-        return Err(Failure::Reject(release.build, anyhow!("{reason}")));
+    if let Some(reason) = rejected.get(&release.version) {
+        return Err(Failure::Reject(release.version, anyhow!("{reason}")));
     }
     prepare(&release).map(Some)
 }
@@ -744,7 +789,7 @@ pub fn prepare(
     progress(Step::Verifying);
     let staged = stage(&lock, release, &dmg).inspect_err(|_| {
         let _ = std::fs::remove_file(&dmg);
-        let _ = std::fs::remove_dir_all(dir.join(&release.version));
+        let _ = std::fs::remove_dir_all(dir.join(release.version.to_string()));
     })?;
     remove_other_versions(&lock, release);
     say(&format!("Verified {}", staged.app.display()));
@@ -821,14 +866,14 @@ fn check_download(
         return Err(if size < release.size {
             Failure::Retry(e)
         } else {
-            Failure::Reject(release.build, e)
+            Failure::Reject(release.version, e)
         });
     }
     if let Some(expected) = &release.sha256 {
         let actual = sha256(file).map_err(Failure::Retry)?;
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(Failure::Reject(
-                release.build,
+                release.version,
                 anyhow!(
                     "{} has SHA-256 {actual}, the release says {expected}",
                     release.asset
@@ -858,20 +903,17 @@ fn shasum(file: &Path) -> Result<String> {
 /// signature passed, a limited number of times ([`Failure::Gatekeeper`]);
 /// any other failed check rejects the build.
 fn stage(lock: &CacheLock, release: &Release, dmg: &Path) -> Result<Staged, Failure> {
-    let stage = lock.dir.join(&release.version);
+    let version = release.version;
+    let stage = lock.dir.join(version.to_string());
     let app = stage.join(APP_NAME);
     copy_out(&lock.dir, dmg, &stage, &app).map_err(Failure::Retry)?;
-    verify(&app, release.build).map_err(|e| Failure::Reject(release.build, e))?;
+    verify(&app, version).map_err(|e| Failure::Reject(version, e))?;
     match assess(&app) {
         Assessment::Notarized => {}
-        Assessment::Refused(e) => return Err(Failure::Gatekeeper(release.build, e)),
-        Assessment::NotNotarized(e) => return Err(Failure::Reject(release.build, e)),
+        Assessment::Refused(e) => return Err(Failure::Gatekeeper(version, e)),
+        Assessment::NotNotarized(e) => return Err(Failure::Reject(version, e)),
     }
-    Ok(Staged {
-        build: release.build,
-        version: release.version.clone(),
-        app,
-    })
+    Ok(Staged { version, app })
 }
 
 /// Mounts `dmg` (at `<dir>/mount-<pid>`) and copies its `Babysit.app` to
@@ -1023,21 +1065,23 @@ fn process_alive(pid: u32) -> bool {
             || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
-/// Removes the DMGs and staged apps of other versions than `release`.
+/// Removes the DMGs and staged apps (directories named after their
+/// [`Version`]) of other versions than `release`.
 fn remove_other_versions(lock: &CacheLock, release: &Release) {
     let Ok(entries) = std::fs::read_dir(&lock.dir) else {
         return;
     };
+    let version = release.version.to_string();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name == release.asset.as_str() || name == release.version.as_str() {
+        if name == release.asset.as_str() || name == version.as_str() {
             continue;
         }
         let path = entry.path();
         if name.starts_with("babysit-app-") && name.ends_with(".dmg") {
             let _ = std::fs::remove_file(&path);
-        } else if name.starts_with("0.1.") && path.is_dir() {
+        } else if Version::parse(&name).is_some() && path.is_dir() {
             let _ = std::fs::remove_dir_all(&path);
         }
     }
@@ -1055,11 +1099,12 @@ pub fn code_requirement() -> String {
     )
 }
 
-/// Checks that `app` is a Babysit.app build `build` signed by the release
-/// team: a valid, strict signature of the whole bundle that satisfies
-/// [`code_requirement`], and `CFBundleVersion` `build`. Whether Gatekeeper
-/// accepts it is [`assess`].
-pub fn verify(app: &Path, build: u64) -> Result<()> {
+/// Checks that `app` is a Babysit.app release build of `version` signed by
+/// the release team: a valid, strict signature of the whole bundle that
+/// satisfies [`code_requirement`], `CFBundleShortVersionString` `version`
+/// and a numeric `CFBundleVersion` ([`bundle_version`]). Whether
+/// Gatekeeper accepts it is [`assess`].
+pub fn verify(app: &Path, version: Version) -> Result<()> {
     run(Command::new(CODESIGN)
         .args(["--verify", "--deep", "--strict", "-R"])
         .arg(code_requirement())
@@ -1067,10 +1112,15 @@ pub fn verify(app: &Path, build: u64) -> Result<()> {
     .with_context(|| {
         format!("codesign --verify: no valid signature by team {TEAM_ID} as {BUNDLE_ID}")
     })?;
-    let actual = bundle_build(app)?;
+    check_version(app, version)
+}
+
+/// Checks that `app` is a release build ([`bundle_version`]) of `version`.
+fn check_version(app: &Path, version: Version) -> Result<()> {
+    let actual = bundle_version(app)?;
     ensure!(
-        actual == build,
-        "its CFBundleVersion is {actual}, not {build}"
+        actual == version,
+        "its CFBundleShortVersionString is {actual}, not {version}"
     );
     Ok(())
 }
@@ -1141,7 +1191,7 @@ impl InstallError {
 /// Replaces the bundle at `bundle` with the staged update: removes what
 /// installs of processes that no longer run left in the bundle's
 /// directory ([`stale_incoming`]), copies the update into that directory,
-/// verifies the copy ([`verify`]: signature, team, identifier and build;
+/// verifies the copy ([`verify`]: signature, team, identifier and version;
 /// Gatekeeper accepted the staged app already) and swaps it in
 /// ([`swap`]). The running bundle is unchanged when this fails. Then a
 /// bundle named `babysit.app` is renamed to `Babysit.app`
@@ -1176,7 +1226,7 @@ pub fn install(bundle: &Path, staged: &Staged) -> Result<PathBuf, InstallError> 
         return Err(InstallError::Other(e));
     }
     let result = copy_staged(staged, &incoming)
-        .and_then(|()| verify(&incoming, staged.build).map_err(InstallError::Staged))
+        .and_then(|()| verify(&incoming, staged.version).map_err(InstallError::Staged))
         .and_then(|()| swap(bundle, &incoming).map_err(InstallError::Other));
     if result.is_err() && incoming.exists() {
         let _ = std::fs::remove_dir_all(&incoming);
@@ -1615,16 +1665,14 @@ fn cli_run(
         .and_then(|e| e.canonicalize().ok())
         .and_then(|e| bundle_of_executable(&e));
     let app = find_app(app, running, &app_candidates())?;
-    let installed = bundle_build(&app)?;
-    say(&format!("Installed: {} (0.1.{installed})", app.display()));
+    let installed = bundle_version(&app)?;
+    say(&format!("Installed: {} ({installed})", app.display()));
     let latest = fetch_latest()?.context("the latest release has no arm64 DMG")?;
     say(&format!("Latest release: {}", latest.version));
     let mut report = serde_json::json!({
         "app": app,
-        "installed": format!("0.1.{installed}"),
-        "installed_build": installed,
-        "latest": latest.version,
-        "latest_build": latest.build,
+        "installed": installed.to_string(),
+        "latest": latest.version.to_string(),
         "update_available": is_update(installed, &latest),
     });
     if !is_update(installed, &latest) {

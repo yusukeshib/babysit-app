@@ -760,7 +760,7 @@ impl WindowView {
             };
             // The check's toast shows instead while it has a result.
             let toast = !u.dismissed && self.update_check.is_none();
-            UpdateData::new(u.staged.version.clone(), stage, toast)
+            UpdateData::new(u.staged.version.to_string(), stage, toast)
         });
         let update_check = self.update_check.as_ref().map(|c| {
             UpdateCheckData::new(match c {

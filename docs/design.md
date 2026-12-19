@@ -192,20 +192,20 @@ skipped.
   shows as a toast floating
   at the top center of the window, over the content (nothing moves): a
   pill on a translucent material (dark in dark mode, light in light mode)
-  with a leading check icon, "babysit 0.1.N is ready", an accent Restart
+  with a leading check icon, "babysit X.Y.Z is ready", an accent Restart
   to Update button and a small round ✕. It shows "Installing babysit
-  0.1.N…" while it installs and the error after a failed install (with
+  X.Y.Z…" while it installs and the error after a failed install (with
   Restart to Update to retry), or a newer version that became ready
   meanwhile. The app never restarts on its own. ✕ hides
   the toast for that version until a newer one is ready or the app
   restarts; the update stays in the app menu as babysit > Restart to
-  Update (0.1.N)… (Installing Update…, disabled, while it installs), which
+  Update (X.Y.Z)… (Installing Update…, disabled, while it installs), which
   also retries a failed install. babysit > Check for Updates… (disabled
   while a check runs, and in builds that do not update themselves) checks
   at once: "Checking for Updates…" with a spinner shows at once, then
-  "Downloading babysit 0.1.N…" with a progress bar and its percentage,
-  "Verifying babysit 0.1.N…", and the result ("babysit 0.1.N is ready",
-  "babysit 0.1.N is up to date", or "Could not check for updates" with
+  "Downloading babysit X.Y.Z…" with a progress bar and its percentage,
+  "Verifying babysit X.Y.Z…", and the result ("babysit X.Y.Z is ready",
+  "babysit X.Y.Z is up to date", or "Could not check for updates" with
   the error in red under it) in the same toast; checks the app runs on
   its own stay silent until an update is ready. A one-shot result of
   something the user did is such a toast too, unless the window already

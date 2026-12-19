@@ -169,14 +169,14 @@ tests (`update::`). Releases: see below.
 - Optional `driver` feature: GPUI Kit's in-process driver for scripted checks
   of the real window (debug builds, `GPUI_KIT_DRIVER=stdin` or
   `socket:<path>`; see GPUI Kit's `docs/DRIVER.md`). It does not take focus
-  or send global input. With the feature, `BABYSIT_APP_DRIVER_UPDATE=<N>`
-  offers a fake update 0.1.N at launch, so the update toast and the app
+  or send global input. With the feature, `BABYSIT_APP_DRIVER_UPDATE=<X.Y.Z>`
+  offers a fake update X.Y.Z at launch, so the update toast and the app
   menu's update items can be checked; its staged app does not exist, so
   Restart to Update fails without installing anything. Check for Updates…
   is enabled then and answers after a second with what
   `BABYSIT_APP_DRIVER_UPDATE_CHECK` says: `up_to_date` (the default),
-  `failed`, or a build number to offer (`BABYSIT_APP_DRIVER_UPDATE=0` offers
-  nothing at launch); the driver cannot open native menus, so
+  `failed`, or a version to offer (`BABYSIT_APP_DRIVER_UPDATE=0`, or any
+  value that is no version, offers nothing at launch); the driver cannot open native menus, so
   `BABYSIT_APP_DRIVER_CHECK_NOW=1` runs Check for Updates… two seconds after
   launch. Example:
 
@@ -277,12 +277,15 @@ check.
   the `releases/latest` of `yusukeshib/babysit-app`. It also checks when the
   window becomes active and the last successful check is 30 minutes old
   or older (for example after the Mac slept), at most once every 5
-  minutes. Drafts, prereleases and tags other than `v0.1.<N>` are
-  ignored; N is compared with the running bundle's `CFBundleVersion`.
+  minutes. Drafts, prereleases and tags other than `vX.Y.Z` are
+  ignored; X.Y.Z is compared, component by component as numbers, with
+  the running bundle's `CFBundleShortVersionString` (a bundle without a
+  numeric `CFBundleVersion` is no release build and gets no checks).
+  Tags `v0.1.<N>` of the earlier scheme are versions 0.1.N.
   When offline or rate limited it retries quietly after 15 minutes, then
   every 30 minutes. That stays well below GitHub's limit of 60
   unauthenticated requests an hour per IP.
-- **Download and verify**: a newer release's `babysit-app-0.1.<N>-arm64.dmg`
+- **Download and verify**: a newer release's `babysit-app-X.Y.Z-arm64.dmg`
   is downloaded in the background into `~/Library/Caches/babysit-app/updates`
   (size and SHA-256 from the API checked), mounted read-only
   (`hdiutil attach -nobrowse -readonly`), and `Babysit.app` is copied out
@@ -290,7 +293,8 @@ check.
   `anchor apple generic and certificate leaf[subject.OU] = "4TZUUASNPN"
   and identifier "dev.yusukeshib.babysit"` (Apple's CA, the signing team
   and the identifier, checked against the signature itself), its
-  `CFBundleVersion` is N, and Gatekeeper accepts it as notarized
+  `CFBundleShortVersionString` is X.Y.Z with a numeric `CFBundleVersion`,
+  and Gatekeeper accepts it as notarized
   (`spctl -a -t exec`). A build that fails any check is deleted and never
   offered (Check for Updates… then says why). A download that fails or is
   cut short, or a copy that fails, is retried at the next check. So is a
@@ -303,17 +307,17 @@ check.
 - **Check now**: babysit > Check for Updates… checks at once instead of
   waiting for the next check. Its toast shows at once ("Checking for
   Updates…"), then the download's progress ("Downloading babysit
-  0.1.N…" with a bar: the size of curl's `.part` file against the
+  X.Y.Z…" with a bar: the size of curl's `.part` file against the
   release asset's size, read every 250 ms) and "Verifying babysit
-  0.1.N…". A newer release is then offered as below; otherwise the toast
-  says "babysit 0.1.N is up to date", or why the check failed. Checks
+  X.Y.Z…". A newer release is then offered as below; otherwise the toast
+  says "babysit X.Y.Z is up to date", or why the check failed. Checks
   the app runs on its own report no progress. The item is disabled while a check runs, and
   always in builds that do not update themselves (not a release app
   bundle: `cargo run`, a local `scripts/bundle.sh` build, a translocated
   copy).
 - **Apply**: a verified update shows a toast at the top center of the
-  window, "babysit 0.1.N is ready" with Restart to Update, and the app
-  menu gets babysit > Restart to Update (0.1.N)…. The toast stays until it
+  window, "babysit X.Y.Z is ready" with Restart to Update, and the app
+  menu gets babysit > Restart to Update (X.Y.Z)…. The toast stays until it
   is applied or closed (✕); closing it hides it for that version until a
   newer one is ready, the app restarts or Check for Updates… finds it
   again, while the menu item stays. While it installs the toast says so
