@@ -6,16 +6,22 @@
 //! take taps; a pan that ends mostly horizontal, toward the leading edge,
 //! and far or fast enough closes the drawer (nothing happens while it is
 //! not open).
+//!
+//! It recognizes alongside every other recognizer on the view (its
+//! delegate allows it): UIKit otherwise lets only one recognizer have a
+//! touch, and this pan, which begins on any drag, took every touch from
+//! GPUI's leading-edge recognizer, the swipe that opens the drawer.
 
 use std::cell::RefCell;
 
 use gpui_kit::*;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass as _, MainThreadOnly, define_class, msg_send, sel};
 use objc2_foundation::{MainThreadMarker, NSObject};
 use objc2_ui_kit::{
-    UIGestureRecognizerState, UIPanGestureRecognizer, UIUserInterfaceLayoutDirection, UIView,
+    UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
+    UIPanGestureRecognizer, UIUserInterfaceLayoutDirection, UIView,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -39,7 +45,7 @@ struct Ivars {
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements; the class adds
-    // no Drop and only the action method below.
+    // no Drop and only the action and delegate methods below.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "BabysitAppListSwipeTarget"]
@@ -52,6 +58,20 @@ define_class!(
             if commits(recognizer) {
                 (self.ivars().sink)();
             }
+        }
+    }
+
+    unsafe impl NSObjectProtocol for ListSwipeTarget {}
+
+    // The delegate of this module's recognizer only.
+    unsafe impl UIGestureRecognizerDelegate for ListSwipeTarget {
+        #[unsafe(method(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:))]
+        fn should_recognize_simultaneously(
+            &self,
+            _recognizer: &UIGestureRecognizer,
+            _other: &UIGestureRecognizer,
+        ) -> bool {
+            true
         }
     }
 );
@@ -133,6 +153,9 @@ pub fn install(window: &mut Window, view: Entity<WindowView>, cx: &mut App) {
     // as without the recognizer.
     recognizer.setCancelsTouchesInView(false);
     recognizer.setDelaysTouchesEnded(false);
+    // Never in the way of another recognizer (see the module doc). The
+    // delegate is weak; TARGETS keeps it alive.
+    recognizer.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     ui_view.addGestureRecognizer(&recognizer);
     TARGETS.with_borrow_mut(|t| t.push(target));
 }
