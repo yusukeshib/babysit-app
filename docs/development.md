@@ -175,6 +175,16 @@ tests (`update::`). Releases: see below.
   - `gpui_platform_macos` 0001: forwards the window's focused accessibility
     element to AccessKit, so assistive apps see the focused text field or
     document rather than the window.
+  - `gpui-kit` 0001: a TextView's document node (text runs and the
+    selection, mapped through its source range) is its focusable box.
+  - `gpui-kit` 0002: SelectableText is a focusable label with text runs and
+    its painted selection; a selection gesture focuses it.
+  - `gpui-kit` 0003: `TextSelection::is_selecting`, so the window does not
+    move focus back to the composer during a selection gesture.
+- Focus rule: the composer takes focus whenever nothing is selected; while
+  a selection gesture runs or a selection lasts, the text it started in
+  keeps focus, so macOS assistive apps read `AXSelectedText` from the
+  focused element. Typing still goes to the composer.
 - The app enables GPUI Kit's `test-support` feature: `ui render` needs its
   headless renderer.
 - Optional `driver` feature: GPUI Kit's in-process driver for scripted checks
