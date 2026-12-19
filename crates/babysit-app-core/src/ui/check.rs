@@ -3128,8 +3128,8 @@ mod tests {
                     {"label": "Running Only", "checked": "$.filter.running_only", "action": {"name": "toggle_filter", "field": "running_only"}}
                 ]}
             ]},
-            {"id": "sheet", "type": "sheet", "visible": "$.view.new_session", "dismiss": "cancel_new_session", "children": [
-                {"id": "create", "type": "button", "label": "Create", "action": {"name": "new_session", "host": "{{ $.view.new_session.host }}"}}
+            {"id": "sheet", "type": "sheet", "visible": "$.app.sheets.new_session", "dismiss": "cancel_new_session", "children": [
+                {"id": "create", "type": "button", "label": "Create", "action": {"name": "new_session", "host": "{{ $.app.sheets.new_session.host }}"}}
             ]}
         ]}}"#;
         let c = check(ok);
@@ -3158,12 +3158,12 @@ mod tests {
     #[test]
     fn toast_is_a_layout_container_with_a_dismiss_action() {
         let ok = r#"{"version": 1, "layout": {"id": "root", "type": "row", "children": [
-            {"id": "t", "type": "toast", "visible": "$.view.update.toast", "dismiss": "dismiss_update",
+            {"id": "t", "type": "toast", "visible": "$.app.update.toast", "dismiss": "dismiss_update",
              "gap": 8, "max_width": 480, "children": [
-                {"id": "t-icon", "type": "icon", "symbol": "check_circle", "visible": "$.view.update.ready"},
-                {"id": "t-busy", "type": "icon", "symbol": "download_circle", "visible": "$.view.update.installing"},
-                {"id": "t-text", "type": "text", "text": "babysit {{ $.view.update.version }} is ready", "style": "title"},
-                {"id": "t-err", "type": "text", "text": "{{ $.view.update.error }}", "visible": "$.view.update.failed"},
+                {"id": "t-icon", "type": "icon", "symbol": "check_circle", "visible": "$.app.update.ready"},
+                {"id": "t-busy", "type": "icon", "symbol": "download_circle", "visible": "$.app.update.installing"},
+                {"id": "t-text", "type": "text", "text": "babysit {{ $.app.update.version }} is ready", "style": "title"},
+                {"id": "t-err", "type": "text", "text": "{{ $.app.update.error }}", "visible": "$.app.update.failed"},
                 {"id": "t-go", "type": "button", "label": "Restart to Update", "variant": "default", "action": "apply_update"}
             ]},
             {"id": "plain", "type": "toast", "children": [{"id": "p", "type": "text", "text": "hi"}]}
@@ -3187,7 +3187,7 @@ mod tests {
         let bad = r#"{"version": 1, "layout": {"id": "root", "type": "row", "children": [
             {"id": "a", "type": "toast", "position": "bottom"},
             {"id": "b", "type": "toast", "max_width": 0},
-            {"id": "c", "type": "toast", "visible": "$.view.update.toastt"},
+            {"id": "c", "type": "toast", "visible": "$.app.update.toastt"},
             {"id": "in", "type": "textarea"},
             {"id": "d", "type": "toast", "dismiss": {"name": "set_filter", "field": "query", "value": "{{ $.input.nope }}"}}
         ]}, "templates": [{"name": "t", "match": {"kind": "user"}, "layout":
@@ -3310,7 +3310,7 @@ mod tests {
     #[test]
     fn shortcuts_are_valid_keys_bound_once() {
         let ok = r#"{"version": 1,
-          "shortcuts": [{"key": "cmd-n", "action": "begin_new_session", "when": "!$.view.new_session"}],
+          "shortcuts": [{"key": "cmd-n", "action": "begin_new_session", "when": "!$.app.sheets.new_session"}],
           "layout": {"id": "root", "type": "column", "children": [
             {"id": "q", "type": "textarea", "variant": "search", "shortcut": "cmd-f"},
             {"id": "stop", "type": "button", "label": "Stop", "action": "abort", "shortcut": "cmd-."}
@@ -3322,7 +3322,7 @@ mod tests {
         assert_eq!(def.shortcuts[0].key, "cmd-n");
         assert_eq!(
             def.shortcuts[0].when.as_deref(),
-            Some("!$.view.new_session")
+            Some("!$.app.sheets.new_session")
         );
 
         let bad = r#"{"version": 1,
@@ -3452,7 +3452,7 @@ mod tests {
           ],
           "layout": {"id": "root", "type": "column", "children": [
             {"id": "back", "type": "button", "icon": "chevron_left", "action": "go_back",
-             "shortcut": "cmd-[", "disabled": "!$.view.nav.can_go_back"},
+             "shortcut": "cmd-[", "disabled": "!$.app.nav.can_go_back"},
             {"id": "in", "type": "textarea", "keys": [{"key": "cmd-]", "action": "go_back"}]}
           ]}}"#;
         let c = check(ok);
@@ -3470,7 +3470,7 @@ mod tests {
             {"key": "cmd-]", "action": "go_forward"}
           ],
           "layout": {"id": "root", "type": "column", "children": [
-            {"id": "t", "type": "text", "text": "{{ $.view.nav.can_go_up }}"},
+            {"id": "t", "type": "text", "text": "{{ $.app.nav.can_go_up }}"},
             {"id": "h", "type": "text", "text": "{{ $.view.history.can_go_back }}"}
           ]}}"#;
         let c = check(bad);
@@ -3521,9 +3521,9 @@ mod tests {
     fn reach_start_and_sheet_focus() {
         let ok = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
             {"id": "l", "type": "virtual_list", "items": "$.current.items", "on_reach_start": "load_earlier"},
-            {"id": "s", "type": "sheet", "visible": "$.view.rename", "focus": "b", "children": [
+            {"id": "s", "type": "sheet", "visible": "$.app.sheets.rename", "focus": "b", "children": [
                 {"id": "a", "type": "textarea"},
-                {"id": "row", "type": "row", "children": [{"id": "b", "type": "textarea", "value": "{{ $.view.rename.title }}"}]}
+                {"id": "row", "type": "row", "children": [{"id": "b", "type": "textarea", "value": "{{ $.app.sheets.rename.title }}"}]}
             ]}
         ]}}"#;
         let c = check(ok);
@@ -3561,7 +3561,7 @@ mod tests {
     #[test]
     fn window_keys_are_under_view() {
         let def = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
-            {"id": "a", "type": "text", "text": "{{ $.view.new_session.label }} {{ $.view.rename.label }} {{ $.view.update.version }} {{ $.view.toasts[0].title }} {{ $.view.ui.status }}"},
+            {"id": "a", "type": "text", "text": "{{ $.app.sheets.new_session.label }} {{ $.app.sheets.rename.label }} {{ $.app.update.version }} {{ $.view.toasts[0].title }} {{ $.view.ui.status }}"},
             {"id": "b", "type": "text", "text": "{{ $.deck.new_session.label }}"},
             {"id": "c", "type": "text", "text": "{{ $.ui.status }}"}
         ]}}"#;

@@ -12,8 +12,9 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::*;
 
+use super::WindowView;
 use super::layout::{sheet_dismiss, sheet_shown, shown_nodes, shown_sheets, shown_textareas};
-use super::{TextStep, WindowView};
+use babysit_app_core::engine::Action as EngineAction;
 
 actions!(
     babysit_app,
@@ -444,12 +445,13 @@ impl WindowView {
             self.close_context_menu(cx);
         } else if self.preview.is_some() {
             self.close_preview(window, cx);
-        } else if self.new_session.take().is_some()
-            | self.rename_target.take().is_some()
-            | std::mem::take(&mut self.settings_open)
-        {
-            self.sheet_closed(window, cx);
-            cx.notify();
+        } else if let Some(cancel) = self.header.app.sheet.as_deref().map(|sheet| match sheet {
+            "new_session" => EngineAction::CancelNewSession,
+            "settings" => EngineAction::HideSettings,
+            _ => EngineAction::CancelRename,
+        }) {
+            // The app's sheet (the engine's): closed there.
+            self.send_action(cancel, super::actions::Then::Nothing, cx);
         } else if let Some(dismiss) = sheet_dismiss(&self.definition.layout, Scope::new(&self.data))
         {
             // A sheet the data shows: its `dismiss` action closes it.
@@ -623,7 +625,12 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.step_text_size(TextStep::Bigger, window, cx);
+        let _ = window;
+        self.send_action(
+            EngineAction::MakeTextBigger,
+            super::actions::Then::Nothing,
+            cx,
+        );
     }
 
     pub(super) fn on_text_smaller(
@@ -632,7 +639,12 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.step_text_size(TextStep::Smaller, window, cx);
+        let _ = window;
+        self.send_action(
+            EngineAction::MakeTextSmaller,
+            super::actions::Then::Nothing,
+            cx,
+        );
     }
 
     pub(super) fn on_text_normal(
@@ -641,6 +653,11 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.step_text_size(TextStep::Normal, window, cx);
+        let _ = window;
+        self.send_action(
+            EngineAction::MakeTextNormalSize,
+            super::actions::Then::Nothing,
+            cx,
+        );
     }
 }

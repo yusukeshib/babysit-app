@@ -91,8 +91,11 @@ impl WindowView {
     /// for an open that did not happen (a link to a session not found)
     /// cannot slide a later one.
     pub(super) fn expect_move(&mut self, action: &Action) {
+        let parent = self.header.parent.as_ref().map(|p| p.id.clone());
         let target = match action {
             Action::OpenSession { id, .. } | Action::OpenLink { id, .. } => Some(id),
+            // Back: to the open session's parent.
+            Action::GoBack { .. } => parent.as_ref(),
             Action::OpenAdjacentSession { .. }
             | Action::NewSession { .. }
             | Action::RestoreSession => None,

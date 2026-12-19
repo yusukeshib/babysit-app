@@ -142,10 +142,116 @@ pub struct DataModel {
     /// than the open one). Window-only actions (sheets, text size, ...)
     /// are not here.
     actions: crate::engine::ActionsData,
-    /// The window's own state: its sheets, its toasts, the app update,
-    /// the definition's load status and the history of sessions shown (set
-    /// by the window; the engine never sees it).
+    /// The app's state the engine keeps for every client: its sheets,
+    /// Back, the settings and the app update.
+    app: AppData,
+    /// The window's own state: its toasts, the definition's load status and
+    /// its size (set by the window; the engine never sees it).
     view: ViewData,
+}
+
+/// `$.app`: what the engine keeps of the app besides sessions: the sheets
+/// (one open at a time), Back, the settings (saved in
+/// `~/.config/babysit-app/state.json`) and the app update.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct AppData {
+    /// The sheets, null while closed.
+    pub sheets: SheetsData,
+    /// What Back (`go_back`) can do.
+    pub nav: NavData,
+    /// The settings as saved.
+    pub settings: AppSettings,
+    /// A verified update of Babysit.app is ready (only when the app runs
+    /// from its app bundle).
+    pub update: Option<UpdateData>,
+    /// A check the user asked for with Check for Updates… (app menu) and
+    /// its result, null without one (and once a newer version is offered:
+    /// then `update` shows it).
+    pub update_check: Option<UpdateCheckData>,
+}
+
+/// `$.app.sheets`: the sheets, at most one open.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+pub struct SheetsData {
+    /// The new-session sheet is open (`begin_new_session`).
+    pub new_session: Option<NewSessionData>,
+    /// The Rename sheet is open (`begin_rename`).
+    pub rename: Option<RenameData>,
+    /// The Rename sheet of a host is open (`begin_rename_host`).
+    pub rename_host: Option<RenameHostData>,
+    /// The Settings sheet is open (`show_settings`; babysit > Settings… on
+    /// the Mac).
+    pub settings: Option<SettingsData>,
+}
+
+/// `$.app.settings`: the settings (the Settings sheet shows them), which
+/// the window's style follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct AppSettings {
+    /// The Mac's text size, in points (⌘+ / ⌘-; one of 10, 11, 12, 13,
+    /// 14, 15, 16, 18 and 20).
+    pub text_size: u16,
+    /// The iOS app's text scale, in percent (one of [`TEXT_SCALES`]).
+    pub text_scale: u16,
+    /// The family of text chosen, null for the system's (it may not be
+    /// installed: then the system's is used).
+    pub ui_font: Option<String>,
+    /// The family of monospaced text chosen, null for the system's.
+    pub mono_font: Option<String>,
+}
+
+impl AppSettings {
+    /// Each setting a step there is (else the nearest text size, the
+    /// default scale), and no empty family.
+    pub fn normalized(mut self) -> Self {
+        self.text_size = clamp_text_size(f32::from(self.text_size));
+        if !is_text_scale(self.text_scale) {
+            self.text_scale = DEFAULT_TEXT_SCALE;
+        }
+        for f in [&mut self.ui_font, &mut self.mono_font] {
+            if f.as_deref().is_some_and(|f| f.trim().is_empty()) {
+                *f = None;
+            }
+        }
+        self
+    }
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            text_size: DEFAULT_TEXT_SIZE,
+            text_scale: DEFAULT_TEXT_SCALE,
+            ui_font: None,
+            mono_font: None,
+        }
+    }
+}
+
+/// The body text size by default on the Mac, in points.
+pub const DEFAULT_TEXT_SIZE: u16 = 13;
+/// The body text sizes ⌘+ and ⌘- step through on the Mac (as in Mail and
+/// Terminal, whole points up to 16, then 2 pt steps).
+pub const TEXT_SIZES: [u16; 9] = [10, 11, 12, 13, 14, 15, 16, 18, 20];
+
+/// The next text size of [`TEXT_SIZES`] below (`bigger` false) or above
+/// `size`, if any.
+pub fn next_text_size(size: u16, bigger: bool) -> Option<u16> {
+    if bigger {
+        TEXT_SIZES.iter().copied().find(|s| *s > size)
+    } else {
+        TEXT_SIZES.iter().rev().copied().find(|s| *s < size)
+    }
+}
+
+/// `size` (points) limited to the sizes there are steps for, rounded.
+pub fn clamp_text_size(size: f32) -> u16 {
+    if !size.is_finite() {
+        return DEFAULT_TEXT_SIZE;
+    }
+    let (min, max) = (TEXT_SIZES[0], TEXT_SIZES[TEXT_SIZES.len() - 1]);
+    (size.round().clamp(f32::from(min), f32::from(max))) as u16
 }
 
 /// `$.view`: the window's state. The window builds `$.view` by
@@ -161,26 +267,8 @@ pub struct ViewData {
     /// (`dismiss_toast`) or, for progress, until replaced by the result.
     /// An older toast pushed past 3 is dropped.
     pub toasts: Vec<ToastData>,
-    /// The new-session sheet is open.
-    pub new_session: Option<NewSessionData>,
-    /// The Rename sheet is open.
-    pub rename: Option<RenameData>,
-    /// The Rename sheet of a host is open (`begin_rename_host`).
-    pub rename_host: Option<RenameHostData>,
-    /// The Settings sheet is open (`show_settings`; babysit > Settings… on
-    /// the Mac).
-    pub settings: Option<SettingsData>,
-    /// A verified update of Babysit.app is ready (only when the app runs
-    /// from its app bundle).
-    pub update: Option<UpdateData>,
-    /// A check the user asked for with Check for Updates… (app menu) and
-    /// its result, null without one (and once a newer version is offered:
-    /// then `update` shows it).
-    pub update_check: Option<UpdateCheckData>,
     /// The definition's load status.
     pub ui: UiData,
-    /// What Back (`go_back`) can do.
-    pub nav: NavData,
     /// The window is on a touch screen (the iOS app): nothing shows on
     /// hover and there is no right click, so what the default definition
     /// puts there needs a visible control too.
@@ -199,13 +287,13 @@ pub struct ViewData {
     pub hide_list: bool,
 }
 
-/// `$.view.nav`: where Back (`go_back`) goes from the open session.
+/// `$.app.nav`: where Back (`go_back`) goes from the open session.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct NavData {
     /// `go_back` does something: a session is open, and it has a listed
-    /// parent session (Back shows it) or the window is `compact` (Back
-    /// opens the session list's drawer). False in a wide window without a
-    /// parent, where the list is beside the session already.
+    /// parent session (Back shows it). A compact window's Back also opens
+    /// the session list's drawer without one (a window's own doing, not
+    /// here: `$.session.open` and `$.view.compact` say it can).
     pub can_go_back: bool,
 }
 
@@ -392,8 +480,8 @@ pub enum UpdateStage {
     Failed(String),
 }
 
-/// `$.view.update`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+/// `$.app.update`.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, JsonSchema)]
 pub struct UpdateData {
     /// The version it updates to (`X.Y.Z`).
     version: String,
@@ -462,6 +550,16 @@ impl UpdateData {
     pub fn shows_toast(&self) -> bool {
         self.toast
     }
+
+    /// The version it updates to (`X.Y.Z`).
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// It is being installed.
+    pub fn is_installing(&self) -> bool {
+        self.installing
+    }
 }
 
 /// Where Check for Updates… is, for [`UpdateCheckData::new`].
@@ -483,8 +581,8 @@ pub enum UpdateCheckStage {
     Failed(String),
 }
 
-/// `$.view.update_check`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+/// `$.app.update_check`.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, JsonSchema)]
 pub struct UpdateCheckData {
     /// `checking`, `downloading`, `verifying`, `up_to_date` or `failed`.
     state: String,
@@ -513,6 +611,11 @@ pub struct UpdateCheckData {
 }
 
 impl UpdateCheckData {
+    /// The check still runs (no result yet).
+    pub fn runs(&self) -> bool {
+        self.checking || self.downloading || self.verifying
+    }
+
     pub fn new(stage: UpdateCheckStage) -> Self {
         let mut fraction = None;
         let (state, version, error) = match stage {
@@ -571,7 +674,7 @@ impl UpdateCheckData {
     }
 }
 
-/// `$.view.new_session`.
+/// `$.app.sheets.new_session`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct NewSessionData {
     /// The host chosen when the sheet opened (`""`: none), and its name
@@ -583,7 +686,7 @@ pub struct NewSessionData {
     hosts: Vec<HostChoiceData>,
 }
 
-/// An item of `$.view.new_session.hosts`.
+/// An item of `$.app.sheets.new_session.hosts`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct HostChoiceData {
     host: String,
@@ -619,7 +722,7 @@ impl NewSessionData {
     }
 }
 
-/// `$.view.rename_host`.
+/// `$.app.sheets.rename_host`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct RenameHostData {
     /// The host being renamed.
@@ -646,7 +749,7 @@ impl RenameHostData {
     }
 }
 
-/// `$.view.rename`.
+/// `$.app.sheets.rename`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct RenameData {
     /// The session being renamed.
@@ -681,7 +784,7 @@ pub fn is_text_scale(scale: u16) -> bool {
     TEXT_SCALES.contains(&scale)
 }
 
-/// `$.view.settings`: the Settings sheet, on the Mac and on iOS.
+/// `$.app.sheets.settings`: the Settings sheet, on the Mac and on iOS.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct SettingsData {
     /// The text size, in the platform's unit (`make_text_bigger`,
@@ -708,7 +811,7 @@ pub struct SettingsData {
     matches_system: bool,
 }
 
-/// `$.view.settings.text_size`: the text size, whatever its unit (points
+/// `$.app.sheets.settings.text_size`: the text size, whatever its unit (points
 /// on the Mac, percent of the system's sizes on iOS).
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct TextSizeData {
@@ -722,7 +825,7 @@ pub struct TextSizeData {
     pub normal: bool,
 }
 
-/// A font of `$.view.settings.fonts`.
+/// A font of `$.app.sheets.settings.fonts`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct FontOption {
     /// The family (`set_font`'s `value`); empty for the system's font.
@@ -765,6 +868,41 @@ impl SettingsData {
             smaller: next_text_scale(text_scale, false),
             larger: next_text_scale(text_scale, true),
             matches_system: text_scale == DEFAULT_TEXT_SCALE,
+        }
+    }
+}
+
+/// The unit of the text size a platform steps through with
+/// `make_text_bigger` and `make_text_smaller`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TextUnit {
+    /// Points of [`TEXT_SIZES`] (the Mac).
+    #[default]
+    Points,
+    /// Percent of the system's sizes, of [`TEXT_SCALES`] (iOS).
+    Percent,
+}
+
+/// The text size of `settings` as the Settings sheet shows it, in `unit`.
+pub fn text_size_data(unit: TextUnit, settings: &AppSettings) -> TextSizeData {
+    match unit {
+        TextUnit::Percent => {
+            let scale = settings.text_scale;
+            TextSizeData {
+                text: format!("{scale}%"),
+                smaller: next_text_scale(scale, false).is_some(),
+                larger: next_text_scale(scale, true).is_some(),
+                normal: scale == DEFAULT_TEXT_SCALE,
+            }
+        }
+        TextUnit::Points => {
+            let size = settings.text_size;
+            TextSizeData {
+                text: format!("{size} pt"),
+                smaller: next_text_size(size, false).is_some(),
+                larger: next_text_size(size, true).is_some(),
+                normal: size == DEFAULT_TEXT_SIZE,
+            }
         }
     }
 }
@@ -1167,6 +1305,42 @@ fn distance(a: &str, b: &str) -> usize {
 mod tests {
     use super::*;
     use crate::ui::DATA_ROOTS;
+
+    #[test]
+    fn text_size_steps_and_how_the_settings_sheet_shows_them() {
+        assert_eq!(next_text_size(13, true), Some(14));
+        assert_eq!(next_text_size(13, false), Some(12));
+        assert_eq!(next_text_size(16, true), Some(18));
+        assert_eq!(next_text_size(20, true), None);
+        assert_eq!(next_text_size(10, false), None);
+        assert_eq!(clamp_text_size(50.), 20);
+        assert_eq!(clamp_text_size(2.), 10);
+        assert_eq!(clamp_text_size(f32::NAN), DEFAULT_TEXT_SIZE);
+        let points = |text_size, text_scale| {
+            let d = text_size_data(
+                TextUnit::Points,
+                &AppSettings {
+                    text_size,
+                    text_scale,
+                    ..AppSettings::default()
+                },
+            );
+            (d.text, d.smaller, d.larger, d.normal)
+        };
+        assert_eq!(points(13, 150), ("13 pt".into(), true, true, true));
+        assert_eq!(points(20, 100), ("20 pt".into(), true, false, false));
+        let d = text_size_data(
+            TextUnit::Percent,
+            &AppSettings {
+                text_scale: 150,
+                ..AppSettings::default()
+            },
+        );
+        assert_eq!(
+            (d.text.as_str(), d.larger, d.normal),
+            ("150%", false, false)
+        );
+    }
     use crate::ui::path::Path;
 
     fn resolve(path: &str) -> Result<(), Miss> {
@@ -1195,7 +1369,7 @@ mod tests {
             "$.sessions[0].collapsed",
             "$.sessions[0].raw.cmd",
             "$.deck.notices[0].text",
-            "$.view.rename.title",
+            "$.app.sheets.rename.title",
             "$.view.toasts[0].percent_text",
             "$.session.connection_note",
             "$.deck.confirm_stop.kind",

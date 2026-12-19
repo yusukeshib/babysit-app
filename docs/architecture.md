@@ -163,9 +163,10 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     rules the types cannot express (e.g. `host` without `session`) are
     `ActionSpec::problems`. `resolve` evaluates an action's bindings into
     an `engine::protocol::Action` (actions on the open session name it)
-    or a window-only `LocalAction` (the sheets, reading the composer for
-    `send_prompt`, `apply_update`, `dismiss_update`, and `go_back`
-    to the parent session or the list). A definition's action prop is an
+    or a window-only `LocalAction` (reading the composer for
+    `send_prompt`, its own toasts, files to attach, the compact list's
+    drawer). The sheets, Back, the settings, the update and `copy_text`
+    are the engine's (see the engine's app state below). A definition's action prop is an
     `ActionProp`: the parsed action, or the JSON as written when it does
     not parse, so `ui check` can say why.
 - **`crates/babysit-app`**: the GPUI app. `main.rs` starts `desktop` (the
@@ -187,12 +188,27 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   report it starts with (see Flaky networks below), and `flush` when the
   app goes to the background, where iOS may end it without notice (see
   The store below). The window holds only view state
-  (scroll, expanded blocks, focus, hover, draft text, the New Session and
-  Rename sheets, its toasts (`$.view.toasts`: the engine's notices from
-  the header, its own notices, the app update; their order, the 3 shown,
-  info timers paused under the pointer), the app update, and Back: `go_back` opens the
-  header's `parent`, the open session's listed parent, else the drawer
-  in a compact window). It applies engine events to
+  (scroll, expanded blocks, focus, hover, draft text, its toasts
+  (`$.view.toasts`: the engine's notices from the header, its own
+  notices, the app update from `$.app`; their order, the 3 shown, info
+  timers paused under the pointer), and the compact window's drawer:
+  `go_back` without a listed parent opens the drawer in a compact
+  window, else it sends the engine's `go_back`). The app's own state is
+  the engine's (`engine::app`, `$.app`, the header's `app`): the one
+  open sheet (New Session, Rename, Rename Host, Settings), whether Back
+  has a parent to go to, the settings (text size and scale, fonts) and
+  the app update offered and checked. The engine reaches what only the
+  app can do through `engine::platform::Platform`, given in `Options`
+  (`text_unit`, whether a host given starts a session without the
+  sheet, `copy_text`, `check_for_updates`, `apply_update`,
+  `restage_update`); the app's `platform::AppPlatform` passes the
+  requests that need the main thread (clipboard, installing) to the
+  window, and the window and the update thread report back through
+  `EngineHandle::report` (`Report`: the installed fonts, an update
+  available, ready, up to date, its progress, a failed check or
+  install). The window follows the header's `app`: it applies the
+  settings to `style.rs`, focuses an opened sheet's field, and builds
+  the app menu and the update toasts. It applies engine events to
   its copy of `$`, resolves the definition's bindings, and sends resolved
   actions (`ui::action::resolve`; it carries out the `LocalAction`s
   itself). The boundary is strict both ways: the window writes only
@@ -936,17 +952,17 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   file that is not JSON is moved to `state.json.bad`; when it cannot be
   read or moved aside, nothing is saved in that run. It is written
   through a file beside it, renamed over it once complete.
-- **`settings.json`** (the app's, not the engine's): what the Settings
-  sheet changes. `text_size` (the Mac's body size in points, ⌘+ / ⌘-;
-  absent at 13), `text_scale` (iOS: a percentage of the Dynamic Type
-  sizes, 85 to 150; absent at 100), `ui_font` and `mono_font` (the
+- **Settings** (`settings` in `state.json`, the engine's): what the
+  Settings sheet changes. `text_size` (the Mac's body size in points, ⌘+ / ⌘-;
+  13 by default, 10 to 20), `text_scale` (iOS: a percentage of the Dynamic Type
+  sizes, 85 to 150; 100 by default), `ui_font` and `mono_font` (the
   chosen families; absent for the system's). Each value is read on its
-  own before the window's first render, a missing or invalid one being
-  its default, and the file is written, through a file beside it,
-  whenever a value changes, since iOS may end the app in the background
-  without notice. An older Mac app kept the text size in `window.json`:
-  at start it is taken out of there (`window_state::take_text_size`) and
-  becomes `text_size` when `settings.json` has none. The text size
+  own, a missing or invalid one being its default, and saved with the
+  rest of `state.json`. Earlier apps kept them in `settings.json` (and
+  an older Mac app the text size in `window.json`, taken out of there by
+  `window_state::take_text_size`): when `state.json` has no `settings`,
+  the app reads those (`settings::legacy`) and passes them as
+  `Options.legacy_settings`, which the engine takes once and saves. The text size
   scales every role through `style::TextSize`; on iOS
   `style::dynamic_type` multiplies every size it returns by the text
   scale; either way the controls' and base text size and GPUI Kit's
