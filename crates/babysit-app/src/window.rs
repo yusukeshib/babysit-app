@@ -200,8 +200,8 @@ pub struct WindowView {
     /// is drawn.
     narrow: bool,
     /// In a compact window, the session list drawer over the session
-    /// (`show_list` opens it; opening a session, a tap beside it, a swipe
-    /// to the left or the back gesture closes it).
+    /// (`show_list` or the leading edge swipe opens it; opening a session
+    /// or a swipe to the left on it closes it).
     drawer: Drawer,
     /// In a compact window, the push or pop expected or sliding.
     stack: Stack,
@@ -853,16 +853,17 @@ impl WindowView {
         cx.notify();
     }
 
-    /// A swipe from the trailing edge (iOS, see `crate::ios_forward`):
-    /// forward in the history, as the leading edge's goes back. Nothing
-    /// while the drawer, the image preview, a sheet or a menu is over the
-    /// session.
-    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
-    pub fn swipe_forward(&mut self, cx: &mut Context<Self>) {
-        if self.drawer_shown() || self.modal_shown(cx) {
-            return;
+    /// A swipe to the right from the leading edge (iOS): in a compact
+    /// window it brings the list in from that side, as in Slack (nothing
+    /// while the list, the image preview, a sheet or a menu is shown);
+    /// in a wide one, where the list is beside the session, it goes back
+    /// in the history as the Back button does.
+    pub(crate) fn swipe_from_leading_edge(&mut self, cx: &mut Context<Self>) {
+        if !self.compact {
+            self.go(Step::Back, cx);
+        } else if !self.drawer_shown() && !self.modal_shown(cx) {
+            self.open_drawer(cx);
         }
-        self.go(Step::Forward, cx);
     }
 
     /// Shows the session one step back or forward in the history, past
@@ -1255,17 +1256,10 @@ impl Render for WindowView {
             .pl(insets.safe_area.left)
             .pr(insets.safe_area.right)
             .pb(bottom)
-            // The edge swipe closes the drawer, else goes back in the
-            // history, as the Back button does.
+            // The leading edge swipe (see `swipe_from_leading_edge`).
             .on_back_gesture(move |e, _, cx| {
                 if e.phase == BackGesturePhase::Committed {
-                    let _ = weak.update(cx, |v, cx| {
-                        if v.drawer_shown() {
-                            v.close_drawer(cx)
-                        } else {
-                            v.go(Step::Back, cx)
-                        }
-                    });
+                    let _ = weak.update(cx, |v, cx| v.swipe_from_leading_edge(cx));
                 }
             })
             .flex()

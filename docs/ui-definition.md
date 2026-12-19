@@ -174,9 +174,10 @@ refused.
   600 pt, on any device (the Mac too; it follows the window and the
   session list's width, from the frame after it changes). A compact window shows the
   session and `$.view.hide_list` is true: the window shows the node with
-  id `sidebar` in a drawer over the whole window instead. `show_list`
-  opens it, `hide_list`, opening a session or a swipe to the left closes
-  it; it stays open while no session is. The edge swipe closes it, else
+  id `sidebar` in a drawer from the left over the whole window instead.
+  The leading edge swipe or `show_list` opens it; `hide_list`, opening a
+  session or a swipe to the left on it closes it; it stays open while no
+  session is. In a window that is not compact the leading edge swipe
   goes Back. `hide_list` is false elsewhere, so the Mac shows both. A `row` or `column` with `"fill":
   "<condition>"` takes the remaining room instead of its `width` while
   the condition holds (and cannot be resized then): the default

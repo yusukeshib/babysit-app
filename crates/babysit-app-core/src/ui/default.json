@@ -52,8 +52,7 @@
                 "children": [
                   { "id": "sidebar-settings", "type": "button", "icon": "settings", "variant": "tinted", "tooltip": "Settings", "action": "show_settings" },
                   { "id": "sidebar-touch-spacer", "type": "row", "grow": true },
-                  { "id": "sidebar-add", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "New Session", "action": "begin_new_session" },
-                  { "id": "sidebar-close-slot", "type": "row", "visible": "$.view.compact", "children": [{ "id": "sidebar-close", "type": "button", "icon": "list", "variant": "tinted", "action": "hide_list", "visible": "$.session.open" }] }
+                  { "id": "sidebar-add", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "New Session", "action": "begin_new_session" }
                 ]
               }
             ]
@@ -251,9 +250,7 @@
                 "min_width": 48,
                 "align": "center",
                 "justify": "end",
-                "children": [
-                  { "id": "nav-list", "type": "button", "icon": "list", "variant": "tinted", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" }
-                ]
+                "children": []
               }
             ]
           },
