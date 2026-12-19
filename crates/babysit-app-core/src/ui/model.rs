@@ -144,7 +144,7 @@ pub enum Symbol {
     Minus,
     Filter,
     Search,
-    /// Back (e.g. in the history).
+    /// Back (e.g. to the parent session).
     ChevronLeft,
     /// Forward, or a closed section.
     ChevronRight,

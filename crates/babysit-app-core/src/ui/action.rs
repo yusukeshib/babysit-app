@@ -213,14 +213,11 @@ pub enum ActionSpec {
         /// previous (the row above) or next (the row below).
         direction: Direction,
     },
-    /// Show the session shown before the current one in this window, as a
-    /// browser's Back does (`$.view.history.can_go_back`). Sessions no
-    /// longer listed are skipped and dropped from the history.
+    /// Go back from the open session (`$.view.nav.can_go_back`): show its
+    /// parent session (the listed session it was started from); without
+    /// one, show the session list (a compact window opens its drawer; a
+    /// wide one shows the list beside the session and does nothing).
     GoBack {},
-    /// Show the session Back left, as a browser's Forward does
-    /// (`$.view.history.can_go_forward`). Showing another session drops
-    /// the sessions ahead.
-    GoForward {},
     /// Open the session list drawer where the list and the session share
     /// no window (`$.view.compact`, see `$.view.hide_list`). Elsewhere both
     /// are shown and it does nothing.
@@ -941,7 +938,6 @@ impl ActionSpec {
             ActionSpec::OpenSession { .. } => "open_session",
             ActionSpec::OpenAdjacentSession { .. } => "open_adjacent_session",
             ActionSpec::GoBack { .. } => "go_back",
-            ActionSpec::GoForward { .. } => "go_forward",
             ActionSpec::ShowList { .. } => "show_list",
             ActionSpec::HideList { .. } => "hide_list",
             ActionSpec::Reconnect { .. } => "reconnect",
@@ -1213,11 +1209,8 @@ pub enum LocalAction {
     /// Choose files with a file picker and put them into the textarea
     /// `input` as dropped files.
     AttachFiles { input: String },
-    /// Show the session shown before the current one (the window's
-    /// history).
+    /// Show the open session's parent session, else the session list.
     GoBack,
-    /// Show the session Back left.
-    GoForward,
     /// Open the session list drawer (compact windows).
     ShowList,
     /// Close the session list drawer.
@@ -1427,7 +1420,6 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             direction: *direction,
         }),
         ActionSpec::GoBack {} => Local(LocalAction::GoBack),
-        ActionSpec::GoForward {} => Local(LocalAction::GoForward),
         ActionSpec::ShowList {} => Local(LocalAction::ShowList),
         ActionSpec::HideList {} => Local(LocalAction::HideList),
         ActionSpec::Reconnect {} => Engine(Action::Reconnect),
@@ -1653,7 +1645,6 @@ mod tests {
                 "open_session",
                 "open_adjacent_session",
                 "go_back",
-                "go_forward",
                 "show_list",
                 "hide_list",
                 "reconnect",
@@ -1720,7 +1711,6 @@ mod tests {
             [("key".into(), false, ArgKind::Text)]
         );
         assert_eq!(args("go_back"), []);
-        assert_eq!(args("go_forward"), []);
         assert_eq!(args("make_text_bigger"), []);
         assert_eq!(
             args("set_font"),
@@ -1888,6 +1878,7 @@ mod tests {
         );
         for bad in [
             json!("teleport"),
+            json!("go_forward"),
             json!("new_session"),
             json!({"name": "abort", "cwd": "/"}),
             json!({"name": "reset_filter", "field": "query"}),
@@ -2381,12 +2372,12 @@ mod tests {
             let a = spec(json!({"name": "set_text_scale", "value": bad}));
             assert!(resolve(&a, cx(s, None)).is_err(), "{bad}");
         }
-        // The history is the window's; going through it needs no open
-        // session.
+        // Back is the window's: it resolves without an open session too
+        // (and then does nothing).
         assert_eq!(local(json!("go_back"), scope, None), LocalAction::GoBack);
         assert_eq!(
-            local(json!("go_forward"), scope, Some(&current)),
-            LocalAction::GoForward
+            local(json!("go_back"), scope, Some(&current)),
+            LocalAction::GoBack
         );
     }
 

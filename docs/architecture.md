@@ -154,8 +154,8 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     `ActionSpec::problems`. `resolve` evaluates an action's bindings into
     an `engine::protocol::Action` (actions on the open session name it)
     or a window-only `LocalAction` (the sheets, reading the composer for
-    `send_prompt`, `apply_update`, `dismiss_update`, and `go_back` /
-    `go_forward` through the window's history). A definition's action prop is an
+    `send_prompt`, `apply_update`, `dismiss_update`, and `go_back`
+    to the parent session or the list). A definition's action prop is an
     `ActionProp`: the parsed action, or the JSON as written when it does
     not parse, so `ui check` can say why.
 - **`crates/babysit-app`**: the GPUI app. `main.rs` starts `desktop` (the
@@ -180,10 +180,9 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   (scroll, expanded blocks, focus, hover, draft text, the New Session and
   Rename sheets, its toasts (`$.view.toasts`: the engine's notices from
   the header, its own notices, the app update; their order, the 3 shown,
-  info timers paused under the pointer), the app update, the history of sessions it
-  showed: every change of the header's session is a visit, and
-  `go_back` / `go_forward` open an earlier or later one the header still
-  lists). It applies engine events to
+  info timers paused under the pointer), the app update, and Back: `go_back` opens the
+  header's `parent`, the open session's listed parent, else the drawer
+  in a compact window). It applies engine events to
   its copy of `$`, resolves the definition's bindings, and sends resolved
   actions (`ui::action::resolve`; it carries out the `LocalAction`s
   itself). The boundary is strict both ways: the window writes only
@@ -206,8 +205,7 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   file promises), `keys`
   (key bindings and menus), `focus` (the composer's focus), `editing`
   (readline keys, dropped files, uploaded first through
-  `babysit_app_core::upload` for a session on another host), `update_offer` (`$.view.update`),
-  `history` (the sessions shown, `$.view.history`; pure) and
+  `babysit_app_core::upload` for a session on another host), `update_offer` (`$.view.update`) and
   `layout` (queries over the definition's layout). `interpret.rs` turns definition nodes into GPUI elements.
 
 No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,

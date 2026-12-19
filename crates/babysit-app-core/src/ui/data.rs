@@ -172,8 +172,8 @@ pub struct ViewData {
     pub update_check: Option<UpdateCheckData>,
     /// The definition's load status.
     pub ui: UiData,
-    /// The window's history of sessions shown (`go_back`, `go_forward`).
-    pub history: HistoryData,
+    /// What Back (`go_back`) can do.
+    pub nav: NavData,
     /// The window is on a touch screen (the iOS app): nothing shows on
     /// hover and there is no right click, so what the default definition
     /// puts there needs a visible control too.
@@ -192,15 +192,14 @@ pub struct ViewData {
     pub hide_list: bool,
 }
 
-/// `$.view.history`: the sessions this window showed, as a browser's
-/// history (in memory only).
+/// `$.view.nav`: where Back (`go_back`) goes from the open session.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct HistoryData {
-    /// `go_back` shows another session: one shown before the current one
-    /// is still listed.
+pub struct NavData {
+    /// `go_back` does something: a session is open, and it has a listed
+    /// parent session (Back shows it) or the window is `compact` (Back
+    /// opens the session list's drawer). False in a wide window without a
+    /// parent, where the list is beside the session already.
     pub can_go_back: bool,
-    /// `go_forward` shows another session: one Back left is still listed.
-    pub can_go_forward: bool,
 }
 
 /// How a toast looks and how long it stays.

@@ -103,8 +103,7 @@ them; see [docs/ui-definition.md](docs/ui-definition.md)):
 |---|---|
 | ⌘N | New Session… |
 | ⌘F | Focus the sidebar's Filter |
-| ⌘[ or ⌘← | Back: the session shown before, as in a browser |
-| ⌘] or ⌘→ | Forward |
+| ⌘[ or ⌘← | Back: the parent session (the one it was started from) |
 | ⌘↑ / ⌘↓ | The session above / below in the sidebar |
 | ⌘. or Esc | Interrupt the run (Esc in the composer) |
 | ⌥↑ | Put queued messages back in the composer |
@@ -120,18 +119,18 @@ them; see [docs/ui-definition.md](docs/ui-definition.md)):
 
 The menus list these keys, so the app shows no key hints of its own (in
 Settings or elsewhere): each of the definition's keys is the item that
-runs it (File > New Session, Session > Interrupt, Go > Back, Forward,
+runs it (File > New Session, Session > Interrupt, Go > Back,
 Previous Session and Next Session, View > Show Gray Rows, checked while
 they show), next to the standard Edit items (Undo, Redo, Cut, Copy,
 Paste, Select All), Services, Hide, and Window > Minimize and Zoom.
 
 In a text field that has text, ⌘←, ⌘→, ⌘↑ and ⌘↓ move the caret as
 usual (line start and end, start and end of the text); in an empty one,
-or with focus outside text fields, they navigate. ⌘[ and ⌘] always go
-back and forward. The Back and Forward buttons at the left of the
-session header do the same. The history is the window's, in memory
-(the last 100 sessions shown); sessions that no longer exist are
-skipped.
+or with focus outside text fields, they navigate. ⌘[ always goes back.
+The Back button at the left of the session header does the same. Back
+shows the open session's parent session (the listed session it was
+started from), and is disabled without one, since the list is beside
+the session already. There is no browser-like history and no Forward.
 
 ## Layout
 
@@ -587,13 +586,13 @@ the same on both. The UI definition names the differing ones by role
   shown (a `babysit://open` link in the transcript, a tool's link, a
   child session's row) is a push, as in `UINavigationController`: its
   page slides in from the right with a shadow while the page left
-  slides 30 % of the width to the left under it and dims. Back (the
-  button, ⌘[) is a pop: the page shown slides
-  out to the right over the one gone back to; Forward (⌘]) is a push again. 300 ms, ease-out; nothing takes
+  slides 30 % of the width to the left under it and dims. Back to the
+  parent session (the button, ⌘[, the leading edge swipe) is a pop: the
+  page shown slides out to the right over the parent's. 300 ms, ease-out; nothing takes
   a tap meanwhile. The page left is drawn from what it showed (its
   fields and menus as plain shapes). Opening a session from the list, iPad in a regular width and the Mac switch at once; so does
   everything when the system asks for reduced motion. Only the view
-  moves: the history and the engine are as without it.
+  moves: the engine is as without it.
 - **List (the drawer on iPhone)**: a bar with the gear (tint) at the
   left and `+` (tint) at the right; no close button (a swipe to the left
   closes it) and no title under it. `+` opens the New Session sheet, the gear the Settings
@@ -610,16 +609,14 @@ the same on both. The UI definition names the differing ones by role
   dimmed. A row has no menu. At the bottom, the search field of iOS
   (36 high, rounded, magnifier, "Filter") and the filter menu button.
 - **Navigation bar (session page, iPhone)**: 44 high. Leading, in tint:
-  Back through the window's history, as on the Mac (⌘[); disabled at
-  its start. Nothing trailing: the list comes by the leading edge swipe
-  (see Layout). Forward has neither a button nor a swipe (⌘] with a
-  keyboard). In a regular width, where the list is beside the session,
-  the leading edge swipe goes back. Links
-  between sessions (a babysit tool's session ids) make the history the
-  main way around. Center, on the middle of the bar (the sides are as
+  Back, as on the Mac (⌘[): to the parent session, else (on iPhone) to
+  the list, which slides in as the drawer. The leading edge swipe is
+  Back too, the same on every device; in a regular width, where the list
+  is beside the session, Back without a parent is disabled and the swipe
+  does nothing. Nothing trailing. Center, on the middle of the bar (the sides are as
   wide), cut where it meets them: the title (Headline, one line) over
   the subtitle (host · status; Subheadline, secondary). iPad in a
-  regular width keeps Back and Forward buttons at the leading side. A process's views (Log, Screen) are a
+  regular width keeps the Back button at the leading side. A process's views (Log, Screen) are a
   row of buttons under the bar. The view chosen last is the one every
   process opens with (one setting for all, in `state.json`), on the Mac
   too.

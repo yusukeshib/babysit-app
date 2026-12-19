@@ -9510,3 +9510,39 @@ fn a_failed_claude_interrupt_is_a_warning_not_an_outbox_entry() {
     // Only the `Maybe` send wrote anything.
     assert_eq!(fake.log(|l| l.writes.len()), 1);
 }
+
+/// `parent_of`: the row with the session's `parent` id on its own host,
+/// else the first such row on another host (as the sidebar nests it);
+/// none without a `parent`, when no row has that id, or when the only
+/// such row is the session itself.
+#[test]
+fn parent_of_prefers_the_same_host() {
+    let row = |host: &str, id: &str, parent: Option<&str>| {
+        Arc::new(
+            SessionInfo::from_value(json!({"id": id, "host": host, "parent": parent,
+                "state": "running", "started_at": "2020-01-01T00:00:00Z",
+                "cmd": ["pi", "--mode", "rpc"]}))
+            .unwrap(),
+        )
+    };
+    let (mut list, _) = super::list::SessionList::load(None);
+    list.sessions = vec![
+        row("ts://a", "p", None),
+        row("ts://b", "p", None),
+        row("local", "c", Some("p")),
+        row("ts://b", "d", Some("p")),
+        row("local", "top", None),
+        row("local", "orphan", Some("gone")),
+        row("local", "self", Some("self")),
+    ];
+    let s = |host: &str, id: &str| SessionRef::new(host, id);
+    // No `p` on its own host: the first one listed on another.
+    assert_eq!(list.parent_of(&s("local", "c")), Some(s("ts://a", "p")));
+    // `p` on its own host comes first.
+    assert_eq!(list.parent_of(&s("ts://b", "d")), Some(s("ts://b", "p")));
+    assert_eq!(list.parent_of(&s("local", "top")), None);
+    assert_eq!(list.parent_of(&s("local", "orphan")), None);
+    assert_eq!(list.parent_of(&s("local", "self")), None);
+    // Not listed itself: no parent either.
+    assert_eq!(list.parent_of(&s("local", "nowhere")), None);
+}

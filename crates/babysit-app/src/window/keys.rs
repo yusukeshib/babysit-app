@@ -281,7 +281,6 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
             name: "Go".into(),
             items: [
                 key_item(definition, "Back", &|a| matches!(a, ActionSpec::GoBack {})),
-                key_item(definition, "Forward", &|a| matches!(a, ActionSpec::GoForward {})),
                 Some(MenuItem::separator()),
                 key_item(definition, "Previous Session", &|a| {
                     matches!(a, ActionSpec::OpenAdjacentSession { direction } if *direction == babysit_app_core::sessions::Direction::Previous)

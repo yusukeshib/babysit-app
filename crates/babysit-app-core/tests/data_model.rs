@@ -20,9 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    HistoryData, NewSessionData, RenameData, RenameHostData, SettingsData, Shape, TextSizeData,
-    UiData, UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice,
-    shape,
+    NavData, NewSessionData, RenameData, RenameHostData, SettingsData, Shape, TextSizeData, UiData,
+    UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::{Issue, Severity};
 use common::engine_states;
@@ -45,10 +44,7 @@ fn view_states() -> Vec<ViewData> {
         update: None,
         update_check: None,
         ui: UiData::new(Vec::new()),
-        history: HistoryData {
-            can_go_back: false,
-            can_go_forward: false,
-        },
+        nav: NavData { can_go_back: false },
         touch: false,
         compact: false,
         narrow: false,
@@ -92,10 +88,7 @@ fn view_states() -> Vec<ViewData> {
                 None,
             )),
             ui: UiData::new(vec![issue]),
-            history: HistoryData {
-                can_go_back: true,
-                can_go_forward: true,
-            },
+            nav: NavData { can_go_back: true },
             ..none.clone()
         },
     ];

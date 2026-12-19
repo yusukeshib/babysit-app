@@ -241,7 +241,7 @@ refused.
   titlebar opens it), ⌘F (the Filter), ⌘. (`abort` in
   `shortcuts`, while `$.session.can_abort`), in the
   composer Esc (`abort` while `$.session.can_abort`) and ⌥↑ (`dequeue`),
-  and in `shortcuts` ⌘[ / ⌘← (`go_back`), ⌘] / ⌘→ (`go_forward`) and
+  and in `shortcuts` ⌘[ / ⌘← (`go_back`) and
   ⌘↑ / ⌘↓ (`open_adjacent_session`, `previous` / `next`); File > New
   Session runs the key bound to `begin_new_session` and shows it (the
   definition's keys are bound before the menus are set, from launch on).
@@ -473,16 +473,17 @@ refused.
   `compactionSummary` and `branchSummary`, and `message` (a speech
   bubble) for any other role; the default definition shows it instead of
   the role there likewise.
-- **History**: the window keeps the sessions it showed, as a browser
-  does, in memory: every change of the open session is a visit (a click
-  in the sidebar, `open_adjacent_session`, a `babysit://` link, a new
-  session), but showing the session shown already. `go_back` and
-  `go_forward` move through the visits without adding any; a visit after
-  `go_back` drops the ones ahead. Sessions the hosts no longer list are
-  skipped and dropped. It keeps the last 100 visits.
-  `$.view.history.can_go_back` and `can_go_forward` say whether they would
-  show another session. The default definition's header starts with Back
-  and Forward buttons (chevrons, disabled while those are false).
+- **Back**: `go_back` shows the open session's parent session (the
+  listed session it was started from, its `parent` resolved as the
+  sidebar nests it: on its own host first, else on any host); in a
+  compact window the page slides out as a pop. Without a listed parent
+  it shows the session list: a compact window opens the drawer, and a
+  wide one, where the list is beside the session already, does nothing.
+  The same on every platform; the leading edge swipe (iOS) runs it too.
+  `$.view.nav.can_go_back` says whether it does something: a session is
+  open and it has a listed parent or the window is compact. The default
+  definition's header starts with a Back button (a chevron, disabled
+  while that is false).
   `open_adjacent_session` opens the session of the sidebar row above
   (`"direction": "previous"`) or below (`next`) the open one's: the
   session rows of `$.sessions` (the filter's, in the sidebar's order by
@@ -582,8 +583,7 @@ refused.
   `set_view`, `load_earlier`, and
   the window-only `copy_text` (puts `text` on the clipboard; a session
   row's `info` is the session as another host names it), `attach_files`
-  (see Attaching files), `go_back` / `go_forward` (the window's history, see
-  History), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
+  (see Attaching files), `go_back` (see Back), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
   Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
   open session's, else `""`, and `$.view.new_session.hosts` the hosts to
   choose from, `{host, label}`. On the Mac a `host` given needs no
@@ -853,8 +853,7 @@ refused.
   its booleans, `fraction` (downloading), `toast`, `version` (the running
   one when up to date, the newer one while downloading or verifying) and
   `error`, null without a check or once its toast is closed), `ui` (the definition's load
-  `status` and `errors`) and `history` (`can_go_back`, `can_go_forward`,
-  see History). The window sets only `$.input` and `$.view`,
+  `status` and `errors`) and `nav` (`can_go_back`, see Back). The window sets only `$.input` and `$.view`,
   which the engine never builds; the engine builds the rest. A test
   compares the schema with the `$` the engine builds from the recorded
   sessions, and with `$.view` in the window's states (the window builds

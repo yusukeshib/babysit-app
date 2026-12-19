@@ -3,13 +3,11 @@
 //! session shown (a `babysit://open` link in its transcript, a tool link,
 //! a child session's row) slides in from the right while the page it
 //! leaves slides a little to the left under it (a push); Back (the button,
-//! ⌘[) slides the page shown out to the right over the one
-//! it goes back to (a pop); Forward slides it in again (a push). Opening a
-//! session from the list (the drawer) and a wide window switch at once, as
-//! before.
+//! ⌘[) to the parent session slides the page shown out to the right over
+//! the parent's (a pop). Opening a session from the list (the drawer) and
+//! a wide window switch at once, as before.
 //!
-//! Only the view animates: the engine opens the session as always and the
-//! history ([`super::history`]) is unchanged. A move is expected when the
+//! Only the view animates: the engine opens the session as always. A move is expected when the
 //! window asks the engine to open a session, and slides once the engine
 //! shows that session. The page left is drawn from what it showed then (the
 //! data model, its lists at their scroll positions, its collapsibles) and

@@ -191,6 +191,22 @@ pub(super) struct SessionList {
     pub(super) listed_hosts: BTreeSet<String>,
 }
 
+/// The row of `rows` with id `parent` that `session` was started from:
+/// the one on `session`'s host, else the first on another host (as the
+/// sidebar nests it); none when that is `session` itself.
+pub(super) fn parent_in(
+    rows: &[Arc<SessionInfo>],
+    session: &SessionRef,
+    parent: &str,
+) -> Option<SessionRef> {
+    let rows = || rows.iter().filter(|s| s.id == parent);
+    rows()
+        .find(|s| s.host == session.host)
+        .or_else(|| rows().next())
+        .filter(|s| !(s.host == session.host && s.id == session.id))
+        .map(|s| SessionRef::new(s.host.clone(), s.id.clone()))
+}
+
 impl SessionList {
     /// An empty list with the state persisted in `state_file` (defaults
     /// without one), and what to tell about reading it (see
@@ -371,6 +387,14 @@ impl SessionList {
     /// A rename of `host` starts or ends (see [`Self::label_renames`]).
     fn next_label_generation(&mut self, host: &str) {
         *self.label_renames.entry(host.to_owned()).or_default() += 1;
+    }
+
+    /// The listed session `session` was started from: the row with its
+    /// `parent` id on its own host, else the first such row on another host
+    /// (as the sidebar nests it).
+    pub(super) fn parent_of(&self, session: &SessionRef) -> Option<SessionRef> {
+        let parent = self.row(session)?.parent.as_deref()?;
+        parent_in(&self.sessions, session, parent)
     }
 
     /// The session's title from its list row.

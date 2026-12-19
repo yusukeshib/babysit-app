@@ -2929,12 +2929,10 @@ fn definition_keys(cx: &mut TestAppContext) {
             "alt-up",
             "cmd-.",
             "cmd-[",
-            "cmd-]",
             "cmd-down",
             "cmd-f",
             "cmd-left",
             "cmd-n",
-            "cmd-right",
             "cmd-up",
             "escape",
             "shift-cmd-."
@@ -3205,11 +3203,33 @@ fn shown(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> String {
         .to_owned()
 }
 
-/// `$.view.history`: (`can_go_back`, `can_go_forward`), what the Back and
-/// Forward buttons' `disabled` read.
-fn can_go(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> (bool, bool) {
-    let h = data(cx, view)["view"]["history"].clone();
-    (h["can_go_back"] == true, h["can_go_forward"] == true)
+/// `$.view.nav.can_go_back`, what the Back buttons' `disabled` read.
+fn can_go_back(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> bool {
+    data(cx, view)["view"]["nav"]["can_go_back"] == true
+}
+
+/// Sets the `parent` of the fake's row `host`/`id` (before the window
+/// opens, or followed by [`Fake::changed`]).
+fn set_parent(fake: &Fake, host: &str, id: &str, parent: Option<&str>) {
+    for r in fake
+        .rows
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .filter(|r| r.host == host && r.id == id)
+    {
+        let mut raw = r.raw.clone();
+        raw["parent"] = json!(parent);
+        *r = SessionInfo::from_value(raw).unwrap();
+    }
+}
+
+/// A pi session row `host`/`id` started from `parent`.
+fn pi_row(host: &str, id: &str, parent: Option<&str>) -> SessionInfo {
+    SessionInfo::from_value(json!({"id": id, "host": host, "parent": parent,
+        "state": "running", "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}))
+    .unwrap()
 }
 
 /// Gives the engine time to act on a key that should do nothing to the
@@ -3222,40 +3242,27 @@ fn idle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// The history of sessions shown and its keys (the default definition):
-/// ⌘← / ⌘[ go back and ⌘→ / ⌘] forward; ⌘↑ / ⌘↓ open the sidebar's row
-/// above or below. In a text field with text the ⌘ arrows move the caret
-/// instead; ⌘[ and ⌘] still go. Sessions no longer listed are skipped.
+/// Back and its keys in a wide window (the default definition): ⌘← / ⌘[
+/// show the open session's parent; ⌘↑ / ⌘↓ open the sidebar's row above
+/// or below. In a text field with text the ⌘ arrows move the caret
+/// instead; ⌘[ still goes. Without a listed parent Back does nothing (the
+/// list is beside the session) and is disabled.
 #[gpui_kit::test]
-fn session_history_and_keys(cx: &mut TestAppContext) {
+fn back_to_the_parent_and_keys(cx: &mut TestAppContext) {
     let fake = Fake::new();
-    fake.rows.lock().unwrap().push(
-        SessionInfo::from_value(json!({"id": "s3", "host": "local",
-            "state": "running", "started_at": "2020-01-01T00:00:00Z",
-            "cmd": ["pi", "--mode", "rpc"]}))
-        .unwrap(),
-    );
+    fake.rows
+        .lock()
+        .unwrap()
+        .push(pi_row("local", "s3", Some("s2")));
     let (view, cx) = open_window(cx, &fake, None);
     cx.update(|_, cx| super::bind_keys(cx));
-    assert_eq!(can_go(cx, &view), (false, false));
+    assert!(!can_go_back(cx, &view), "no session");
     live(cx, &view, &fake, "s1");
-    assert_eq!(can_go(cx, &view), (false, false));
+    assert!(!can_go_back(cx, &view), "no parent");
     live(cx, &view, &fake, "s2");
+    assert!(!can_go_back(cx, &view), "no parent");
     live(cx, &view, &fake, "s3");
-    assert_eq!(can_go(cx, &view), (true, false));
-
-    // The composer has focus and is empty: ⌘← goes back.
-    assert!(focused(cx, &view, "input"));
-    cx.simulate_keystrokes("cmd-left");
-    settle(cx, &view, "back to s2", |v, _| {
-        v.data()["session"]["id"] == "s2"
-    });
-    assert_eq!(can_go(cx, &view), (true, true));
-    fake.sync();
-    settle(cx, &view, "s2 live", |v, _| {
-        v.data()["session"]["connected"] == true
-    });
-    redraw(cx, &view);
+    assert!(can_go_back(cx, &view), "s2 is s3's parent");
 
     // With text, the ⌘ arrows move the caret and the session stays.
     assert!(focused(cx, &view, "input"));
@@ -3278,50 +3285,30 @@ fn session_history_and_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-up");
     cx.simulate_keystrokes("cmd-down");
     idle(cx);
-    assert_eq!(shown(cx, &view), "s2");
-    assert_eq!(can_go(cx, &view), (true, true));
+    assert_eq!(shown(cx, &view), "s3");
     assert_eq!(input_text(cx, &view, "input"), "hello");
 
-    // ⌘[ and ⌘] go even so (and indent nothing).
+    // ⌘[ goes even so (and indents nothing): to the parent.
     cx.simulate_keystrokes("cmd-[");
-    settle(cx, &view, "back to s1", |v, _| {
-        v.data()["session"]["id"] == "s1"
-    });
-    assert_eq!(can_go(cx, &view), (false, true));
-    cx.simulate_keystrokes("cmd-]");
-    settle(cx, &view, "forward to s2", |v, _| {
+    settle(cx, &view, "back to s2", |v, _| {
         v.data()["session"]["id"] == "s2"
     });
-    cx.simulate_keystrokes("cmd-]");
-    settle(cx, &view, "forward to s3", |v, _| {
-        v.data()["session"]["id"] == "s3"
-    });
-    assert_eq!(can_go(cx, &view), (true, false));
-    // The text stayed with s2 (see `composer_text_is_per_session`); it is
-    // cleared there for the ⌘↑ / ⌘↓ below, which need an empty composer.
+    assert!(!can_go_back(cx, &view));
+    // The text stayed with s3 (see `composer_text_is_per_session`).
     assert_eq!(input_text(cx, &view, "input"), "");
+    fake.sync();
+    settle(cx, &view, "s2 live", |v, _| {
+        v.data()["session"]["connected"] == true
+    });
+    redraw(cx, &view);
+
+    // s2 has no parent: Back does nothing in a wide window.
     cx.simulate_keystrokes("cmd-[");
-    settle(cx, &view, "back to s2", |v, _| {
-        v.data()["session"]["id"] == "s2"
-    });
-    assert_eq!(input_text(cx, &view, "input"), "hello");
-    set_input(cx, &view, "input", "");
-    cx.simulate_keystrokes("cmd-]");
-    settle(cx, &view, "forward to s3", |v, _| {
-        v.data()["session"]["id"] == "s3"
-    });
-
-    // The buttons' actions do the same.
     action(cx, &view, json!("go_back"), None);
-    settle(cx, &view, "back to s2", |v, _| {
-        v.data()["session"]["id"] == "s2"
-    });
-    action(cx, &view, json!("go_forward"), None);
-    settle(cx, &view, "forward to s3", |v, _| {
-        v.data()["session"]["id"] == "s3"
-    });
+    idle(cx);
+    assert_eq!(shown(cx, &view), "s2");
 
-    // ⌘↑ and ⌘↓: the sidebar's rows above and below (each a visit).
+    // ⌘↑ and ⌘↓: the sidebar's rows above and below.
     let rows: Vec<String> = data(cx, &view)["sessions"]
         .as_array()
         .unwrap()
@@ -3329,29 +3316,44 @@ fn session_history_and_keys(cx: &mut TestAppContext) {
         .filter(|r| r["kind"] == "session")
         .map(|r| r["id"].as_str().unwrap().to_owned())
         .collect();
-    // Same start time: by id.
-    let at = rows.iter().position(|r| r == "s3").unwrap();
-    assert_eq!(rows[at - 2..=at], ["s1", "s2", "s3"], "{rows:?}");
+    let at = rows.iter().position(|r| r == "s2").unwrap();
+    let (above, below) = (rows[at - 1].clone(), rows[at + 1].clone());
     cx.simulate_keystrokes("cmd-up");
     settle(cx, &view, "the row above", |v, _| {
+        v.data()["session"]["id"] == above.as_str()
+    });
+    cx.simulate_keystrokes("cmd-down");
+    settle(cx, &view, "s2 again", |v, _| {
         v.data()["session"]["id"] == "s2"
     });
     cx.simulate_keystrokes("cmd-down");
-    settle(cx, &view, "s3 again", |v, _| {
-        v.data()["session"]["id"] == "s3"
+    settle(cx, &view, "the row below", |v, _| {
+        v.data()["session"]["id"] == below.as_str()
     });
-    // History: s1 s2 s3 s2 s3.
+    action(
+        cx,
+        &view,
+        json!({"name": "open_session", "host": "local", "session": "s3"}),
+        None,
+    );
+    settle(cx, &view, "s3", |v, _| v.data()["session"]["id"] == "s3");
+    assert_eq!(input_text(cx, &view, "input"), "hello");
+
+    // The button's action does the same as the keys.
     action(cx, &view, json!("go_back"), None);
     settle(cx, &view, "back to s2", |v, _| {
         v.data()["session"]["id"] == "s2"
     });
-    action(cx, &view, json!("go_forward"), None);
-    settle(cx, &view, "forward to s3", |v, _| {
-        v.data()["session"]["id"] == "s3"
-    });
 
-    // A session no longer listed is skipped (and dropped): without s2,
-    // Back from s3 reaches s1 (s1 s3 s3 merge into s1 s3).
+    // A parent no longer listed is none: Back is disabled.
+    action(
+        cx,
+        &view,
+        json!({"name": "open_session", "host": "local", "session": "s3"}),
+        None,
+    );
+    settle(cx, &view, "s3", |v, _| v.data()["session"]["id"] == "s3");
+    assert!(can_go_back(cx, &view));
     fake.rows
         .lock()
         .unwrap()
@@ -3360,15 +3362,13 @@ fn session_history_and_keys(cx: &mut TestAppContext) {
     settle(cx, &view, "the shorter list", |v, _| {
         !v.header.listed.contains(&SessionRef::new("local", "s2"))
     });
+    assert!(!can_go_back(cx, &view));
     action(cx, &view, json!("go_back"), None);
-    settle(cx, &view, "back past the gone ones", |v, _| {
-        v.data()["session"]["id"] == "s1"
-    });
-    assert_eq!(can_go(cx, &view), (false, true));
+    idle(cx);
+    assert_eq!(shown(cx, &view), "s3");
 
     // A read-only session has no composer: the hidden one gives up focus,
     // so the keys still reach the window.
-    redraw(cx, &view);
     let row = data(cx, &view)["sessions"]
         .as_array()
         .unwrap()
@@ -3376,9 +3376,15 @@ fn session_history_and_keys(cx: &mut TestAppContext) {
         .find(|r| r["kind"] == "session" && r["read_only"] == true)
         .cloned()
         .expect("a read-only row");
+    let (host, id) = (row["host"].as_str().unwrap(), row["id"].as_str().unwrap());
+    set_parent(&fake, host, id, Some("s1"));
+    fake.changed(host);
     action(cx, &view, json!("open_session"), Some(row.clone()));
     settle(cx, &view, "the read-only session", |v, _| {
         v.data()["session"]["id"] == row["id"]
+    });
+    settle(cx, &view, "its parent", |v, _| {
+        v.data()["view"]["nav"]["can_go_back"] == true
     });
     redraw(cx, &view);
     assert!(!focused(cx, &view, "input"));
@@ -3386,6 +3392,86 @@ fn session_history_and_keys(cx: &mut TestAppContext) {
     settle(cx, &view, "back to s1", |v, _| {
         v.data()["session"]["id"] == "s1"
     });
+}
+
+/// Back goes to the parent on another host when its own host lists no
+/// row with the parent's id, and to the one on its own host when it does
+/// (as the sidebar nests it).
+#[gpui_kit::test]
+fn back_to_a_parent_on_another_host(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    {
+        let mut rows = fake.rows.lock().unwrap();
+        rows.push(pi_row("ts://h2", "lead", None));
+        rows.push(pi_row("local", "sub", Some("lead")));
+    }
+    let (view, cx) = open_window(cx, &fake, None);
+    let open_sub = |cx: &mut VisualTestContext| {
+        action(
+            cx,
+            &view,
+            json!({"name": "open_session", "host": "local", "session": "sub"}),
+            None,
+        );
+        settle(cx, &view, "sub", |v, _| v.data()["session"]["id"] == "sub");
+    };
+    open_sub(cx);
+    assert!(can_go_back(cx, &view));
+    action(cx, &view, json!("go_back"), None);
+    settle(cx, &view, "the parent on ts://h2", |v, _| {
+        v.data()["session"]["host"] == "ts://h2" && v.data()["session"]["id"] == "lead"
+    });
+    assert!(!can_go_back(cx, &view), "lead has no parent");
+
+    // A `lead` on its own host comes first.
+    fake.rows
+        .lock()
+        .unwrap()
+        .push(pi_row("local", "lead", None));
+    fake.changed("local");
+    settle(cx, &view, "the local lead", |v, _| {
+        v.header.listed.contains(&SessionRef::new("local", "lead"))
+    });
+    open_sub(cx);
+    action(cx, &view, json!("go_back"), None);
+    settle(cx, &view, "the parent on its own host", |v, _| {
+        v.data()["session"]["host"] == "local" && v.data()["session"]["id"] == "lead"
+    });
+}
+
+/// Back without a parent shows the session list: a compact window opens
+/// its drawer over the session; a wide one shows the list beside the
+/// session already, so Back is disabled there and does nothing.
+#[gpui_kit::test]
+fn back_without_a_parent_shows_the_list(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    view.update(cx, |v, _| v.touch = true);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
+    redraw(cx, &view);
+    assert!(!can_go_back(cx, &view), "no session: the list shows");
+    action(
+        cx,
+        &view,
+        json!({"name": "open_session", "host": "local", "session": "s1"}),
+        None,
+    );
+    settle(cx, &view, "s1", |v, _| v.data()["session"]["id"] == "s1");
+    redraw(cx, &view);
+    assert!(can_go_back(cx, &view), "compact: Back shows the list");
+    assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
+    action(cx, &view, json!("go_back"), None);
+    assert!(view.read_with(cx, |v, _| v.drawer_shown()), "the list");
+    assert_eq!(shown(cx, &view), "s1", "the session stays open");
+
+    view.update(cx, |v, cx| v.swipe_on_drawer(cx));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
+    redraw(cx, &view);
+    assert!(!can_go_back(cx, &view), "wide: the list is beside it");
+    action(cx, &view, json!("go_back"), None);
+    idle(cx);
+    assert_eq!(shown(cx, &view), "s1");
+    assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
 }
 
 /// The built-in dialog template: a text field per dialog item (prefilled
@@ -4413,13 +4499,15 @@ fn sliding(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> Option<supe
 
 /// Stack navigation in a compact window: a session opened from within the
 /// one shown (a child's row, a `babysit://open` link) slides in as a push,
-/// Back slides it out as a pop, each for [`super::stack::SLIDE`]; opening
-/// from the list in the drawer, Forward and a wide window switch at once.
+/// Back to its parent slides it out as a pop, each for
+/// [`super::stack::SLIDE`]; opening from the list in the drawer and a wide
+/// window switch at once.
 /// The pages draw while they slide.
 #[gpui_kit::test]
 fn a_compact_window_pushes_and_pops_sessions(cx: &mut TestAppContext) {
     use super::stack::Move;
     let fake = Fake::new();
+    set_parent(&fake, "local", "s2", Some("s1"));
     let (view, cx) = open_window(cx, &fake, None);
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
     view.update(cx, |v, _| v.touch = true);
@@ -4465,7 +4553,7 @@ fn a_compact_window_pushes_and_pops_sessions(cx: &mut TestAppContext) {
     assert_eq!(sliding(cx, &view), None, "the push ended");
     assert_eq!(back_buttons(cx).len(), 1, "one page");
 
-    // Back: a pop.
+    // Back to the parent: a pop.
     action(cx, &view, json!("go_back"), None);
     settle(cx, &view, "back to s1", |v, _| {
         v.data()["session"]["id"] == "s1"
@@ -4480,30 +4568,21 @@ fn a_compact_window_pushes_and_pops_sessions(cx: &mut TestAppContext) {
     slid(cx);
     assert_eq!(sliding(cx, &view), None, "the pop ended");
 
-    // Forward: a push again.
-    action(cx, &view, json!("go_forward"), None);
-    settle(cx, &view, "s2 again", |v, _| {
-        v.data()["session"]["id"] == "s2"
-    });
-    assert_eq!(sliding(cx, &view), Some(Move::Push), "forward");
-    slid(cx);
-    assert_eq!(sliding(cx, &view), None, "the push ended");
-
     // A link in the transcript: a push.
     view.update(cx, |v, cx| {
-        v.open_link(SessionRef::new("local", "s1"), true, cx)
+        v.open_link(SessionRef::new("local", "s2"), true, cx)
     });
-    settle(cx, &view, "s1 by its link", |v, _| {
-        v.data()["session"]["id"] == "s1"
+    settle(cx, &view, "s2 by its link", |v, _| {
+        v.data()["session"]["id"] == "s2"
     });
     assert_eq!(sliding(cx, &view), Some(Move::Push));
     slid(cx);
 
     // From the drawer, opened over the session: at once.
     action(cx, &view, json!("show_list"), None);
-    action(cx, &view, open("s2"), None);
-    settle(cx, &view, "s2 from the drawer", |v, _| {
-        v.data()["session"]["id"] == "s2"
+    action(cx, &view, open("s1"), None);
+    settle(cx, &view, "s1 from the drawer", |v, _| {
+        v.data()["session"]["id"] == "s1"
     });
     assert_eq!(sliding(cx, &view), None, "from the drawer over a session");
 
@@ -4514,11 +4593,14 @@ fn a_compact_window_pushes_and_pops_sessions(cx: &mut TestAppContext) {
     });
     idle(cx);
     action(cx, &view, json!("show_list"), None);
-    action(cx, &view, open("s1"), None);
-    settle(cx, &view, "s1 from the drawer", |v, _| {
-        v.data()["session"]["id"] == "s1"
+    action(cx, &view, open("s2"), None);
+    settle(cx, &view, "s2 from the drawer", |v, _| {
+        v.data()["session"]["id"] == "s2"
     });
     assert_eq!(sliding(cx, &view), None, "no stale push");
+    action(cx, &view, json!("go_back"), None);
+    settle(cx, &view, "s1", |v, _| v.data()["session"]["id"] == "s1");
+    slid(cx);
 
     // A wide window: at once.
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
@@ -4851,19 +4933,17 @@ fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext
     let drawn = |cx: &mut VisualTestContext, id: &'static str| {
         cx.update(|window, _| find(window, &[], &id.into()).map(|e| e.bounds()))
     };
-    assert!(
-        drawn(cx, "nav-go-forward").is_none(),
-        "no Forward on an iPhone"
-    );
     let back = drawn(cx, "nav-go-back").expect("Back");
     assert!(back.origin.x < b.origin.x, "Back on the leading side");
 }
 
-/// The leading edge swipe (iOS) opens the list drawer in a compact window
-/// and keeps the history where it is; in a wide one it goes back.
+/// The leading edge swipe (iOS) is Back in every window: it shows the
+/// parent session; without one a compact window opens the list drawer and
+/// a wide one (the list beside the session) does nothing.
 #[gpui_kit::test]
-fn the_leading_edge_swipe_opens_the_list_on_a_phone(cx: &mut TestAppContext) {
+fn the_leading_edge_swipe_goes_back(cx: &mut TestAppContext) {
     let fake = Fake::new();
+    set_parent(&fake, "local", "s2", Some("s1"));
     let (view, cx) = open_window(cx, &fake, None);
     let redraw = |cx: &mut VisualTestContext| {
         cx.update(|window, _| window.refresh());
@@ -4885,16 +4965,21 @@ fn the_leading_edge_swipe_opens_the_list_on_a_phone(cx: &mut TestAppContext) {
         |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.current_session().map(|s| s.id));
     open(cx, "s1");
     open(cx, "s2");
-    action(cx, &view, json!({"name": "go_back"}), None);
+    // Compact, with a parent: to the parent.
+    view.update(cx, |v, cx| v.swipe_from_leading_edge(cx));
     settle(cx, &view, "back to s1", |v, _| {
         v.data()["session"]["id"] == "s1"
     });
-    assert_eq!(shown(cx).as_deref(), Some("s1"));
     assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
+    // Compact, without one: the list.
     view.update(cx, |v, cx| v.swipe_from_leading_edge(cx));
     cx.run_until_parked();
     assert!(view.read_with(cx, |v, _| v.drawer_shown()), "the list");
-    assert_eq!(shown(cx).as_deref(), Some("s1"), "no step back");
+    assert_eq!(shown(cx).as_deref(), Some("s1"), "the session stays");
+    // Over the drawer it does nothing (a swipe the other way closes it).
+    view.update(cx, |v, cx| v.swipe_from_leading_edge(cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.drawer_shown()));
 
     view.update(cx, |v, cx| v.swipe_on_drawer(cx));
     open(cx, "s2");
@@ -4904,6 +4989,11 @@ fn the_leading_edge_swipe_opens_the_list_on_a_phone(cx: &mut TestAppContext) {
     settle(cx, &view, "wide: back to s1", |v, _| {
         v.data()["session"]["id"] == "s1"
     });
+    // Wide, without a parent: nothing.
+    view.update(cx, |v, cx| v.swipe_from_leading_edge(cx));
+    idle(cx);
+    assert_eq!(shown(cx).as_deref(), Some("s1"));
+    assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
 }
 
 /// Sets session `id`'s `activity` on the local host (`None`: no field)

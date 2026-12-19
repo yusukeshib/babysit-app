@@ -351,13 +351,21 @@ fn header_of(
         (&data["current"]["items"], &data["current"]["prepended"])
     };
     let first = &list.0[0];
+    let session = (s["open"] == true).then(|| {
+        SessionRef::new(
+            s["host"].as_str().unwrap_or_default(),
+            s["id"].as_str().unwrap_or_default(),
+        )
+    });
+    let parent = session.as_ref().and_then(|open| {
+        let row = rows
+            .iter()
+            .find(|r| r.host == open.host && r.id == open.id)?;
+        super::list::parent_in(rows, open, row.parent.as_deref()?)
+    });
     super::SessionHeader {
-        session: (s["open"] == true).then(|| {
-            SessionRef::new(
-                s["host"].as_str().unwrap_or_default(),
-                s["id"].as_str().unwrap_or_default(),
-            )
-        }),
+        session,
+        parent,
         status: serde_json::from_value(s["status"].clone()).expect("a session status"),
         list_loaded: data["deck"]["list_loaded"] == true,
         title: s["title"].as_str().map(str::to_owned),

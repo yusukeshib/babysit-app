@@ -12,7 +12,6 @@ use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::history::Step;
 use super::stack::Move;
 use super::{RenameTarget, TextStep, WindowView};
 
@@ -375,8 +374,7 @@ impl WindowView {
                 cx.write_to_clipboard(ClipboardItem::new_string(text))
             }
             LocalAction::AttachFiles { input } => self.attach_files(&input, window, cx),
-            LocalAction::GoBack => self.go(Step::Back, cx),
-            LocalAction::GoForward => self.go(Step::Forward, cx),
+            LocalAction::GoBack => self.go_back(cx),
             LocalAction::ShowList => self.open_drawer(cx),
             LocalAction::HideList => self.close_drawer(cx),
         }

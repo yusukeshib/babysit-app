@@ -32,8 +32,6 @@
 //! - [`update_offer`]: the app update offered in `$.view.update`;
 //! - [`toasts`]: the toast stack (`$.view.toasts`): the engine's notices,
 //!   the window's own, the update's, their order and timers;
-//! - [`history`]: the sessions shown, for Back and Forward
-//!   (`$.view.history`);
 //! - [`stack`]: a compact window's stack navigation (a session opened
 //!   from within the one shown slides in, Back slides it out);
 //! - [`layout`]: queries over the definition's layout (its widgets, what is
@@ -44,7 +42,6 @@ mod downloads;
 mod drawer;
 mod editing;
 mod focus;
-mod history;
 mod keys;
 mod layout;
 mod lists;
@@ -64,7 +61,7 @@ use babysit_app_core::host_labels::HostItem;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::action::FontRole;
 use babysit_app_core::ui::data::{
-    HistoryData, NewSessionData, RenameData, RenameHostData, SettingsData, UiData, UpdateCheckData,
+    NavData, NewSessionData, RenameData, RenameHostData, SettingsData, UiData, UpdateCheckData,
     UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, next_text_scale,
 };
 use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Resizable};
@@ -82,7 +79,6 @@ use crate::{update, window_state};
 
 use drawer::Drawer;
 use gpui_kit::prelude::FluentBuilder as _;
-use history::{History, Step};
 use keys::{
     FocusNext, FocusPrevious, HideApp, HideOtherApps, MenuConfirm, MenuDown, MenuUp, Minimize,
     NewSessionSheet, OpenSettings, RestartToUpdate, ShowAllApps, ToggleFullScreen, Zoom,
@@ -201,7 +197,7 @@ pub struct WindowView {
     /// is drawn.
     narrow: bool,
     /// In a compact window, the session list drawer over the session
-    /// (`show_list` or the leading edge swipe opens it; opening a session
+    /// (`show_list`, Back or the leading edge swipe without a parent opens it; opening a session
     /// or a swipe to the left on it closes it).
     drawer: Drawer,
     /// In a compact window, the push or pop expected or sliding.
@@ -238,9 +234,6 @@ pub struct WindowView {
     /// Textareas whose prompt (`send_prompt`) the engine has not answered
     /// yet: they send nothing more until it has.
     prompts_in_flight: HashSet<String>,
-    /// The sessions shown, for `go_back` and `go_forward`
-    /// (`$.view.history`).
-    history: History,
     /// `window.json`, where the bounds and `widths` are saved (`None` in
     /// `ui render` and tests).
     window_state: Option<PathBuf>,
@@ -369,7 +362,6 @@ impl WindowView {
             context_menu: None,
             kill_buffer: String::new(),
             prompts_in_flight: HashSet::new(),
-            history: History::default(),
             window_state: None,
             settings_file: None,
             unsaved_bounds: None,
@@ -642,9 +634,6 @@ impl WindowView {
             self.expanded = Rc::new(HashMap::new());
             self.focus_pending = true;
             self.swap_draft(session_before.as_ref(), session.as_ref(), window, cx);
-            if let Some(s) = &session {
-                self.history.shown(s);
-            }
         }
         // Earlier output prepended: keep showing what was shown (counted
         // for the same list: the view did not switch between a process's
@@ -668,7 +657,7 @@ impl WindowView {
     }
 
     /// Puts the window's keys into the data: `$.view` (its sheets, toasts,
-    /// update, definition status and history). Nothing else of `$` is
+    /// update, definition status and navigation). Nothing else of `$` is
     /// written. Toasts pushed out of the stack are closed here (an engine
     /// notice is dismissed at the next render, see [`Self::settle_toasts`]).
     fn compose(&mut self) {
@@ -701,7 +690,6 @@ impl WindowView {
         if dropped_update {
             (update, update_check) = self.update_data();
         }
-        let listed = |s: &SessionRef| self.header.listed.contains(s);
         let view = ViewData {
             toasts: arranged.shown,
             new_session: self.new_session.as_ref().map(|host| {
@@ -737,9 +725,8 @@ impl WindowView {
             update,
             update_check,
             ui: UiData::new(self.ui_errors.clone()),
-            history: HistoryData {
-                can_go_back: self.history.can_go(Step::Back, listed),
-                can_go_forward: self.history.can_go(Step::Forward, listed),
+            nav: NavData {
+                can_go_back: self.can_go_back(),
             },
             touch: self.touch,
             compact: self.compact,
@@ -854,35 +841,38 @@ impl WindowView {
         cx.notify();
     }
 
-    /// A swipe to the right from the leading edge (iOS): in a compact
-    /// window it brings the list in from that side, as in Slack (nothing
-    /// while the list, the image preview, a sheet or a menu is shown);
-    /// in a wide one, where the list is beside the session, it goes back
-    /// in the history as the Back button does.
+    /// A swipe to the right from the leading edge (iOS): Back, as the
+    /// button does ([`Self::go_back`]) in every window: the parent session
+    /// slides in, else a compact window brings the list in from that side.
+    /// In a compact window it does nothing while the list, the image
+    /// preview, a sheet or a menu is shown.
     pub(crate) fn swipe_from_leading_edge(&mut self, cx: &mut Context<Self>) {
-        if !self.compact {
-            self.go(Step::Back, cx);
-        } else if !self.drawer_shown() && !self.modal_shown(cx) {
-            self.open_drawer(cx);
+        if !self.compact || (!self.drawer_shown() && !self.modal_shown(cx)) {
+            self.go_back(cx);
         }
     }
 
-    /// Shows the session one step back or forward in the history, past
-    /// sessions no longer listed (see [`History::go`]).
-    fn go(&mut self, step: Step, cx: &mut Context<Self>) {
-        let listed = self.header.listed.clone();
-        let shown = self.current_session();
-        if let Some(s) = self
-            .history
-            .go(step, shown.as_ref(), |s| listed.contains(s))
-        {
-            // Back slides the page out to the right, Forward in again
-            // from the right, as a link opened it.
-            self.arm_move(match step {
-                Step::Back => Move::Pop,
-                Step::Forward => Move::Push,
-            });
-            self.open_session(s, cx);
+    /// Back (`go_back`) does something (`$.view.nav.can_go_back`): a
+    /// session is open, and it has a listed parent session or the window
+    /// is compact (the list is in the drawer, not beside the session).
+    fn can_go_back(&self) -> bool {
+        self.current_session().is_some() && (self.header.parent.is_some() || self.compact)
+    }
+
+    /// Back (`go_back`): shows the open session's parent session (the
+    /// listed session it was started from), sliding the page out to the
+    /// right in a compact window; without one, shows the session list: a
+    /// compact window opens its drawer, a wide one shows the list beside
+    /// the session already and does nothing.
+    pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.current_session().is_none() {
+            return;
+        }
+        if let Some(parent) = self.header.parent.clone() {
+            self.arm_move(Move::Pop);
+            self.open_session(parent, cx);
+        } else if self.compact {
+            self.open_drawer(cx);
         }
         self.compose();
         cx.notify();
