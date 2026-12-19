@@ -1580,6 +1580,17 @@ pub fn find_app(
         })
 }
 
+/// The bundle of the app on this Mac ([`find_app`] with the bundle this
+/// executable is in and the default places): what `babysit-app update`
+/// updates and the CLI's `--launch` starts.
+pub fn app_bundle(explicit: Option<&Path>) -> Result<PathBuf> {
+    let running = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.canonicalize().ok())
+        .and_then(|e| bundle_of_executable(&e));
+    find_app(explicit, running, &app_candidates())
+}
+
 /// The default places of the app, in order: `Babysit.app`, then
 /// `babysit.app` (its name before an update renames it), in
 /// `/Applications`, then `~/Applications`.
@@ -1680,11 +1691,7 @@ fn cli_run(
     no_restart: bool,
     say: &dyn Fn(&str),
 ) -> Result<(u8, serde_json::Value)> {
-    let running = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.canonicalize().ok())
-        .and_then(|e| bundle_of_executable(&e));
-    let app = find_app(app, running, &app_candidates())?;
+    let app = app_bundle(app)?;
     let installed = bundle_version(&app)?;
     say(&format!("Installed: {} ({installed})", app.display()));
     let latest = fetch_latest()?.context("the latest release has no arm64 DMG")?;

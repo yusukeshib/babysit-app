@@ -27,7 +27,8 @@ use babysit_app_core::engine::{self, Connection, Engine, StateFile};
 #[command(
     name = "babysit-app",
     version,
-    about = "Native client for pi RPC sessions under babysit"
+    about = "Native client for pi RPC sessions under babysit",
+    after_help = crate::cli::HELP
 )]
 struct Cli {
     /// babysit host of `--session`: `local`, an SSH destination or `ts://<name>`.
@@ -49,8 +50,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print the JSON Schema of UI definition files.
-    Schema,
+    #[command(flatten)]
+    Control(crate::cli::Control),
     /// Update Babysit.app from the latest GitHub release: download, verify
     /// (Developer ID team, notarization, version), replace the bundle and
     /// reopen it when it runs. Exit status with --check: 0 up to date, 1 an
@@ -128,13 +129,7 @@ enum UiCommand {
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Some(Command::Schema) => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&ui::json_schema()).expect("schema")
-            );
-            Ok(ExitCode::SUCCESS)
-        }
+        Some(Command::Control(command)) => Ok(crate::cli::run(command)),
         Some(Command::Update {
             check,
             app,
