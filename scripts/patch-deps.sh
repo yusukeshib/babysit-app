@@ -12,6 +12,7 @@
 # - gpui-kit: the whole GPUI Kit workspace at the revision pinned in
 #   crates/babysit-app/Cargo.toml (codeload tarball).
 # - gpui_platform_macos: GPUI's macOS platform crate from crates.io.
+# - gpui_platform_ios: GPUI's iOS platform crate from crates.io.
 #
 # Every download is checked against the SHA-256 pinned below before it is
 # unpacked. After changing the gpui-kit rev, set gpui_kit_rev to it and run
@@ -29,6 +30,8 @@ gpui_kit_rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f
 gpui_kit_sha256=360c70ed3667f8cf3c311e4457d07e622493a64a551f88028f4f7fbe4b551496
 gpui_platform_macos_version=0.3.0
 gpui_platform_macos_sha256=c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd
+gpui_platform_ios_version=0.3.0
+gpui_platform_ios_sha256=68f752d40996a598e51779e512495de347f1e7320c496da2e203b7fc663e5bfd
 
 sha256() { # file
   if command -v sha256sum >/dev/null 2>&1; then
@@ -97,3 +100,6 @@ stage gpui-kit \
 stage gpui_platform_macos \
   "https://static.crates.io/crates/gpui_platform_macos/gpui_platform_macos-$gpui_platform_macos_version.crate" \
   "$gpui_platform_macos_sha256" "$gpui_platform_macos_version"
+stage gpui_platform_ios \
+  "https://static.crates.io/crates/gpui_platform_ios/gpui_platform_ios-$gpui_platform_ios_version.crate" \
+  "$gpui_platform_ios_sha256" "$gpui_platform_ios_version"

@@ -150,12 +150,13 @@ tests (`update::`). Releases: see below.
 - `gpui` / `gpui_platform` 0.3.0 from crates.io (through GPUI Kit's facade).
 - GPUI Kit (longbridge/gpui-kit) is pinned to upstream `main`
   `38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f`.
-- Local patches. GPUI Kit and `gpui_platform_macos` carry changes that are
+- Local patches. GPUI Kit, `gpui_platform_macos` and `gpui_platform_ios`
+  carry changes that are
   kept here and not sent upstream (like babysit's tailscale-rs patches).
   Each patch series lives in `patches/<name>/NNNN-*.patch` (`git
   format-patch` files). `scripts/patch-deps.sh` downloads each pinned source
-  (the GPUI Kit tarball for `gpui_kit_rev`, `gpui_platform_macos` from
-  crates.io), checks it against the SHA-256 pinned in the script (it stops
+  (the GPUI Kit tarball for `gpui_kit_rev`, `gpui_platform_macos` and
+  `gpui_platform_ios` from crates.io), checks it against the SHA-256 pinned in the script (it stops
   on any other), and stages it in `vendor/<name>/` (gitignored) as a git
   repository: a `base` commit with the upstream source, then one commit
   per patch. The workspace `Cargo.toml` points `[patch]` entries at those
@@ -181,6 +182,20 @@ tests (`update::`). Releases: see below.
     its painted selection; a selection gesture focuses it.
   - `gpui-kit` 0003: `TextSelection::is_selecting`, so the window does not
     move focus back to the composer during a selection gesture.
+  - `gpui-kit` 0004: an input's `selection_bounds_for_range` gives a rect
+    per visual row, so iOS places its handles and takes touches on every
+    row of a multi-line input.
+  - `gpui_platform_ios` 0001: the text input view answers UIKit's standard
+    edit actions (cut, copy, paste, delete, select all).
+  - `gpui_platform_ios` 0002: a focused input gets a `UITextInteraction`:
+    UIKit's loupe, selection handles, edit menu and caret gestures, while
+    GPUI keeps painting the caret and the highlight. The text input view
+    covers GPUI's view and takes only touches on the focused text or near
+    a selection end. `ios.rs` turns off GPUI Kit's own touch selection UI
+    for inputs (`set_native_touch_selection`). Both patches are ported from
+    xuckless/parallax patches 0036 and 0038 (Apache-2.0), which port parts
+    of Flutter's iOS text input (BSD-3-Clause, `LICENSE-FLUTTER` in the
+    patched crate).
 - Focus rule: the composer takes focus whenever nothing is selected; while
   a selection gesture runs or a selection lasts, the text it started in
   keeps focus, so macOS assistive apps read `AXSelectedText` from the

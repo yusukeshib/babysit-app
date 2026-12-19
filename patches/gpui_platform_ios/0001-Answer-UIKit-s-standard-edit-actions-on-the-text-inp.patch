@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yusukeshib <yusukeshib@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:41:42 -0500
+Subject: [PATCH 1/2] Answer UIKit's standard edit actions on the text input
+ view
+
+GPUITextInputView answers `cut:`, `copy:`, `paste:`, `delete:` and
+`selectAll:` on the app's text through the input handler, and
+`canPerformAction:withSender:`: paste only when the pasteboard holds
+strings, copy, cut and delete only with selected text, select all only
+with text. Each action tells the input delegate before and after its
+change, so UIKit's selection UI follows it. UIKit's edit menu and
+Cmd+X/C/V/A did nothing in a GPUI field before.
+
+Ported from xuckless/parallax patch 0036 (Apache-2.0), itself ported from
+flutter/flutter FlutterTextInputPlugin.mm @ 3.50.1
+(ae9b586f34a8443573f82ef57c3bf914a908cbf7), Copyright 2014 The Flutter
+Authors, BSD-3-Clause (LICENSE-FLUTTER). Parallax's test-only named
+pasteboard and the secure-field check (no `secure` configuration in
+gpui 0.3.0) are left out.
+
+diff --git a/LICENSE-FLUTTER b/LICENSE-FLUTTER
+new file mode 100644
+index 0000000000000000000000000000000000000000..aea51a336a305bd31e4e50af448679ed0c73b95e
+--- /dev/null
++++ b/LICENSE-FLUTTER
+@@ -0,0 +1,25 @@
++Copyright 2014 The Flutter Authors. All rights reserved.
++
++Redistribution and use in source and binary forms, with or without modification,
++are permitted provided that the following conditions are met:
++
++    * Redistributions of source code must retain the above copyright
++      notice, this list of conditions and the following disclaimer.
++    * Redistributions in binary form must reproduce the above
++      copyright notice, this list of conditions and the following
++      disclaimer in the documentation and/or other materials provided
++      with the distribution.
++    * Neither the name of Google Inc. nor the names of its
++      contributors may be used to endorse or promote products derived
++      from this software without specific prior written permission.
++
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
++ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
++ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
++ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+diff --git a/src/ios/text_input.rs b/src/ios/text_input.rs
+index 5464d6f7c85768147c906f9cd22777a754fae1a0..cc56aa39358350a31282b92e6228f203918f4bd7 100644
+--- a/src/ios/text_input.rs
++++ b/src/ios/text_input.rs
+@@ -4,12 +4,12 @@ use gpui::{
+     TextInputStateChange, px,
+ };
+ use objc2::rc::{Retained, Weak};
+-use objc2::runtime::{AnyObject, ProtocolObject};
++use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+ use objc2_foundation::{
+     NSArray, NSAttributedStringKey, NSComparisonResult, NSCopying, NSDictionary,
+-    NSObjectNSDelayedPerforming, NSObjectProtocol, NSRange, NSString,
++    NSObjectNSDelayedPerforming, NSObjectProtocol, NSRange, NSString, ns_string,
+ };
+ use objc2_ui_kit::*;
+ use std::{
+@@ -191,6 +191,69 @@ define_class!(
+             }
+         }
+ 
++        // Ported from flutter/flutter FlutterTextInputPlugin.mm `-canPerformAction:withSender:` and its
++        // UIResponderStandardEditActions overrides @ 3.50.1. Copyright 2014 The Flutter Authors. BSD-3-Clause, see
++        // LICENSE-FLUTTER. UIKit's edit menu (UITextInteraction) and hardware shortcuts send these.
++        #[unsafe(method(canPerformAction:withSender:))]
++        fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
++            if action == sel!(paste:) {
++                // Forbid pasting images, memojis, or other non-string content.
++                // SAFETY: the pasteboard is read on the main thread.
++                unsafe { pasteboard().hasStrings() }
++            } else if action == sel!(copy:) || action == sel!(cut:) || action == sel!(delete:) {
++                self.selected_text().is_some_and(|text| text.length() > 0)
++            } else if action == sel!(selectAll:) {
++                self.hasText()
++            } else if action == sel!(captureTextFromCamera:) {
++                true
++            } else {
++                // SAFETY: UIResponder's own `canPerformAction:withSender:` with the arguments we were called with.
++                unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
++            }
++        }
++
++        #[unsafe(method(cut:))]
++        fn cut_action(&self, _sender: Option<&AnyObject>) {
++            self.edit_action(true, || {
++                let Some(range) = self.selectedTextRange() else { return; };
++                // SAFETY: the pasteboard is written on the main thread.
++                unsafe { pasteboard().setString(self.textInRange(&range).as_deref()) };
++                self.replaceRange_withText(&range, ns_string!(""));
++            });
++        }
++
++        #[unsafe(method(copy:))]
++        fn copy_action(&self, _sender: Option<&AnyObject>) {
++            // SAFETY: the pasteboard is written on the main thread.
++            unsafe { pasteboard().setString(self.selected_text().as_deref()) };
++        }
++
++        #[unsafe(method(paste:))]
++        fn paste_action(&self, _sender: Option<&AnyObject>) {
++            self.edit_action(true, || {
++                // SAFETY: the pasteboard is read on the main thread.
++                if let Some(pasteboard_string) = unsafe { pasteboard().string() } {
++                    self.insertText(&pasteboard_string);
++                }
++            });
++        }
++
++        #[unsafe(method(delete:))]
++        fn delete_action(&self, _sender: Option<&AnyObject>) {
++            self.edit_action(true, || {
++                if let Some(range) = self.selectedTextRange() {
++                    self.replaceRange_withText(&range, ns_string!(""));
++                }
++            });
++        }
++
++        #[unsafe(method(selectAll:))]
++        fn select_all_action(&self, _sender: Option<&AnyObject>) {
++            self.edit_action(false, || {
++                let all = self.textRangeFromPosition_toPosition(&self.beginningOfDocument(), &self.endOfDocument());
++                self.setSelectedTextRange(all.as_deref());
++            });
++        }
+     }
+ 
+     unsafe impl UIKeyInput for TextInputView {
+@@ -612,6 +675,29 @@ impl TextInputView {
+         }
+     }
+ 
++    /// An edit action is UIKit's call but not the keyboard's edit, so the input delegate hears of it around the
++    /// change, as `UITextInput` asks: `selectionWillChange:` before (UIKit's keyboard accepts its autocorrection and
++    /// collapses the selection it knows), `selectionDidChange:` after (UIKit's handles follow a paste or cut). Told
++    /// only afterwards, as an app edit is, UIKit collapsed select all's new selection to its end.
++    fn edit_action(&self, content_changed: bool, action: impl FnOnce()) {
++        let delegate = self.inputDelegate();
++        let input = Some(ProtocolObject::from_ref(self));
++        if let Some(delegate) = &delegate {
++            if content_changed { delegate.textWillChange(input); }
++            delegate.selectionWillChange(input);
++        }
++        action();
++        if let Some(delegate) = &delegate {
++            delegate.selectionDidChange(input);
++            if content_changed { delegate.textDidChange(input); }
++        }
++    }
++
++    fn selected_text(&self) -> Option<Retained<NSString>> {
++        let range = self.selectedTextRange()?;
++        self.textInRange(&range)
++    }
++
+     pub(super) fn set_configuration(&self, configuration: &TextInputConfiguration) {
+         if *self.ivars().configuration.borrow() == *configuration {
+             return;
+@@ -647,6 +733,11 @@ impl TextInputView {
+     }
+ }
+ 
++/// The general pasteboard, which the edit actions use.
++fn pasteboard() -> Retained<UIPasteboard> {
++    UIPasteboard::generalPasteboard()
++}
++
+ fn native_rect(bounds: gpui::Bounds<gpui::Pixels>) -> CGRect {
+     CGRect::new(
+         CGPoint::new(f64::from(bounds.origin.x), f64::from(bounds.origin.y)),

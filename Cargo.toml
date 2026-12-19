@@ -33,6 +33,7 @@ gpui-kit-assets = { path = "vendor/gpui-kit/crates/assets" }
 
 [patch.crates-io]
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
+gpui_platform_ios = { path = "vendor/gpui_platform_ios" }
 
 # Fast edit-run loop: dependencies (GPUI, GPUI Kit, ...) are optimized once;
 # the app crate builds unoptimized and incrementally.

@@ -52,6 +52,10 @@ pub fn run() {
         // Before GPUI Kit's init, whose theme probes the monospace font.
         style::load_fonts(cx);
         gpui_kit::init(cx);
+        // A focused input's selection handles, loupe and edit menu are
+        // UIKit's (the patched gpui_platform_ios adds a UITextInteraction),
+        // so GPUI Kit does not draw its own over them.
+        gpui_kit::component::input::set_native_touch_selection(true, cx);
         window::bind_keys(cx);
         // The hosts' addresses learned in earlier runs are dialed at once.
         let tailnet = TailnetTransport::with_address_file(
