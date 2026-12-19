@@ -42,10 +42,16 @@ pub const RESERVED: &[&str] = &[
     "cmd-0",
     // Settings…
     "cmd-,",
-    // Quit, hide, minimize.
+    // Quit, hide, hide others, minimize, full screen.
     "cmd-q",
     "cmd-h",
+    "alt-cmd-h",
     "cmd-m",
+    "ctrl-cmd-f",
+    // Keyboard focus to the next / previous control (also out of a
+    // textarea, where Tab indents).
+    "ctrl-tab",
+    "ctrl-shift-tab",
     // Text editing.
     "cmd-a",
     "cmd-c",

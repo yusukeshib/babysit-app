@@ -547,8 +547,8 @@ refused.
   does not display (`display: false` messages and the records pi's
   terminal does not show, never unknown ones) unless
   `$.current.quiet_shown`; the actions `show_quiet_records` and
-  `hide_quiet_records` set it for every transcript (saved, off by
-  default).
+  `hide_quiet_records` set it for every transcript, `toggle_quiet_records`
+  flips it (saved, off by default).
 - **Actions** (a name, or an object with `name` and arguments):
   `send_prompt`, `abort`, `dequeue`, `send_rpc`, `set_model` and
   `set_thinking` (an option of `$.current.model_settings`: its `value`,

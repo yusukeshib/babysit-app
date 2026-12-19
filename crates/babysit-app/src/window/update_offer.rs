@@ -276,6 +276,7 @@ impl WindowView {
             },
             can_check: self.update_checker.is_some(),
             checking: self.update_check.as_ref().is_some_and(UpdateCheck::runs),
+            quiet_shown: self.data["current"]["quiet_shown"].as_bool() == Some(true),
         }
     }
 

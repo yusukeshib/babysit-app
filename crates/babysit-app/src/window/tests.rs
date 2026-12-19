@@ -2936,7 +2936,8 @@ fn definition_keys(cx: &mut TestAppContext) {
             "cmd-n",
             "cmd-right",
             "cmd-up",
-            "escape"
+            "escape",
+            "shift-cmd-."
         ]
     );
     redraw(cx, &view);
@@ -4146,6 +4147,71 @@ fn keys_do_not_reach_behind_a_sheet(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-.");
     settle(cx, &view, "the abort", |_, _| {
         fake.log(|l| l.writes.iter().any(|w| w["type"] == "abort"))
+    });
+}
+
+/// Return in a sheet without a focused text field presses its default
+/// button, as a macOS dialog does: the New Session sheet (⌘N) starts the
+/// session on the chosen host. Without a sheet, Return does nothing.
+#[gpui_kit::test]
+fn return_presses_a_sheets_default_button(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    // A session open, so the sheet chooses its host.
+    live_s1(cx, &view, &fake);
+    view.update_in(cx, |v, window, cx| window.focus(&v.focus_handle, cx));
+    redraw(cx, &view);
+    cx.simulate_keystrokes("enter");
+    idle(cx);
+    assert!(fake.log(|l| l.runs.is_empty()));
+
+    cx.simulate_keystrokes("cmd-n");
+    redraw(cx, &view);
+    assert_eq!(data(cx, &view)["view"]["new_session"]["host"], "local");
+    view.read_with(cx, |v, cx| {
+        assert!(v.sheet_default_action(cx).is_some(), "Create is enabled")
+    });
+    cx.simulate_keystrokes("enter");
+    settle(cx, &view, "the new session", |v, _| {
+        v.data()["session"]["id"] == "new1"
+    });
+    assert_eq!(data(cx, &view)["view"]["new_session"], Value::Null);
+    let runs = fake.log(|l| l.runs.clone());
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].host, "local");
+}
+
+/// ⇧⌘. shows the gray rows and hides them again, and View > Show Gray
+/// Rows runs that key (so the menu shows it).
+#[gpui_kit::test]
+fn shift_cmd_period_toggles_the_gray_rows(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    redraw(cx, &view);
+    assert_eq!(data(cx, &view)["current"]["quiet_shown"], false);
+    cx.simulate_keystrokes("cmd-shift-.");
+    settle(cx, &view, "the rows shown", |v, _| {
+        v.data()["current"]["quiet_shown"] == true
+    });
+    cx.simulate_keystrokes("cmd-shift-.");
+    settle(cx, &view, "the rows hidden", |v, _| {
+        v.data()["current"]["quiet_shown"] == false
+    });
+    cx.update(|_, cx| {
+        super::set_menus(&crate::definition::builtin(), cx);
+        let menus = cx.get_menus().expect("menus");
+        let found = menus
+            .iter()
+            .filter(|m| m.name == "View")
+            .flat_map(|m| &m.items)
+            .any(|i| {
+                matches!(i, gpui_kit::OwnedMenuItem::Action { name, action, .. }
+                    if name == "Show Gray Rows"
+                        && action.partial_eq(&super::keys::DefinitionKey::new("shift-cmd-.")))
+            });
+        assert!(found, "View > Show Gray Rows runs ⇧⌘.");
     });
 }
 
