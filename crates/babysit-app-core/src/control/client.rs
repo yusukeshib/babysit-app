@@ -34,8 +34,27 @@ impl Client {
     /// connection's, the inner one the request's.
     pub fn call(&mut self, call: Call) -> io::Result<Result<Value, String>> {
         let id = self.next_id;
+        let request = serde_json::to_value(Request { id, call }).map_err(io::Error::other)?;
+        self.send(request)
+    }
+
+    /// Sends a request given as JSON, `{"method": ..., ...}` without its
+    /// `id`, and waits for its response, as [`Self::call`] does. The app
+    /// reads it: a request this client's [`Call`] would not take (an
+    /// action of a newer app) still goes, and a bad one is the app's
+    /// error.
+    pub fn call_json(
+        &mut self,
+        mut request: serde_json::Map<String, Value>,
+    ) -> io::Result<Result<Value, String>> {
+        request.insert("id".to_owned(), self.next_id.into());
+        self.send(Value::Object(request))
+    }
+
+    fn send(&mut self, request: Value) -> io::Result<Result<Value, String>> {
+        let id = self.next_id;
         self.next_id += 1;
-        let mut line = serde_json::to_vec(&Request { id, call }).map_err(io::Error::other)?;
+        let mut line = serde_json::to_vec(&request).map_err(io::Error::other)?;
         line.push(b'\n');
         self.writer.write_all(&line)?;
         self.writer.flush()?;
