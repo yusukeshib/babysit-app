@@ -5,6 +5,12 @@ Unix socket, so other processes, the `babysit-app` CLI and agents, can act on
 and ask the app the human is looking at. The window and every client share one
 engine: one open session, one set of sheets. The iOS app has no socket.
 
+The `babysit-app` command line (`action`, `actions`, `schema`, `state`,
+`watch`, `wait`; see [the README](../README.md#command-line)) is a client
+of this socket: each command connects, says `hello` with its actor and
+sends its requests. Its `--socket <path>` (hidden) connects to another
+socket, as its tests do.
+
 ## Where, and who may connect
 
 - `~/.config/babysit-app/control.sock`, next to `ui.json`.
