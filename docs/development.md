@@ -188,16 +188,18 @@ tests (`update::`). Releases: see below.
 
 ## Releases
 
-Every push to `main` publishes a release once its CI run succeeds
+A push to `main` that bumps the workspace version in `Cargo.toml`
+publishes a release once its CI run succeeds
 (`.github/workflows/release.yml`, started by the CI workflow's completion,
 on an arm64 macOS runner); a commit that fails CI is never published, as
-installed apps offer every release as an update:
+installed apps offer every release as an update. To release, bump
+`version` in `[workspace.package]` (`MAJOR.MINOR.PATCH`) and merge:
 
-- Version `0.1.<N>`, N = the number of commits on `main`
-  (`git rev-list --count HEAD`); tag `v0.1.<N>`. The app's
-  `CFBundleShortVersionString` is `0.1.<N>` and `CFBundleVersion` is `N`;
-  `Cargo.toml` keeps its version. When the tag exists already, the run
-  publishes nothing, so re-runs are safe. The release is built from the
+- Version: the `Cargo.toml` workspace version; tag `v<version>`. The
+  app's `CFBundleShortVersionString` is the version and `CFBundleVersion`
+  is N, the number of commits on `main` (`git rev-list --count HEAD`),
+  which only grows. When the tag exists already (no bump), the run
+  publishes nothing, so other pushes and re-runs are safe. The release is built from the
   commit CI checked; when CI runs finish out of order, an older release
   published after a newer one is not marked as the latest.
 - The `build` job runs `scripts/release.sh --build`, which builds the
@@ -215,7 +217,7 @@ installed apps offer every release as an update:
   checks both with `spctl`. The workflow then creates the GitHub Release
   with the DMG attached.
 - The same version goes to TestFlight: `CFBundleShortVersionString`
-  `0.1.<N>`, `CFBundleVersion` `N`. The `ios-build` job runs
+  the version, `CFBundleVersion` `N`. The `ios-build` job runs
   `scripts/ios-release.sh --build` (`scripts/ios-bundle.sh appstore-build`:
   the optimized, unsigned iOS app) without secrets, as `build` does; the
   `testflight` job, on a fresh runner without cargo, runs
