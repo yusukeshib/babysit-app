@@ -285,37 +285,56 @@ pub fn is_update(installed: Version, release: &Release) -> bool {
     release.version > installed
 }
 
-/// The release in `json` (GitHub's `releases/latest`) with its arm64 DMG;
+/// The release in `json` (one release of GitHub's API) with its arm64 DMG;
 /// `None` for a draft, a prerelease, a tag that is not `v<version>` (see
 /// [`tag_version`]), or no uploaded DMG.
+#[cfg(test)]
 pub fn latest_release(json: &[u8]) -> Result<Option<Release>> {
     let release: GhRelease = serde_json::from_slice(json).context("parsing the release")?;
+    Ok(usable_release(release))
+}
+
+/// The release with the greatest version among those in `json` (GitHub's
+/// `releases` list) that [`latest_release`] would take; `None` when there
+/// is none.
+///
+/// The list, not `releases/latest`: GitHub's latest release stays a
+/// `v0.1.<N>` bridge release, the only kind that apps from before
+/// [`Version`] (0.1.167 and older, which read `releases/latest` and only
+/// understand `v0.1.<N>` tags) and 0.1.168 (which reads `releases/latest`)
+/// can update to; newer releases are published without being marked
+/// latest, and apps from the bridge on find them here.
+pub fn newest_release(json: &[u8]) -> Result<Option<Release>> {
+    let releases: Vec<GhRelease> = serde_json::from_slice(json).context("parsing the releases")?;
+    Ok(releases
+        .into_iter()
+        .filter_map(usable_release)
+        .max_by_key(|r| r.version))
+}
+
+/// `release` with its arm64 DMG, see [`latest_release`].
+fn usable_release(release: GhRelease) -> Option<Release> {
     if release.draft || release.prerelease {
-        return Ok(None);
+        return None;
     }
-    let Some(version) = tag_version(&release.tag_name) else {
-        return Ok(None);
-    };
+    let version = tag_version(&release.tag_name)?;
     let name = format!("babysit-app-{version}-arm64.dmg");
-    let Some(asset) = release
+    let asset = release
         .assets
         .into_iter()
-        .find(|a| a.name == name && a.state.as_deref().is_none_or(|s| s == "uploaded"))
-    else {
-        return Ok(None);
-    };
+        .find(|a| a.name == name && a.state.as_deref().is_none_or(|s| s == "uploaded"))?;
     let sha256 = asset
         .digest
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
         .map(str::to_ascii_lowercase);
-    Ok(Some(Release {
+    Some(Release {
         version,
         asset: asset.name,
         url: asset.browser_download_url,
         size: asset.size,
         sha256,
-    }))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -721,11 +740,12 @@ fn check(
     prepare(&release).map(Some)
 }
 
-/// The latest release (GitHub API, unauthenticated), see [`latest_release`].
+/// The newest release (GitHub API, unauthenticated) among the most recent
+/// ones, see [`newest_release`].
 pub fn fetch_latest() -> Result<Option<Release>> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
     let json = curl(&url, None, Duration::from_secs(60))?;
-    latest_release(&json)
+    newest_release(&json)
 }
 
 /// A step of [`prepare`], for its `progress`.
