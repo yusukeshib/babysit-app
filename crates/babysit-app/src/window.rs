@@ -973,18 +973,19 @@ impl WindowView {
     }
 
     /// The pointer dragging the edge of `id` moved to `x`: its width
-    /// follows, within `limits`.
+    /// follows, within `limits` in a window `window_width` wide.
     pub fn drag_resize_edge(
         &mut self,
         id: &str,
         x: Pixels,
         limits: Resizable,
+        window_width: f32,
         cx: &mut Context<Self>,
     ) {
         let Some(r) = self.resizing.as_mut().filter(|r| r.id == id) else {
             return;
         };
-        let width = limits.clamp(r.start + f32::from(x - r.down_x));
+        let width = limits.clamp(r.start + f32::from(x - r.down_x), window_width);
         if self.widths.get(id) != Some(&width) {
             r.changed = true;
             Rc::make_mut(&mut self.widths).insert(id.to_owned(), width);
@@ -1200,6 +1201,7 @@ impl WindowView {
             toggle: None,
             compact: self.compact,
             safe_area: Edges::default(),
+            window_width: f32::INFINITY,
             busy: self.busy.clone(),
         }
     }
@@ -1228,6 +1230,7 @@ impl Render for WindowView {
         let mut env = self.env(cx);
         env.view = Some(cx.entity().downgrade());
         env.window_active = window.is_window_active();
+        env.window_width = f32::from(window.viewport_size().width);
         let p = Palette::global(cx);
         // Clear of the status bar, the notch, the home indicator and the
         // keyboard (none on the Mac).

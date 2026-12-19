@@ -122,7 +122,7 @@ skipped.
 ## Layout
 
 - **Sidebar**: 260 pt wide by default; dragging its right edge resizes it
-  (200 to 720 pt), and the width is remembered across restarts. One
+  (at least 200 pt, and up to the window width less 400 pt for the session), and the width is remembered across restarts. One
   collapsible section per host (This Mac, then tailnet hosts). Within a
   host, agents the app started come first, then subagents, then
   processes, each group newest first or by label (no group headers). Group By in the

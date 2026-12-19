@@ -19,7 +19,7 @@
         "id": "sidebar",
         "type": "column",
         "width": 260,
-        "resizable": { "min": 200, "max": 720 },
+        "resizable": { "min": 200, "leave": 400 },
         "fill": "$.view.compact",
         "visible": "!$.view.hide_list",
         "surface": "sidebar",
