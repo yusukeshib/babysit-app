@@ -288,6 +288,7 @@ pub fn is_update(installed: Version, release: &Release) -> bool {
 /// The release in `json` (one release of GitHub's API) with its arm64 DMG;
 /// `None` for a draft, a prerelease, a tag that is not `v<version>` (see
 /// [`tag_version`]), or no uploaded DMG.
+#[cfg(test)]
 pub fn latest_release(json: &[u8]) -> Result<Option<Release>> {
     let release: GhRelease = serde_json::from_slice(json).context("parsing the release")?;
     Ok(usable_release(release))
@@ -318,13 +319,10 @@ fn usable_release(release: GhRelease) -> Option<Release> {
     }
     let version = tag_version(&release.tag_name)?;
     let name = format!("babysit-app-{version}-arm64.dmg");
-    let Some(asset) = release
+    let asset = release
         .assets
         .into_iter()
-        .find(|a| a.name == name && a.state.as_deref().is_none_or(|s| s == "uploaded"))
-    else {
-        return None;
-    };
+        .find(|a| a.name == name && a.state.as_deref().is_none_or(|s| s == "uploaded"))?;
     let sha256 = asset
         .digest
         .as_deref()
