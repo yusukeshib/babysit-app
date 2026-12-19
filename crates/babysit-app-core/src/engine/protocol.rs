@@ -295,6 +295,9 @@ pub enum Action {
     ShowQuietRecords {
         shown: bool,
     },
+    /// [`Action::ShowQuietRecords`] with the opposite of the current
+    /// choice.
+    ToggleQuietRecords,
     /// Connect again at once: restart every host's list watcher (its
     /// events stream and backoff) and the open session's connection.
     Reconnect,
@@ -369,6 +372,7 @@ impl Action {
             | Action::HideHost { .. }
             | Action::ShowHost { .. }
             | Action::ShowQuietRecords { .. }
+            | Action::ToggleQuietRecords
             | Action::AddHost { .. }
             | Action::Reconnect
             | Action::NetworkChanged

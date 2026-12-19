@@ -110,6 +110,20 @@ them; see [docs/ui-definition.md](docs/ui-definition.md)):
 | ⌥↑ | Put queued messages back in the composer |
 | ⌘+ / ⌘- / ⌘0 | Text size |
 | ⌘, | Settings (the window's, not the definition's) |
+| ⇧⌘. | Show or hide the gray rows (records the agent does not display) |
+| Return | In a sheet without a focused text field: its default button |
+| Tab / ⇧Tab | Focus the next / previous control (buttons, menus, fields); Space or Return presses it |
+| ⌃Tab / ⌃⇧Tab | The same, also out of a text field (where Tab indents) |
+| ⌘H / ⌥⌘H | Hide Babysit / Hide Others |
+| ⌘M | Minimize |
+| ⌃⌘F | Full screen |
+
+The menus list these keys, so the app shows no key hints of its own (in
+Settings or elsewhere): each of the definition's keys is the item that
+runs it (File > New Session, Session > Interrupt, Go > Back, Forward,
+Previous Session and Next Session, View > Show Gray Rows, checked while
+they show), next to the standard Edit items (Undo, Redo, Cut, Copy,
+Paste, Select All), Services, Hide, and Window > Minimize and Zoom.
 
 In a text field that has text, ⌘←, ⌘→, ⌘↑ and ⌘↓ move the caret as
 usual (line start and end, start and end of the text); in an empty one,

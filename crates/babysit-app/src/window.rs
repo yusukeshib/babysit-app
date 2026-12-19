@@ -84,7 +84,8 @@ use drawer::Drawer;
 use gpui_kit::prelude::FluentBuilder as _;
 use history::{History, Step};
 use keys::{
-    MenuConfirm, MenuDown, MenuUp, NewSessionSheet, OpenSettings, RestartToUpdate,
+    FocusNext, FocusPrevious, HideApp, HideOtherApps, MenuConfirm, MenuDown, MenuUp, Minimize,
+    NewSessionSheet, OpenSettings, RestartToUpdate, ShowAllApps, ToggleFullScreen, Zoom,
     bind_definition_keys,
 };
 use lists::ListEntry;
@@ -1277,7 +1278,16 @@ impl Render for WindowView {
                 "BabysitAppWindow"
             })
             .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(Self::on_confirm_sheet))
             .on_action(cx.listener(Self::on_definition_key))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .on_action(|_: &HideApp, _, cx| cx.hide())
+            .on_action(|_: &HideOtherApps, _, cx| cx.hide_other_apps())
+            .on_action(|_: &ShowAllApps, _, cx| cx.unhide_other_apps())
             .on_action(cx.listener(|v, _: &NewSessionSheet, window, cx| {
                 // As a definition's key: nothing while a sheet is shown.
                 if v.modal_shown(cx) {

@@ -227,6 +227,28 @@ fn keep_mouse_down<E: InteractiveElement>(e: E) -> E {
     e.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// An enabled control `d` as one the keyboard reaches on the Mac: a Tab
+/// stop, with the accent focus ring while it has focus from the keyboard.
+/// GPUI presses a focused element with a click handler on Space or
+/// Return. A click does not focus it ([`keep_mouse_down`] stops the
+/// mouse-down first), so the composer keeps focus, as macOS buttons do.
+/// No Tab stops on a touch screen.
+fn keyboard_control(d: Stateful<Div>, touch: bool, cx: &App) -> Stateful<Div> {
+    if touch {
+        return d;
+    }
+    let ring = Palette::global(cx).accent.opacity(0.5);
+    d.tab_index(0).focus_visible(move |s| {
+        s.shadow(vec![BoxShadow {
+            color: ring,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(3.),
+            inset: false,
+        }])
+    })
+}
+
 /// Opens a row's context menu at a point in the window.
 type OpenMenu = Rc<dyn Fn(Point<Pixels>, &mut App)>;
 
@@ -1405,7 +1427,7 @@ fn round_button(
     } else {
         d = d.active(|s| s.opacity(0.6));
         if let Some(h) = on_click {
-            d = d.cursor_pointer().on_click(h);
+            d = keyboard_control(d.cursor_pointer().on_click(h), touch, cx);
         }
     }
     // No hover on a touch screen: a tap would leave the tooltip up.
@@ -1519,7 +1541,7 @@ fn button(
             _ => d.active(|s| s.opacity(0.85)),
         };
         if let Some(h) = on_click {
-            d = d.cursor_pointer().on_click(h);
+            d = keyboard_control(d.cursor_pointer().on_click(h), touch, cx);
         }
     }
     // No hover on a touch screen: a tap would leave the tooltip up.
@@ -1724,6 +1746,25 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
     // Typing filters a searchable menu on the Mac (no keyboard on a touch
     // screen).
     let searchable = p.searchable && !touch;
+    // Space or Return on the focused button opens the menu under it, as
+    // a press does (a mouse press opens it on mouse down, below).
+    let keyboard = {
+        let (bounds, entries, item, view) =
+            (bounds.clone(), entries.clone(), item.clone(), view.clone());
+        move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
+            if !e.is_keyboard() {
+                return;
+            }
+            let Some(b) = bounds.get() else { return };
+            let (at, corner) = menu_placement(b, window.viewport_size(), upward, touch);
+            let (entries, item) = (entries.clone(), item.clone());
+            let _ = view.update(cx, |v, cx| {
+                v.open_menu_at(at, corner, entries, item, cx);
+                v.set_menu_searchable(searchable, cx);
+            });
+        }
+    };
+    let b = keyboard_control(b.on_click(keyboard), touch, cx);
     let b = b
         .relative()
         .child(

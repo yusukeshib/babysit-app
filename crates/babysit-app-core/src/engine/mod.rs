@@ -480,6 +480,10 @@ impl Engine {
                 self.show_quiet_records(shown);
                 Ok(())
             }
+            Action::ToggleQuietRecords => {
+                self.show_quiet_records(!self.list.quiet_shown);
+                Ok(())
+            }
             Action::Reconnect => {
                 self.reconnect();
                 Ok(())

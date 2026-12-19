@@ -517,6 +517,9 @@ pub enum ActionSpec {
     /// Leave those rows out again (the default; see
     /// `show_quiet_records`). Persisted.
     HideQuietRecords {},
+    /// Show those rows while they are left out, else leave them out
+    /// (one key for both, ⇧⌘. by default). Persisted.
+    ToggleQuietRecords {},
     /// Switch the open session's view to `value`: transcript, log or screen
     /// (log and screen are for process sessions).
     SetView {
@@ -977,6 +980,7 @@ impl ActionSpec {
             ActionSpec::ShowHost { .. } => "show_host",
             ActionSpec::ShowQuietRecords {} => "show_quiet_records",
             ActionSpec::HideQuietRecords {} => "hide_quiet_records",
+            ActionSpec::ToggleQuietRecords {} => "toggle_quiet_records",
             ActionSpec::SetView { .. } => "set_view",
             ActionSpec::ApplyUpdate { .. } => "apply_update",
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
@@ -1582,6 +1586,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         }),
         ActionSpec::ShowQuietRecords {} => Engine(Action::ShowQuietRecords { shown: true }),
         ActionSpec::HideQuietRecords {} => Engine(Action::ShowQuietRecords { shown: false }),
+        ActionSpec::ToggleQuietRecords {} => Engine(Action::ToggleQuietRecords),
         ActionSpec::LoadEarlier {} => {
             if !cx.header.can_load_earlier {
                 return Ok(Resolved::Nothing);
@@ -1687,6 +1692,7 @@ mod tests {
                 "show_host",
                 "show_quiet_records",
                 "hide_quiet_records",
+                "toggle_quiet_records",
                 "set_view",
                 "apply_update",
                 "dismiss_update",

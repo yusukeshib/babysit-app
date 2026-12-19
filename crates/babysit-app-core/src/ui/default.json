@@ -3,6 +3,7 @@
   "shortcuts": [
     { "key": "cmd-n", "action": "begin_new_session" },
     { "key": "cmd-.", "action": "abort", "when": "$.session.can_abort" },
+    { "key": "cmd-shift-.", "action": "toggle_quiet_records" },
     { "key": "cmd-[", "action": "go_back" },
     { "key": "cmd-]", "action": "go_forward" },
     { "key": "cmd-left", "action": "go_back" },
@@ -981,7 +982,6 @@
             ]
           },
           { "id": "settings-text-help", "type": "text", "text": "Scales the system's text size (Settings > Display & Brightness > Text Size). 100% matches it.", "style": "secondary", "visible": "$.view.touch" },
-          { "id": "settings-text-keys", "type": "text", "text": "⌘+ and ⌘- change it too; ⌘0 resets it.", "style": "secondary", "visible": "!$.view.touch" },
           {
             "id": "settings-fonts",
             "type": "column",

@@ -3,8 +3,13 @@
 //! a textarea's `keys`, `shortcuts`) with what they run.
 
 use babysit_app_core::ui::path::{self, Scope};
-use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Node, NodeKind, shortcut};
-use gpui_kit::component::input::{Delete, Enter, MoveToNextWord, MoveToPreviousWord};
+use babysit_app_core::ui::{
+    ActionProp, ActionSpec, ButtonVariant, Definition, Node, NodeKind, shortcut,
+};
+use gpui_kit::component::input::{
+    Copy as CopyText, Cut, Delete, Enter, MoveToNextWord, MoveToPreviousWord, Paste, Redo,
+    SelectAll, Undo,
+};
 use gpui_kit::*;
 
 use super::layout::{sheet_dismiss, sheet_shown, shown_nodes, shown_sheets, shown_textareas};
@@ -45,6 +50,27 @@ actions!(
         MenuUp,
         /// The open context menu: choose the highlighted item.
         MenuConfirm,
+        /// Return while a sheet is shown and focus is on the window: presses
+        /// the sheet's default button (`variant: "default"`), as a macOS
+        /// dialog does.
+        ConfirmSheet,
+        /// ⌃Tab / ⌃⇧Tab: keyboard focus to the next / previous control,
+        /// also out of a textarea (where Tab indents), as on macOS.
+        FocusNext,
+        FocusPrevious,
+        /// Window > Minimize (⌘M).
+        Minimize,
+        /// Window > Zoom.
+        Zoom,
+        /// ⌃⌘F: full screen on or off (macOS adds View > Enter Full
+        /// Screen itself for a window that can go full screen).
+        ToggleFullScreen,
+        /// babysit > Hide Babysit (⌘H).
+        HideApp,
+        /// babysit > Hide Others (⌥⌘H).
+        HideOtherApps,
+        /// babysit > Show All.
+        ShowAllApps,
     ]
 );
 
@@ -54,6 +80,13 @@ actions!(
 #[action(namespace = babysit_app, no_json)]
 pub struct DefinitionKey {
     key: String,
+}
+
+#[cfg(test)]
+impl DefinitionKey {
+    pub(super) fn new(key: &str) -> Self {
+        Self { key: key.into() }
+    }
 }
 
 /// The keys bound to [`DefinitionKey`] so far (bindings stay for the
@@ -94,11 +127,11 @@ pub(super) fn bind_definition_keys(definition: &Definition, cx: &mut App) {
     cx.default_global::<BoundKeys>().0.extend(keys);
 }
 
-/// The key of `begin_new_session` (without a host) in `definition`, if it
-/// binds one: File > New Session runs that key, and shows it.
-pub(super) fn new_session_key(definition: &Definition) -> Option<String> {
-    let new_session =
-        |a: &ActionProp| matches!(a.spec(), Some(ActionSpec::BeginNewSession { host: None }));
+/// The key `definition` binds to an action `matches` takes (a button's
+/// `shortcut`, else a `shortcuts` entry), in canonical form: a menu item
+/// runs that key, so the menu shows it and it does what the key does.
+fn action_key(definition: &Definition, matches: &dyn Fn(&ActionSpec) -> bool) -> Option<String> {
+    let takes = |a: &ActionProp| a.spec().is_some_and(matches);
     fn walk(n: &Node, f: &dyn Fn(&ActionProp) -> bool) -> Option<String> {
         if let NodeKind::Button(p) = &n.kind
             && f(&p.action)
@@ -108,15 +141,35 @@ pub(super) fn new_session_key(definition: &Definition) -> Option<String> {
         }
         n.children.iter().find_map(|c| walk(c, f))
     }
-    walk(&definition.layout, &new_session)
+    walk(&definition.layout, &takes)
         .or_else(|| {
             definition
                 .shortcuts
                 .iter()
-                .find(|s| s.when.is_none() && new_session(&s.action))
+                .find(|s| takes(&s.action))
                 .map(|s| s.key.clone())
         })
         .and_then(|k| shortcut::parse(&k).ok())
+}
+
+/// The key of `begin_new_session` (without a host) in `definition`, if it
+/// binds one: File > New Session runs that key, and shows it.
+pub(super) fn new_session_key(definition: &Definition) -> Option<String> {
+    action_key(definition, &|a| {
+        matches!(a, ActionSpec::BeginNewSession { host: None })
+    })
+}
+
+/// A menu item running the key `definition` binds to an action `matches`
+/// takes; none when it binds none (the menu would show no key and the
+/// item could do nothing a key does not).
+fn key_item(
+    definition: &Definition,
+    name: &str,
+    matches: &dyn Fn(&ActionSpec) -> bool,
+) -> Option<MenuItem> {
+    action_key(definition, matches)
+        .map(|key| MenuItem::action(name.to_owned(), DefinitionKey { key }))
 }
 
 /// The update offered, as the app menu shows it.
@@ -140,6 +193,9 @@ pub struct AppMenuState {
     pub can_check: bool,
     /// A check asked for with Check for Updates… is running.
     pub checking: bool,
+    /// The gray rows are shown (`$.current.quiet_shown`): View > Show
+    /// Gray Rows is checked.
+    pub quiet_shown: bool,
 }
 
 impl Global for AppMenuState {}
@@ -190,6 +246,12 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
         MenuItem::separator(),
         MenuItem::action("Settings…", OpenSettings),
         MenuItem::separator(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::separator(),
+        MenuItem::action("Hide Babysit", HideApp),
+        MenuItem::action("Hide Others", HideOtherApps),
+        MenuItem::action("Show All", ShowAllApps),
+        MenuItem::separator(),
         MenuItem::action("Quit Babysit", Quit),
     ]);
     cx.set_menus(vec![
@@ -203,12 +265,77 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
             items: vec![new_session],
             disabled: false,
         },
+        // The definition's own keys, each as the item that runs it, so
+        // the menus list every key (macOS shows a key next to its item).
+        Menu {
+            name: "Session".into(),
+            items: [
+                key_item(definition, "Interrupt", &|a| matches!(a, ActionSpec::Abort {})),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            disabled: false,
+        },
+        Menu {
+            name: "Go".into(),
+            items: [
+                key_item(definition, "Back", &|a| matches!(a, ActionSpec::GoBack {})),
+                key_item(definition, "Forward", &|a| matches!(a, ActionSpec::GoForward {})),
+                Some(MenuItem::separator()),
+                key_item(definition, "Previous Session", &|a| {
+                    matches!(a, ActionSpec::OpenAdjacentSession { direction } if *direction == babysit_app_core::sessions::Direction::Previous)
+                }),
+                key_item(definition, "Next Session", &|a| {
+                    matches!(a, ActionSpec::OpenAdjacentSession { direction } if *direction == babysit_app_core::sessions::Direction::Next)
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            disabled: false,
+        },
+        // The standard Edit items: they act on the focused text field or
+        // the selected text, and are enabled only while it handles them.
+        // As OS actions, macOS sends them through the responder chain
+        // too (assistive tools and the Services menu rely on it).
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Undo", Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", CopyText, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+            disabled: false,
+        },
         Menu {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Make Text Bigger", MakeTextBigger),
                 MenuItem::action("Make Text Smaller", MakeTextSmaller),
                 MenuItem::action("Make Text Normal Size", MakeTextNormalSize),
+            ]
+            .into_iter()
+            .chain(
+                key_item(definition, "Show Gray Rows", &|a| {
+                    matches!(a, ActionSpec::ToggleQuietRecords {})
+                })
+                .map(|item| [MenuItem::separator(), item.checked(state.quiet_shown)])
+                .into_iter()
+                .flatten(),
+            )
+            .collect(),
+            disabled: false,
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("Minimize", Minimize),
+                MenuItem::action("Zoom", Zoom),
             ],
             disabled: false,
         },
@@ -260,8 +387,23 @@ pub fn bind_keys(cx: &mut App) {
     let input = Some(INPUT_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("alt-cmd-h", HideOtherApps, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("ctrl-tab", FocusNext, None),
+        KeyBinding::new("ctrl-shift-tab", FocusPrevious, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("escape", Dismiss, None),
+        // Return on the window itself (no text field or control has
+        // focus, as while a sheet without a text field is shown): the
+        // sheet's default button. A focused text field, select or button
+        // takes Return first (deeper key contexts win).
+        KeyBinding::new(
+            "enter",
+            ConfirmSheet,
+            Some("BabysitAppWindow && !ContextMenuOpen"),
+        ),
         // While a context menu is open the window holds focus (no text
         // field), so these reach it.
         KeyBinding::new("down", MenuDown, Some("ContextMenuOpen")),
@@ -314,6 +456,52 @@ impl WindowView {
         } else {
             cx.propagate();
         }
+    }
+
+    /// Return on the window: presses the default button (`variant:
+    /// "default"`, shown and enabled) of the topmost sheet, as a macOS
+    /// dialog does. Passed on while focus is elsewhere (a focused button
+    /// or select takes Return itself), while a menu or the preview is
+    /// open, or when no sheet or default button is shown.
+    pub(super) fn on_confirm_sheet(
+        &mut self,
+        _: &ConfirmSheet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.context_menu.is_some()
+            || self.preview.is_some()
+            || !self.focus_handle.is_focused(window)
+        {
+            return cx.propagate();
+        }
+        match self.sheet_default_action(cx) {
+            Some(action) => self.run_action(&action, None, None, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    /// The action of the topmost shown sheet's first shown, enabled
+    /// default button.
+    pub(super) fn sheet_default_action(&self, cx: &App) -> Option<ActionProp> {
+        let input = self.input_values(cx);
+        let scope = Scope::new(&self.data).with_input(&input);
+        let mut sheets = Vec::new();
+        shown_sheets(&self.definition.layout, scope, &mut sheets);
+        let mut shown = Vec::new();
+        shown_nodes(sheets.last()?, scope, &mut shown);
+        shown.into_iter().find_map(|node| match &node.kind {
+            NodeKind::Button(p)
+                if p.variant == Some(ButtonVariant::Default)
+                    && !p
+                        .disabled
+                        .as_ref()
+                        .is_some_and(|d| path::condition(d, scope)) =>
+            {
+                Some(p.action.clone())
+            }
+            _ => None,
+        })
     }
 
     /// A key the definition binds: runs the focused textarea's `keys`
