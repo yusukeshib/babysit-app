@@ -367,7 +367,7 @@ refused.
   shown, its `focus` textarea (default: its first textarea) gets keyboard
   focus, with its text set to its `value` (empty without one) and
   selected, so typing replaces it: the Rename sheet's field has `"value":
-  "{{ $.view.rename.title }}"`. Esc or a
+  "{{ $.app.sheets.rename.title }}"`. Esc or a
   click outside runs its `dismiss`. A sheet taller than the window
   stays inside it and its children scroll; on an iPhone a swipe down
   dismisses it only while they are scrolled to the top. A sheet without a textarea takes the
@@ -480,10 +480,12 @@ refused.
   it shows the session list: a compact window opens the drawer, and a
   wide one, where the list is beside the session already, does nothing.
   The same on every platform; the leading edge swipe (iOS) runs it too.
-  `$.view.nav.can_go_back` says whether it does something: a session is
-  open and it has a listed parent or the window is compact. The default
-  definition's header starts with a Back button (a chevron, disabled
-  while that is false).
+  `$.app.nav.can_go_back` says whether the engine has a parent to go
+  to: a session is open and it has a listed parent (the engine refuses
+  `go_back` without one; a compact window opens its drawer itself). The
+  default definition's header starts with a Back button (a chevron,
+  disabled while that is false; in a compact window while no session is
+  open).
   `open_adjacent_session` opens the session of the sidebar row above
   (`"direction": "previous"`) or below (`next`) the open one's: the
   session rows of `$.sessions` (the filter's, in the sidebar's order by
@@ -580,16 +582,17 @@ refused.
   `show_host`, also when it comes back; Reset Filter keeps it; `local`
   cannot be hidden),
   `reconnect` (connect again at once, without waiting for the retry),
-  `set_view`, `load_earlier`, and
-  the window-only `copy_text` (puts `text` on the clipboard; a session
+  `set_view`, `load_earlier`, and the app's actions, also the engine's
+  (the app carries out the clipboard and the install for it):
+  `copy_text` (puts `text` on the clipboard; a session
   row's `info` is the session as another host names it), `attach_files`
-  (see Attaching files), `go_back` (see Back), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
-  Session sheet, where the host is chosen; `$.view.new_session.host` is the `host` given, else the
-  open session's, else `""`, and `$.view.new_session.hosts` the hosts to
+  (window-only, see Attaching files), `go_back` (see Back), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
+  Session sheet, where the host is chosen; `$.app.sheets.new_session.host` is the `host` given, else the
+  open session's, else `""`, and `$.app.sheets.new_session.hosts` the hosts to
   choose from, `{host, label}`. On the Mac a `host` given needs no
   choice: it runs `new_session` at once on that host, without the sheet), `show_settings` / `hide_settings` (the Settings sheet;
   on the Mac babysit > Settings… (⌘,) runs `show_settings`.
-  `$.view.settings` while it is open, with `text_size` (`{text, smaller,
+  `$.app.sheets.settings` while it is open, with `text_size` (`{text, smaller,
   larger, normal}`: the size as shown, `13 pt` on the Mac or `120%` on
   iOS, whether there is a smaller and a larger step, and whether it is the
   normal size), `fonts` (`{family, label}` per font to choose from, the
@@ -600,23 +603,27 @@ refused.
   (the next step, null at either end) and `matches_system` (100 %)),
   `make_text_bigger` / `make_text_smaller` / `make_text_normal_size` (one
   text size step, as ⌘+ / ⌘- / ⌘0: points on the Mac, the text scale on
-  iOS; kept in `settings.json`), `set_font` (`role`: `ui` for all text but
+  iOS; kept in `state.json`), `set_font` (`role`: `ui` for all text but
   code, or `mono` for code, diffs and raw JSON; `value`: a family of
-  `fonts`, empty for the system's; kept in `settings.json`; a family that
+  `fonts`, empty for the system's; kept in `state.json`; a family that
   is not one of `fonts` is the system's), `set_text_scale`
   (`value`: 85, 90, 100, 110, 120, 135 or 150, e.g.
-  `{{ $.view.settings.larger }}`; the iOS app's text size as a percentage
-  of the system's, kept in `settings.json`; the Mac ignores it), `begin_rename` / `cancel_rename` (the Rename sheet,
+  `{{ $.app.sheets.settings.larger }}`; the iOS app's text size as a percentage
+  of the system's, kept in `state.json`; the Mac ignores it), `begin_rename` / `cancel_rename` (the Rename sheet,
   `title`: the session's title, by default the item's), `begin_rename_host`
   (the host's Rename sheet, `cancel_rename` closes it too:
-  `$.view.rename_host` is `{host, name, label, custom_label}` as
+  `$.app.sheets.rename_host` is `{host, name, label, custom_label}` as
   `$.host_items`; `host` by default the item's, and `label`, its label now, by default the item's `custom_label`), `apply_update`
-  (install the update in `$.view.update` and restart; see Updates in
+  (install the update in `$.app.update` and restart; see Updates in
   [development.md](development.md)) and `dismiss_update` (close the result of Check for Updates…
-  when `$.view.update_check` shows one, else hide the update toast for
-  that version: `$.view.update.toast` turns false until a newer version is
+  when `$.app.update_check` shows one, else hide the update toast for
+  that version: `$.app.update.toast` turns false until a newer version is
   offered, the app restarts or Check for Updates… finds it again; the
-  update stays offered) and `dismiss_toast` (see Toasts). A name alone works
+  update stays offered) and the window-only `dismiss_toast` (see
+  Toasts). (babysit > Check for Updates… sends the engine's
+  `check_for_updates`, which is not a definition action.) The
+  confirming action of a sheet (`new_session`, `rename_session`,
+  `rename_host`) closes it as the engine receives it. A name alone works
   for actions that need no argument (`"stop_session"`); otherwise write
   `{"name": "set_view", "value": "screen"}`. The schema (`Action` and
   `ActionSpec`, and `x-actions`) lists every action, its description and
@@ -848,8 +855,11 @@ refused.
   alone, so an enabled action may still be refused for its arguments,
   e.g. a model not offered; window-only actions are not there),
   `$.input.<id>` (controls) and
-  `$.view`, the window's own state: `toasts` (see Toasts), the open `new_session`, `rename` and
-  `rename_host` sheets,
+  `$.app`, the app's own state, which the engine keeps (and so a socket
+  or the command line can drive it): `sheets` (the open `new_session`,
+  `rename`, `rename_host` or `settings` sheet, at most one, the others
+  null), `settings` (the saved `text_size`, `text_scale`, `ui_font`,
+  `mono_font`), `nav` (`can_go_back`, see Back),
   `update` (a verified app update with `version`, `state` (`ready`,
   `installing`, `failed`), the booleans `ready`, `installing` and
   `failed` for conditions, `toast` (not dismissed with `dismiss_update`,
@@ -858,8 +868,9 @@ refused.
   (`checking`, `downloading`, `verifying`, `up_to_date`, `failed`) with
   its booleans, `fraction` (downloading), `toast`, `version` (the running
   one when up to date, the newer one while downloading or verifying) and
-  `error`, null without a check or once its toast is closed), `ui` (the definition's load
-  `status` and `errors`) and `nav` (`can_go_back`, see Back). The window sets only `$.input` and `$.view`,
+  `error`, null without a check or once its toast is closed); and
+  `$.view`, the window's own state: `toasts` (see Toasts), `ui` (the definition's load
+  `status` and `errors`), `touch`, `compact`, `narrow` and `hide_list`. The window sets only `$.input` and `$.view`,
   which the engine never builds; the engine builds the rest. A test
   compares the schema with the `$` the engine builds from the recorded
   sessions, and with `$.view` in the window's states (the window builds
