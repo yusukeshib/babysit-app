@@ -9,7 +9,7 @@ use babysit_app_core::control::protocol::{Call, PROTOCOL};
 use babysit_app_core::control::{self, Client};
 use serde_json::Value;
 
-use super::{Conn, Failure, NO_APP, REFUSED};
+use super::{Failure, Global, NO_APP, REFUSED};
 
 /// How long `--launch` waits for a started app to answer.
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
@@ -20,7 +20,7 @@ const HELLO_WAIT: Duration = Duration::from_secs(10);
 
 /// The socket: `--socket`, else the app's (`control.sock` in its
 /// settings folder).
-fn socket_path(conn: &Conn) -> PathBuf {
+fn socket_path(conn: &Global) -> PathBuf {
     conn.socket
         .clone()
         .unwrap_or_else(|| crate::definition::config_dir().join(control::SOCKET_NAME))
@@ -28,7 +28,7 @@ fn socket_path(conn: &Conn) -> PathBuf {
 
 /// Who the client's actions are: `--as`, else `babysit <id>` inside a
 /// babysit session, else `cli`.
-pub fn actor(conn: &Conn) -> String {
+pub fn actor(conn: &Global) -> String {
     actor_of(
         conn.actor.as_deref(),
         std::env::var("BABYSIT_SESSION_ID").ok().as_deref(),
@@ -47,7 +47,7 @@ fn actor_of(given: Option<&str>, babysit_session: Option<&str>) -> String {
 
 /// A connection to the running app (started first with `--launch`), that
 /// said who it is.
-pub fn connect(conn: &Conn) -> Result<Client, Failure> {
+pub fn connect(conn: &Global) -> Result<Client, Failure> {
     let path = socket_path(conn);
     let client = match Client::connect(&path) {
         Ok(c) => c,
