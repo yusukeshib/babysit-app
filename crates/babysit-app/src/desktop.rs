@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use babysit_app_core::agent::AgentId;
+use babysit_app_core::control;
 use babysit_app_core::driver::ConnState;
 use babysit_app_core::framing::Framer;
 use babysit_app_core::link;
@@ -184,7 +185,35 @@ pub fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS),
         None => {
             let preselect = cli.session.map(|id| SessionRef::new(cli.host, id));
-            run_window(preselect, cli.ui);
+            // One app at a time: a second start hands over to the first.
+            let path = definition::config_dir().join(control::SOCKET_NAME);
+            let listener = match control::bind_or_connect(&path) {
+                Ok(control::Bound::Running(mut app)) => {
+                    // A running app that does not answer (hung) must not
+                    // hang this start with it.
+                    if let Err(e) = app.set_read_timeout(Some(Duration::from_secs(5))) {
+                        eprintln!("babysit-app: control socket: {e}");
+                    }
+                    return match app.call(control::protocol::Call::Activate { session: preselect })
+                    {
+                        Ok(Ok(_)) => ExitCode::SUCCESS,
+                        Ok(Err(e)) => {
+                            eprintln!("babysit-app: the running app: {e}");
+                            ExitCode::FAILURE
+                        }
+                        Err(e) => {
+                            eprintln!("babysit-app: the running app did not answer: {e}");
+                            ExitCode::FAILURE
+                        }
+                    };
+                }
+                Ok(control::Bound::Listening(listener)) => Some(listener),
+                Err(e) => {
+                    eprintln!("babysit-app: no control socket at {}: {e}", path.display());
+                    None
+                }
+            };
+            run_window(preselect, cli.ui, listener);
             Ok(ExitCode::SUCCESS)
         }
     };
@@ -230,7 +259,11 @@ fn ui_check(file: &Path, as_json: bool) -> Result<ExitCode> {
     })
 }
 
-fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
+fn run_window(
+    preselect: Option<SessionRef>,
+    ui_path: Option<PathBuf>,
+    control: Option<control::Listener>,
+) {
     crate::syntax::preload();
     adopt_login_shell_path();
     let store = DefinitionStore::load(
@@ -263,6 +296,10 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
             let _ = url_tx.unbounded_send(url);
         }
     });
+    // A second start of the app brings the window forward (see
+    // `control`).
+    let (activate_tx, mut activate_rx) = futures::channel::mpsc::unbounded::<()>();
+    let control_path = control.as_ref().map(|l| l.path().to_owned());
     app.run(move |cx| {
         let first_definition = store.definition.clone();
         gpui_kit::init(cx);
@@ -277,6 +314,10 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
         let on_quit = cli.clone();
         cx.on_app_quit(move |_| {
             on_quit.kill_attached();
+            // The next start binds it again.
+            if let Some(path) = &control_path {
+                let _ = std::fs::remove_file(path);
+            }
             async {}
         })
         .detach();
@@ -328,6 +369,16 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                             observe_only: false,
                         },
                     );
+                    if let Some(listener) = control {
+                        listener.serve(
+                            engine.clone(),
+                            control::Hooks {
+                                activate: Box::new(move || {
+                                    let _ = activate_tx.unbounded_send(());
+                                }),
+                            },
+                        );
+                    }
                     let mut v = WindowView::new(first, Some(engine), window, cx);
                     v.serve_platform(platform_requests, cx);
                     if !first_errors.is_empty() {
@@ -378,6 +429,19 @@ fn run_window(preselect: Option<SessionRef>, ui_path: Option<PathBuf>) {
                 })
                 .detach();
             }
+            cx.spawn(async move |cx| {
+                use futures::StreamExt as _;
+                while activate_rx.next().await.is_some() {
+                    let shown = cx.update_window(handle, |_, window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                    });
+                    if shown.is_err() {
+                        break; // window closed
+                    }
+                }
+            })
+            .detach();
             // Updates, only when running from a release app bundle
             // (elsewhere Check for Updates… stays disabled).
             let (tx, mut rx) = futures::channel::mpsc::unbounded::<update::Report>();
@@ -697,7 +761,12 @@ fn live_data(
             if header.list_loaded && opened {
                 // Let a live stream deliver what is already buffered.
                 std::thread::sleep(Duration::from_millis(500));
-                let data = block(Method::State).map_err(anyhow::Error::msg)?;
+                let data = block(Method::State {
+                    uses: Some(uses),
+                    min_rev: None,
+                })
+                .map(|mut r| r["value"].take())
+                .map_err(anyhow::Error::msg)?;
                 // The header of that state (its notices show as toasts).
                 while let Ok(event) = events.try_recv() {
                     header = match event {

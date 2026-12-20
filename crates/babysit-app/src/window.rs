@@ -369,7 +369,9 @@ impl WindowView {
             // The snapshot comes at once. Data first: textareas take their
             // initial `value` from it.
             match futures::executor::block_on(rx.next()) {
-                Some(Event::Snapshot { rev, data, header }) => {
+                Some(Event::Snapshot {
+                    rev, data, header, ..
+                }) => {
                     view.set_engine_data(rev, data, header);
                     // The settings, before the first render.
                     view.apply_settings(None, cx);
@@ -567,7 +569,9 @@ impl WindowView {
         let mut ops: Vec<Op> = Vec::new();
         for e in events {
             match e {
-                Event::Snapshot { rev, data, header } => {
+                Event::Snapshot {
+                    rev, data, header, ..
+                } => {
                     self.set_engine_data(rev, data, header);
                     full = true;
                     ops.clear();
@@ -576,6 +580,7 @@ impl WindowView {
                     rev,
                     ops: patch_ops,
                     header,
+                    ..
                 } => {
                     self.header = header;
                     let data = Rc::make_mut(&mut self.data);

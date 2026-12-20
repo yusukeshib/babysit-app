@@ -10,13 +10,18 @@
 │ engine (babysit-app-core, no GPUI)   │  all state and behavior
 └────────────────┬─────────────────┘
                  │  EngineHandle (in-process): state, action, uses; subscribe
-              window (GPUI)
+        ┌────────┴────────┐
+   window (GPUI)    control socket (JSON Lines) ◀── CLI, agents
 ```
 
 babysit owns session state: every host's babysit serves its own sessions
 (list and changes, output, actions), and the app connects to each host and
 draws: the app is babysit's UI. Agents observe and control sessions with the
-babysit CLI directly, so the app has no control socket or headless mode. What
+babysit CLI directly. What only the app has (which session is open, its
+sheets, its outbox) agents reach through the running app's control socket
+(`control`, see [control.md](control.md)), which shares the window's
+engine: one selection for the human and the agents. There is no headless
+mode. What
 is the app's own (how sessions become transcripts and how they look) agents
 check with `ui check` and `ui render`, which renders recorded data or, with
 `--live`, what the app would show now on the real hosts (see
@@ -125,8 +130,28 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     revision), with
     the same result as the full diff (checked in every engine test, as is
     the header against the `$` it comes with and the list).
-    `uses` names the large raw fields the window's definition reads; the
-    others are left out of `$`.
+    `uses` names the large raw fields a client reads (the window: those
+    its definition reads); the others are left out of its `$`. Each
+    client (an `EngineHandle` and its clones; `EngineHandle::client` makes
+    another) has its own: `$` is published once for each set of fields its
+    subscribers read, each with its own cache, so the window alone costs
+    what it did before there were other clients. Revisions are the
+    engine's: every subscriber gets every revision (an empty patch when its
+    fields did not change). Every request names its `Actor` (the human at
+    the window, or an agent by the name it gave the control socket); each
+    revision lists who took the actions in it, and an agent's action that
+    changes what the human sees (opening a session or a sheet, starting,
+    stopping or renaming a session or host, a prompt, an interrupt) shows
+    an info notice `<agent>: <what it did>` once it succeeds (`engine::actor`).
+  - `control`: the control socket, `~/.config/babysit-app/control.sock`
+    (folder 0700, socket 0600, peers of another uid dropped; no TCP, none
+    on iOS): other processes (the CLI, agents) act on and ask the running
+    app's engine over JSON Lines ([control.md](control.md)). Each
+    connection is an engine client of its own, served on a thread of its
+    own through `EngineHandle`, so its actions take the window's path and
+    guards. A second start of the app finds the first on the socket and
+    hands its `--session` over (`activate`, which also brings the window
+    forward), then ends.
   - `agent`: agent backends (see Agent backends below): what the engine
     and the view need to know about the coding agent a session runs,
     behind one closed enum (`AgentId`). `transcript`: the transcript every
@@ -1302,6 +1327,13 @@ content blocks, and the `raw` records templates may match on.
   pi knowledge (session kinds, transcripts) so babysit stays pi-agnostic.
 - An engine inside the app separates the state built from babysit streams
   from the view, so the window holds only view state.
+- A control socket into the running app rather than a separate headless
+  engine: the human and the agents share one engine and one selection, an
+  agent can show the human a session or a sheet, and what only the app
+  has (the open session, the outbox) is reachable. It is a Unix socket of
+  this user only, served through `EngineHandle` like the window, so an
+  agent's action passes the same guards; a notice says what an agent
+  changed in the human's view.
 - Agent backends are a closed enum in the core, not trait objects or
   generic parameters: the engine keeps transcripts, driver state and
   mirrors in long-lived structs, and the view sees only `$`, so a new

@@ -864,7 +864,7 @@ impl Deck {
         futures::executor::block_on(self.h.action(action))
     }
     fn data(&self) -> Value {
-        let mut d = futures::executor::block_on(self.h.call(Method::State)).unwrap();
+        let mut d = futures::executor::block_on(self.h.state()).unwrap();
         // Bindings see the client's inputs (none here).
         d["input"] = json!({});
         d
@@ -3401,7 +3401,7 @@ fn last_session_is_saved_and_restored() {
     // save it.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let d = futures::executor::block_on(h.call(Method::State)).unwrap();
+        let d = futures::executor::block_on(h.state()).unwrap();
         if d["session"]["id"] == "s2" {
             break;
         }
@@ -3641,13 +3641,19 @@ fn step(
             }
         }
     }
+    let id = deck.h.client_id();
     let (before, after) = deck.h.with(move |e| {
-        let before = e.data();
+        let before = e.data_with(e.client_uses(id));
         f(e);
         e.mark();
         e.publish();
-        assert_eq!(e.publishing.published, e.data(), "published data model");
-        (before, e.data())
+        let uses = e.client_uses(id);
+        assert_eq!(
+            e.publishing.published(uses),
+            Some(&e.data_with(uses)),
+            "published data model"
+        );
+        (before, e.data_with(uses))
     });
     let expected = patch::diff(&before, &after);
     let mut got = Vec::new();
@@ -3711,15 +3717,20 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
                 e.apply_updates(vec![Update::Frame { bytes, start, end }])
             });
         }
-        let d = deck.data();
+        // The subscriber's copy: its client reads none of them.
+        let d = client.clone();
         let items = d["current"]["items"].as_array().unwrap();
         assert_eq!(items[0]["kind"], "earlier", "{name}");
         assert!(items.iter().all(|i| i.get("result").is_none()));
         assert!(sessions(&d).iter().all(|r| r.get("raw").is_none()));
         // The builtin definition's fields, then every field again: every
         // row is built again.
-        step(&deck, &mut rx, &mut client, |e| e.uses = builtin().uses);
-        step(&deck, &mut rx, &mut client, |e| e.uses = DataUses::ALL);
+        step(&deck, &mut rx, &mut client, |e| {
+            e.clients.insert(0, builtin().uses);
+        });
+        step(&deck, &mut rx, &mut client, |e| {
+            e.clients.insert(0, DataUses::ALL);
+        });
         let d = deck.data();
         assert!(sessions(&d).iter().all(|r| r.get("raw").is_some()));
         assert!(
@@ -3814,7 +3825,9 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         step(&deck, &mut rx, &mut client, |e| {
             e.list.collapsed_hosts.push("local".into())
         });
-        step(&deck, &mut rx, &mut client, |e| e.uses = DataUses::NONE);
+        step(&deck, &mut rx, &mut client, |e| {
+            e.clients.insert(0, DataUses::NONE);
+        });
         step(&deck, &mut rx, &mut client, |e| e.close_session());
     }
 }
@@ -4072,7 +4085,7 @@ impl Transport for Events {
 fn host_lists_show_at_once_and_load_when_every_host_reported() {
     let t = Events::default();
     let h = Engine::spawn(SharedTransport::new(t.clone()), None);
-    let data = || futures::executor::block_on(h.call(Method::State)).unwrap();
+    let data = || futures::executor::block_on(h.state()).unwrap();
     let wait = |what: &str, f: &dyn Fn(&Value) -> bool| {
         let end = Instant::now() + TIMEOUT;
         loop {
@@ -4169,7 +4182,12 @@ fn session_rows_follow_the_reported_activity() {
         json!({"type": "snapshot", "sessions": [row(json!("busy"))]}),
     );
     wait_for("the busy row", || {
-        shown(&call(Method::State)) == Some((json!("busy"), json!(true)))
+        shown(
+            &call(Method::State {
+                uses: None,
+                min_rev: None,
+            })["value"],
+        ) == Some((json!("busy"), json!(true)))
     });
     for (activity, want) in [
         (json!("idle"), (json!("idle"), json!(false))),
@@ -4182,7 +4200,12 @@ fn session_rows_follow_the_reported_activity() {
             json!({"type": "changed", "session": row(activity.clone())}),
         );
         wait_for(&format!("activity {activity}"), || {
-            shown(&call(Method::State)) == Some(want.clone())
+            shown(
+                &call(Method::State {
+                    uses: None,
+                    min_rev: None,
+                })["value"],
+            ) == Some(want.clone())
         });
     }
 }
@@ -4206,7 +4229,7 @@ fn ended_rows_are_read_once_when_needed() {
     }
     t.hosts_released.store(true, Ordering::SeqCst);
     let h = Engine::spawn(SharedTransport::new(t.clone()), None);
-    let data = || futures::executor::block_on(h.call(Method::State)).unwrap();
+    let data = || futures::executor::block_on(h.state()).unwrap();
     let act = |a: Action| futures::executor::block_on(h.call(Method::Action(a))).unwrap();
     let wait = |what: &str, f: &dyn Fn(&Value) -> bool| {
         let end = Instant::now() + TIMEOUT;
@@ -4311,7 +4334,7 @@ fn stored_hosts_are_followed_before_babysit_hosts_answers() {
         t.send(host, json!({"type": "snapshot", "sessions": []}));
     }
     wait_for("every host", || {
-        let d = futures::executor::block_on(h.call(Method::State)).unwrap();
+        let d = futures::executor::block_on(h.state()).unwrap();
         d["deck"]["list_loaded"] == true
     });
     futures::executor::block_on(h.call(Method::Action(Action::Flush))).unwrap();
@@ -4358,7 +4381,7 @@ fn hosts_reported_offline_are_not_dialed() {
     t.offline.lock().unwrap().push("ts://h2".into());
     t.hosts_released.store(true, Ordering::SeqCst);
     let h = Engine::spawn(SharedTransport::new(t.clone()), None);
-    let data = || futures::executor::block_on(h.call(Method::State)).unwrap();
+    let data = || futures::executor::block_on(h.state()).unwrap();
     let wait = |what: &str, f: &dyn Fn(&Value) -> bool| {
         let end = Instant::now() + TIMEOUT;
         loop {
@@ -4474,7 +4497,7 @@ fn stored_offline_hosts_are_not_dialed_at_start() {
         t.send(host, json!({"type": "snapshot", "sessions": []}));
     }
     wait_for("every host", || {
-        let d = futures::executor::block_on(h.call(Method::State)).unwrap();
+        let d = futures::executor::block_on(h.state()).unwrap();
         d["deck"]["list_loaded"] == true
     });
     futures::executor::block_on(h.call(Method::Action(Action::Flush))).unwrap();
@@ -4491,7 +4514,7 @@ fn stored_offline_hosts_are_not_dialed_at_start() {
     let t = Events::default();
     let h = spawn(&t);
     wait_for("h2 offline", || {
-        let d = futures::executor::block_on(h.call(Method::State)).unwrap();
+        let d = futures::executor::block_on(h.state()).unwrap();
         host_item(&d, "ts://h2").is_some_and(|i| i["error"] == "offline")
     });
     wait_for("h1's stream", || {
@@ -4532,7 +4555,19 @@ fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
         "local",
         json!({"type": "snapshot", "sessions": [row("running")]}),
     );
-    wait_for("the row", || sessions(&call(&h, Method::State)).len() == 1);
+    wait_for("the row", || {
+        sessions(
+            &call(
+                &h,
+                Method::State {
+                    uses: None,
+                    min_rev: None,
+                },
+            )["value"],
+        )
+        .len()
+            == 1
+    });
     call(
         &h,
         Method::Action(Action::OpenSession {
@@ -4554,7 +4589,16 @@ fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
         .insert("local".into(), vec![row("exited")]);
     let h = spawn(&t);
     call(&h, Method::Action(Action::RestoreSession));
-    assert_eq!(call(&h, Method::State)["session"]["id"], "s");
+    assert_eq!(
+        call(
+            &h,
+            Method::State {
+                uses: None,
+                min_rev: None
+            }
+        )["value"]["session"]["id"],
+        "s"
+    );
     t.send("local", json!({"type": "hello", "protocol": 1}));
     t.send("local", json!({"type": "snapshot", "sessions": []}));
     wait_for("its ended row", || {
@@ -4565,7 +4609,16 @@ fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
         })
     });
     assert_eq!(t.listed.lock().unwrap().len(), 1);
-    assert_eq!(call(&h, Method::State)["session"]["id"], "s");
+    assert_eq!(
+        call(
+            &h,
+            Method::State {
+                uses: None,
+                min_rev: None
+            }
+        )["value"]["session"]["id"],
+        "s"
+    );
     drop(h);
     clean(&dir);
 }
@@ -6364,7 +6417,7 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     // The clock publishes it again only when it reads differently.
     let (texts, patches) = deck.h.with(|e| {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        e.subscribe(tx);
+        e.subscribe(0, tx);
         let now = e.clock;
         e.open.as_mut().unwrap().seen.set_at(now - 58);
         e.mark();
@@ -6375,7 +6428,10 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
         for t in [now, now + 1, now + 2, now + 3, now + 62] {
             e.tick(t);
             e.publish();
-            texts.push(e.publishing.published["session"]["stale_text"].clone());
+            texts.push(
+                e.publishing.published(crate::ui::DataUses::ALL).unwrap()["session"]["stale_text"]
+                    .clone(),
+            );
             let mut n = 0;
             while rx.try_recv().is_ok() {
                 n += 1;
@@ -9647,3 +9703,5 @@ fn parent_of_prefers_the_same_host() {
     // Not listed itself: no parent either.
     assert_eq!(list.parent_of(&s("local", "nowhere")), None);
 }
+
+mod control;

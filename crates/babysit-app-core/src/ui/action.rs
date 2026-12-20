@@ -673,7 +673,7 @@ impl JsonSchema for ActionProp {
 }
 
 /// An action as its schema describes it (see [`catalog`]).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ActionInfo {
     pub name: String,
     pub description: String,
@@ -696,7 +696,7 @@ impl ActionInfo {
 }
 
 /// An argument of an action.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ArgInfo {
     pub name: String,
     pub required: bool,
@@ -705,7 +705,8 @@ pub struct ArgInfo {
 }
 
 /// What an argument takes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum ArgKind {
     /// Text with `{{ path }}` interpolation ([`Text`]).
     Text,
@@ -745,20 +746,34 @@ impl ArgInfo {
 /// name), from the JSON Schema of [`ActionSpec`].
 pub fn catalog() -> &'static [ActionInfo] {
     static CATALOG: OnceLock<Vec<ActionInfo>> = OnceLock::new();
+    CATALOG
+        .get_or_init(|| catalog_of(&serde_json::to_value(schema_for!(ActionSpec)).expect("schema")))
+}
+
+/// Every action the engine takes ([`crate::engine::Action`], in its
+/// order) and its arguments (by name), from its JSON Schema, as
+/// [`catalog`] has the definition's: what a client of the control socket
+/// sends (see [`crate::control`]).
+pub fn engine_catalog() -> &'static [ActionInfo] {
+    static CATALOG: OnceLock<Vec<ActionInfo>> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        let schema = serde_json::to_value(schema_for!(ActionSpec)).expect("schema");
-        let empty = Map::new();
-        let defs = schema
-            .get("$defs")
-            .and_then(Value::as_object)
-            .unwrap_or(&empty);
-        schema["oneOf"]
-            .as_array()
-            .expect("ActionSpec is a tagged enum")
-            .iter()
-            .map(|v| action_info(v, defs))
-            .collect()
+        catalog_of(&serde_json::to_value(schema_for!(crate::engine::Action)).expect("schema"))
     })
+}
+
+/// The actions of a tagged enum's JSON Schema `schema`.
+fn catalog_of(schema: &Value) -> Vec<ActionInfo> {
+    let empty = Map::new();
+    let defs = schema
+        .get("$defs")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    schema["oneOf"]
+        .as_array()
+        .expect("actions are a tagged enum")
+        .iter()
+        .map(|v| action_info(v, defs))
+        .collect()
 }
 
 /// The action named `name`.

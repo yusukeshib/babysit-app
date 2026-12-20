@@ -30,20 +30,52 @@ use crate::ui::DataUses;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub id: u64,
+    /// Who asks: the actions of `$.app`'s subscribers record it (see
+    /// [`Event`]), and an agent's action that changes what the human sees
+    /// shows a notice saying so.
+    pub actor: Actor,
     pub method: Method,
+}
+
+/// Who takes an action: the human at the window, or an agent (a client
+/// of the control socket, by the name it gave, see [`crate::control`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Actor {
+    Human,
+    Agent(String),
+}
+
+impl Actor {
+    /// As notices name it: an agent by its name.
+    pub fn name(&self) -> &str {
+        match self {
+            Actor::Human => "human",
+            Actor::Agent(name) => name,
+        }
+    }
 }
 
 /// What a request asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Method {
-    /// The data model (`$` without the client's `input` and view keys).
-    State,
+    /// The data model (`$` without the client's `input` and view keys),
+    /// with the optional fields in `uses` (`None`: every field). The
+    /// result is `{"rev": n, "value": $}`: the state now, which shows
+    /// revision `n` (and possibly changes not published yet). With
+    /// `min_rev`, the answer waits until revision `min_rev` is published.
+    State {
+        uses: Option<DataUses>,
+        min_rev: Option<u64>,
+    },
     /// Run an action. The result is `{"rev": n}`: the revision whose patch
     /// (or snapshot) shows the action's effect.
     Action(Action),
     /// The optional fields of the data model the client's definition reads
-    /// (see [`DataUses`]); the others are left out from then on. Until a
-    /// client says, every field is there. The result is `{"rev": n}`.
+    /// (see [`DataUses`]): the client's subscriptions (those of its
+    /// [`super::EngineHandle`] and its clones) leave the others out from
+    /// then on; other clients keep theirs. Until a client says, every
+    /// field is there. The result is `{"rev": n}`.
     Uses(DataUses),
     /// What the platform found out (see [`super::platform`]): not an
     /// action. The result is `{"rev": n}`.
@@ -60,7 +92,7 @@ pub enum Method {
 /// (the client's view of the open session can lag behind the engine's).
 /// That refusal is the action's error only, without a notice: it belongs to
 /// a session that is no longer shown.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "name", rename_all = "snake_case")]
 pub enum Action {
     /// Open a session with the kind of its list row (read-only unless it is
@@ -447,7 +479,9 @@ pub struct Response {
 }
 
 /// An event of a subscription. Each carries the [`SessionHeader`] of its
-/// revision.
+/// revision, and who took the actions in it (`actors`: those of the
+/// actions the engine took since the revision before, each once; empty
+/// when only the sessions and the hosts changed it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
@@ -456,12 +490,19 @@ pub enum Event {
         rev: u64,
         data: Value,
         header: SessionHeader,
+        #[serde(default)]
+        actors: Vec<Actor>,
     },
-    /// The changes that make revision `rev` from the one before.
+    /// The changes that make revision `rev` from the one before. A
+    /// subscriber gets every revision, also one that changes nothing it
+    /// has (one only fields it leaves out changed, see [`Method::Uses`]):
+    /// `ops` is empty then.
     Patch {
         rev: u64,
         ops: Vec<Op>,
         header: SessionHeader,
+        #[serde(default)]
+        actors: Vec<Actor>,
     },
 }
 
@@ -997,6 +1038,7 @@ mod tests {
                 ),
                 app: Default::default(),
             },
+            actors: vec![Actor::Human, Actor::Agent("pi 0151".into())],
         };
         let json = serde_json::to_value(&patch).unwrap();
         assert_eq!(
@@ -1012,13 +1054,15 @@ mod tests {
                 "listed": [{"host": "local", "id": "s1"}, {"host": "ts://a", "id": "s2"}],
                 "app": {"sheet": null, "update": null, "update_check": null,
                     "settings": {"text_size": 13, "text_scale": 100,
-                        "ui_font": null, "mono_font": null}}}})
+                        "ui_font": null, "mono_font": null}}},
+                "actors": ["human", {"agent": "pi 0151"}]})
         );
         assert_eq!(serde_json::from_value::<Event>(json).unwrap(), patch);
         let snap = Event::Snapshot {
             rev: 0,
             data: json!({}),
             header: SessionHeader::default(),
+            actors: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&snap).unwrap(),
@@ -1027,7 +1071,7 @@ mod tests {
                 "title": null, "log_view": false, "prepended": 0, "can_load_earlier": false, "notices": [],
                 "listed": [], "app": {"sheet": null, "update": null, "update_check": null,
                     "settings": {"text_size": 13, "text_scale": 100,
-                        "ui_font": null, "mono_font": null}}}})
+                        "ui_font": null, "mono_font": null}}}, "actors": []})
         );
     }
 }
