@@ -224,6 +224,9 @@ pub struct WindowView {
     /// The accent color being read again, while it is.
     accent_read: Option<Task<()>>,
     focus_handle: FocusHandle,
+    /// Records what is drawn, only in a frame drawn for the control
+    /// socket's `view` or `screenshot` (see [`crate::inspect`]).
+    recording: Option<Rc<crate::inspect::Recorder>>,
     _events: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -339,6 +342,7 @@ impl WindowView {
             read_accent: Accent::from_system,
             accent_read: None,
             focus_handle: cx.focus_handle(),
+            recording: None,
             _events: None,
             _subscriptions: vec![appearance, activation],
         };
@@ -1000,6 +1004,51 @@ impl WindowView {
         }
     }
 
+    /// Records the next frame drawn (the control socket's `view`).
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    pub(crate) fn start_recording(&mut self, all: bool, cx: &App) -> Rc<crate::inspect::Recorder> {
+        let mut item_inputs: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for i in self.item_inputs.values() {
+            item_inputs
+                .entry(i.item_key.clone())
+                .or_default()
+                .push((i.node.clone(), i.state.read(cx).value().to_string()));
+        }
+        let rec = Rc::new(crate::inspect::Recorder::new(
+            self.header.clone(),
+            all,
+            item_inputs,
+        ));
+        self.recording = Some(rec.clone());
+        rec
+    }
+
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    pub(crate) fn stop_recording(&mut self) {
+        self.recording = None;
+    }
+
+    /// The engine revision the window shows.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    pub(crate) fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    /// The parts of `view` besides the layout (see [`crate::inspect::extras`]).
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    pub(crate) fn inspect_extras(
+        &self,
+        rec: &crate::inspect::Recorder,
+        cx: &App,
+    ) -> Vec<(&'static str, Value)> {
+        crate::inspect::extras(
+            rec,
+            &self.env(cx),
+            &self.definition.shortcuts,
+            self.context_menu.as_ref(),
+        )
+    }
+
     fn env(&self, cx: &App) -> Env {
         Env {
             data: self.data.clone(),
@@ -1035,6 +1084,8 @@ impl WindowView {
             safe_area: Edges::default(),
             window_width: f32::INFINITY,
             busy: self.busy.clone(),
+            record: self.recording.clone(),
+            record_parent: None,
         }
     }
 }

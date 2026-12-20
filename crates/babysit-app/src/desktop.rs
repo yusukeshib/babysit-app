@@ -294,6 +294,12 @@ fn run_window(
     // A second start of the app brings the window forward (see
     // `control`).
     let (activate_tx, mut activate_rx) = futures::channel::mpsc::unbounded::<()>();
+    // The control socket's questions for the window (`view`,
+    // `screenshot`).
+    let (query_tx, mut query_rx) = futures::channel::mpsc::unbounded::<(
+        control::protocol::WindowQuery,
+        control::WindowReply,
+    )>();
     let control_path = control.as_ref().map(|l| l.path().to_owned());
     app.run(move |cx| {
         let first_definition = store.definition.clone();
@@ -365,12 +371,19 @@ fn run_window(
                         },
                     );
                     if let Some(listener) = control {
+                        let query_tx = query_tx.clone();
                         listener.serve(
                             engine.clone(),
                             control::Hooks {
                                 activate: Box::new(move || {
                                     let _ = activate_tx.unbounded_send(());
                                 }),
+                                // Answered on the window's thread (or,
+                                // the window gone, the sender dropped:
+                                // `no window`).
+                                window: Some(Box::new(move |query, reply| {
+                                    let _ = query_tx.unbounded_send((query, reply));
+                                })),
                             },
                         );
                     }
@@ -418,6 +431,22 @@ fn run_window(
                             window.activate_window();
                         });
                         if opened.is_err() {
+                            break; // window closed
+                        }
+                    }
+                })
+                .detach();
+            }
+            {
+                let view = view.clone();
+                cx.spawn(async move |cx| {
+                    use futures::StreamExt as _;
+                    while let Some((query, reply)) = query_rx.next().await {
+                        let view = view.clone();
+                        let answered = cx.update_window(handle, move |_, window, cx| {
+                            let _ = reply.send(crate::inspect::answer(&view, query, window, cx));
+                        });
+                        if answered.is_err() {
                             break; // window closed
                         }
                     }

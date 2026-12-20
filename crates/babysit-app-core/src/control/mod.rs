@@ -27,7 +27,7 @@ mod server;
 #[cfg(unix)]
 pub use client::Client;
 #[cfg(unix)]
-pub use server::{Bound, Hooks, Listener, bind_or_connect};
+pub use server::{Bound, Hooks, Listener, WindowReply, bind_or_connect};
 
 /// The socket's file name, in the app's settings folder.
 pub const SOCKET_NAME: &str = "control.sock";

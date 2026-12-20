@@ -49,6 +49,17 @@ naming the agent.
   waits until the value holds and prints `{rev, value}`.
 - `schema [--ui | --data | --actions] [--offline]`: a JSON Schema: of UI
   definitions (the default), of `$` or of the actions.
+- `view [--node ID] [--all] [--json]`: what the window shows now, one
+  node a line (`button#id "Label" [disabled] -> action(arg=value)`):
+  the UI definition as the window drew it, with the text shown, whether
+  each node is disabled, and its actions resolved as a click would run
+  them (`[window]` marks one only the window carries out). A list has
+  only the rows it drew. `--all` adds the nodes whose `visible` is false.
+- `screenshot [-o out.png] [--node ID] [--scale N] [--json]`: what the
+  window shows now as a PNG, drawn offscreen by the app (no screen
+  recording permission), and prints its path (`--json`: `{path, rev,
+  width, height, scale, screen_hash}`; the same pixels give the same
+  `screen_hash`).
 
 ```sh
 # Act, then read the state that shows the action: no race.

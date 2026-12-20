@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{
-    ActionProp, Align, ButtonVariant, ContainerProps, Direction, Edge, Justify, MenuButtonProps,
-    Node, NodeKind, PressStyle, Resizable, SelectProps, SheetProps, Surface, Symbol, Template,
-    TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps, markdown, select_template,
+    ActionProp, Align, ButtonVariant, CollapsibleProps, ContainerProps, Direction, Edge, Justify,
+    MenuButtonProps, Node, NodeKind, PressStyle, Resizable, SelectProps, SheetProps, Surface,
+    Symbol, Template, TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps, markdown,
+    select_template,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
@@ -101,6 +102,11 @@ pub struct Env {
     pub toggle: Option<Rc<Toggle>>,
     /// The window's clock for `busy` icons (see [`crate::busy`]).
     pub busy: Rc<crate::busy::Ticker>,
+    /// Set only in a frame drawn for the control socket's `view` or
+    /// `screenshot`: each node drawn is recorded (see [`crate::inspect`]).
+    pub record: Option<Rc<crate::inspect::Recorder>>,
+    /// The recorded node the nodes drawn here are children of.
+    pub record_parent: Option<usize>,
 }
 
 /// The toggle of a collapsible being drawn: its chevron and its target (a
@@ -181,7 +187,7 @@ impl Env {
         cond.as_ref()
             .is_some_and(|c| path::condition(c, self.scope()))
     }
-    fn element_id(&self, id: &str) -> SharedString {
+    pub(crate) fn element_id(&self, id: &str) -> SharedString {
         format!("{}{}", self.prefix, id).into()
     }
     /// `size` points at the window's text size.
@@ -681,7 +687,7 @@ impl IntoStateful for Stateful<Div> {
 }
 
 /// Whether `node` is shown (its `visible` condition holds, if any).
-fn shown(node: &Node, env: &Env) -> bool {
+pub(crate) fn shown(node: &Node, env: &Env) -> bool {
     node.visible
         .as_ref()
         .is_none_or(|cond| path::condition(cond, env.scope()))
@@ -692,9 +698,19 @@ fn shown(node: &Node, env: &Env) -> bool {
 fn children(node: &Node, env: &Env, cx: &App) -> Vec<AnyElement> {
     node.children
         .iter()
-        .filter(|c| shown(c, env))
+        .filter(|c| shown_or_recorded(c, env, cx))
         .flat_map(|c| placed(c, env, cx))
         .collect()
+}
+
+/// [`shown`]; while a `view` with hidden nodes is recorded, a hidden
+/// node is recorded as such.
+fn shown_or_recorded(node: &Node, env: &Env, cx: &App) -> bool {
+    let s = shown(node, env);
+    if !s && let Some(rec) = &env.record {
+        rec.hidden(node, env, cx);
+    }
+    s
 }
 
 /// A shown node as children of its parent: itself, or for a `for_each`
@@ -724,7 +740,7 @@ fn for_each(node: &Node, items: &str, env: &Env, cx: &App) -> Vec<AnyElement> {
         .collect()
 }
 
-fn pretty_json(v: &Value, max_lines: Option<u32>) -> String {
+pub(crate) fn pretty_json(v: &Value, max_lines: Option<u32>) -> String {
     let text = serde_json::to_string_pretty(v).unwrap_or_default();
     match max_lines {
         Some(max) => {
@@ -2314,6 +2330,13 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
 }
 
 pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
+    if let Some(rec) = env.record.clone() {
+        return rec.node(node, env, cx, draw_node);
+    }
+    draw_node(node, env, cx)
+}
+
+fn draw_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
     if !shown(node, env) {
         return div().into_any_element();
     }
@@ -2331,6 +2354,27 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
         return toggle.label(el, grows(node, env), env);
     }
     render_shown(node, env, cx)
+}
+
+/// Whether collapsible `node` is open.
+pub(crate) fn collapsible_open(node: &Node, p: &CollapsibleProps, env: &Env) -> bool {
+    let key = env.element_id(&node.id);
+    // One the session keeps (`remember`, in the layout): its toggle as
+    // saved, unless toggled here since.
+    let remember = (p.remember && env.list_item.is_none()).then(|| node.id.clone());
+    env.expanded
+        .get(&key)
+        .copied()
+        .or_else(|| {
+            remember
+                .as_ref()
+                .and_then(|id| env.data["session"]["collapsibles"][id.as_str()].as_bool())
+        })
+        // A phone screen is too small for transcript blocks open by
+        // default (an edit's diff): on a touch screen every block in a
+        // list starts closed and opens on a tap. One in the layout (the
+        // running children, closed on a touch screen too) follows `open`.
+        .unwrap_or_else(|| !(env.touch && env.list_item.is_some()) && env.condition(&p.open))
 }
 
 /// Whether `node` takes the remaining room of its row or column.
@@ -2611,26 +2655,8 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
         }
         NodeKind::Collapsible(p) => {
             let key = env.element_id(&node.id);
-            // One the session keeps (`remember`, in the layout): its
-            // toggle as saved, unless toggled here since.
             let remember = (p.remember && env.list_item.is_none()).then(|| node.id.clone());
-            let open = env
-                .expanded
-                .get(&key)
-                .copied()
-                .or_else(|| {
-                    remember
-                        .as_ref()
-                        .and_then(|id| env.data["session"]["collapsibles"][id.as_str()].as_bool())
-                })
-                // A phone screen is too small for transcript blocks open
-                // by default (an edit's diff): on a touch screen every
-                // block in a list starts closed and opens on a tap. One in
-                // the layout (the running children, closed on a touch
-                // screen too) follows `open`.
-                .unwrap_or_else(|| {
-                    !(env.touch && env.list_item.is_some()) && env.condition(&p.open)
-                });
+            let open = collapsible_open(node, p, env);
             let target = node.toggle_target(env.scope()).map(|n| n.pointer.clone());
             // The toggle reaches the header alone (not the body, nor a
             // collapsible's header this one is in).
@@ -2659,7 +2685,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     let preview = p.preview.unwrap_or(0) as usize;
                     kids.enumerate()
                         .filter(|(i, _)| (*i < preview) != open)
-                        .filter(|(_, c)| shown(c, env))
+                        .filter(|(_, c)| shown_or_recorded(c, env, cx))
                         .flat_map(|(_, c)| placed(c, env, cx))
                         .collect()
                 },
@@ -2835,7 +2861,10 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     // A hidden item takes no space, not even the gap.
                     Some(t) if !shown(&t.layout, &env) => return div().into_any_element(),
                     Some(t) => render_node(&t.layout, &env, cx),
-                    None => untemplated(item, &env, cx),
+                    None => match env.record.clone() {
+                        Some(rec) => rec.untemplated(item, &env, untemplated(item, &env, cx)),
+                        None => untemplated(item, &env, cx),
+                    },
                 };
                 // The gap goes above every item but the first. Only being
                 // first changes an item's spacing, so the list remeasures
