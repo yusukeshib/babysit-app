@@ -9,6 +9,8 @@
 extern crate gpui_kit as gpui;
 
 mod busy;
+#[cfg(not(target_os = "ios"))]
+mod cli;
 mod definition;
 #[cfg(not(target_os = "ios"))]
 mod desktop;
