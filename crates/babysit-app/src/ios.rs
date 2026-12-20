@@ -67,17 +67,21 @@ pub fn run() {
         let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
                 let dir = definition::config_dir();
+                let (platform, requests) = crate::platform::AppPlatform::new(true);
                 let engine = Engine::spawn_with(
                     transport,
                     engine::Options {
+                        platform: Some(platform),
+                        // An earlier app kept the settings in its own
+                        // file: the engine takes them once.
+                        legacy_settings: crate::settings::legacy(&crate::settings::path(), None),
                         state: Some(StateFile::read_write(dir.join("state.json"))),
                         store: Some(dir.join("store")),
                         observe_only: false,
                     },
                 );
                 let mut v = WindowView::new(first, Some(engine), window, cx);
-                // The Text Size setting, before the first render.
-                v.keep_settings(crate::settings::path(), None, cx);
+                v.serve_platform(requests, cx);
                 if !first_errors.is_empty() {
                     v.set_ui_errors(first_errors, cx);
                 }

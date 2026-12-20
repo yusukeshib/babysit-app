@@ -1,6 +1,5 @@
-//! What opens over the layout: the new-session, rename and Settings
-//! sheets (`$.view.new_session`, `$.view.rename`, `$.view.rename_host`,
-//! `$.view.settings`) and the focus of shown sheets,
+//! What opens over the layout: the focus of shown sheets (the engine's
+//! `$.app.sheets` and the definition's own),
 //! and the context menu of a row (the image preview is in `preview`).
 
 use std::rc::Rc;
@@ -9,76 +8,11 @@ use babysit_app_core::ui::path::{self, Scope};
 use gpui_kit::*;
 use serde_json::Value;
 
-use babysit_app_core::engine::Action;
-
-use super::actions::Then;
+use super::WindowView;
 use super::layout::{collect, sheet_focus, shown_sheets};
-use super::{RenameTarget, WindowView};
 use crate::menu::{self, ContextMenuState, MenuCommand};
 
 impl WindowView {
-    /// Opens the new-session sheet (`$.view.new_session`), where the host
-    /// is chosen, `host` (the one given, else the open session's) first.
-    /// On the Mac a host the definition gave (`given`, e.g. a host
-    /// header's +) needs no choice: a session starts there at once, in its
-    /// home folder, without the sheet.
-    pub(super) fn begin_new_session(
-        &mut self,
-        host: Option<String>,
-        given: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.touch
-            && given
-            && let Some(host) = host
-        {
-            return self.send_action(Action::NewSession { host }, Then::Nothing, cx);
-        }
-        self.rename_target = None;
-        self.settings_open = false;
-        self.new_session = Some(host);
-        self.compose();
-        // (Re)opened: its field starts again, even if it was open.
-        self.shown_sheets.clear();
-        self.focus_shown_sheets(window, cx);
-        cx.notify();
-    }
-
-    /// Opens the rename sheet for `target`: a session (`$.view.rename`)
-    /// or a host (`$.view.rename_host`).
-    pub(super) fn begin_rename(
-        &mut self,
-        target: RenameTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.new_session = None;
-        self.settings_open = false;
-        self.rename_target = Some(target);
-        self.compose();
-        self.shown_sheets.clear();
-        self.focus_shown_sheets(window, cx);
-        cx.notify();
-    }
-
-    /// Opens the Settings sheet (`$.view.settings`). The installed fonts
-    /// are listed again, so a font installed since is there (and a chosen
-    /// one that was missing is used now).
-    pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_session = None;
-        self.rename_target = None;
-        self.settings_open = true;
-        self.font_families = Some(Rc::new(crate::style::font_families(cx)));
-        self.apply_fonts(cx);
-        self.compose();
-        // Reopened: its selects show the fonts in use again.
-        self.shown_sheets.clear();
-        self.focus_shown_sheets(window, cx);
-        window.refresh();
-        cx.notify();
-    }
-
     /// A sheet that is shown now and was not at the last check gives its
     /// `focus` textarea (else its first) keyboard focus: its text is set to
     /// its `value` (empty without one) and selected, so typing replaces it

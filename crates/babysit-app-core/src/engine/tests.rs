@@ -4299,6 +4299,7 @@ fn stored_hosts_are_followed_before_babysit_hosts_answers() {
                 state: Some(StateFile::read_write(dir.with_extension("json"))),
                 store: Some(dir.clone()),
                 observe_only: false,
+                ..Default::default()
             },
         )
     };
@@ -4460,6 +4461,7 @@ fn stored_offline_hosts_are_not_dialed_at_start() {
                 state: Some(StateFile::read_write(dir.with_extension("json"))),
                 store: Some(dir.clone()),
                 observe_only: false,
+                ..Default::default()
             },
         )
     };
@@ -4514,6 +4516,7 @@ fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
                 state: Some(StateFile::read_write(dir.with_extension("json"))),
                 store: Some(dir.clone()),
                 observe_only: false,
+                ..Default::default()
             },
         )
     };
@@ -4888,6 +4891,7 @@ fn an_observing_engine_never_writes() {
             state: None,
             store: None,
             observe_only: true,
+            ..Default::default()
         },
     );
     let deck = Deck {
@@ -7483,6 +7487,7 @@ fn with_store(fake: &Fake, dir: &std::path::Path) -> Deck {
             state: Some(StateFile::read_write(dir.with_extension("json"))),
             store: Some(dir.to_owned()),
             observe_only: false,
+            ..Default::default()
         },
     );
     Deck {
@@ -7902,6 +7907,7 @@ fn an_observing_engine_keeps_no_store() {
             state: None,
             store: Some(dir.clone()),
             observe_only: true,
+            ..Default::default()
         },
     );
     let deck = Deck {

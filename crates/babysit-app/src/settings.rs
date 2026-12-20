@@ -1,66 +1,42 @@
-//! The app's own settings (`settings.json` in the configuration
-//! directory), what the Settings sheet changes: the text size (the Mac's,
-//! in points) or text scale (the iOS app's, in percent), and the font
-//! families.
+//! The settings an earlier app kept in its own file (`settings.json` in
+//! the configuration directory): the text size (the Mac's, in points) or
+//! text scale (the iOS app's, in percent), and the font families. The
+//! engine keeps them in `state.json` now ([`AppSettings`]); it takes this
+//! file's once, when its state file has none yet.
 //!
-//! The app owns this file; the engine owns `state.json` and the Mac window
-//! `window.json`. It is written as soon as a setting changes: iOS may end
-//! the app in the background without notice.
+//! [`write_file`] is how the window writes its own `window.json`.
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use babysit_app_core::ui::data::{AppSettings, clamp_text_size, is_text_scale};
 use serde_json::Value;
-
-use crate::style::{TextScale, TextSize};
 
 pub fn path() -> PathBuf {
     crate::definition::config_dir().join("settings.json")
 }
 
-/// The settings. Each is its default when the file does not have it, or
-/// has an invalid value.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Settings {
-    /// The Mac's text size (⌘+ / ⌘-); `None` when the file has none.
-    pub text_size: Option<TextSize>,
-    /// The iOS app's text scale.
-    pub text_scale: TextScale,
-    /// The family of text; `None`: the system's.
-    pub ui_font: Option<String>,
-    /// The family of monospaced text; `None`: the system's.
-    pub mono_font: Option<String>,
-}
-
-/// The file. Defaults are left out.
-#[derive(Debug, Serialize)]
-struct Saved<'a> {
-    /// The body text size in points, when not the default.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text_size: Option<f32>,
-    /// The text scale in percent, when not 100.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text_scale: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ui_font: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mono_font: Option<&'a str>,
-}
-
-/// The saved settings; defaults when the file is missing or unreadable.
-pub fn load(path: &Path) -> Settings {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    parse(&text)
+/// The settings in `path` for the engine to take (see
+/// [`babysit_app_core::engine::Options::legacy_settings`]); `None` when the
+/// file is missing or unreadable and there is no `legacy_text_size` (the
+/// text size an even older app kept in `window.json`, used when the file
+/// has none).
+pub fn legacy(path: &Path, legacy_text_size: Option<f32>) -> Option<AppSettings> {
+    let text = std::fs::read_to_string(path).ok();
+    let mut settings = text.as_deref().map(parse);
+    if let Some(size) = legacy_text_size.filter(|s| s.is_finite() && *s > 0.) {
+        let s = settings.get_or_insert_with(|| (AppSettings::default(), false));
+        if !s.1 {
+            s.0.text_size = clamp_text_size(size);
+        }
+    }
+    settings.map(|(s, _)| s)
 }
 
 /// The settings in `text`, each read on its own, so one bad value loses
-/// only itself.
-fn parse(text: &str) -> Settings {
+/// only itself; whether it has a text size.
+fn parse(text: &str) -> (AppSettings, bool) {
     let value = serde_json::from_str::<Value>(text).ok();
     let field = |k: &str| value.as_ref().and_then(|v| v.get(k));
-    let scale = field("text_scale")
-        .and_then(Value::as_u64)
-        .and_then(|s| u16::try_from(s).ok());
     let family = |k: &str| {
         field(k)
             .and_then(Value::as_str)
@@ -68,28 +44,22 @@ fn parse(text: &str) -> Settings {
             .filter(|f| !f.is_empty())
             .map(str::to_owned)
     };
-    Settings {
-        text_size: field("text_size")
-            .and_then(Value::as_f64)
-            .map(|s| s as f32)
-            .filter(|s| s.is_finite() && *s > 0.)
-            .map(TextSize::clamped),
-        text_scale: TextScale::valid(scale),
+    let size = field("text_size")
+        .and_then(Value::as_f64)
+        .map(|s| s as f32)
+        .filter(|s| s.is_finite() && *s > 0.);
+    let defaults = AppSettings::default();
+    let settings = AppSettings {
+        text_size: size.map_or(defaults.text_size, clamp_text_size),
+        text_scale: field("text_scale")
+            .and_then(Value::as_u64)
+            .and_then(|s| u16::try_from(s).ok())
+            .filter(|s| is_text_scale(*s))
+            .unwrap_or(defaults.text_scale),
         ui_font: family("ui_font"),
         mono_font: family("mono_font"),
-    }
-}
-
-/// Saves `settings` ([`write_file`]).
-pub fn save(path: &Path, settings: &Settings) {
-    let saved = Saved {
-        text_size: settings.text_size.filter(|s| !s.is_default()).map(|s| s.0),
-        text_scale: (settings.text_scale != TextScale::default()).then_some(settings.text_scale.0),
-        ui_font: settings.ui_font.as_deref(),
-        mono_font: settings.mono_font.as_deref(),
     };
-    let json = serde_json::to_string_pretty(&saved).expect("serializable") + "\n";
-    write_file(path, &json);
+    (settings, size.is_some())
 }
 
 /// Writes `text` to `path` through a temporary file that then replaces
@@ -113,63 +83,58 @@ pub(crate) fn write_file(path: &Path, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Settings, load, parse, save};
-    use crate::style::{TextScale, TextSize};
+    use super::{AppSettings, legacy, parse};
+
+    fn settings(text: &str) -> AppSettings {
+        parse(text).0
+    }
 
     #[test]
     fn invalid_or_missing_values_are_the_default() {
-        assert_eq!(parse(""), Settings::default());
-        assert_eq!(parse("not json"), Settings::default());
-        assert_eq!(parse(r#"{"text_scale": 105}"#).text_scale, TextScale(100));
-        assert_eq!(parse(r#"{"text_scale": -1}"#).text_scale, TextScale(100));
-        assert_eq!(parse(r#"{"text_scale": "120"}"#).text_scale, TextScale(100));
-        assert_eq!(parse(r#"{"text_scale": 120}"#).text_scale, TextScale(120));
-        assert_eq!(parse(r#"{"text_size": -2}"#).text_size, None);
-        assert_eq!(parse(r#"{"text_size": "16"}"#).text_size, None);
-        assert_eq!(parse(r#"{"text_size": 16}"#).text_size, Some(TextSize(16.)));
+        assert_eq!(settings(""), AppSettings::default());
+        assert_eq!(settings("not json"), AppSettings::default());
+        assert_eq!(settings(r#"{"text_scale": 105}"#).text_scale, 100);
+        assert_eq!(settings(r#"{"text_scale": -1}"#).text_scale, 100);
+        assert_eq!(settings(r#"{"text_scale": "120"}"#).text_scale, 100);
+        assert_eq!(settings(r#"{"text_scale": 120}"#).text_scale, 120);
+        assert_eq!(settings(r#"{"text_size": -2}"#).text_size, 13);
+        assert_eq!(settings(r#"{"text_size": "16"}"#).text_size, 13);
+        assert_eq!(settings(r#"{"text_size": 16}"#).text_size, 16);
         // Out of range: the nearest size there is.
-        assert_eq!(parse(r#"{"text_size": 99}"#).text_size, Some(TextSize(20.)));
-        assert_eq!(parse(r#"{"ui_font": ""}"#).ui_font, None);
-        assert_eq!(parse(r#"{"ui_font": 3}"#).ui_font, None);
+        assert_eq!(settings(r#"{"text_size": 99}"#).text_size, 20);
+        assert_eq!(settings(r#"{"ui_font": ""}"#).ui_font, None);
+        assert_eq!(settings(r#"{"ui_font": 3}"#).ui_font, None);
         assert_eq!(
-            parse(r#"{"ui_font": " Lato ", "mono_font": "Menlo"}"#),
-            Settings {
+            settings(r#"{"ui_font": " Lato ", "mono_font": "Menlo"}"#),
+            AppSettings {
                 ui_font: Some("Lato".into()),
                 mono_font: Some("Menlo".into()),
-                ..Settings::default()
+                ..AppSettings::default()
             }
         );
         // One bad value keeps the others.
         assert_eq!(
-            parse(r#"{"text_scale": "big", "ui_font": "Lato"}"#).ui_font,
+            settings(r#"{"text_scale": "big", "ui_font": "Lato"}"#).ui_font,
             Some("Lato".into())
         );
     }
 
     #[test]
-    fn saves_and_loads() {
+    fn the_legacy_files_give_the_settings_once_there_are_any() {
         let dir = std::env::temp_dir().join(format!("babysit-app-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("sub").join("settings.json");
-        let changed = Settings {
-            text_size: Some(TextSize(16.)),
-            text_scale: TextScale(85),
-            ui_font: Some("Lato".into()),
-            mono_font: Some("Menlo".into()),
-        };
-        save(&path, &changed);
-        assert_eq!(load(&path), changed);
-        // Defaults are left out.
-        save(
-            &path,
-            &Settings {
-                text_size: Some(TextSize::default()),
-                ..Settings::default()
-            },
-        );
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text.trim(), "{}");
-        assert_eq!(load(&path), Settings::default());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // No file, no text size of `window.json`: nothing to take.
+        assert_eq!(legacy(&path, None), None);
+        // Only `window.json`'s text size.
+        assert_eq!(legacy(&path, Some(16.)).map(|s| s.text_size), Some(16));
+        // The file's text size wins over `window.json`'s.
+        std::fs::write(&path, r#"{"text_size": 15, "ui_font": "Lato"}"#).unwrap();
+        let s = legacy(&path, Some(18.)).unwrap();
+        assert_eq!((s.text_size, s.ui_font.as_deref()), (15, Some("Lato")));
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(legacy(&path, Some(18.)).map(|s| s.text_size), Some(18));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

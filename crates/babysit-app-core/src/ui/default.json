@@ -206,7 +206,8 @@
                 "min_width": 48,
                 "align": "center",
                 "children": [
-                  { "id": "nav-go-back", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "disabled": "!$.view.nav.can_go_back" }
+                  { "id": "nav-go-back", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "visible": "!$.view.compact", "disabled": "!$.app.nav.can_go_back" },
+                  { "id": "nav-go-back-compact", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "visible": "$.view.compact", "disabled": "!$.session.open" }
                 ]
               },
               {
@@ -285,7 +286,7 @@
             "drag": true,
             "visible": "!$.view.touch",
             "children": [
-              { "id": "go-back", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Back (⌘[ or ⌘←)", "action": "go_back", "disabled": "!$.view.nav.can_go_back" },
+              { "id": "go-back", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Back (⌘[ or ⌘←)", "action": "go_back", "disabled": "!$.app.nav.can_go_back" },
               { "id": "show-list", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" },
               {
                 "id": "header-titles",
@@ -789,7 +790,7 @@
       {
         "id": "rename-sheet",
         "type": "sheet",
-        "visible": "$.view.rename",
+        "visible": "$.app.sheets.rename",
         "dismiss": "cancel_rename",
         "focus": "rename-title",
         "children": [
@@ -802,18 +803,18 @@
             "children": [
               { "id": "rename-touch-leading", "type": "row", "width": 88, "children": [{ "id": "rename-touch-cancel", "type": "button", "label": "Cancel", "variant": "plain", "action": "cancel_rename" }] },
               { "id": "rename-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "rename-touch-heading", "type": "text", "text": "Rename", "style": "title", "truncate": true }] },
-              { "id": "rename-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "rename-touch-confirm", "type": "button", "label": "Save", "variant": "default", "action": { "name": "rename_session", "host": "{{ $.view.rename.host }}", "session": "{{ $.view.rename.id }}", "value": "{{ $.input.rename-title }}" } }] }
+              { "id": "rename-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "rename-touch-confirm", "type": "button", "label": "Save", "variant": "default", "action": { "name": "rename_session", "host": "{{ $.app.sheets.rename.host }}", "session": "{{ $.app.sheets.rename.id }}", "value": "{{ $.input.rename-title }}" } }] }
             ]
           },
-          { "id": "rename-heading", "type": "text", "text": "Rename {{ $.view.rename.label }}", "style": "title", "visible": "!$.view.touch" },
-          { "id": "rename-help", "type": "text", "text": "The title is shown instead of the session id ({{ $.view.rename.id }}). Leave it empty to show the id again.", "style": "secondary" },
+          { "id": "rename-heading", "type": "text", "text": "Rename {{ $.app.sheets.rename.label }}", "style": "title", "visible": "!$.view.touch" },
+          { "id": "rename-help", "type": "text", "text": "The title is shown instead of the session id ({{ $.app.sheets.rename.id }}). Leave it empty to show the id again.", "style": "secondary" },
           {
             "id": "rename-title",
             "type": "textarea",
             "placeholder": "Title",
             "max_rows": 1,
-            "value": "{{ $.view.rename.title }}",
-            "submit": { "name": "rename_session", "host": "{{ $.view.rename.host }}", "session": "{{ $.view.rename.id }}", "value": "{{ $.input.rename-title }}" }
+            "value": "{{ $.app.sheets.rename.title }}",
+            "submit": { "name": "rename_session", "host": "{{ $.app.sheets.rename.host }}", "session": "{{ $.app.sheets.rename.id }}", "value": "{{ $.input.rename-title }}" }
           },
           {
             "id": "rename-buttons",
@@ -823,7 +824,7 @@
             "visible": "!$.view.touch",
             "children": [
               { "id": "rename-cancel", "type": "button", "label": "Cancel", "variant": "bordered", "action": "cancel_rename" },
-              { "id": "rename-save", "type": "button", "label": "Rename", "variant": "default", "action": { "name": "rename_session", "host": "{{ $.view.rename.host }}", "session": "{{ $.view.rename.id }}", "value": "{{ $.input.rename-title }}" } }
+              { "id": "rename-save", "type": "button", "label": "Rename", "variant": "default", "action": { "name": "rename_session", "host": "{{ $.app.sheets.rename.host }}", "session": "{{ $.app.sheets.rename.id }}", "value": "{{ $.input.rename-title }}" } }
             ]
           }
         ]
@@ -831,7 +832,7 @@
       {
         "id": "rename-host-sheet",
         "type": "sheet",
-        "visible": "$.view.rename_host",
+        "visible": "$.app.sheets.rename_host",
         "dismiss": "cancel_rename",
         "focus": "rename-host-label",
         "children": [
@@ -844,18 +845,18 @@
             "children": [
               { "id": "rename-host-touch-leading", "type": "row", "width": 88, "children": [{ "id": "rename-host-touch-cancel", "type": "button", "label": "Cancel", "variant": "plain", "action": "cancel_rename" }] },
               { "id": "rename-host-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "rename-host-touch-heading", "type": "text", "text": "Rename", "style": "title", "truncate": true }] },
-              { "id": "rename-host-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "rename-host-touch-confirm", "type": "button", "label": "Save", "variant": "default", "action": { "name": "rename_host", "host": "{{ $.view.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" } }] }
+              { "id": "rename-host-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "rename-host-touch-confirm", "type": "button", "label": "Save", "variant": "default", "action": { "name": "rename_host", "host": "{{ $.app.sheets.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" } }] }
             ]
           },
-          { "id": "rename-host-heading", "type": "text", "text": "Rename {{ $.view.rename_host.label }}", "style": "title", "visible": "!$.view.touch" },
-          { "id": "rename-host-help", "type": "text", "text": "The label is shown instead of the host's own name ({{ $.view.rename_host.name }}). The host keeps it (babysit host-label), so every app and babysit hosts show it. Leave it empty to show {{ $.view.rename_host.name }} again.", "style": "secondary" },
+          { "id": "rename-host-heading", "type": "text", "text": "Rename {{ $.app.sheets.rename_host.label }}", "style": "title", "visible": "!$.view.touch" },
+          { "id": "rename-host-help", "type": "text", "text": "The label is shown instead of the host's own name ({{ $.app.sheets.rename_host.name }}). The host keeps it (babysit host-label), so every app and babysit hosts show it. Leave it empty to show {{ $.app.sheets.rename_host.name }} again.", "style": "secondary" },
           {
             "id": "rename-host-label",
             "type": "textarea",
             "placeholder": "Label",
             "max_rows": 1,
-            "value": "{{ $.view.rename_host.custom_label }}",
-            "submit": { "name": "rename_host", "host": "{{ $.view.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" }
+            "value": "{{ $.app.sheets.rename_host.custom_label }}",
+            "submit": { "name": "rename_host", "host": "{{ $.app.sheets.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" }
           },
           {
             "id": "rename-host-buttons",
@@ -865,7 +866,7 @@
             "visible": "!$.view.touch",
             "children": [
               { "id": "rename-host-cancel", "type": "button", "label": "Cancel", "variant": "bordered", "action": "cancel_rename" },
-              { "id": "rename-host-save", "type": "button", "label": "Rename", "variant": "default", "action": { "name": "rename_host", "host": "{{ $.view.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" } }
+              { "id": "rename-host-save", "type": "button", "label": "Rename", "variant": "default", "action": { "name": "rename_host", "host": "{{ $.app.sheets.rename_host.host }}", "value": "{{ $.input.rename-host-label }}" } }
             ]
           }
         ]
@@ -894,7 +895,7 @@
       {
         "id": "new-session-sheet",
         "type": "sheet",
-        "visible": "$.view.new_session",
+        "visible": "$.app.sheets.new_session",
         "dismiss": "cancel_new_session",
         "children": [
           {
@@ -913,10 +914,10 @@
           {
             "id": "new-host",
             "type": "select",
-            "options": "$.view.new_session.hosts",
+            "options": "$.app.sheets.new_session.hosts",
             "option_value": "{{ item.host }}",
             "option_label": "{{ item.label }}",
-            "default": "{{ $.view.new_session.host }}",
+            "default": "{{ $.app.sheets.new_session.host }}",
             "placeholder": "Host"
           },
           { "id": "new-help", "type": "text", "text": "Starts pi under babysit in the host's home folder.", "style": "secondary" },
@@ -936,7 +937,7 @@
       {
         "id": "settings-sheet",
         "type": "sheet",
-        "visible": "$.view.settings",
+        "visible": "$.app.sheets.settings",
         "dismiss": "hide_settings",
         "children": [
           {
@@ -959,10 +960,10 @@
             "align": "center",
             "children": [
               { "id": "settings-text-size-label", "type": "text", "text": "Text Size", "grow": true, "truncate": true },
-              { "id": "settings-text-reset", "type": "button", "label": "Reset", "variant": "tinted", "visible": "!$.view.settings.text_size.normal", "action": "make_text_normal_size" },
-              { "id": "settings-text-smaller", "type": "button", "icon": "minus", "variant": "tinted", "tooltip": "Smaller Text", "disabled": "!$.view.settings.text_size.smaller", "action": "make_text_smaller" },
-              { "id": "settings-text-scale", "type": "text", "text": "{{ $.view.settings.text_size.text }}", "style": "numeric" },
-              { "id": "settings-text-larger", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "Larger Text", "disabled": "!$.view.settings.text_size.larger", "action": "make_text_bigger" }
+              { "id": "settings-text-reset", "type": "button", "label": "Reset", "variant": "tinted", "visible": "!$.app.sheets.settings.text_size.normal", "action": "make_text_normal_size" },
+              { "id": "settings-text-smaller", "type": "button", "icon": "minus", "variant": "tinted", "tooltip": "Smaller Text", "disabled": "!$.app.sheets.settings.text_size.smaller", "action": "make_text_smaller" },
+              { "id": "settings-text-scale", "type": "text", "text": "{{ $.app.sheets.settings.text_size.text }}", "style": "numeric" },
+              { "id": "settings-text-larger", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "Larger Text", "disabled": "!$.app.sheets.settings.text_size.larger", "action": "make_text_bigger" }
             ]
           },
           { "id": "settings-text-help", "type": "text", "text": "Scales the system's text size (Settings > Display & Brightness > Text Size). 100% matches it.", "style": "secondary", "visible": "$.view.touch" },
@@ -981,10 +982,10 @@
                   {
                     "id": "settings-ui-font",
                     "type": "select",
-                    "options": "$.view.settings.fonts",
+                    "options": "$.app.sheets.settings.fonts",
                     "option_value": "{{ item.family }}",
                     "option_label": "{{ item.label }}",
-                    "default": "{{ $.view.settings.ui_font }}",
+                    "default": "{{ $.app.sheets.settings.ui_font }}",
                     "searchable": true,
                     "grow": true,
                     "change": { "name": "set_font", "role": "ui", "value": "{{ $.input.settings-ui-font }}" }
@@ -1001,10 +1002,10 @@
                   {
                     "id": "settings-mono-font",
                     "type": "select",
-                    "options": "$.view.settings.fonts",
+                    "options": "$.app.sheets.settings.fonts",
                     "option_value": "{{ item.family }}",
                     "option_label": "{{ item.label }}",
-                    "default": "{{ $.view.settings.mono_font }}",
+                    "default": "{{ $.app.sheets.settings.mono_font }}",
                     "searchable": true,
                     "grow": true,
                     "change": { "name": "set_font", "role": "mono", "value": "{{ $.input.settings-mono-font }}" }

@@ -56,14 +56,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use babysit_app_core::engine::{EngineHandle, Event, Op, SessionHeader, patch};
-use babysit_app_core::host_labels::HostItem;
-use babysit_app_core::transport::SessionRef;
-use babysit_app_core::ui::action::FontRole;
-use babysit_app_core::ui::data::{
-    NavData, NewSessionData, RenameData, RenameHostData, SettingsData, UiData, UpdateCheckData,
-    UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, next_text_scale,
+use babysit_app_core::engine::{
+    Action as EngineAction, AppHeader, EngineHandle, Event, Op, Report, SessionHeader, patch,
 };
+use babysit_app_core::transport::SessionRef;
+use babysit_app_core::ui::data::{AppSettings, UiData, ViewData, ViewNotice};
 use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Resizable};
 use futures::StreamExt as _;
 use gpui_kit::component::input::{Enter, TextareaState};
@@ -73,9 +70,8 @@ use std::time::Instant;
 
 use crate::interpret::{Env, render_node};
 use crate::menu::{self, ContextMenuState};
-use crate::settings::Settings;
 use crate::style::{self, Accent, Palette, TextScale, TextSize, ui_font};
-use crate::{update, window_state};
+use crate::window_state;
 
 use drawer::Drawer;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -88,32 +84,12 @@ use lists::ListEntry;
 use preview::Preview;
 use stack::{Move, Page, Stack};
 use toasts::{Source, Toasts};
-use update_offer::{UpdateCheck, UpdateOffer, UpdateState};
+use update_offer::Updates;
 
 pub use downloads::Download;
 pub use keys::{CheckForUpdates, Quit, bind_keys, set_menus};
 use widgets::ItemInput;
 pub use widgets::OptionSelect;
-
-/// A text size step ([`WindowView::step_text_size`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TextStep {
-    Bigger,
-    Smaller,
-    Normal,
-}
-
-/// What the rename sheet renames (one at a time).
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum RenameTarget {
-    /// A session, with its title (`$.view.rename`).
-    Session {
-        session: SessionRef,
-        title: Option<String>,
-    },
-    /// A host, with its label (`$.view.rename_host`).
-    Host { host: String, label: Option<String> },
-}
 
 /// The view that fills the window: renders the definition against `$`.
 pub struct WindowView {
@@ -172,20 +148,18 @@ pub struct WindowView {
     /// controls it had.
     keyless_sheet_shown: bool,
     title: String,
-    /// While the new-session sheet is open: the host chosen when it opened,
-    /// if any.
-    new_session: Option<Option<String>>,
-    /// What the rename sheet renames, while it is open.
-    rename_target: Option<RenameTarget>,
-    /// The Settings sheet is open (`$.view.settings`).
-    settings_open: bool,
+    /// A sheet was asked to open (again): once the data is of this
+    /// revision, its field and selects start again, even if it was open.
+    sheet_opened_at: Option<u64>,
+    /// An update toast was pushed out of the stack: closed in the engine
+    /// at the next render.
+    dropped_update: bool,
     /// The font families there are to choose from, listed when the
-    /// Settings sheet opens (`None` before they are first listed).
+    /// Settings sheet opens (`None` before they are first listed), and
+    /// reported to the engine.
     font_families: Option<Rc<Vec<String>>>,
-    /// The settings (`$.view.settings`): the text size and scale, which
-    /// the style globals follow, and the chosen fonts, which they use when
-    /// installed. Saved to `settings_file`.
-    settings: Settings,
+    /// The settings (`$.app.settings`) the style globals follow now.
+    applied: Option<AppSettings>,
     /// On a touch screen (the iOS app): `$.view.touch`.
     touch: bool,
     /// Touch and narrower than [`COMPACT_WIDTH`]: the session fills the
@@ -204,14 +178,9 @@ pub struct WindowView {
     stack: Stack,
     /// The sheets shown at the last check (see `focus_shown_sheets`).
     shown_sheets: Vec<String>,
-    /// A verified update of the app bundle, offered in `$.view.update`.
-    update: Option<UpdateOffer>,
-    /// A check the user asked for (Check for Updates…) and its result,
-    /// in `$.view.update_check` until its toast is closed.
-    update_check: Option<UpdateCheck>,
-    /// Told when the window becomes active, to check for updates after a
-    /// long gap (release app bundles only).
-    update_checker: Option<update::Checker>,
+    /// The updates of a release app bundle (the offer and the check are
+    /// the engine's, `$.app.update` and `$.app.update_check`).
+    updates: Option<Updates>,
     /// The pressable under the pointer.
     hovered: Option<SharedString>,
     /// Widths the user gave `resizable` containers, by node id (clamped to
@@ -225,6 +194,13 @@ pub struct WindowView {
     /// What a click asked to download and open (tests do neither).
     #[cfg(test)]
     opened: Vec<Download>,
+    /// Tests: actions sent the engine has not answered yet, and the
+    /// revision of its latest answer.
+    #[cfg(test)]
+    in_flight: (usize, u64),
+    /// Tests: the engine's platform (to give it an update thread).
+    #[cfg(test)]
+    test_platform: Option<std::sync::Arc<crate::platform::AppPlatform>>,
     /// The image shown in the preview sheet, while it is open.
     preview: Option<Preview>,
     /// A row's context menu, while it is open.
@@ -237,9 +213,6 @@ pub struct WindowView {
     /// `window.json`, where the bounds and `widths` are saved (`None` in
     /// `ui render` and tests).
     window_state: Option<PathBuf>,
-    /// `settings.json`, where the settings are saved (`None` in
-    /// `ui render` and tests).
-    settings_file: Option<PathBuf>,
     /// Bounds a move or resize gave that are not saved yet, and the timer
     /// that saves them (see [`Self::window_bounds_changed`]).
     unsaved_bounds: Option<WindowBounds>,
@@ -296,8 +269,8 @@ impl WindowView {
         });
         let activation = cx.observe_window_activation(window, |v: &mut Self, window, cx| {
             if window.is_window_active() {
-                if let Some(checker) = &v.update_checker {
-                    checker.activated();
+                if let Some(u) = &v.updates {
+                    u.checker.activated();
                 }
                 v.refresh_accent(window, cx);
             }
@@ -334,36 +307,32 @@ impl WindowView {
             drafts: HashMap::new(),
             keyless_sheet_shown: false,
             title: String::new(),
-            new_session: None,
-            rename_target: None,
-            settings_open: false,
+            sheet_opened_at: None,
+            dropped_update: false,
             font_families: None,
-            settings: Settings {
-                text_size: Some(TextSize::global(cx)),
-                text_scale: TextScale::global(cx),
-                ..Settings::default()
-            },
+            applied: None,
             touch: cfg!(target_os = "ios"),
             compact: false,
             narrow: false,
             drawer: Drawer::default(),
             stack: Stack::default(),
             shown_sheets: Vec::new(),
-            update: None,
-            update_check: None,
-            update_checker: None,
+            updates: None,
             hovered: None,
             widths: Rc::new(HashMap::new()),
             resizing: None,
             pending_drag: None,
             #[cfg(test)]
             opened: Vec::new(),
+            #[cfg(test)]
+            in_flight: (0, 0),
+            #[cfg(test)]
+            test_platform: None,
             preview: None,
             context_menu: None,
             kill_buffer: String::new(),
             prompts_in_flight: HashSet::new(),
             window_state: None,
-            settings_file: None,
             unsaved_bounds: None,
             bounds_save: None,
             accent,
@@ -401,7 +370,9 @@ impl WindowView {
             // initial `value` from it.
             match futures::executor::block_on(rx.next()) {
                 Some(Event::Snapshot { rev, data, header }) => {
-                    view.set_engine_data(rev, data, header)
+                    view.set_engine_data(rev, data, header);
+                    // The settings, before the first render.
+                    view.apply_settings(None, cx);
                 }
                 _ => view.engine_stopped = true,
             }
@@ -582,6 +553,7 @@ impl WindowView {
     /// Applies engine events to the data and the list states.
     fn apply_events(&mut self, events: Vec<Event>, window: &mut Window, cx: &mut Context<Self>) {
         let session_before = self.current_session();
+        let app_before = self.header.app.clone();
         let (prepended_before, log_view_before) = (self.header.prepended, self.header.log_view);
         // A push or pop to the session these events show slides from the
         // page shown now: keep what it shows.
@@ -653,6 +625,43 @@ impl WindowView {
             self.reapply_at = None;
             self.reapply_widget_values(window, cx);
         }
+        self.app_changed(&app_before, window, cx);
+        cx.notify();
+    }
+
+    /// After the engine's `$.app` changed: the style follows the settings,
+    /// a sheet shown takes focus and one closed gives it up, and the app
+    /// menu follows the update.
+    fn app_changed(&mut self, before: &AppHeader, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_settings(Some(window), cx);
+        let app = self.header.app.clone();
+        if self.sheet_opened_at.is_some_and(|r| self.rev >= r) {
+            self.sheet_opened_at = None;
+            self.sheet_opened(window, cx);
+        } else if app.sheet != before.sheet {
+            match app.sheet {
+                None => self.sheet_closed(window, cx),
+                Some(_) => self.focus_shown_sheets(window, cx),
+            }
+        }
+        if app.update != before.update || app.update_check != before.update_check {
+            self.update_changed(cx);
+        }
+    }
+
+    /// A sheet opened (again), the engine's answer of `rev` says: once the
+    /// data shows it, it starts again (its field, its selects).
+    pub(super) fn sheet_answered(&mut self, rev: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rev >= rev {
+            self.sheet_opened(window, cx);
+        } else {
+            self.sheet_opened_at = Some(rev);
+        }
+    }
+
+    fn sheet_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown_sheets.clear();
+        self.focus_shown_sheets(window, cx);
         cx.notify();
     }
 
@@ -661,73 +670,29 @@ impl WindowView {
     /// written. Toasts pushed out of the stack are closed here (an engine
     /// notice is dismissed at the next render, see [`Self::settle_toasts`]).
     fn compose(&mut self) {
-        let (mut update, mut update_check) = self.update_data();
-        let extra: Vec<_> = update
+        let app = &self.header.app;
+        let extra: Vec<_> = app
+            .update
             .iter()
             .filter(|u| u.shows_toast())
             .map(|u| u.toast_data())
-            .chain(update_check.iter().map(|c| c.toast()))
+            .chain(app.update_check.iter().map(|c| c.toast()))
             .collect();
         let arranged = self
             .toasts
             .arrange(&self.header.notices, extra, self.clock.now());
-        let dropped_update = arranged
-            .dropped
-            .iter()
-            .any(|s| matches!(s, Source::Update | Source::UpdateCheck));
         for source in arranged.dropped {
             match source {
                 Source::Engine(id) => self.dropped_notices.push(id),
-                Source::Update => {
-                    if let Some(u) = &mut self.update {
-                        u.dismissed = true;
-                    }
-                }
-                Source::UpdateCheck => self.update_check = None,
+                // Pushed out of the stack: closed as `dismiss_update`
+                // closes it (at the next render, see `settle_toasts`).
+                Source::Update | Source::UpdateCheck => self.dropped_update = true,
                 Source::Local(_) => {}
             }
         }
-        if dropped_update {
-            (update, update_check) = self.update_data();
-        }
         let view = ViewData {
             toasts: arranged.shown,
-            new_session: self.new_session.as_ref().map(|host| {
-                let hosts: Vec<HostItem> =
-                    serde_json::from_value(self.data["host_items"].clone()).unwrap_or_default();
-                NewSessionData::new(host.as_deref(), &hosts)
-            }),
-            rename: match &self.rename_target {
-                Some(RenameTarget::Session { session, title }) => {
-                    Some(RenameData::new(session, title.clone()))
-                }
-                _ => None,
-            },
-            rename_host: match &self.rename_target {
-                Some(RenameTarget::Host { host, label }) => {
-                    Some(RenameHostData::new(host, label.clone()))
-                }
-                _ => None,
-            },
-            settings: self.settings_open.then(|| {
-                let fonts = style::chosen_fonts();
-                SettingsData::new(
-                    style::text_size_data(
-                        self.settings.text_size.unwrap_or_default(),
-                        self.settings.text_scale,
-                    ),
-                    self.settings.text_scale.0,
-                    self.font_families.as_deref().map_or(&[], Vec::as_slice),
-                    fonts.ui.as_deref(),
-                    fonts.mono.as_deref(),
-                )
-            }),
-            update,
-            update_check,
             ui: UiData::new(self.ui_errors.clone()),
-            nav: NavData {
-                can_go_back: self.can_go_back(),
-            },
             touch: self.touch,
             compact: self.compact,
             narrow: self.narrow,
@@ -738,41 +703,12 @@ impl WindowView {
             serde_json::to_value(view).expect("`$.view` serializes");
     }
 
-    /// `$.view.update` and `$.view.update_check` now.
-    fn update_data(&self) -> (Option<UpdateData>, Option<UpdateCheckData>) {
-        let update = self.update.as_ref().map(|u| {
-            let stage = match &u.state {
-                UpdateState::Ready => UpdateStage::Ready,
-                UpdateState::Installing => UpdateStage::Installing,
-                UpdateState::Failed(e) => UpdateStage::Failed(e.clone()),
-            };
-            // The check's toast shows instead while it has a result.
-            let toast = !u.dismissed && self.update_check.is_none();
-            UpdateData::new(u.staged.version.to_string(), stage, toast)
-        });
-        let update_check = self.update_check.as_ref().map(|c| {
-            UpdateCheckData::new(match c {
-                UpdateCheck::Checking => UpdateCheckStage::Checking,
-                UpdateCheck::Downloading {
-                    version,
-                    received,
-                    total,
-                } => UpdateCheckStage::Downloading {
-                    version: version.clone(),
-                    received: *received,
-                    total: *total,
-                },
-                UpdateCheck::Verifying(v) => UpdateCheckStage::Verifying(v.clone()),
-                UpdateCheck::UpToDate(v) => UpdateCheckStage::UpToDate(v.clone()),
-                UpdateCheck::Failed(e) => UpdateCheckStage::Failed(e.clone()),
-            })
-        });
-        (update, update_check)
-    }
-
     /// After a change of the toasts: dismisses the engine notices pushed
     /// out of the stack, and sets the timer for the next info toast to go.
     fn settle_toasts(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.dropped_update) {
+            self.dismiss_update();
+        }
         for id in std::mem::take(&mut self.dropped_notices) {
             if let Some(engine) = &self.engine {
                 drop(engine.action(babysit_app_core::engine::Action::DismissNotice { id }));
@@ -825,20 +761,18 @@ impl WindowView {
             Some(Source::Local(id)) => {
                 self.toasts.remove_local(id);
             }
-            Some(Source::Update) => {
-                if let Some(u) = &mut self.update {
-                    u.dismissed = true;
-                }
-                self.update_changed(cx);
-            }
-            Some(Source::UpdateCheck) => {
-                self.update_check = None;
-                self.update_changed(cx);
-            }
+            Some(Source::Update | Source::UpdateCheck) => self.dismiss_update(),
             None => {}
         }
         self.compose();
         cx.notify();
+    }
+
+    /// Closes the update toast shown (`dismiss_update`) in the engine.
+    fn dismiss_update(&self) {
+        if let Some(engine) = &self.engine {
+            drop(engine.action(EngineAction::DismissUpdate));
+        }
     }
 
     /// A swipe to the right from the leading edge (iOS): Back, as the
@@ -852,30 +786,32 @@ impl WindowView {
         }
     }
 
-    /// Back (`go_back`) does something (`$.view.nav.can_go_back`): a
-    /// session is open, and it has a listed parent session or the window
-    /// is compact (the list is in the drawer, not beside the session).
-    fn can_go_back(&self) -> bool {
-        self.current_session().is_some() && (self.header.parent.is_some() || self.compact)
-    }
-
-    /// Back (`go_back`): shows the open session's parent session (the
-    /// listed session it was started from), sliding the page out to the
-    /// right in a compact window; without one, shows the session list: a
-    /// compact window opens its drawer, a wide one shows the list beside
-    /// the session already and does nothing.
+    /// Back (`go_back`): the engine shows the open session's parent
+    /// session (the listed session it was started from), and a compact
+    /// window slides the page out to the right; without one, a compact
+    /// window opens its drawer (the list), a wide one shows the list
+    /// beside the session already and does nothing.
     pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
-        if self.current_session().is_none() {
+        let Some(open) = self.current_session() else {
+            return;
+        };
+        if self.header.parent.is_none() {
+            if self.compact {
+                self.open_drawer(cx);
+                self.compose();
+                cx.notify();
+            }
             return;
         }
-        if let Some(parent) = self.header.parent.clone() {
-            self.arm_move(Move::Pop);
-            self.open_session(parent, cx);
-        } else if self.compact {
-            self.open_drawer(cx);
-        }
-        self.compose();
-        cx.notify();
+        self.arm_move(Move::Pop);
+        self.send_action(
+            babysit_app_core::engine::Action::GoBack {
+                host: open.host,
+                id: open.id,
+            },
+            actions::Then::Nothing,
+            cx,
+        );
     }
 
     /// Reads the accent color again and applies it when it changed: the
@@ -1011,92 +947,42 @@ impl WindowView {
         }
     }
 
-    /// Sets the text size of the window (the Mac's), remeasures the lists
-    /// and saves it.
-    pub fn set_text_size(&mut self, size: TextSize, window: &mut Window, cx: &mut Context<Self>) {
-        if size == TextSize::global(cx) {
+    /// The style follows the engine's settings (`$.app.settings`): the text
+    /// size (the Mac's), the text scale (the iOS app's) and the fonts,
+    /// those installed. The lists are measured again when they change.
+    fn apply_settings(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let settings = self.header.app.settings.clone();
+        if self.applied.as_ref() == Some(&settings) {
             return;
         }
-        style::set_text_size(size, cx);
-        self.settings.text_size = Some(size);
-        self.remeasure_lists();
-        self.save_settings();
-        self.compose();
-        window.refresh();
-        cx.notify();
-    }
-
-    /// One text size step (`make_text_bigger`, `make_text_smaller`,
-    /// `make_text_normal_size`; ⌘+ / ⌘- / ⌘0): the text size on the Mac,
-    /// the text scale on iOS.
-    pub(super) fn step_text_size(
-        &mut self,
-        step: TextStep,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if cfg!(target_os = "ios") {
-            let scale = self.settings.text_scale;
-            let next = match step {
-                TextStep::Bigger => next_text_scale(scale.0, true).map_or(scale, TextScale),
-                TextStep::Smaller => next_text_scale(scale.0, false).map_or(scale, TextScale),
-                TextStep::Normal => TextScale::default(),
-            };
-            self.set_text_scale(next, window, cx);
-        } else {
-            let size = TextSize::global(cx);
-            let next = match step {
-                TextStep::Bigger => size.bigger(),
-                TextStep::Smaller => size.smaller(),
-                TextStep::Normal => TextSize::default(),
-            };
-            self.set_text_size(next, window, cx);
-        }
-    }
-
-    /// Uses `family` (`None`: the system's) for the text of `role` and
-    /// saves it. A family that is not installed is the system's.
-    pub(super) fn set_font(
-        &mut self,
-        role: FontRole,
-        family: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match role {
-            FontRole::Ui => self.settings.ui_font = family,
-            FontRole::Mono => self.settings.mono_font = family,
-        }
-        self.apply_fonts(cx);
-        self.remeasure_lists();
-        self.save_settings();
-        self.compose();
-        window.refresh();
-        cx.notify();
-    }
-
-    /// The style uses the settings' fonts, those installed.
-    fn apply_fonts(&mut self, cx: &mut Context<Self>) {
-        let (ui, mono) = (
-            self.settings.ui_font.as_deref(),
-            self.settings.mono_font.as_deref(),
-        );
-        if (ui.is_some() || mono.is_some()) && self.font_families.is_none() {
-            self.font_families = Some(Rc::new(style::font_families(cx)));
+        style::set_text_size(TextSize(f32::from(settings.text_size)), cx);
+        style::set_text_scale(TextScale(settings.text_scale), cx);
+        let fonts_chosen = settings.ui_font.is_some() || settings.mono_font.is_some();
+        if fonts_chosen && self.font_families.is_none() {
+            self.list_fonts(cx);
         }
         style::set_fonts(
-            ui,
-            mono,
+            settings.ui_font.as_deref(),
+            settings.mono_font.as_deref(),
             self.font_families.as_deref().map_or(&[], Vec::as_slice),
             cx,
         );
+        self.applied = Some(settings);
+        self.remeasure_lists();
+        if let Some(window) = window {
+            window.refresh();
+        }
     }
 
-    /// Writes the settings to `settings_file`, if there is one.
-    fn save_settings(&self) {
-        if let Some(path) = &self.settings_file {
-            crate::settings::save(path, &self.settings);
-        }
+    /// Lists the installed font families again (the Settings sheet's
+    /// choices) and tells the engine. The style uses a chosen font
+    /// installed since.
+    pub(super) fn list_fonts(&mut self, cx: &mut Context<Self>) {
+        let fonts = Rc::new(style::font_families(cx));
+        self.report(Report::Fonts(fonts.to_vec()));
+        self.font_families = Some(fonts);
+        // Applied again with the fonts listed now.
+        self.applied = None;
     }
 
     /// Every list's rows are measured again (the text size changed).
@@ -1107,56 +993,6 @@ impl WindowView {
                 entry.state.remeasure_items(0..n);
             }
         }
-    }
-
-    /// Applies the settings saved in `path` (before the first render) and
-    /// saves them there when they change. `legacy_text_size` is the text
-    /// size an older app kept in `window.json`: it is the text size when
-    /// `path` has none, and is saved there.
-    pub fn keep_settings(
-        &mut self,
-        path: PathBuf,
-        legacy_text_size: Option<f32>,
-        cx: &mut Context<Self>,
-    ) {
-        let mut settings = crate::settings::load(&path);
-        let migrated = settings.text_size.is_none() && legacy_text_size.is_some();
-        if migrated {
-            settings.text_size = legacy_text_size.map(TextSize::clamped);
-        }
-        self.settings_file = Some(path);
-        if let Some(size) = settings.text_size {
-            style::set_text_size(size, cx);
-        }
-        settings.text_size = Some(TextSize::global(cx));
-        style::set_text_scale(settings.text_scale, cx);
-        self.settings = settings;
-        self.apply_fonts(cx);
-        if migrated {
-            self.save_settings();
-        }
-        self.remeasure_lists();
-        self.compose();
-    }
-
-    /// Sets the text scale (`set_text_scale`), remeasures the lists and
-    /// saves it.
-    pub(super) fn set_text_scale(
-        &mut self,
-        scale: TextScale,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if scale == self.settings.text_scale {
-            return;
-        }
-        self.settings.text_scale = scale;
-        style::set_text_scale(scale, cx);
-        self.remeasure_lists();
-        self.save_settings();
-        self.compose();
-        window.refresh();
-        cx.notify();
     }
 
     fn env(&self, cx: &App) -> Env {
@@ -1286,15 +1122,19 @@ impl Render for WindowView {
             // The app menu's update items are enabled only while these
             // are handled (macOS asks GPUI whether an action is available).
             .when(self.can_apply_update(), |d| {
-                d.on_action(cx.listener(|v, _: &RestartToUpdate, _, cx| v.apply_update(cx)))
+                d.on_action(cx.listener(|v, _: &RestartToUpdate, _, cx| {
+                    v.send_action(EngineAction::ApplyUpdate, actions::Then::Nothing, cx)
+                }))
             })
             .when(self.can_check_for_updates(), |d| {
-                d.on_action(cx.listener(|v, _: &CheckForUpdates, _, cx| v.check_for_updates(cx)))
+                d.on_action(cx.listener(|v, _: &CheckForUpdates, _, cx| {
+                    v.send_action(EngineAction::CheckForUpdates, actions::Then::Nothing, cx)
+                }))
             })
             .on_action(cx.listener(|v, _: &OpenSettings, window, cx| {
                 // Nothing while another sheet is shown (as a definition's
                 // key).
-                if v.modal_shown(cx) && !v.settings_open {
+                if v.modal_shown(cx) && v.header.app.sheet.as_deref() != Some("settings") {
                     return;
                 }
                 let action = ActionProp::Valid(ActionSpec::ShowSettings {});

@@ -12,8 +12,8 @@ use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
 
+use super::WindowView;
 use super::stack::Move;
-use super::{RenameTarget, TextStep, WindowView};
 
 /// What to do when the engine answers an action.
 pub(super) enum Then {
@@ -42,6 +42,8 @@ pub(super) enum Then {
     ReapplyWidgets,
     /// A list's `on_reach_start` action was answered.
     ReachedStart(String),
+    /// A sheet was asked to open (again).
+    SheetOpened,
 }
 
 impl WindowView {
@@ -164,6 +166,10 @@ impl WindowView {
             return self.set_local_notice("no engine: actions do nothing here", cx);
         };
         let reply = engine.action(action);
+        #[cfg(test)]
+        {
+            self.in_flight.0 += 1;
+        }
         let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let result = reply.await;
@@ -183,6 +189,13 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        {
+            self.in_flight.0 -= 1;
+            if let Some(rev) = result.as_ref().ok().and_then(|r| r["rev"].as_u64()) {
+                self.in_flight.1 = self.in_flight.1.max(rev);
+            }
+        }
         match (then, result) {
             (Then::PromptSent { input, state, text }, result) => {
                 self.prompts_in_flight.remove(&input);
@@ -244,6 +257,10 @@ impl WindowView {
                     entry.reach_answered(rev, self.rev);
                 }
             }
+            (Then::SheetOpened, Ok(r)) => {
+                let rev = r["rev"].as_u64().unwrap_or(0);
+                self.sheet_answered(rev, window, cx);
+            }
             _ => {}
         }
     }
@@ -288,17 +305,20 @@ impl WindowView {
             Ok(Resolved::Engine(action)) => action,
         };
         let then = match &action {
-            // Starting or renaming closes its sheet.
-            Action::NewSession { .. } => {
-                self.new_session = None;
-                self.sheet_closed(window, cx);
-                Then::Nothing
+            // A sheet opened again starts again (its field, its selects),
+            // even if it was open.
+            Action::BeginNewSession { .. }
+            | Action::BeginRename { .. }
+            | Action::BeginRenameHost { .. } => Then::SheetOpened,
+            // The Settings sheet lists the installed fonts again, so a
+            // font installed since is there (and a chosen one that was
+            // missing is used now).
+            Action::ShowSettings => {
+                self.list_fonts(cx);
+                Then::SheetOpened
             }
-            Action::RenameSession { .. } | Action::RenameHost { .. } => {
-                self.rename_target = None;
-                self.sheet_closed(window, cx);
-                Then::Nothing
-            }
+            // Back: the window slides the page or opens its drawer.
+            Action::GoBack { .. } => return self.go_back(cx),
             // A session opened from within the one shown (a child's row),
             // not from the list in the drawer: a push.
             Action::OpenSession { .. } => {
@@ -335,46 +355,8 @@ impl WindowView {
     ) {
         match action {
             LocalAction::SendPrompt { input } => self.send_prompt(&input, cx),
-            LocalAction::BeginNewSession { host, given } => {
-                self.begin_new_session(host, given, window, cx)
-            }
-            LocalAction::CancelNewSession => {
-                self.new_session = None;
-                self.sheet_closed(window, cx);
-                cx.notify();
-            }
-            LocalAction::BeginRename { session, title } => {
-                self.begin_rename(RenameTarget::Session { session, title }, window, cx)
-            }
-            LocalAction::BeginRenameHost { host, label } => {
-                self.begin_rename(RenameTarget::Host { host, label }, window, cx)
-            }
-            LocalAction::CancelRename => {
-                self.rename_target = None;
-                self.sheet_closed(window, cx);
-                cx.notify();
-            }
-            LocalAction::ShowSettings => self.show_settings(window, cx),
-            LocalAction::HideSettings => {
-                self.settings_open = false;
-                self.sheet_closed(window, cx);
-                cx.notify();
-            }
-            LocalAction::MakeTextBigger => self.step_text_size(TextStep::Bigger, window, cx),
-            LocalAction::MakeTextSmaller => self.step_text_size(TextStep::Smaller, window, cx),
-            LocalAction::MakeTextNormalSize => self.step_text_size(TextStep::Normal, window, cx),
-            LocalAction::SetTextScale { scale } => {
-                self.set_text_scale(crate::style::TextScale(scale), window, cx)
-            }
-            LocalAction::SetFont { role, family } => self.set_font(role, family, window, cx),
-            LocalAction::ApplyUpdate => self.apply_update(cx),
-            LocalAction::DismissUpdate => self.dismiss_update(cx),
             LocalAction::DismissToast { key } => self.close_toast(&key, cx),
-            LocalAction::CopyText { text } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text))
-            }
             LocalAction::AttachFiles { input } => self.attach_files(&input, window, cx),
-            LocalAction::GoBack => self.go_back(cx),
             LocalAction::ShowList => self.open_drawer(cx),
             LocalAction::HideList => self.close_drawer(cx),
         }

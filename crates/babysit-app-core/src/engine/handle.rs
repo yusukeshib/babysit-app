@@ -72,6 +72,15 @@ impl EngineHandle {
         drop(self.call(Method::Uses(uses)));
     }
 
+    /// Tells the engine what the platform found out (see
+    /// [`Method::Report`]).
+    pub fn report(
+        &self,
+        report: super::Report,
+    ) -> impl Future<Output = Result<Value, String>> + Send + 'static {
+        self.call(Method::Report(report))
+    }
+
     /// Runs an action (see [`Method::Action`]).
     pub fn action(
         &self,

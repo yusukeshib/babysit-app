@@ -94,6 +94,7 @@ pub mod patch;
 pub mod protocol;
 
 mod actions;
+mod app;
 mod atomic;
 mod cache;
 pub(crate) mod data;
@@ -103,6 +104,7 @@ mod list;
 mod mirror;
 mod open;
 mod outbox;
+pub mod platform;
 mod publish;
 mod stale;
 mod store;
@@ -132,13 +134,21 @@ pub use data::render_data;
 pub use guard::{ActionKind, ActionsData, Availability};
 pub use handle::EngineHandle;
 pub use open::{Connection, View};
+pub use platform::{AppVersion, NoPlatform, Platform, Report, SharedPlatform};
 pub use protocol::{
-    Action, EngineNotice, Event, Method, Op, Request, Response, SessionHeader, Status,
+    Action, AppHeader, EngineNotice, Event, Method, Op, Request, Response, SessionHeader, Status,
 };
 
 /// How an engine runs.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
+    /// The app the engine runs in ([`NoPlatform`] without one).
+    pub platform: Option<SharedPlatform>,
+    /// The settings an earlier app kept in its own file
+    /// (`settings.json`): used, and saved in the state file, when the
+    /// state file has none yet. Read once: the state file has them from
+    /// then on.
+    pub legacy_settings: Option<crate::ui::data::AppSettings>,
     /// Where the persisted state (filter, collapsed hosts, last session)
     /// is loaded from, and saved to unless it is read-only. `None`:
     /// defaults, not persisted.
@@ -221,6 +231,10 @@ pub struct Engine {
     transport: Option<SharedTransport>,
     /// See [`Options::observe_only`].
     observe_only: bool,
+    /// The app the engine runs in.
+    platform: SharedPlatform,
+    /// The sheets, the fonts and the app update (`$.app`).
+    app: app::AppState,
     /// The optional fields of `$` the client's definition reads.
     uses: DataUses,
     /// The session list, its hosts, the filter and the persisted state.
@@ -289,11 +303,14 @@ pub struct Engine {
 impl Engine {
     fn new(transport: Option<SharedTransport>, options: Options) -> Rc<RefCell<Self>> {
         let Options {
+            platform,
+            legacy_settings,
             state: state_file,
             store: store_dir,
             observe_only,
         } = options;
-        let (list, state_error) = SessionList::load(state_file);
+        let (mut list, state_error) = SessionList::load(state_file);
+        list.migrate_settings(legacy_settings);
         // An engine that only observes changes nothing of the app's.
         let (store, stored) = store::Store::open(store_dir.filter(|_| !observe_only));
         // Over the store's mirrors, only a small layer in memory.
@@ -307,6 +324,8 @@ impl Engine {
                 ex: Rc::new(LocalExecutor::new()),
                 transport,
                 observe_only,
+                platform: platform.unwrap_or_else(|| std::sync::Arc::new(NoPlatform)),
+                app: app::AppState::default(),
                 uses: DataUses::ALL,
                 list,
                 pollers: Vec::new(),
@@ -389,10 +408,34 @@ impl Engine {
                 self.done(reply, Ok(json!({})));
             }
             Method::Action(a) => self.action(a, reply),
+            Method::Report(r) => {
+                self.report(r);
+                self.done(reply, Ok(json!({})));
+            }
         }
     }
 
     fn action(&mut self, action: Action, #[allow(unused_mut)] mut reply: Reply) {
+        // A host the definition gave starts a session there at once where
+        // the platform says so: it is `new_session`, with its guard.
+        if let Action::BeginNewSession {
+            host: Some(host),
+            given: true,
+        } = &action
+            && self.platform.starts_given_host_at_once()
+        {
+            let host = host.clone();
+            return self.action(Action::NewSession { host }, reply);
+        }
+        // The action that confirms a sheet closes it as it is taken (as
+        // the window closed it on sending): the outcome is a notice.
+        match &action {
+            Action::NewSession { .. } => self.close_sheet(&["new_session"]),
+            Action::RenameSession { .. } | Action::RenameHost { .. } => {
+                self.close_sheet(&["rename", "rename_host"])
+            }
+            _ => {}
+        }
         let kind = action.kind();
         // Any other action cancels a Stop waiting for confirmation; loading
         // earlier output, a change of the network and writing the store are
@@ -407,6 +450,24 @@ impl Engine {
                 | Action::NetworkChanged
                 | Action::Flush
                 | Action::DismissNotice { .. }
+                // The app's own state, which a Stop's confirmation does
+                // not depend on.
+                | Action::BeginNewSession { .. }
+                | Action::CancelNewSession
+                | Action::BeginRename { .. }
+                | Action::BeginRenameHost { .. }
+                | Action::CancelRename
+                | Action::ShowSettings
+                | Action::HideSettings
+                | Action::MakeTextBigger
+                | Action::MakeTextSmaller
+                | Action::MakeTextNormalSize
+                | Action::SetTextScale { .. }
+                | Action::SetFont { .. }
+                | Action::CheckForUpdates
+                | Action::ApplyUpdate
+                | Action::DismissUpdate
+                | Action::CopyText { .. }
         ) {
             self.cancel_pending_stop();
         }
@@ -549,6 +610,76 @@ impl Engine {
             }),
             Action::SetView { view, .. } => self.set_view(view),
             Action::LoadEarlier { .. } => return self.load_earlier(reply),
+            Action::GoBack { .. } => {
+                if let Some(parent) = self.go_back_target() {
+                    self.open_session(parent);
+                }
+                Ok(())
+            }
+            Action::BeginNewSession { host, .. } => {
+                self.open_sheet(app::Sheet::NewSession { host });
+                Ok(())
+            }
+            Action::BeginRename { host, id, title } => {
+                self.open_sheet(app::Sheet::Rename {
+                    session: SessionRef::new(host, id),
+                    title,
+                });
+                Ok(())
+            }
+            Action::BeginRenameHost { host, label } => {
+                self.open_sheet(app::Sheet::RenameHost { host, label });
+                Ok(())
+            }
+            Action::ShowSettings => {
+                self.open_sheet(app::Sheet::Settings);
+                Ok(())
+            }
+            Action::CancelNewSession => {
+                self.close_sheet(&["new_session"]);
+                Ok(())
+            }
+            Action::CancelRename => {
+                self.close_sheet(&["rename", "rename_host"]);
+                Ok(())
+            }
+            Action::HideSettings => {
+                self.close_sheet(&["settings"]);
+                Ok(())
+            }
+            Action::MakeTextBigger => {
+                self.step_text_size(Some(true));
+                Ok(())
+            }
+            Action::MakeTextSmaller => {
+                self.step_text_size(Some(false));
+                Ok(())
+            }
+            Action::MakeTextNormalSize => {
+                self.step_text_size(None);
+                Ok(())
+            }
+            Action::SetTextScale { scale } => self.set_text_scale(scale),
+            Action::SetFont { role, family } => {
+                self.set_font(role, family);
+                Ok(())
+            }
+            Action::CheckForUpdates => {
+                self.check_for_updates();
+                Ok(())
+            }
+            Action::ApplyUpdate => {
+                self.apply_update();
+                Ok(())
+            }
+            Action::DismissUpdate => {
+                self.dismiss_update();
+                Ok(())
+            }
+            Action::CopyText { text } => {
+                self.platform.copy_text(text);
+                Ok(())
+            }
         };
         self.done(reply, result.map(|()| json!({})));
     }

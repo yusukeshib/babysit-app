@@ -31,7 +31,7 @@ use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
 /// The top-level keys of the data model, in order (see [`Engine::key_value`]).
-pub(super) const DATA_KEYS: [&str; 19] = [
+pub(super) const DATA_KEYS: [&str; 20] = [
     "session",
     "current",
     "children",
@@ -51,6 +51,7 @@ pub(super) const DATA_KEYS: [&str; 19] = [
     "hidden_hosts",
     "deck",
     "actions",
+    "app",
 ];
 
 /// The data model of a session shown without an engine (`ui render`):
@@ -641,6 +642,7 @@ impl Engine {
             "hidden_hosts" => to_value(self.hidden_host_items()),
             "deck" => self.deck_value(),
             "actions" => to_value(self.actions_data()),
+            "app" => to_value(self.app_data()),
             other => unreachable!("`{other}` is not in DATA_KEYS"),
         }
     }
@@ -659,11 +661,18 @@ impl Engine {
             .collect();
         let listed = self.list.listed.clone();
         let list_loaded = self.list.list_loaded;
+        let app = super::AppHeader {
+            sheet: self.app.sheet.as_ref().map(|s| s.key().to_owned()),
+            settings: self.list.settings.clone(),
+            update: self.update_data(),
+            update_check: self.update_check_data(),
+        };
         let Some(open) = &self.open else {
             return SessionHeader {
                 notices,
                 listed,
                 list_loaded,
+                app,
                 ..SessionHeader::default()
             };
         };
@@ -696,6 +705,7 @@ impl Engine {
             can_load_earlier: !self.replaying() && can_load_earlier,
             notices,
             listed,
+            app,
         }
     }
 

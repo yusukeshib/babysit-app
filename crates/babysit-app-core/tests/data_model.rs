@@ -20,8 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    NavData, NewSessionData, RenameData, RenameHostData, SettingsData, Shape, TextSizeData, UiData,
-    UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
+    AppData, AppSettings, NavData, NewSessionData, RenameData, RenameHostData, SettingsData, Shape,
+    SheetsData, TextSizeData, UiData, UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage,
+    ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::{Issue, Severity};
 use common::engine_states;
@@ -31,20 +32,12 @@ use serde_json::{Value, json};
 /// here has.
 const CLIENT_KEYS: [&str; 1] = ["$.input"];
 
-/// `$.view` in the window's states: nothing open; the sheets, toasts and
-/// a failed load; an update ready, installing or failed; and Check for
-/// Updates… checking, up to date or failed.
+/// `$.view` in the window's states: nothing; toasts and a failed load;
+/// the iOS app, narrow, on the list page.
 fn view_states() -> Vec<ViewData> {
     let none = ViewData {
         toasts: Vec::new(),
-        new_session: None,
-        rename: None,
-        rename_host: None,
-        settings: None,
-        update: None,
-        update_check: None,
         ui: UiData::new(Vec::new()),
-        nav: NavData { can_go_back: false },
         touch: false,
         compact: false,
         narrow: false,
@@ -56,8 +49,7 @@ fn view_states() -> Vec<ViewData> {
         message: "missing `id`".into(),
         expected: Some("a stable string id".into()),
     };
-    let session = SessionRef::new("local", "s1");
-    let mut views = vec![
+    vec![
         none.clone(),
         ViewData {
             toasts: vec![
@@ -69,6 +61,32 @@ fn view_states() -> Vec<ViewData> {
                 })
                 .toast(),
             ],
+            ui: UiData::new(vec![issue]),
+            ..none.clone()
+        },
+        ViewData {
+            touch: true,
+            compact: true,
+            narrow: true,
+            ..none
+        },
+    ]
+}
+
+/// `$.app` in states the engine tests here do not reach: each sheet
+/// open, Back, an update ready, installing or failed, and Check for
+/// Updates… checking, up to date or failed.
+fn app_states() -> Vec<AppData> {
+    let none = AppData {
+        sheets: SheetsData::default(),
+        nav: NavData { can_go_back: false },
+        settings: AppSettings::default(),
+        update: None,
+        update_check: None,
+    };
+    let session = SessionRef::new("local", "s1");
+    let mut states = vec![AppData {
+        sheets: SheetsData {
             new_session: Some(NewSessionData::new(
                 Some("ts://h"),
                 &[HostLabels::default().item("ts://h")],
@@ -87,17 +105,21 @@ fn view_states() -> Vec<ViewData> {
                 Some("Lato"),
                 None,
             )),
-            ui: UiData::new(vec![issue]),
-            nav: NavData { can_go_back: true },
-            ..none.clone()
         },
-    ];
+        nav: NavData { can_go_back: true },
+        settings: AppSettings {
+            ui_font: Some("Lato".into()),
+            mono_font: Some("Menlo".into()),
+            ..AppSettings::default()
+        },
+        ..none.clone()
+    }];
     for stage in [
         UpdateStage::Ready,
         UpdateStage::Installing,
         UpdateStage::Failed("disk full".into()),
     ] {
-        views.push(ViewData {
+        states.push(AppData {
             update: Some(UpdateData::new("0.1.99", stage, true)),
             ..none.clone()
         });
@@ -113,40 +135,12 @@ fn view_states() -> Vec<ViewData> {
         UpdateCheckStage::UpToDate("0.1.55".into()),
         UpdateCheckStage::Failed("offline".into()),
     ] {
-        views.push(ViewData {
+        states.push(AppData {
             update_check: Some(UpdateCheckData::new(stage)),
             ..none.clone()
         });
     }
-    // The iOS app, narrow, on the list page; and its Settings sheet
-    // (the embedded fonts to choose from).
-    views.push(ViewData {
-        touch: true,
-        compact: true,
-        narrow: true,
-        ..none.clone()
-    });
-    views.push(ViewData {
-        touch: true,
-        settings: Some(SettingsData::new(
-            TextSizeData {
-                text: "150%".into(),
-                smaller: true,
-                larger: false,
-                normal: false,
-            },
-            150,
-            &[
-                "Lato".to_owned(),
-                "Noto Sans".to_owned(),
-                "Noto Sans Mono".to_owned(),
-            ],
-            Some("Lato"),
-            None,
-        )),
-        ..none.clone()
-    });
-    views
+    states
 }
 
 /// Where a value or a schema key is: `$.a.b`, `[]` for list items,
@@ -290,6 +284,11 @@ fn the_schema_matches_the_data_model() {
     let mut d = states.last().unwrap().clone();
     for view in view_states() {
         d["view"] = serde_json::to_value(view).unwrap();
+        c.value(shape(), &d, "$");
+    }
+    // `$.app` in states the engine here does not reach.
+    for app in app_states() {
+        d["app"] = serde_json::to_value(app).unwrap();
         c.value(shape(), &d, "$");
     }
     c.unseen();
