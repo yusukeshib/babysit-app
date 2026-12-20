@@ -2,6 +2,7 @@
 //! actions, the composer, the sheet, collapsibles, filter controls). The
 //! engine's behavior is tested in `babysit_app_core::engine`.
 
+use super::drawer::ListSwipe;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
@@ -5198,8 +5199,24 @@ fn the_leading_edge_swipe_moves_the_page_under_the_finger(cx: &mut TestAppContex
             .as_deref(),
         Some("s1")
     );
-    view.update(cx, |v, cx| v.swipe_on_drawer(cx));
+    // A swipe the other way on the list brings the page back under the
+    // finger.
+    let list_swipe = |cx: &mut VisualTestContext, swipe: ListSwipe| {
+        view.update(cx, |v, cx| v.list_swipe(swipe, cx));
+    };
+    list_swipe(cx, ListSwipe::Moved(0.25));
+    assert_eq!(moving(cx), Some(0.75));
+    list_swipe(cx, ListSwipe::Ended(false));
     slid(cx);
+    assert!(
+        view.read_with(cx, |v, _| v.drawer_shown()),
+        "released short"
+    );
+    list_swipe(cx, ListSwipe::Moved(0.6));
+    list_swipe(cx, ListSwipe::Ended(true));
+    slid(cx);
+    assert_eq!(moving(cx), None);
+    assert!(!view.read_with(cx, |v, _| v.drawer_shown()), "covered");
     // With a parent pushed from: off its page.
     open(cx, "s2");
     slid(cx);

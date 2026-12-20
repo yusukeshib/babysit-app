@@ -1,11 +1,12 @@
-//! Closes the session list drawer (an iPhone) with a swipe toward the
-//! leading edge on it. GPUI's iOS platform turns a drag into scrolling and
-//! does not deliver the mouse up an element-level swipe would need, so the
-//! app puts UIKit's pan recognizer on the window's view. It does not cancel
-//! or delay the view's touches: the list still scrolls and its rows still
-//! take taps; a pan that ends mostly horizontal, toward the leading edge,
-//! and far or fast enough closes the drawer (nothing happens while it is
-//! not open).
+//! Covers the shown session list (an iPhone) again with a swipe toward the
+//! leading edge on it: the page follows the finger back over the list.
+//! GPUI's iOS platform turns a drag into scrolling and does not deliver
+//! the mouse up an element-level swipe would need, so the app puts UIKit's
+//! pan recognizer on the window's view. It does not cancel or delay the
+//! view's touches: the list still scrolls and its rows still take taps; a
+//! pan that goes mostly horizontal, toward the leading edge, moves the
+//! page, and one released far or fast enough covers the list (nothing
+//! happens while it is not shown).
 //!
 //! It recognizes alongside every other recognizer on the view (its
 //! delegate allows it): UIKit otherwise lets only one recognizer have a
@@ -25,7 +26,7 @@ use objc2_ui_kit::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::window::WindowView;
+use crate::window::{ListSwipe as Swipe, WindowView};
 
 /// A swipe that ends faster than this (points per second, toward the
 /// leading edge) closes the drawer.
@@ -36,11 +37,13 @@ const COMMIT_PROGRESS: f64 = 0.3;
 /// up or down (a scroll of the list is not a swipe).
 const HORIZONTAL: f64 = 2.;
 
-/// Closes the drawer.
-type Sink = Box<dyn Fn()>;
+/// Takes the swipe's steps.
+type Sink = Box<dyn Fn(Swipe)>;
 
 struct Ivars {
     sink: Sink,
+    /// The pan went horizontal toward the leading edge: it is a swipe.
+    swiping: std::cell::Cell<bool>,
 }
 
 define_class!(
@@ -55,8 +58,30 @@ define_class!(
     impl ListSwipeTarget {
         #[unsafe(method(handleSwipe:))]
         fn handle_swipe(&self, recognizer: &UIPanGestureRecognizer) {
-            if commits(recognizer) {
-                (self.ivars().sink)();
+            let ivars = self.ivars();
+            match recognizer.state() {
+                UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
+                    let Some((progress, horizontal)) = measure(recognizer) else {
+                        return;
+                    };
+                    // A vertical start is a scroll of the list, to its end.
+                    if !ivars.swiping.get() {
+                        if !horizontal || progress <= 0. {
+                            return;
+                        }
+                        ivars.swiping.set(true);
+                    }
+                    (ivars.sink)(Swipe::Moved(progress.max(0.) as f32));
+                }
+                UIGestureRecognizerState::Ended if ivars.swiping.replace(false) => {
+                    (ivars.sink)(Swipe::Ended(commits(recognizer)));
+                }
+                UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed
+                    if ivars.swiping.replace(false) =>
+                {
+                    (ivars.sink)(Swipe::Ended(false));
+                }
+                _ => {}
             }
         }
     }
@@ -78,7 +103,10 @@ define_class!(
 
 impl ListSwipeTarget {
     fn new(mtm: MainThreadMarker, sink: Sink) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Ivars { sink });
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            sink,
+            swiping: std::cell::Cell::new(false),
+        });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
     }
@@ -89,26 +117,36 @@ thread_local! {
     static TARGETS: RefCell<Vec<Retained<ListSwipeTarget>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Whether the pan just ended as a swipe toward the leading edge.
-fn commits(recognizer: &UIPanGestureRecognizer) -> bool {
-    if recognizer.state() != UIGestureRecognizerState::Ended {
-        return false;
-    }
-    let Some(view) = recognizer.view() else {
-        return false;
-    };
-    // Toward the leading edge: left, or right in a right-to-left layout.
-    let direction = if view.effectiveUserInterfaceLayoutDirection()
-        == UIUserInterfaceLayoutDirection::RightToLeft
-    {
+/// How far the pan went toward the leading edge, as a share of the width,
+/// and whether it went mostly across.
+fn measure(recognizer: &UIPanGestureRecognizer) -> Option<(f64, bool)> {
+    let view = recognizer.view()?;
+    let direction = leading(&view);
+    let translation = recognizer.translationInView(Some(&view));
+    let width = view.bounds().size.width.max(1.);
+    Some((
+        translation.x * direction / width,
+        translation.x.abs() >= translation.y.abs() * HORIZONTAL,
+    ))
+}
+
+/// The direction toward the leading edge: left (-1), or right in a
+/// right-to-left layout.
+fn leading(view: &UIView) -> f64 {
+    if view.effectiveUserInterfaceLayoutDirection() == UIUserInterfaceLayoutDirection::RightToLeft {
         1.
     } else {
         -1.
-    };
-    let translation = recognizer.translationInView(Some(&view));
-    if translation.x.abs() < translation.y.abs() * HORIZONTAL {
-        return false;
     }
+}
+
+/// Whether the pan ended far or fast enough toward the leading edge.
+fn commits(recognizer: &UIPanGestureRecognizer) -> bool {
+    let Some(view) = recognizer.view() else {
+        return false;
+    };
+    let direction = leading(&view);
+    let translation = recognizer.translationInView(Some(&view));
     let width = view.bounds().size.width.max(1.);
     let progress = translation.x * direction / width;
     let velocity = recognizer.velocityInView(Some(&view)).x * direction;
@@ -118,7 +156,7 @@ fn commits(recognizer: &UIPanGestureRecognizer) -> bool {
 }
 
 /// Puts the pan recognizer on `window`'s view: a swipe toward the leading
-/// edge closes `view`'s list drawer.
+/// edge covers `view`'s shown list with the page.
 pub fn install(window: &mut Window, view: Entity<WindowView>, cx: &mut App) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -133,9 +171,9 @@ pub fn install(window: &mut Window, view: Entity<WindowView>, cx: &mut App) {
     let weak = view.downgrade();
     let target = ListSwipeTarget::new(
         mtm,
-        Box::new(move || {
+        Box::new(move |swipe| {
             async_cx.update(|cx| {
-                let _ = weak.update(cx, |v, cx| v.swipe_on_drawer(cx));
+                let _ = weak.update(cx, |v, cx| v.list_swipe(swipe, cx));
             });
         }),
     );

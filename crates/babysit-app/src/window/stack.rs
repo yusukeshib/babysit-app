@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use babysit_app_core::engine::Action;
 use babysit_app_core::transport::SessionRef;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
@@ -372,10 +373,13 @@ impl WindowView {
                 env,
                 cx,
             );
+            // No shield while it follows the finger: the swipe's end goes to
+            // the element under it, the window's.
+            let tracking = matches!(drag.phase, DragPhase::Tracking { .. });
             return frame
                 .child(under(parent, 1. - moved))
                 .child(current.left(width * moved).shadow_lg())
-                .child(shield())
+                .when(!tracking, |f| f.child(shield()))
                 .bg(p.content)
                 .into_any_element();
         }

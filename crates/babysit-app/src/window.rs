@@ -87,6 +87,8 @@ use toasts::{Source, Toasts};
 use update_offer::Updates;
 
 pub use downloads::Download;
+#[cfg_attr(not(target_os = "ios"), allow(unused_imports))]
+pub(crate) use drawer::ListSwipe;
 pub use keys::{CheckForUpdates, Quit, bind_keys, set_menus};
 use widgets::ItemInput;
 pub use widgets::OptionSelect;
@@ -793,7 +795,11 @@ impl WindowView {
     /// ([`Self::swipe_from_leading_edge`]).
     fn back_gesture(&mut self, phase: BackGesturePhase, progress: f32, cx: &mut Context<Self>) {
         match phase {
-            BackGesturePhase::Started | BackGesturePhase::Progressed => {
+            // UIKit asks whether the swipe may begin for any touch at the
+            // edge, and ends no swipe that then never began: only a
+            // swipe that moves takes the page.
+            BackGesturePhase::Started => {}
+            BackGesturePhase::Progressed => {
                 if self.drawer_drag_allowed(cx) {
                     self.drag_drawer(progress, cx);
                 } else if self.stack_drag_allowed(cx) {
@@ -1262,7 +1268,7 @@ impl Render for WindowView {
                 let page = self.render_page(page, &env, window, cx);
                 self.render_page_layer(page, band, bottom, window, cx)
             })
-            .children(self.render_drawer_shield(cx))
+            .children(self.render_drawer_shield())
             .children(
                 self.preview
                     .as_ref()

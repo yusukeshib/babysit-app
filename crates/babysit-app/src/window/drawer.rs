@@ -54,6 +54,16 @@ enum Phase {
     Moving { from: f32, to: f32, start: Instant },
 }
 
+/// A step of the swipe toward the leading edge on the shown list.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) enum ListSwipe {
+    /// The finger went this share of the width toward the leading edge.
+    Moved(f32),
+    /// Released: covers the list (`true`) or uncovers it again.
+    Ended(bool),
+}
+
 /// The list's state; `generation` counts moves, so a later one's end does
 /// not end an earlier one.
 #[derive(Clone, Copy, Debug, Default)]
@@ -95,12 +105,43 @@ impl WindowView {
         self.move_drawer(from, 1., cx);
     }
 
-    /// A swipe toward the leading edge (iOS, see `ios_list_swipe.rs`):
-    /// covers the shown list again, unless a sheet or menu is over it.
-    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    /// A swipe toward the leading edge, released at once: covers the shown
+    /// list again, unless a sheet or menu is over it.
+    #[cfg(test)]
     pub(crate) fn swipe_on_drawer(&mut self, cx: &mut Context<Self>) {
         if self.drawer.phase == Phase::Open && !self.modal_shown(cx) {
             self.close_drawer(cx);
+        }
+    }
+
+    /// A step of the swipe toward the leading edge on the shown list (iOS,
+    /// see `ios_list_swipe.rs`): the page follows the finger back over the
+    /// list, unless a sheet or menu is over it, and on release slides on
+    /// over it or back off it.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) fn list_swipe(&mut self, swipe: ListSwipe, cx: &mut Context<Self>) {
+        match swipe {
+            ListSwipe::Moved(progress) => {
+                let allowed = match self.drawer.phase {
+                    Phase::Open => {
+                        self.compact && self.current_session().is_some() && !self.modal_shown(cx)
+                    }
+                    Phase::Dragging { .. } => true,
+                    _ => false,
+                };
+                if !allowed {
+                    return;
+                }
+                if cx.reduce_motion() {
+                    // Covers it once released.
+                    self.drawer.phase = Phase::Dragging { progress: 1. };
+                    return;
+                }
+                self.drag_drawer(1. - progress, cx);
+            }
+            ListSwipe::Ended(cover) => {
+                self.release_drawer(!cover, cx);
+            }
         }
     }
 
@@ -167,8 +208,8 @@ impl WindowView {
         cx.notify();
     }
 
-    /// The leading edge swipe on the page was released: on to the list
-    /// (`commit`), or back over it. Whether it was dragging the page.
+    /// The swipe moving the page was released: on to the list
+    /// (`commit`), or over it. Whether it was dragging the page.
     pub(super) fn release_drawer(&mut self, commit: bool, cx: &mut Context<Self>) -> bool {
         let Phase::Dragging { progress } = self.drawer.phase else {
             return false;
@@ -337,9 +378,11 @@ impl WindowView {
         )
     }
 
-    /// Nothing takes a tap while the page moves over the list.
-    pub(super) fn render_drawer_shield(&self, cx: &App) -> Option<AnyElement> {
-        (self.compact && self.drawer_position(cx).is_some()).then(|| {
+    /// Nothing takes a tap while the page slides over the list. Not while
+    /// it follows the swipe: the swipe's end goes to the element under the
+    /// finger, the window's, which the shield would hide.
+    pub(super) fn render_drawer_shield(&self) -> Option<AnyElement> {
+        (self.compact && matches!(self.drawer.phase, Phase::Moving { .. })).then(|| {
             div()
                 .id("drawer-slide-shield")
                 .absolute()
