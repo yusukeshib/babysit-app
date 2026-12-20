@@ -47,6 +47,8 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   (`$.actions`), and actions on the open session name it with `host` and
   `id` and are refused for another one. The result is the engine's,
   `{"rev": n, ...}`: revision `n` shows the action's effect.
+  `send_prompt`, `cancel_outbox` and `retry_outbox` also take a session
+  that is not open (see Sessions that are not open).
 - `state {path?: string, min_rev?: n}`: the data model `$` with every field,
   or the value at `path` (`$`, then `.key` and `[index]` segments, as in UI
   definitions; a missing value is `null`). With `min_rev`, the answer waits
@@ -127,6 +129,43 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   app: brings the window forward and, with `session`, opens it as a
   `babysit://` link from outside would (the human's action).
 
+### Sessions that are not open
+
+`send_prompt`, `cancel_outbox` and `retry_outbox` take any session, open
+or not; `rename_session` and `stop_session` always did. The live commands
+(`abort`, `dequeue`, `set_model`, `set_thinking`, `send_rpc`),
+`answer_dialog` and the view's actions (`set_view`, `load_earlier`,
+`go_back`) stay the open session's.
+
+- For the open session, nothing changed: the composer's path, steering,
+  and the outbox entry that leaves once the agent's answer accepts it.
+- For another one, the engine checks that session's list row (the one
+  `$.sessions` is made from), not `$.actions`: it must be listed, be an
+  agent the app controls (not read-only: a process, or an agent behind a
+  wrapper), not have ended, and its babysit must take `send --key`; the
+  engine must have a transport and do more than observe. The prompt is
+  queued in the outbox in the row's agent's format and sent with
+  `babysit send --key`; nothing opens or attaches, and the human's view
+  does not change. Its entry leaves once written: the agent's answer is
+  not read for a session that is not open, so written is as far as it is
+  followed. A prompt too long for one argument (100 KiB of JSON) is
+  refused (there is no live path): open the session first.
+- Refusals say why, e.g. `nope on local is not in the session list:
+  prompt not sent`, `p1 on local is read-only (process): the app does
+  not write to it: prompt not sent`, `s3 on local ended (...): prompt
+  not sent`. A refused prompt is also a warning notice.
+- `$.actions` does not depend on an action's arguments, except here:
+  `$.actions.send_prompt`, `cancel_outbox` and `retry_outbox` speak of
+  the open session (what the composer and its outbox list offer). Named
+  another session, these actions may run while `$.actions` says no (no
+  session is open, say), or be refused while it says yes.
+- `$.outbox` lists every session's outbox entries, in the order they
+  were queued, each with `host` and `id` besides the fields of
+  `$.session.outbox` (`key`, `kind`, `state`, `text`, `can_cancel`,
+  `can_retry`, ...). It is built only for clients that read it: the
+  socket's clients get it (as every field) unless their `uses` leave it
+  out (`{"outbox": false}`); the window's definition does not read it.
+
 ### Notices
 
 An agent's action that changes what the human sees (`open_session`,
@@ -134,5 +173,6 @@ An agent's action that changes what the human sees (`open_session`,
 `begin_rename`, `begin_rename_host`, `show_settings`, `new_session`,
 `stop_session`, `rename_session`, `rename_host`, `send_prompt`, `abort`)
 shows an info notice in `$.deck.notices` once it succeeds, for example
-`pi 01512bb8: opened 4f39 on local`. A failed action shows its failure as
+`pi 01512bb8: opened 4f39 on local`, also for a prompt to a session that is
+not open (`... : sent a prompt to 4f39 on local`). A failed action shows its failure as
 the window's actions do.

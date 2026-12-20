@@ -630,7 +630,11 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   followed was last followed with it. An entry is `queued`,
   `sending`, `sent` (written to pi's stdin) or `failed`, shown in
   `$.session.outbox` (the default definition lists them above the
-  composer, with Cancel and Retry). It leaves when pi's response to its
+  composer, with Cancel and Retry), and every session's in `$.outbox`
+  (for the clients that read it). `send_prompt` naming a session that is
+  not open queues its prompt as that session's list row says (a listed,
+  controlled session whose row has not ended; see docs/control.md), and
+  the entry leaves once written. It leaves when pi's response to its
   id accepts it (pi's own user message replaces it), when it is
   cancelled, or, written, when that can no longer be seen: an answer (pi
   does not answer one), and a prompt of a session switched away from or

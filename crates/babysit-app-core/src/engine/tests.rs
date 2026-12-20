@@ -4876,6 +4876,8 @@ fn pi_run_directly_is_controlled_with_or_without_a_parent() {
 /// Actions on the open session name it; one that names another session is
 /// refused (the window may not know yet that another one was opened),
 /// without a notice: it belongs to a session that is no longer shown.
+/// (`send_prompt` is not one: any session takes it, see
+/// `a_prompt_goes_to_a_session_that_is_not_open`.)
 #[test]
 fn session_actions_must_name_the_open_session() {
     let fake = Fake::new();
@@ -4884,7 +4886,6 @@ fn session_actions_must_name_the_open_session() {
     deck.inject(vec![Update::Synced, line(json!({"type": "agent_start"}))]);
     for a in [
         json!({"name": "abort", "host": "local", "id": "s2"}),
-        json!({"name": "send_prompt", "host": "local", "id": "s2", "text": "hi"}),
         json!({"name": "send_rpc", "host": "local", "id": "s2", "rpc": {"type": "get_state"}}),
         json!({"name": "set_view", "host": "local", "id": "s2", "view": "transcript"}),
         json!({"name": "load_earlier", "host": "ts://h1", "id": "s1"}),
@@ -9773,4 +9774,236 @@ fn a_preview_offers_what_the_app_would() {
         assert!(!can_abort(&d));
         assert_eq!(d["actions"]["set_model"]["enabled"], false);
     }
+}
+
+// -- Outbox actions for sessions that are not open ---------------------------
+
+impl Deck {
+    /// Runs `action` as agent `name`.
+    fn act_as(&self, name: &str, action: Value) -> Result<Value, String> {
+        let action: Action = serde_json::from_value(action).unwrap();
+        futures::executor::block_on(
+            self.h
+                .call_as(super::Actor::Agent(name.to_owned()), Method::Action(action)),
+        )
+    }
+}
+
+/// An agent sends a prompt to a session that is not open: it goes through
+/// the outbox (`babysit send --key`), shows in `$.outbox` and leaves once
+/// written; the open session, the human's view, stays as it was, and a
+/// notice names the agent.
+#[test]
+fn a_prompt_goes_to_a_session_that_is_not_open() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let before = deck.data();
+    fake.hold_sends(true);
+    deck.act_as(
+        "lead",
+        json!({"name": "send_prompt", "host": "local", "id": "s2", "text": "hello s2"}),
+    )
+    .unwrap();
+    // Queued for s2, in `$.outbox` (with its session), not in the open
+    // session's.
+    let d = deck.wait_data("the entry", |d| d["outbox"][0]["id"] == "s2");
+    let entry = &d["outbox"][0];
+    assert_eq!(entry["host"], "local");
+    assert_eq!(entry["text"], "hello s2");
+    assert_eq!(entry["kind"], "prompt");
+    assert_eq!(d["session"]["outbox"], json!([]));
+    assert_eq!(d["session"]["id"], "s1");
+    assert_eq!(d["current"]["items"], before["current"]["items"]);
+    assert_eq!(
+        d["deck"]["notices"][0]["text"],
+        "lead: sent a prompt to s2 on local"
+    );
+    assert_eq!(d["deck"]["notices"][0]["level"], "info");
+    fake.hold_sends(false);
+    deck.wait("the keyed send", |f| {
+        f.keyed
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(s, _, _)| s.id == "s2")
+    });
+    let prompts: Vec<Value> = fake.log(|l| {
+        l.writes
+            .iter()
+            .filter(|(s, v)| s.id == "s2" && v["type"] == "prompt")
+            .map(|(_, v)| v.clone())
+            .collect()
+    });
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["message"], "hello s2");
+    assert_eq!(prompts[0]["streamingBehavior"], "steer");
+    // Written: it leaves (no answer of pi is read for s2).
+    deck.wait_data("the entry left", |d| d["outbox"] == json!([]));
+    assert_eq!(deck.data()["session"]["id"], "s1");
+    // Nothing attached to s2.
+    assert!(
+        fake.log(|l| l.attaches.iter().all(|s| s.id != "s2")),
+        "s2 attached"
+    );
+}
+
+/// What a session that is not open does not take is refused, saying why;
+/// the live commands stay the open session's.
+#[test]
+fn a_prompt_to_a_session_that_is_not_open_is_refused_by_its_row() {
+    let fake = claude_fake();
+    fake.put_row(json!({"id": "s3", "host": "local", "state": "exited",
+        "exit_code": 0, "started_at": "2020-01-01T00:00:00Z",
+        "cmd": ["pi", "--mode", "rpc"]}));
+    fake.put_row(json!({"id": "p1", "host": "local", "state": "running",
+        "started_at": "2020-01-01T00:00:00Z", "cmd": ["sleep", "100"]}));
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    deck.open("local", "s1");
+    let prompt = |id: &str, text: &str| {
+        deck.act_as(
+            "lead",
+            json!({"name": "send_prompt", "host": "local", "id": id, "text": text}),
+        )
+        .unwrap_err()
+    };
+    let e = prompt("nope", "hi");
+    assert_eq!(
+        e,
+        "nope on local is not in the session list: prompt not sent"
+    );
+    let e = prompt("c2", "hi");
+    assert!(e.starts_with("c2 on local is read-only"), "{e}");
+    assert!(e.ends_with("prompt not sent"), "{e}");
+    let e = prompt("p1", "hi");
+    assert!(e.starts_with("p1 on local is read-only (process)"), "{e}");
+    let e = prompt("s3", "hi");
+    assert!(e.starts_with("s3 on local ended"), "{e}");
+    let e = prompt("s2", &"x".repeat(101 * 1024));
+    assert!(e.contains("too long for a session that is not open"), "{e}");
+    // Each a warning, without the agent's info notice.
+    let d = deck.data();
+    assert_eq!(d["deck"]["notices"][0]["text"], e);
+    assert_eq!(d["deck"]["notices"][0]["level"], "warning");
+    assert_eq!(d["outbox"], json!([]));
+    // A controlled Claude session takes it, in its own format.
+    deck.act_as(
+        "lead",
+        json!({"name": "send_prompt", "host": "local", "id": "c1", "text": "to claude"}),
+    )
+    .unwrap();
+    deck.wait("the claude prompt", |f| {
+        f.log(|l| {
+            l.writes
+                .iter()
+                .any(|(s, v)| s.id == "c1" && *v == claude_prompt("to claude"))
+        })
+    });
+    // The live commands and the others of the open session are refused
+    // for another one, as before.
+    for a in [
+        json!({"name": "abort", "host": "local", "id": "s2"}),
+        json!({"name": "dequeue", "host": "local", "id": "s2"}),
+        json!({"name": "set_model", "host": "local", "id": "s2", "value": "x"}),
+        json!({"name": "set_thinking", "host": "local", "id": "s2", "value": "x"}),
+        json!({"name": "send_rpc", "host": "local", "id": "s2", "rpc": {"type": "get_state"}}),
+        json!({"name": "load_earlier", "host": "local", "id": "s2"}),
+    ] {
+        let e = deck.act_as("lead", a.clone()).unwrap_err();
+        assert!(e.contains("is not the open session"), "{a}: {e}");
+    }
+    assert_eq!(deck.data()["session"]["id"], "s1");
+
+    // An engine that only observes refuses it too.
+    let fake = Fake::new();
+    let h = Engine::spawn_with(
+        SharedTransport::new(fake.clone()),
+        super::Options {
+            observe_only: true,
+            ..Default::default()
+        },
+    );
+    let deck = Deck {
+        fake: fake.clone(),
+        h,
+    };
+    deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
+    let e = deck
+        .act(json!({"name": "send_prompt", "host": "local", "id": "s2", "text": "hi"}))
+        .unwrap_err();
+    assert!(e.contains("only observes"), "{e}");
+    assert!(fake.keyed_calls().is_empty());
+}
+
+/// The entries of a session that is not open are cancelled and retried
+/// as the open session's are.
+#[test]
+fn outbox_entries_of_a_session_that_is_not_open_cancel_and_retry() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let on_s2 = |name: &str, extra: Value| {
+        let mut a = json!({"name": name, "host": "local", "id": "s2"});
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        deck.act(a)
+    };
+    // Nothing to cancel or retry yet.
+    let e = on_s2("cancel_outbox", json!({"key": "k"})).unwrap_err();
+    assert_eq!(e, "cancel_outbox: the outbox has nothing for s2 on local");
+    let e = on_s2("retry_outbox", json!({"key": "k"})).unwrap_err();
+    assert_eq!(e, "retry_outbox: no message to s2 on local failed");
+    // The first send may have been partly written: it fails, holding the
+    // second.
+    fake.script(&[SendHow::Maybe]);
+    on_s2("send_prompt", json!({"text": "first"})).unwrap();
+    let d = deck.wait_data("the failed entry", |d| d["outbox"][0]["failed"] == true);
+    let failed = d["outbox"][0]["key"].as_str().unwrap().to_owned();
+    assert_eq!(d["outbox"][0]["can_retry"], true);
+    on_s2("send_prompt", json!({"text": "second"})).unwrap();
+    let d = deck.wait_data("the held entry", |d| d["outbox"][1]["queued"] == true);
+    let held = d["outbox"][1]["key"].as_str().unwrap().to_owned();
+    // Cancelled: its text comes back.
+    let r = on_s2("cancel_outbox", json!({"key": held})).unwrap();
+    assert_eq!(r["text"], "second");
+    // Another session's key is not s2's.
+    let e = deck
+        .act(json!({"name": "cancel_outbox", "host": "local", "id": "s1", "key": failed}))
+        .unwrap_err();
+    assert!(e.starts_with("cancel_outbox"), "{e}");
+    // Retried: sent again with a new key, then it leaves.
+    on_s2("retry_outbox", json!({"key": failed})).unwrap();
+    deck.wait_data("the retried entry left", |d| d["outbox"] == json!([]));
+    let calls = fake.keyed_calls();
+    let last = &calls.last().unwrap().1;
+    assert_eq!(
+        serde_json::from_str::<Value>(last).unwrap()["message"],
+        "first"
+    );
+    assert_eq!(deck.data()["session"]["id"], "s1");
+}
+
+/// `$.outbox` is built only for a client that reads it.
+#[test]
+fn every_sessions_outbox_only_for_clients_that_read_it() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    fake.hold_sends(true);
+    deck.act(json!({"name": "send_prompt", "host": "local", "id": "s2", "text": "x"}))
+        .unwrap();
+    // No session is open: `$.actions.send_prompt` says so (it speaks of
+    // the open session), and yet the prompt went.
+    let d = deck.data();
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], false);
+    assert_eq!(d["outbox"][0]["id"], "s2");
+    let none = futures::executor::block_on(deck.h.call(Method::State {
+        uses: Some(crate::ui::DataUses::NONE),
+        min_rev: None,
+    }))
+    .unwrap();
+    assert_eq!(none["value"]["outbox"], Value::Null);
+    fake.hold_sends(false);
 }

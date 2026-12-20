@@ -64,6 +64,7 @@ pub const DATA_ROOTS: &[&str] = &[
     "host_items",
     "hidden_hosts",
     "deck",
+    "outbox",
     "app",
     "view",
     "filter",
