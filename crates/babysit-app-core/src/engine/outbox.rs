@@ -186,6 +186,13 @@ impl Outbox {
             .any(|e| e.session == *session && e.started_at.is_some())
     }
 
+    /// `session` has entries (`failed`: failed ones).
+    pub(super) fn has_entries(&self, session: &SessionRef, failed: bool) -> bool {
+        self.entries.iter().any(|e| {
+            e.session == *session && (!failed || matches!(e.state, EntryState::Failed { .. }))
+        })
+    }
+
     /// `session` has entries that will still be sent (queued or sending).
     pub(super) fn has_unsent(&self, session: &SessionRef) -> bool {
         self.entries
@@ -497,7 +504,7 @@ impl Engine {
     /// [`super::open::OpenSession::unconfirmed`]), by an engine with a
     /// transport: a deck session (attached), or one taking keyed sends
     /// only (read by the read-only driver).
-    fn outbox_open(&self) -> Option<SessionRef> {
+    pub(super) fn outbox_open(&self) -> Option<SessionRef> {
         let open = self.open.as_ref()?;
         let ended = self
             .list
@@ -527,9 +534,10 @@ impl Engine {
     /// prompt (or another message for the agent, as its backend describes
     /// it) while it has some. Returns why it is refused.
     pub(super) fn overtakes_outbox(&self, kind: &RawKind, ty: &str) -> Option<String> {
-        let session = self.current_ref()?;
-        (matches!(kind, RawKind::Prompt { .. }) && self.outbox.has_unsent(&session))
-            .then(|| format!("earlier messages are still being sent: {ty} not sent"))
+        if !matches!(kind, RawKind::Prompt { .. }) {
+            return None;
+        }
+        self.overtakes_outbox_now(ty)
     }
 
     /// A prompt to the open session may steer a run (its agent's
@@ -1233,12 +1241,8 @@ impl Engine {
                 Err("retry_outbox: only a failed message is sent again".into()),
             );
         }
-        let gone = self.entry_gone(&self.outbox.entries[i]);
-        if let Some(why) = gone.or_else(|| {
-            self.outbox_open()
-                .is_none()
-                .then(|| "the session takes no messages".to_owned())
-        }) {
+        // (Its guard needs a failed entry, and a session taking entries.)
+        if let Some(why) = self.entry_gone(&self.outbox.entries[i]) {
             return self.done(reply, Err(format!("retry_outbox: {why}")));
         }
         let new = self.outbox.new_key();

@@ -18,7 +18,7 @@ use super::open::{Body, OpenSession, ProcessView};
 /// whether earlier output is loading.
 pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
 use super::protocol::{EngineNotice, Status};
-use super::{Connection, Engine, Options, SessionHeader, View};
+use super::{ActionKind, Connection, Engine, Options, SessionHeader, View};
 use crate::agent::{AgentData, SessionClass};
 use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::screen::Screen;
@@ -31,7 +31,7 @@ use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
 /// The top-level keys of the data model, in order (see [`Engine::key_value`]).
-pub(super) const DATA_KEYS: [&str; 18] = [
+pub(super) const DATA_KEYS: [&str; 19] = [
     "session",
     "current",
     "children",
@@ -50,6 +50,7 @@ pub(super) const DATA_KEYS: [&str; 18] = [
     "host_items",
     "hidden_hosts",
     "deck",
+    "actions",
 ];
 
 /// The data model of a session shown without an engine (`ui render`):
@@ -116,7 +117,8 @@ pub struct SessionData {
     reconnecting: bool,
     exited: bool,
     /// Connected and pi is streaming (Abort makes sense); never for an
-    /// agent without interrupts (Claude).
+    /// agent without interrupts (Claude). `$.actions.abort` while the
+    /// transcript streams.
     can_abort: bool,
     /// Connected and an extension dialog waits for the user's answer
     /// (its session row's `needs_attention`).
@@ -293,7 +295,7 @@ impl Connection {
 
     /// `$.session` (without the title, which comes from the list row).
     /// `ended`: the session's row says it ended.
-    fn data(&self, streaming: bool, view: View, stop_pending: bool, ended: bool) -> SessionData {
+    fn data(&self, view: View, stop_pending: bool, ended: bool) -> SessionData {
         let (status, status_text) = self.status();
         let (exit_state, exit_code) = match &self.state {
             ConnState::Exited(s) => (
@@ -323,17 +325,25 @@ impl Connection {
             host_label: sessions::host_name(&self.host),
             kind_label: class.label(),
             show_transcript: view == View::Transcript && status != Status::Loading,
+            // Not from a guard: about the open session (`stop_session`
+            // names its session, and its guard is the same for every
+            // one), and true without a transport (`ui render`) and while
+            // busy, where `$.actions.stop_session` is not.
             can_stop: !exited && !stop_pending,
             running: !exited,
             connected,
             disconnected: writable && !connected,
+            // Not from the guards of `send_prompt` and `answer_dialog`:
+            // true where they refuse, without a driver (`ui render`) and
+            // in an engine that only observes, which show the composer.
             can_send: writable && (self.control || self.keyed) && caps.prompt,
             live,
             connecting: status == Status::Connecting,
             loading: status == Status::Loading,
             reconnecting: status == Status::Reconnecting,
             exited,
-            can_abort: connected && streaming && caps.abort,
+            // From the guards, by `Engine::session_data`.
+            can_abort: false,
             needs_attention: false,
             can_set_model: false,
             can_set_thinking: false,
@@ -341,6 +351,8 @@ impl Connection {
             writable,
             read_only: !class.controlled(),
             is_process: class == SessionClass::Process,
+            // Not from the guard of `dequeue`: true while not connected
+            // too (the guard refuses it then, as a warning).
             can_dequeue: writable && caps.dequeue,
             view,
             view_transcript: view == View::Transcript,
@@ -628,6 +640,7 @@ impl Engine {
             "host_items" => to_value(self.host_items()),
             "hidden_hosts" => to_value(self.hidden_host_items()),
             "deck" => self.deck_value(),
+            "actions" => to_value(self.actions_data()),
             other => unreachable!("`{other}` is not in DATA_KEYS"),
         }
     }
@@ -710,12 +723,7 @@ impl Engine {
             .list
             .row(&open.session)
             .is_some_and(|r| r.ended_status().is_some());
-        let mut session = open.conn.data(
-            open.transcript.streaming,
-            open.body.view(),
-            stop_pending,
-            ended,
-        );
+        let mut session = open.conn.data(open.body.view(), stop_pending, ended);
         // The title comes from the list row; the label falls back to the id.
         let title = self.list.title_of(&open.session);
         session.title = title.map(str::to_owned);
@@ -739,15 +747,17 @@ impl Engine {
             session.show_transcript = session.view_transcript;
         }
         session.needs_attention = self.attention().is_some();
-        // Live commands: connected on an attachment (not keyed sends
-        // only), to an option the agent offers now.
-        let live_path = session.connected && open.conn.control && !open.conn.keyed;
-        if live_path {
-            let caps = open.conn.class.capabilities();
-            let settings = open.transcript.model_settings();
-            session.can_set_model = caps.set_model && settings.model_choice();
-            session.can_set_thinking = caps.set_thinking && settings.thinking_choice();
-        }
+        // From the guards of the live commands (`$.actions`), while the
+        // session's row does not say it ended (its connection ends soon
+        // after; until then the guards let the commands try), and for
+        // a model or thinking level only while the agent offers one to
+        // switch to now (which `set_model` and `set_thinking` refuse a
+        // value that is not, an argument).
+        let enabled = |kind| !ended && self.availability(kind).enabled;
+        session.can_abort = open.transcript.streaming && enabled(ActionKind::Abort);
+        let settings = open.transcript.model_settings();
+        session.can_set_model = settings.model_choice() && enabled(ActionKind::SetModel);
+        session.can_set_thinking = settings.thinking_choice() && enabled(ActionKind::SetThinking);
         session.stale_text = self.session_stale_text();
         session.outbox = self.outbox_data();
         session

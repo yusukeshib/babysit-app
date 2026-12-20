@@ -16,6 +16,8 @@
 //! - [`open`]: the open session ([`open::OpenSession`]: its connection,
 //!   driver, transcript and [`open::Body`], the state of its kind);
 //! - [`actions`]: Stop, New, Rename, the busy state and notices;
+//! - [`guard`]: whether each action can run now, which makes both
+//!   `$.actions` and the refusal of an action that cannot run;
 //! - [`outbox`]: prompts and dialog answers on their way to deck sessions
 //!   (`babysit send --key`), whether or not the open session is connected;
 //! - [`data`]: `$`, built from typed structs (the data model schema's
@@ -95,6 +97,7 @@ mod actions;
 mod atomic;
 mod cache;
 pub(crate) mod data;
+pub(crate) mod guard;
 mod handle;
 mod list;
 mod mirror;
@@ -126,6 +129,7 @@ use publish::Publishing;
 
 pub use actions::{CONFIRM_DELAY, MAX_NOTICES};
 pub use data::render_data;
+pub use guard::{ActionKind, ActionsData, Availability};
 pub use handle::EngineHandle;
 pub use open::{Connection, View};
 pub use protocol::{
@@ -179,10 +183,28 @@ impl StateFile {
 struct Reply {
     id: u64,
     tx: oneshot::Sender<Response>,
+    /// An action's name, whether its guard let it run when it began and
+    /// every guard's reason then: its result is checked against them
+    /// (see [`guard`]).
+    #[cfg(test)]
+    guarded: Option<(&'static str, Availability, Vec<String>)>,
 }
 
 impl Reply {
+    fn new(id: u64, tx: oneshot::Sender<Response>) -> Self {
+        Self {
+            id,
+            tx,
+            #[cfg(test)]
+            guarded: None,
+        }
+    }
+
     fn send(self, result: Result<Value, String>) {
+        #[cfg(test)]
+        if let Some((name, before, reasons)) = &self.guarded {
+            guard::check_guarded(name, before, reasons, &result);
+        }
         let _ = self.tx.send(Response {
             id: self.id,
             result,
@@ -359,7 +381,7 @@ impl Engine {
     // -- Requests ------------------------------------------------------------
 
     fn handle(&mut self, request: Request, tx: oneshot::Sender<Response>) {
-        let reply = Reply { id: request.id, tx };
+        let reply = Reply::new(request.id, tx);
         match request.method {
             Method::State => reply.send(Ok(self.data())),
             Method::Uses(uses) => {
@@ -370,7 +392,8 @@ impl Engine {
         }
     }
 
-    fn action(&mut self, action: Action, reply: Reply) {
+    fn action(&mut self, action: Action, #[allow(unused_mut)] mut reply: Reply) {
+        let kind = action.kind();
         // Any other action cancels a Stop waiting for confirmation; loading
         // earlier output, a change of the network and writing the store are
         // not ones the user chose (a list scrolled to its start runs the
@@ -387,8 +410,10 @@ impl Engine {
         ) {
             self.cancel_pending_stop();
         }
-        if self.observe_only && action.writes_session() {
-            return self.fail_reply(reply, "this engine only observes sessions: refused");
+        // Its guard: an engine that only observes first, then (once the
+        // action is known to be for the open session) the state it needs.
+        if let Some(r) = self.observe_refusal(kind) {
+            return self.refuse(reply, r);
         }
         // Actions on the open session name it: the client may not know yet
         // that another one was opened. One for a session that is no longer
@@ -408,6 +433,17 @@ impl Engine {
             };
             let text = format!("{id} on {host} is not the open session ({open})");
             return self.done(reply, Err(text));
+        }
+        // Every engine test checks the action's outcome against its guard
+        // (`$.actions`) as it stands now.
+        #[cfg(test)]
+        {
+            let actions = self.actions_data();
+            let reasons = actions.reasons();
+            reply.guarded = Some((kind.name(), self.availability(kind), reasons));
+        }
+        if let Some(r) = self.refusal(kind) {
+            return self.refuse(reply, r);
         }
         let result = match action {
             Action::SendPrompt { text, .. } => return self.send_prompt(&text, reply),
@@ -441,8 +477,12 @@ impl Engine {
                 return self.rename_session(SessionRef::new(host, id), title, reply);
             }
             Action::NewSession { host } => return self.new_session(host, reply),
-            Action::StopSession { host, id } => {
-                return self.stop_session(SessionRef::new(host, id), reply);
+            Action::StopSession {
+                host,
+                id,
+                confirmed,
+            } => {
+                return self.stop_session(SessionRef::new(host, id), confirmed, reply);
             }
             Action::ToggleHost { host } => {
                 self.toggle_host(host);

@@ -1322,6 +1322,101 @@ fn stop_session_kills_the_named_session() {
     );
 }
 
+/// A confirmed Stop (`confirmed: true`, a CLI's `--yes`) kills at once,
+/// without a first call or its delay.
+#[test]
+fn a_confirmed_stop_kills_at_once() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    let d = deck.data();
+    let running = sessions(&d)
+        .iter()
+        .find(|r| r["running"] == true && r["session_kind"] == "agent")
+        .cloned()
+        .unwrap();
+    let mut stop = target("stop_session", &running);
+    stop["confirmed"] = json!(true);
+    let r = deck.act(stop).unwrap();
+    assert_eq!(r.get("confirm"), None);
+    assert_eq!(
+        fake.log(|l| l.kills.clone()),
+        std::slice::from_ref(&item_ref(&running))
+    );
+    assert_eq!(deck.data()["deck"]["confirm_stop"], Value::Null);
+}
+
+/// `$.actions` says what can run now and why not, and an action it says
+/// cannot run is refused with that reason (every action of every test is
+/// checked against it too, see `guard::check_guarded`).
+#[test]
+fn actions_say_what_can_run_now() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    let d = deck.data();
+    // Every action of the engine, by name.
+    let mut names: Vec<&str> = d["actions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut all: Vec<&str> = super::ActionKind::ALL.iter().map(|k| k.name()).collect();
+    names.sort_unstable();
+    all.sort_unstable();
+    assert_eq!(names, all);
+    assert_eq!(
+        d["actions"]["set_filter"],
+        json!({"enabled": true, "reason": null})
+    );
+    // No session is open.
+    assert_eq!(
+        d["actions"]["abort"],
+        json!({"enabled": false, "reason": "no session is open"})
+    );
+    assert_eq!(d["actions"]["new_session"]["enabled"], true);
+
+    // A deck session, connecting: prompts go through the outbox; the
+    // live commands wait for the connection.
+    deck.open("local", "s1");
+    let d = deck.data();
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
+    let reason = d["actions"]["abort"]["reason"].as_str().unwrap().to_owned();
+    assert!(
+        reason.starts_with("not connected") && reason.ends_with("abort not sent"),
+        "{reason}"
+    );
+    assert_eq!(deck.act(json!({"name": "abort"})).unwrap_err(), reason);
+    assert_eq!(deck.data()["deck"]["notices"][0]["text"], reason.as_str());
+    assert_eq!(
+        d["actions"]["answer_dialog"]["reason"],
+        "no dialog waits for an answer: answer not sent"
+    );
+    assert_eq!(
+        d["actions"]["retry_outbox"]["reason"],
+        "retry_outbox: no message failed"
+    );
+    // Live: the live commands can run.
+    deck.inject(vec![Update::Synced]);
+    let d = deck.data();
+    assert_eq!(d["actions"]["abort"]["enabled"], true);
+    assert_eq!(d["actions"]["dequeue"]["enabled"], true);
+
+    // Busy: New and Stop wait.
+    deck.h
+        .with(|e| e.busy = Some("starting pi on local…".into()));
+    let d = deck.data();
+    assert_eq!(
+        d["actions"]["new_session"],
+        json!({"enabled": false, "reason": "busy: starting pi on local…"})
+    );
+    let e = deck
+        .act(json!({"name": "stop_session", "host": "local", "id": "s1", "confirmed": true}))
+        .unwrap_err();
+    assert_eq!(e, "busy: starting pi on local…");
+    assert!(fake.log(|l| l.kills.is_empty()));
+}
+
 #[test]
 fn feeding_records_updates_the_data_model() {
     let fake = Fake::new();
@@ -1961,7 +2056,7 @@ fn a_dialog_takes_one_answer_at_a_time() {
         let mut replies = Vec::new();
         for value in ["a", "b"] {
             let (tx, rx) = oneshot::channel();
-            e.answer_dialog("q".into(), Answer::Value(value.into()), Reply { id: 0, tx });
+            e.answer_dialog("q".into(), Answer::Value(value.into()), Reply::new(0, tx));
             replies.push(rx);
         }
         let second = replies.pop().unwrap();
