@@ -11,18 +11,18 @@ use babysit_app_core::ui::path::truthy;
 use serde_json::{Value, json};
 
 use super::connect::{connect, lost, request};
-use super::{Failure, REFUSED, TIMEOUT, WaitArgs, WatchArgs, emit, print_json};
+use super::{Failure, Global, REFUSED, TIMEOUT, WaitArgs, WatchArgs, emit, print_json};
 
 /// The state `$` a subscription has shown so far.
 #[derive(Default)]
-struct Follower {
-    data: Value,
-    rev: u64,
+pub(super) struct Follower {
+    pub(super) data: Value,
+    pub(super) rev: u64,
 }
 
 impl Follower {
     /// Takes `event` in: the revision it shows, and who acted in it.
-    fn take(&mut self, event: Event) -> Result<Vec<Actor>, Failure> {
+    pub(super) fn take(&mut self, event: Event) -> Result<Vec<Actor>, Failure> {
         match event {
             Event::Snapshot {
                 rev, data, actors, ..
@@ -45,7 +45,7 @@ impl Follower {
         }
     }
 
-    fn at(&self, path: &str) -> Result<Value, Failure> {
+    pub(super) fn at(&self, path: &str) -> Result<Value, Failure> {
         control::select(&self.data, path).map_err(|e| Failure::new(REFUSED, e))
     }
 }
@@ -58,7 +58,7 @@ fn check_path(path: &str) -> Result<(), Failure> {
 }
 
 /// The next event; `None` once `client`'s read timeout passed.
-fn next_event(client: &mut Client) -> Result<Option<Event>, Failure> {
+pub(super) fn next_event(client: &mut Client) -> Result<Option<Event>, Failure> {
     match client.next_event() {
         Ok(Some(event)) => Ok(Some(event)),
         Ok(None) => Err(Failure::new(
@@ -77,11 +77,11 @@ fn timed_out(e: &io::Error) -> bool {
     )
 }
 
-pub fn watch(a: WatchArgs) -> Result<(), Failure> {
+pub fn watch(a: WatchArgs, g: &Global) -> Result<(), Failure> {
     if let Some(path) = &a.path {
         check_path(path)?;
     }
-    let mut client = connect(&a.conn)?;
+    let mut client = connect(g)?;
     request(&mut client, Call::Subscribe { uses: None })?;
     let mut follower = Follower::default();
     let mut last: Option<Value> = None;
@@ -127,7 +127,7 @@ impl Condition {
     }
 }
 
-pub fn wait(a: WaitArgs) -> Result<(), Failure> {
+pub fn wait(a: WaitArgs, g: &Global) -> Result<(), Failure> {
     check_path(&a.path)?;
     let deadline = a.timeout.0.map(|t| Instant::now() + t);
     let mut condition = match (a.equals, a.changed) {
@@ -154,7 +154,7 @@ pub fn wait(a: WaitArgs) -> Result<(), Failure> {
         let left = deadline.saturating_duration_since(Instant::now());
         !left.is_zero() && client.set_read_timeout(Some(left)).is_ok()
     };
-    let mut client = connect(&a.conn)?;
+    let mut client = connect(g)?;
     if !set_left(&client) {
         return Err(expired(&follower));
     }
@@ -174,7 +174,7 @@ pub fn wait(a: WaitArgs) -> Result<(), Failure> {
         follower.take(event)?;
         let value = follower.at(&a.path)?;
         if condition.met(&value) {
-            return print_json(&json!({"rev": follower.rev, "value": value}), a.json);
+            return print_json(&json!({"rev": follower.rev, "value": value}), g.json);
         }
     }
 }

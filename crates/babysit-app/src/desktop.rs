@@ -44,6 +44,8 @@ struct Cli {
     /// default is used while it does not exist).
     #[arg(long)]
     ui: Option<PathBuf>,
+    #[command(flatten)]
+    global: crate::cli::Global,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -68,9 +70,6 @@ enum Command {
         /// from its next start.
         #[arg(long)]
         no_restart: bool,
-        /// Print machine-readable JSON.
-        #[arg(long)]
-        json: bool,
     },
     /// UI definition tooling.
     Ui {
@@ -82,12 +81,7 @@ enum Command {
 #[derive(Subcommand)]
 enum UiCommand {
     /// Validate a definition file. Exit status 1 when it has errors.
-    Check {
-        file: PathBuf,
-        /// Print machine-readable JSON.
-        #[arg(long)]
-        json: bool,
-    },
+    Check { file: PathBuf },
     /// Print the built-in default definition.
     Default,
     /// Render a definition to a PNG without a window: against a recorded
@@ -127,14 +121,17 @@ enum UiCommand {
 }
 
 pub fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let matches =
+        crate::cli::with_grouped_help(<Cli as clap::CommandFactory>::command()).get_matches();
+    let cli =
+        <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let json = cli.global.json;
     let result = match cli.command {
-        Some(Command::Control(command)) => Ok(crate::cli::run(command)),
+        Some(Command::Control(command)) => Ok(crate::cli::run(command, &cli.global)),
         Some(Command::Update {
             check,
             app,
             no_restart,
-            json,
         }) => Ok(ExitCode::from(update::cli(
             check,
             app.as_deref(),
@@ -142,7 +139,7 @@ pub fn main() -> ExitCode {
             json,
         ))),
         Some(Command::Ui {
-            command: UiCommand::Check { file, json },
+            command: UiCommand::Check { file },
         }) => ui_check(&file, json),
         Some(Command::Ui {
             command: UiCommand::Default,

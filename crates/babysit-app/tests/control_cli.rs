@@ -20,8 +20,13 @@ use babysit_app_core::transport::{
 };
 use serde_json::{Value, json};
 
-/// Two running pi sessions on `local`, `s1` and `s2`; nothing else works.
-struct Fake;
+/// Two running pi sessions on `local`, `s1` and `s2`, which take titles
+/// and can be killed; nothing else works.
+#[derive(Default)]
+struct Fake {
+    titles: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    killed: std::sync::Mutex<Vec<String>>,
+}
 
 impl Transport for Fake {
     async fn status(&self, _: &SessionRef) -> Result<SessionStatus> {
@@ -40,12 +45,19 @@ impl Transport for Fake {
         if host != "local" {
             return Ok(Vec::new());
         }
+        let titles = self.titles.lock().unwrap().clone();
+        let killed = self.killed.lock().unwrap().clone();
         ["s1", "s2"]
             .into_iter()
             .map(|id| {
+                let state = if killed.iter().any(|k| k == id) {
+                    "exited"
+                } else {
+                    "running"
+                };
                 SessionInfo::from_value(json!({"id": id, "host": "local",
-                    "state": "running", "started_at": "2020-01-01T00:00:00Z",
-                    "cmd": ["pi", "--mode", "rpc"]}))
+                    "state": state, "started_at": "2020-01-01T00:00:00Z",
+                    "title": titles.get(id), "cmd": ["pi", "--mode", "rpc"]}))
             })
             .collect()
     }
@@ -55,8 +67,17 @@ impl Transport for Fake {
     async fn run(&self, _: &RunSpec) -> Result<SessionRef> {
         bail!("none")
     }
-    async fn kill(&self, _: &SessionRef) -> Result<()> {
-        bail!("none")
+    async fn kill(&self, s: &SessionRef) -> Result<()> {
+        self.killed.lock().unwrap().push(s.id.clone());
+        Ok(())
+    }
+    async fn set_title(&self, s: &SessionRef, title: Option<&str>) -> Result<()> {
+        let mut titles = self.titles.lock().unwrap();
+        match title {
+            Some(t) => titles.insert(s.id.clone(), t.to_owned()),
+            None => titles.remove(&s.id),
+        };
+        Ok(())
     }
 }
 
@@ -75,7 +96,10 @@ impl App {
         let dir = std::env::temp_dir().join(format!("bsa-cli-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let socket = dir.join("control.sock");
-        let engine = Engine::spawn_with(SharedTransport::new(Fake), engine::Options::default());
+        let engine = Engine::spawn_with(
+            SharedTransport::new(Fake::default()),
+            engine::Options::default(),
+        );
         let Bound::Listening(listener) = bind_or_connect(&socket).unwrap() else {
             panic!("no app answers yet");
         };
@@ -205,11 +229,7 @@ fn actions_run_and_refusals_exit_1() {
     ]);
     assert_eq!(s, false);
     // The whole action as JSON.
-    let r = app.json(&[
-        "action",
-        "--json",
-        r#"{"name": "toggle_host", "host": "local"}"#,
-    ]);
+    let r = app.json(&["action", r#"{"name": "toggle_host", "host": "local"}"#]);
     let s = app.json(&[
         "state",
         "--path",
@@ -235,7 +255,8 @@ fn actions_run_and_refusals_exit_1() {
         &["action", "toggle_host", "host:=nope"][..],
         &["action", "toggle_host", "host"],
         &["action", "toggle_host", "host=a", "host=b"],
-        &["action", "--json", "[1]"],
+        &["action", "{1}"],
+        &["action", r#"{"name": "toggle_host"}"#, "host=local"],
         &["action"],
     ] {
         let out = app.run(args);
@@ -517,4 +538,117 @@ fn view_and_screenshot_need_a_window() {
             text(&out.stderr)
         );
     }
+}
+
+/// Waits until the value at `path` equals `value` (JSON).
+fn wait_for(app: &App, path: &str, value: &str) {
+    let out = app.run(&[
+        "wait",
+        "--path",
+        path,
+        "--equals",
+        value,
+        "--timeout",
+        "20s",
+    ]);
+    assert_eq!(code(&out), 0, "{path} = {value}: {}", text(&out.stderr));
+}
+
+#[test]
+fn shortcuts_open_rename_and_list() {
+    let app = App::new("shortcuts");
+    // Nothing open: `current` and `prompt` say so, exit 1.
+    for args in [&["current"][..], &["prompt", "hi"]] {
+        let out = app.run(args);
+        assert_eq!(code(&out), 1, "{args:?}");
+        assert!(
+            text(&out.stderr).contains("no session is open"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+    // The global options before the command.
+    let mut c = Command::new(env!("CARGO_BIN_EXE_babysit-app"));
+    let out = c
+        .args(["--as", "tester", "--socket"])
+        .arg(&app.socket)
+        .args(["open", "local/s1"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 0, "{}", text(&out.stderr));
+    let rev = parse(&out.stdout)["rev"].to_string();
+    let notices = app.json(&["state", "--path", "$.deck.notices", "--min-rev", &rev]);
+    assert!(notices.to_string().contains("tester: "), "{notices}");
+    let current = app.json(&["current", "--json"]);
+    assert_eq!(current["host"], "local");
+    assert_eq!(current["id"], "s1");
+    let human = app.run(&["current"]);
+    assert!(
+        text(&human.stdout).contains("id: s1\n"),
+        "{}",
+        text(&human.stdout)
+    );
+    // `next` opens the other row.
+    let r = app.json(&["next"]);
+    let id = app.json(&[
+        "state",
+        "--path",
+        "$.session.id",
+        "--min-rev",
+        &r["rev"].to_string(),
+    ]);
+    assert_eq!(id, "s2");
+    // An id alone: the host of its row.
+    app.json(&["open", "s1"]);
+    wait_for(&app, "$.session.id", "\"s1\"");
+    // `rename` of the open session shows in `sessions` with the host's next list.
+    app.json(&["rename", "Renamed"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = app.json(&["sessions", "--json"]);
+        let s1 = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "s1")
+            .cloned();
+        if s1.is_some_and(|r| r["title"] == "Renamed") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{rows}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let table = app.run(&["sessions"]);
+    let table = text(&table.stdout);
+    assert!(
+        table
+            .lines()
+            .any(|l| l.starts_with("* local/s1") && l.ends_with("Renamed")),
+        "{table}"
+    );
+}
+
+#[test]
+fn stop_asks_the_window_without_yes() {
+    let app = App::new("stop");
+    app.json(&["open", "local/s1"]);
+    wait_for(&app, "$.session.id", "\"s1\"");
+    let out = app.run(&["stop"]);
+    assert_eq!(code(&out), 0, "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("confirm"),
+        "{}",
+        text(&out.stderr)
+    );
+    let rev = parse(&out.stdout)["rev"].to_string();
+    let confirm = app.json(&["state", "--path", "$.deck.confirm_stop", "--min-rev", &rev]);
+    assert!(!confirm.is_null(), "{confirm}");
+    app.json(&["action", "cancel_stop"]);
+    // With --yes: at once, for another session too.
+    let out = app.run(&["stop", "--yes", "--session", "local/s2"]);
+    assert_eq!(code(&out), 0, "{}", text(&out.stderr));
+    assert!(text(&out.stderr).is_empty(), "{}", text(&out.stderr));
+    let rev = parse(&out.stdout)["rev"].to_string();
+    let confirm = app.json(&["state", "--path", "$.deck.confirm_stop", "--min-rev", &rev]);
+    assert!(confirm.is_null(), "{confirm}");
 }

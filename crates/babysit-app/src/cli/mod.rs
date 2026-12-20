@@ -1,12 +1,19 @@
 //! The command line's control of the running app: `action`, `actions`,
-//! `schema`, `state`, `watch` and `wait`, thin clients of its control
-//! socket (`docs/control.md`, [`babysit_app_core::control`]). Every
-//! action goes through the socket's `action`, as the window's do; nothing
-//! here acts on its own. GPUI is not started.
+//! `schema`, `state`, `watch`, `wait`, `view` and `screenshot`, thin
+//! clients of its control socket (`docs/control.md`,
+//! [`babysit_app_core::control`]), and the shortcuts for what people do
+//! most (`open`, `prompt`, `stop`, ..., see [`shortcuts`]). Every action
+//! goes through the socket's `action`, as the window's do; nothing here
+//! acts on its own. GPUI is not started.
 
 mod args;
 mod connect;
+mod doc;
 mod follow;
+mod help;
+mod shortcuts;
+
+pub use help::with_grouped_help;
 
 use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
@@ -43,24 +50,37 @@ Controlling the running app (each command is a client of its control socket):
   babysit-app actions --available        # what can run now, and why not
   babysit-app watch --path '$.session.id'  # one JSON line per change
 
+  # An agent opens a session, prompts it and waits for its run to end
+  # (the shortcuts print the action's result too):
+  babysit-app open local/4f39
+  babysit-app prompt 'Summarize the diff'
+  babysit-app wait --path '$.current.streaming' --equals true --timeout 1m
+  babysit-app wait --path '$.current.streaming' --equals false --timeout 10m
+  babysit-app transcript --last 1
+
   Arguments: key=value (a string) or key:=json (any JSON value).
   Exit status: 0 done, 1 refused by the app, 2 usage error, 3 the app is
   not running (pass --launch to start it), 4 timed out.";
 
-/// Who acts, and how to reach the app.
-#[derive(Args, Debug)]
-pub struct Conn {
+/// The options of every command, before or after its name: who acts,
+/// how to reach the app, and the output.
+#[derive(Args, Debug, Clone, Default)]
+pub struct Global {
     /// Who the actions are, as the app shows them (default: `babysit <id>`
     /// in a babysit session, from $BABYSIT_SESSION_ID, else `cli`).
-    #[arg(long = "as", value_name = "NAME")]
+    #[arg(long = "as", value_name = "NAME", global = true)]
     pub actor: Option<String>,
     /// Start the app when it is not running, and wait until it answers
     /// (up to 15 s).
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub launch: bool,
     /// The control socket (default: ~/.config/babysit-app/control.sock).
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, global = true, value_name = "PATH")]
     pub socket: Option<PathBuf>,
+    /// Print JSON (with `state` and `wait`: on one line, also on a
+    /// terminal).
+    #[arg(long, global = true)]
+    pub json: bool,
 }
 
 /// The commands of this module.
@@ -87,8 +107,11 @@ pub enum Control {
     /// node a line (`type#id "text" [disabled] -> action(args)`).
     View(ViewArgs),
     /// Save what the window shows now as a PNG, drawn offscreen (not a
-    /// capture of the screen), and print its path.
+    /// capture of the screen), and print its path (with --json: `{path,
+    /// rev, width, height, scale, screen_hash}`).
     Screenshot(ScreenshotArgs),
+    #[command(flatten)]
+    Shortcut(shortcuts::Shortcut),
 }
 
 #[derive(Args, Debug)]
@@ -99,11 +122,6 @@ pub struct ViewArgs {
     /// Nodes whose `visible` is false too.
     #[arg(long)]
     all: bool,
-    /// Print the tree as JSON.
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    conn: Conn,
 }
 
 #[derive(Args, Debug)]
@@ -117,27 +135,18 @@ pub struct ScreenshotArgs {
     /// Pixels per point (default: the window's, 2 on a Retina display).
     #[arg(long, value_name = "N")]
     scale: Option<f32>,
-    /// Print `{path, rev, width, height, scale, screen_hash}`.
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    conn: Conn,
 }
 
 #[derive(Args, Debug)]
 pub struct ActionArgs {
-    /// The action's name (see `babysit-app actions`).
-    #[arg(required_unless_present = "json", conflicts_with = "json")]
-    name: Option<String>,
+    /// The action's name (see `babysit-app actions`), or the whole action
+    /// as a JSON object, `{"name": ..., ...}`.
+    #[arg(value_name = "NAME|ACTION")]
+    name: String,
     /// Its arguments: `key=value` (a string) or `key:=json` (any JSON
     /// value).
     #[arg(value_parser = args::parse_pair, value_name = "ARG")]
     args: Vec<(String, Value)>,
-    /// The whole action as JSON: `{"name": ..., ...}`.
-    #[arg(long, value_name = "ACTION", value_parser = args::parse_json)]
-    json: Option<Value>,
-    #[command(flatten)]
-    conn: Conn,
 }
 
 #[derive(Args, Debug)]
@@ -147,14 +156,10 @@ pub struct ActionsArgs {
     /// Say whether each action can run now, and why not (`$.actions`).
     #[arg(long, conflicts_with = "offline")]
     available: bool,
-    /// Do not ask the app: the actions of this executable.
+    /// Do not ask the app: the actions of this executable. (With --json,
+    /// the list is the control socket's `schema actions`.)
     #[arg(long)]
     offline: bool,
-    /// Print JSON (the list: the control socket's `schema actions`).
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    conn: Conn,
 }
 
 #[derive(Args, Debug)]
@@ -172,8 +177,6 @@ pub struct SchemaArgs {
     /// the app.
     #[arg(long)]
     offline: bool,
-    #[command(flatten)]
-    conn: Conn,
 }
 
 #[derive(Args, Debug)]
@@ -189,24 +192,15 @@ pub struct StateArgs {
     /// Print `{rev, value}`: the value and the revision it shows.
     #[arg(long)]
     rev: bool,
-    /// Print one line, also on a terminal.
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    conn: Conn,
 }
 
+/// JSON Lines is `watch`'s only output (`--json` is accepted).
 #[derive(Args, Debug)]
 pub struct WatchArgs {
     /// Print `{rev, actors, value}` when the value at this path changes
     /// (and its first value), instead of every event.
     #[arg(long)]
     path: Option<String>,
-    /// JSON Lines (the only output; accepted for symmetry).
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    conn: Conn,
 }
 
 #[derive(Args, Debug)]
@@ -236,11 +230,6 @@ pub struct WaitArgs {
     /// waits for ever.
     #[arg(long, default_value = "30s", value_name = "DURATION", value_parser = args::parse_timeout)]
     timeout: args::Timeout,
-    /// Print one line, also on a terminal.
-    #[arg(long)]
-    json: bool,
-    #[command(flatten)]
-    conn: Conn,
 }
 
 /// Why a command failed: its exit status, and what it says on stderr
@@ -258,16 +247,17 @@ impl Failure {
 }
 
 /// Runs `command`.
-pub fn run(command: Control) -> ExitCode {
+pub fn run(command: Control, g: &Global) -> ExitCode {
     let result = match command {
-        Control::Action(a) => action(a),
-        Control::Actions(a) => actions(a),
-        Control::Schema(a) => schema(a),
-        Control::State(a) => state(a),
-        Control::Watch(a) => follow::watch(a),
-        Control::Wait(a) => follow::wait(a),
-        Control::View(a) => view(a),
-        Control::Screenshot(a) => screenshot(a),
+        Control::Action(a) => action(a, g),
+        Control::Actions(a) => actions(a, g),
+        Control::Schema(a) => schema(a, g),
+        Control::State(a) => state(a, g),
+        Control::Watch(a) => follow::watch(a, g),
+        Control::Wait(a) => follow::wait(a, g),
+        Control::View(a) => view(a, g),
+        Control::Screenshot(a) => screenshot(a, g),
+        Control::Shortcut(s) => shortcuts::run(s, g),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -302,40 +292,54 @@ fn print_json(value: &Value, compact: bool) -> Result<(), Failure> {
     emit(&text.expect("JSON"))
 }
 
-fn action(a: ActionArgs) -> Result<(), Failure> {
-    let action = match (a.json, a.name) {
-        (Some(Value::Object(action)), _) => action,
-        (Some(_), _) => {
-            return Err(Failure::new(
-                USAGE,
-                "--json: an action is an object, {\"name\": ..., ...}".to_owned(),
-            ));
-        }
-        (None, Some(name)) => {
-            let mut action = Map::new();
-            action.insert("name".to_owned(), Value::String(name));
-            for (key, value) in a.args {
-                if action.insert(key.clone(), value).is_some() {
-                    return Err(Failure::new(USAGE, format!("`{key}` is given twice")));
-                }
-            }
-            action
-        }
-        (None, None) => unreachable!("clap requires a name without --json"),
-    };
-    let mut client = connect(&a.conn)?;
-    let mut call = Map::new();
-    call.insert("method".to_owned(), "action".into());
-    call.insert("action".to_owned(), Value::Object(action));
-    let result = request_json(&mut client, call)?;
+fn action(a: ActionArgs, g: &Global) -> Result<(), Failure> {
+    let action = action_of(a.name, a.args)?;
+    let mut client = connect(g)?;
+    let result = act(&mut client, action)?;
     print_json(&result, false)
 }
 
-fn actions(a: ActionsArgs) -> Result<(), Failure> {
+/// The action `action NAME ARG...` names: a name and its arguments, or a
+/// whole action given as a JSON object (then without arguments).
+fn action_of(name: String, args: Vec<(String, Value)>) -> Result<Map<String, Value>, Failure> {
+    if name.trim_start().starts_with('{') {
+        let Value::Object(action) =
+            args::parse_json(&name).map_err(|e| Failure::new(USAGE, format!("the action: {e}")))?
+        else {
+            unreachable!("a JSON text that starts with {{ is an object");
+        };
+        if !args.is_empty() {
+            return Err(Failure::new(
+                USAGE,
+                "an action given as JSON takes no other arguments".to_owned(),
+            ));
+        }
+        return Ok(action);
+    }
+    let mut action = Map::new();
+    action.insert("name".to_owned(), Value::String(name));
+    for (key, value) in args {
+        if action.insert(key.clone(), value).is_some() {
+            return Err(Failure::new(USAGE, format!("`{key}` is given twice")));
+        }
+    }
+    Ok(action)
+}
+
+/// Runs `action` in the app (the socket's `action`): its result,
+/// `{"rev": n, ...}`.
+fn act(client: &mut Client, action: Map<String, Value>) -> Result<Value, Failure> {
+    let mut call = Map::new();
+    call.insert("method".to_owned(), "action".into());
+    call.insert("action".to_owned(), Value::Object(action));
+    request_json(client, call)
+}
+
+fn actions(a: ActionsArgs, g: &Global) -> Result<(), Failure> {
     let (schema, available) = if a.offline {
         (control::schema(SchemaKind::Actions), None)
     } else {
-        let mut client = connect(&a.conn)?;
+        let mut client = connect(g)?;
         let schema = request(
             &mut client,
             Call::Schema {
@@ -351,7 +355,7 @@ fn actions(a: ActionsArgs) -> Result<(), Failure> {
     let availability = |name: &str| available.as_ref().map(|a| &a[name]);
     let list = schema["actions"].as_array().cloned().unwrap_or_default();
     let Some(name) = a.name else {
-        if a.json {
+        if g.json {
             let mut schema = schema;
             if let Some(list) = schema["actions"].as_array_mut() {
                 for entry in list {
@@ -370,7 +374,7 @@ fn actions(a: ActionsArgs) -> Result<(), Failure> {
         ));
     };
     let variant = action_schema(&schema["schema"], &name);
-    if a.json {
+    if g.json {
         let mut out = info.clone();
         out["schema"] = variant;
         add_availability(&mut out, availability(&name));
@@ -412,7 +416,9 @@ fn list_text(list: &[Value], available: Option<&Value>) -> String {
     let mut out = String::new();
     for info in list {
         let name = info["name"].as_str().unwrap_or_default();
-        let description = info["description"].as_str().unwrap_or_default();
+        let description = doc::first_sentence(&doc::plain(
+            info["description"].as_str().unwrap_or_default(),
+        ));
         let Some(available) = available else {
             out.push_str(&format!("{name:width$}  {description}\n"));
             continue;
@@ -434,7 +440,10 @@ fn list_text(list: &[Value], available: Option<&Value>) -> String {
 /// The human view of one action.
 fn action_text(info: &Value, schema: &Value, availability: Option<&Value>) -> String {
     let name = info["name"].as_str().unwrap_or_default();
-    let mut out = format!("{name}: {}\n", info["description"].as_str().unwrap_or(""));
+    let mut out = format!(
+        "{name}: {}\n",
+        doc::plain(info["description"].as_str().unwrap_or(""))
+    );
     if let Some(a) = availability {
         match (a["enabled"].as_bool(), a["reason"].as_str()) {
             (Some(true), _) => out.push_str("\nAvailable now.\n"),
@@ -457,7 +466,7 @@ fn action_text(info: &Value, schema: &Value, availability: Option<&Value>) -> St
         };
         out.push_str(&format!("  {arg_name} ({required})"));
         match arg["description"].as_str() {
-            Some(d) if !d.is_empty() => out.push_str(&format!(": {d}\n")),
+            Some(d) if !d.is_empty() => out.push_str(&format!(": {}\n", doc::plain(d))),
             _ => out.push('\n'),
         }
         let property = &schema["properties"][arg_name];
@@ -522,7 +531,7 @@ fn inline_refs(value: Value, defs: &Map<String, Value>, depth: usize) -> Value {
     }
 }
 
-fn schema(a: SchemaArgs) -> Result<(), Failure> {
+fn schema(a: SchemaArgs, g: &Global) -> Result<(), Failure> {
     let which = if a.data {
         SchemaKind::Data
     } else if a.actions {
@@ -535,13 +544,13 @@ fn schema(a: SchemaArgs) -> Result<(), Failure> {
     let schema = if a.offline {
         control::schema(which)
     } else {
-        request(&mut connect(&a.conn)?, Call::Schema { which })?
+        request(&mut connect(g)?, Call::Schema { which })?
     };
     emit(&serde_json::to_string_pretty(&schema).expect("schema"))
 }
 
-fn state(a: StateArgs) -> Result<(), Failure> {
-    let mut client = connect(&a.conn)?;
+fn state(a: StateArgs, g: &Global) -> Result<(), Failure> {
+    let mut client = connect(g)?;
     let r = request(
         &mut client,
         Call::State {
@@ -554,11 +563,11 @@ fn state(a: StateArgs) -> Result<(), Failure> {
     } else {
         r["value"].clone()
     };
-    print_json(&out, a.json)
+    print_json(&out, g.json)
 }
 
-fn view(a: ViewArgs) -> Result<(), Failure> {
-    let mut client = connect(&a.conn)?;
+fn view(a: ViewArgs, g: &Global) -> Result<(), Failure> {
+    let mut client = connect(g)?;
     let r = request(
         &mut client,
         Call::View {
@@ -566,7 +575,7 @@ fn view(a: ViewArgs) -> Result<(), Failure> {
             all: a.all,
         },
     )?;
-    if a.json {
+    if g.json {
         return print_json(&r, false);
     }
     emit(view_text(&r).trim_end())
@@ -709,9 +718,9 @@ fn action_line(a: &Value) -> String {
     s
 }
 
-fn screenshot(a: ScreenshotArgs) -> Result<(), Failure> {
+fn screenshot(a: ScreenshotArgs, g: &Global) -> Result<(), Failure> {
     use base64::Engine as _;
-    let mut client = connect(&a.conn)?;
+    let mut client = connect(g)?;
     let r = request(
         &mut client,
         Call::Screenshot {
@@ -734,7 +743,7 @@ fn screenshot(a: ScreenshotArgs) -> Result<(), Failure> {
     };
     std::fs::write(&path, png)
         .map_err(|e| Failure::new(REFUSED, format!("writing {}: {e}", path.display())))?;
-    if a.json {
+    if g.json {
         return print_json(
             &json!({
                 "path": path,

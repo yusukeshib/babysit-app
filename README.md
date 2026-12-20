@@ -34,7 +34,7 @@ also acts on and reads the running app, over its
 an agent's action shows to the human as theirs does, with a notice
 naming the agent.
 
-- `action <name> [key=value | key:=json]...` (or `--json '<action>'`):
+- `action <name> [key=value | key:=json]...` (or `action '<action JSON>'`):
   runs an action as the window does, with the same guards. Prints the
   app's result, `{"rev": n, ...}`.
 - `actions [<name>] [--available] [--offline]`: the actions, one per
@@ -73,13 +73,46 @@ babysit-app wait --path '$.session.status' --equals '"live"' --timeout 1m
 babysit-app watch --path '$.session.id'
 ```
 
+Shortcuts for what people do most send the same actions (and print the
+same result, `{"rev": n, ...}`) or read the state, without writing the
+action's JSON (`babysit-app help <command>` for each):
+
+- Navigation: `open <session>`, `next`, `prev`, `back`, `current`,
+  `sessions`, `transcript [--last N] [--follow]`. A session is
+  `HOST/ID`, an `ID` the sidebar lists on one host (else `local`), or a
+  `babysit://open` link.
+- Session: `new <host>`, `rename [<title> | --clear]`, `stop [--yes]`
+  (without `--yes` the window asks the human), `prompt <text | ->`,
+  `abort`, `dequeue`, `model [<value>]`, `thinking [<level>]`, `dialog
+  [--value T | --confirmed B | --cancelled] [--request-id ID]`, `outbox
+  [ls | cancel <key> | retry <key>]`. They act on the open session, or on
+  `--session <session>`.
+- Sidebar: `filter [set <field> <value> | toggle <field> [<value>] |
+  reset]`, `group-by [<value>]`, `sort-by [<value>]`, `section <name>`,
+  `host add | rename | hide | show <host>`.
+- Settings: `settings [text-size bigger|smaller|normal|<percent> | font
+  ui|mono [<family>] | quiet-records show|hide]`, `notices [dismiss
+  <id>]`.
+
+```sh
+# An agent opens a session, prompts it and waits for its run to end.
+babysit-app open local/4f39
+babysit-app prompt 'Summarize the diff'
+babysit-app wait --path '$.current.streaming' --equals true --timeout 1m
+babysit-app wait --path '$.current.streaming' --equals false --timeout 10m
+babysit-app transcript --last 1
+```
+
 `key=value` passes a string, `key:=json` any JSON value. Actions are
 those of `--as <name>`, else `babysit <id>` inside a babysit session
 (`$BABYSIT_SESSION_ID`), else `cli`. `--launch` starts the app when it is
-not running. Exit status: 0 done, 1 refused by the app (a guard, a bad
+not running. These options and `--json` go before or after the command.
+Exit status: 0 done, 1 refused by the app (a guard, a bad
 argument), 2 usage error, 3 the app is not running, 4 timed out.
-`state`, `watch`, `wait` and `action` print JSON: indented on a terminal,
-one line in a pipe (`--json`: always one line).
+`state`, `watch`, `wait`, `action` and the shortcuts that act print
+JSON: indented on a terminal, one line in a pipe (`--json` with `state`
+and `wait`: always one line). The shortcuts that read print text for
+people, or JSON with `--json`.
 
 ## Docs
 

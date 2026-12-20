@@ -6,7 +6,9 @@ and ask the app the human is looking at. The window and every client share one
 engine: one open session, one set of sheets. The iOS app has no socket.
 
 The `babysit-app` command line (`action`, `actions`, `schema`, `state`,
-`watch`, `wait`, `view`, `screenshot`; see [the README](../README.md#command-line)) is a client
+`watch`, `wait`, `view`, `screenshot`, and shortcuts such as `open`,
+`prompt` and `stop` that send the same actions; see
+[the README](../README.md#command-line)) is a client
 of this socket: each command connects, says `hello` with its actor and
 sends its requests. Its `--socket <path>` (hidden) connects to another
 socket, as its tests do.
