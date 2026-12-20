@@ -153,14 +153,20 @@ impl WindowView {
     /// Sends a resolved action; `then` runs with the answer.
     pub(super) fn send_action(&mut self, action: Action, then: Then, cx: &mut Context<Self>) {
         self.expect_move(&action);
-        // Opening a session closes the drawer.
-        if matches!(
-            action,
+        // Opening a session from the list slides its page in over the
+        // list once it shows; the one shown already slides in now.
+        match &action {
+            Action::OpenSession { host, id, .. } | Action::OpenLink { host, id, .. }
+                if self
+                    .current_session()
+                    .is_some_and(|s| s.id == *id && s.host == *host) =>
+            {
+                self.close_drawer(cx)
+            }
             Action::OpenSession { .. }
-                | Action::OpenLink { .. }
-                | Action::OpenAdjacentSession { .. }
-        ) {
-            self.close_drawer(cx);
+            | Action::OpenLink { .. }
+            | Action::OpenAdjacentSession { .. } => self.open_from_drawer(cx),
+            _ => {}
         }
         let Some(engine) = &self.engine else {
             return self.set_local_notice("no engine: actions do nothing here", cx);

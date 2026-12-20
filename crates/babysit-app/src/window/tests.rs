@@ -5139,6 +5139,85 @@ fn the_leading_edge_swipe_goes_back(cx: &mut TestAppContext) {
     assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
 }
 
+/// In a compact window the leading edge swipe moves the page under the
+/// finger: off the list under it, or off the kept page of the parent it
+/// was pushed from; released short it slides back, released far it goes
+/// on to the list or the parent.
+#[gpui_kit::test]
+fn the_leading_edge_swipe_moves_the_page_under_the_finger(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    set_parent(&fake, "local", "s2", Some("s1"));
+    let (view, cx) = open_window(cx, &fake, None);
+    view.update(cx, |v, _| v.touch = true);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let open = |cx: &mut VisualTestContext, id: &str| {
+        action(
+            cx,
+            &view,
+            json!({"name": "open_session", "host": "local", "session": id}),
+            None,
+        );
+        settle(cx, &view, id, |v, _| v.data()["session"]["id"] == id);
+    };
+    let swipe = |cx: &mut VisualTestContext, phase: gpui_kit::BackGesturePhase, progress: f32| {
+        view.update(cx, |v, cx| v.back_gesture(phase, progress, cx));
+    };
+    let slid = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+    };
+    let moving = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.drawer_position(cx));
+    open(cx, "s1");
+    // Opened from the list: its page slid in over it.
+    assert_eq!(moving(cx), Some(1.), "the page starts off to the right");
+    slid(cx);
+    assert_eq!(moving(cx), None);
+    // Without a parent: off the list.
+    swipe(cx, gpui_kit::BackGesturePhase::Started, 0.);
+    swipe(cx, gpui_kit::BackGesturePhase::Progressed, 0.3);
+    assert_eq!(moving(cx), Some(0.3));
+    assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
+    swipe(cx, gpui_kit::BackGesturePhase::Cancelled, 0.3);
+    slid(cx);
+    assert_eq!(moving(cx), None);
+    assert!(!view.read_with(cx, |v, _| v.drawer_shown()), "back over it");
+    swipe(cx, gpui_kit::BackGesturePhase::Progressed, 0.6);
+    swipe(cx, gpui_kit::BackGesturePhase::Committed, 0.6);
+    assert!(
+        view.read_with(cx, |v, _| v.drawer_shown()),
+        "on to the list"
+    );
+    slid(cx);
+    assert_eq!(moving(cx), None);
+    assert!(view.read_with(cx, |v, _| v.drawer_shown()));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.current_session().map(|s| s.id))
+            .as_deref(),
+        Some("s1")
+    );
+    view.update(cx, |v, cx| v.swipe_on_drawer(cx));
+    slid(cx);
+    // With a parent pushed from: off its page.
+    open(cx, "s2");
+    slid(cx);
+    swipe(cx, gpui_kit::BackGesturePhase::Progressed, 0.4);
+    assert!(view.read_with(cx, |v, _| v.stack_dragging()));
+    assert_eq!(moving(cx), None, "the list stays covered");
+    swipe(cx, gpui_kit::BackGesturePhase::Cancelled, 0.4);
+    slid(cx);
+    assert!(!view.read_with(cx, |v, _| v.stack_dragging()));
+    swipe(cx, gpui_kit::BackGesturePhase::Progressed, 0.7);
+    swipe(cx, gpui_kit::BackGesturePhase::Committed, 0.7);
+    settle(cx, &view, "back to s1", |v, _| {
+        v.data()["session"]["id"] == "s1"
+    });
+    assert!(!view.read_with(cx, |v, _| v.stack_dragging()));
+    assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
+}
+
 /// Sets session `id`'s `activity` on the local host (`None`: no field)
 /// and sends the change.
 fn set_activity(fake: &Fake, id: &str, activity: Option<&str>) {
