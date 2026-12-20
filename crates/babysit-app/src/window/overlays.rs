@@ -257,6 +257,7 @@ impl WindowView {
                     Some(menu::Row::Item {
                         action: Some(a),
                         item,
+                        disabled: false,
                         ..
                     }) => Some((a.clone(), item.clone())),
                     _ => None,

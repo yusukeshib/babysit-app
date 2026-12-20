@@ -202,9 +202,7 @@ impl WindowView {
         let Some(item) = item else { return };
         let disabled = input
             .props
-            .disabled
-            .as_ref()
-            .is_some_and(|d| path::condition(d, Scope::new(&self.data).with_item(&item)));
+            .is_disabled(Scope::new(&self.data).with_item(&item));
         if !disabled {
             self.run_action(&action, None, Some(&item), window, cx);
         }
@@ -271,10 +269,7 @@ impl WindowView {
         let Some((_, props)) = textareas.iter().find(|(id, _)| id == input_id) else {
             return;
         };
-        let disabled = props
-            .disabled
-            .as_ref()
-            .is_some_and(|d| path::condition(d, Scope::new(&self.data)));
+        let disabled = props.is_disabled(Scope::new(&self.data));
         if disabled {
             return;
         }

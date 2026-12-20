@@ -170,7 +170,7 @@ refused.
   that is not a textarea of `layout` (as for `drop_files`; a template's
   own textarea is not one). The default definition shows it on touch
   screens only: a paperclip button (`touch-attach`) before the composer's
-  text field, while `$.session.can_send`.
+  text field, disabled while the composer is (`$.actions.send_prompt`).
 - **Touch screens and narrow windows**: `$.view.touch` is true in the
   iOS app (no hover, no right click), and `$.view.compact` when a touch
   window is narrower than 700 pt (an iPhone); `$.view.narrow` when the
@@ -239,8 +239,9 @@ refused.
   The default definition binds ⌘N (`begin_new_session` in `shortcuts`:
   the New Session sheet, as the `+` at the right of the sidebar's
   titlebar opens it), ⌘F (the Filter), ⌘. (`abort` in
-  `shortcuts`, while `$.session.can_abort`), in the
-  composer Esc (`abort` while `$.session.can_abort`) and ⌥↑ (`dequeue`),
+  `shortcuts`, while a run streams, `$.current.streaming`), in the
+  composer Esc (`abort`, the same) and ⌥↑ (`dequeue`), each also only
+  while the engine takes the action (see Whether an action can run),
   and in `shortcuts` ⌘[ / ⌘← (`go_back`) and
   ⌘↑ / ⌘↓ (`open_adjacent_session`, `previous` / `next`); File > New
   Session runs the key bound to `begin_new_session` and shows it (the
@@ -480,9 +481,10 @@ refused.
   it shows the session list: a compact window opens the drawer, and a
   wide one, where the list is beside the session already, does nothing.
   The same on every platform; the leading edge swipe (iOS) runs it too.
-  `$.app.nav.can_go_back` says whether the engine has a parent to go
+  `$.actions.go_back.enabled` says whether the engine has a parent to go
   to: a session is open and it has a listed parent (the engine refuses
-  `go_back` without one; a compact window opens its drawer itself). The
+  `go_back` without one; a compact window opens its drawer itself, so
+  there `go_back` is not disabled while a session is open). The
   default definition's header starts with a Back button (a chevron,
   disabled while that is false; in a compact window while no session is
   open).
@@ -505,6 +507,43 @@ refused.
   [design.md](design.md). Symbols include `list` (bulleted lines: the
   default definition's session list buttons), `settings` (a gear) and
   `minus`, and `paperclip` (attach files); `sidebar` stays for definitions that use it. There are no colors or font sizes in a definition.
+- **Whether an action can run**: the engine decides it, from its state
+  (`$.actions.<name>`, `{enabled, reason}`, one entry per engine action).
+  A definition can narrow what it allows, never widen it: while
+  `$.actions.<name>.enabled` is false for the engine action an element
+  or a key comes to, the window treats it as disabled whatever its
+  `disabled` and `when` say. A button or a textarea (by its `submit`) is
+  drawn disabled, a menu item (a `menu_button`'s or a context menu's) is
+  dimmed and runs nothing, a key (`shortcuts`, a textarea's `keys`, a
+  `shortcut`) does nothing, and any other place that runs an action (a
+  `pressable`, a sheet's `dismiss`, `on_reach_start`) runs nothing. The
+  window-only `send_prompt { input }` of a composer is the engine's
+  `send_prompt`; `show_list`, `hide_list`, `dismiss_toast` and
+  `attach_files` are the window's alone; `go_back` in a compact window
+  with a session open is not disabled (it opens the drawer without a
+  parent). `babysit-app view` shows the same: such a node `[disabled]`,
+  its action `[not now: <reason>]`. The guard does not depend on the
+  action's arguments, so it holds for every row of a list alike.
+  `disabled` still says when to disable more (the default definition
+  writes `!$.actions.<name>.enabled` where it did before, to be read
+  plainly), and `visible` what to show: the composer shows while the
+  session is `writable`, its Stop button while a run streams.
+  `ui check` reports a path into `$.actions` that names no engine
+  action (a warning), a `disabled` that reads another action's entry
+  than its node runs (a warning: likely a slip), and the fields
+  `$.actions` replaced as errors naming what to use: `$.session.can_send`
+  (`$.actions.send_prompt.enabled`), `can_dequeue`, `can_abort` (with
+  `$.current.streaming`), `can_set_model`, `can_set_thinking`, and
+  `$.app.nav.can_go_back` (`$.actions.go_back.enabled`). A definition
+  with an error does not load: the app keeps the definition it shows
+  (the built-in one at launch) and says why in the load status
+  (`ui.status.json`, `$.view.ui`).
+  `ui render` draws what the app would: its engine is a preview, whose
+  `$.actions` leaves out what it refuses only for lacking a transport,
+  the session's driver or the right to write (`--live` only observes),
+  so a recorded session's composer, Stop and New Session draw enabled.
+  `--live` opens a deck session read-only, as it is: its composer stays
+  disabled.
 - **Bindings**: paths start at `$` (the data model) or `item` (inside a
   template), then `.key` / `[index]`. Conditions are `path` or `!path`;
   strings interpolate `{{ path }}`. There is no expression language.
@@ -675,19 +714,22 @@ refused.
   the composer keeps the text of a prompt refused so).
   `send_prompt` and `answer_dialog` go through the engine's outbox (see
   [architecture.md](architecture.md)) while the session is controlled
-  and runs (`$.session.can_send`), connected or not: the engine answers
+  and runs (`$.actions.send_prompt`), connected or not: the engine answers
   once the entry is queued, and it is sent once the network lets it.
   `set_model` and `set_thinking` take the live path too, and only an
-  option the agent offers now (else a warning toast); the status line
-  follows the agent's answer.
+  option the agent offers now (else a warning toast; with no choice at
+  all, no model or a single thinking level, `$.actions` refuses them);
+  the status line follows the agent's answer.
   `abort`, `dequeue` and `send_rpc` (and a prompt longer than the outbox
   takes, 100 KiB of JSON) are refused (with a warning toast) unless
   the session is controlled and live (`$.session.connected`), and a
   prompt among them also while the outbox has unsent entries for the
-  session. A controlled Claude session takes prompts only (through the
+  session. The live commands (`abort`, `dequeue`, `send_rpc`,
+  `set_model`, `set_thinking`) are refused too while the session's row
+  says it ended, although its connection may be up for a moment. A controlled Claude session takes prompts only (through the
   outbox: it has no live path, so a longer prompt is refused), and
-  refuses `abort`, `dequeue`, `send_rpc`, `set_model`, `set_thinking` and `answer_dialog`; its
-  `can_abort` and `needs_attention` stay false. Until the engine answers, `send_prompt` from the same textarea
+  refuses `abort`, `dequeue`, `send_rpc`, `set_model`, `set_thinking` and `answer_dialog`
+  (`$.actions` says so); its `needs_attention` stays false. Until the engine answers, `send_prompt` from the same textarea
   sends nothing (a second Return would send the text again); once the
   engine took the prompt, only its text is taken out: what was typed
   after it stays, and text edited otherwise is left as it is; a refused
@@ -703,10 +745,10 @@ refused.
   takes the queue (`clear_queue`); the texts taken go back to the textarea that ran the action (one of whose `keys`
   it is), else to the composer (the first `autofocus` textarea), before
   its text. The default definition runs `abort` from ⌘. (in `shortcuts`,
-  while `$.session.can_abort`), and from the composer's `keys` Esc (while
-  `$.session.can_abort`) and ⌥↑ (`dequeue`); on a touch screen, which has
+  while `$.current.streaming`), and from the composer's `keys` Esc (the
+  same) and ⌥↑ (`dequeue`); on a touch screen, which has
   neither key, from the composer's round Stop button (`touch-stop`, shown
-  while `$.session.can_abort`, before Send). A confirming
+  while a run streams and `$.actions.abort.enabled`, before Send). A confirming
   `stop_session` less than 500 ms after the first is ignored (the second
   click of a double-click); the Stop stays pending. `stop_session` with
   `"confirmed": true` kills at once, without asking.
@@ -747,16 +789,15 @@ refused.
   `$.session` (the open session and its state, its `kind`,
   `kind_label` (`pi`, `Claude`, `process`), `is_process` (the
   default definition's read-only note names the right owner with it and
-  with `$.current.claude`, which only a Claude session has), and
-  `can_dequeue` (writable and the agent takes queued messages back:
-  the composer's ⌥↑ is bound while it holds); a deck session that no longer runs
+  with `$.current.claude`, which only a Claude session has); a deck session that no longer runs
   (exited, or its row says it ended) is replayed read-only:
   `$.session.writable` and `$.session.connected` are false, so the default
   definition shows "This session has ended." instead of its composer; one
   that runs keeps `writable` while it connects or reconnects, and
-  `can_send`: its composer and dialogs stay enabled, their prompts and
-  answers waiting in the outbox, while `connected`, `can_abort` (and so
-  Interrupt) are false; `$.session.outbox` lists the prompts and dialog
+  `$.actions.send_prompt` and `answer_dialog` stay enabled: its composer
+  and dialogs too, their prompts and answers waiting in the outbox, while
+  `connected`, `$.actions.abort` and `dequeue` (and so Interrupt and ⌥↑)
+  are false; `$.session.outbox` lists the prompts and dialog
   answers on their way to it, in order, each with `key`, `kind`
   (`prompt`, `answer`), `text`, `state` (`queued`, `sending`, `sent`:
   written to pi and not accepted yet, `failed`) with a boolean per
@@ -791,8 +832,8 @@ refused.
   `thinking_levels` (`{value, label, checked}`, the current model's). The
   app has no options of its own: they are empty until the agent
   answered, for a pi without the commands, and for Claude (its model and
-  effort show, read-only). `$.session.can_set_model` and
-  `can_set_thinking` hold while the session is connected on an attachment
+  effort show, read-only). `$.actions.set_model` and
+  `set_thinking` are enabled while the session is connected on an attachment
   and there is a choice (a model; more than one level); the default
   definition then makes the status line's model and level menu buttons
   (Mac: a searchable model menu grouped by provider, and a level menu;
@@ -853,13 +894,14 @@ refused.
   by name, as `{enabled, reason}`: whether it can run now, and why not,
   the error it is refused with; the engine decides it from its state
   alone, so an enabled action may still be refused for its arguments,
-  e.g. a model not offered; window-only actions are not there),
+  e.g. a model not offered; window-only actions are not there; see
+  Whether an action can run),
   `$.input.<id>` (controls) and
   `$.app`, the app's own state, which the engine keeps (and so a socket
   or the command line can drive it): `sheets` (the open `new_session`,
   `rename`, `rename_host` or `settings` sheet, at most one, the others
   null), `settings` (the saved `text_size`, `text_scale`, `ui_font`,
-  `mono_font`), `nav` (`can_go_back`, see Back),
+  `mono_font`),
   `update` (a verified app update with `version`, `state` (`ready`,
   `installing`, `failed`), the booleans `ready`, `installing` and
   `failed` for conditions, `toast` (not dismissed with `dismiss_update`,

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::ViewNotice;
-use babysit_app_core::ui::path::{self, Scope};
+use babysit_app_core::ui::path::Scope;
 use babysit_app_core::upload;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
@@ -204,11 +204,7 @@ impl WindowView {
         let mut shown = Vec::new();
         shown_textareas(&self.definition.layout, scope, &mut shown);
         let (_, props) = shown.into_iter().find(|(id, _)| id == input)?;
-        if props
-            .disabled
-            .as_ref()
-            .is_some_and(|d| path::condition(d, scope))
-        {
+        if props.is_disabled(scope) {
             return None;
         }
         self.inputs.get(input).cloned()

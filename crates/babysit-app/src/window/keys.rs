@@ -2,7 +2,7 @@
 //! and the keys a definition binds (a button's or textarea's `shortcut`,
 //! a textarea's `keys`, `shortcuts`) with what they run.
 
-use babysit_app_core::ui::path::{self, Scope};
+use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::{
     ActionProp, ActionSpec, ButtonVariant, Definition, Node, NodeKind, shortcut,
 };
@@ -495,11 +495,7 @@ impl WindowView {
         shown_nodes(sheets.last()?, scope, &mut shown);
         shown.into_iter().find_map(|node| match &node.kind {
             NodeKind::Button(p)
-                if p.variant == Some(ButtonVariant::Default)
-                    && !p
-                        .disabled
-                        .as_ref()
-                        .is_some_and(|d| path::condition(d, scope)) =>
+                if p.variant == Some(ButtonVariant::Default) && !p.is_disabled(scope) =>
             {
                 Some(p.action.clone())
             }
@@ -541,7 +537,6 @@ impl WindowView {
             k.as_deref()
                 .is_some_and(|k| shortcut::parse(k).ok().as_ref() == Some(&key.key))
         };
-        let enabled = |d: &Option<String>| !d.as_ref().is_some_and(|d| path::condition(d, scope));
         let overlay = self.context_menu.is_some() || self.preview.is_some();
         let mut sheets = Vec::new();
         shown_sheets(&self.definition.layout, scope, &mut sheets);
@@ -553,11 +548,11 @@ impl WindowView {
         }
         for node in shown {
             match &node.kind {
-                NodeKind::Button(p) if binds(&p.shortcut) && enabled(&p.disabled) => {
+                NodeKind::Button(p) if binds(&p.shortcut) && !p.is_disabled(scope) => {
                     let action = p.action.clone();
                     return self.run_action(&action, None, None, window, cx);
                 }
-                NodeKind::Textarea(p) if binds(&p.shortcut) && enabled(&p.disabled) => {
+                NodeKind::Textarea(p) if binds(&p.shortcut) && !p.is_disabled(scope) => {
                     if let Some(state) = self.inputs.get(&node.id).cloned() {
                         state.update(cx, |s, cx| s.focus(window, cx));
                     }
@@ -569,9 +564,11 @@ impl WindowView {
         if overlay || !sheets.is_empty() {
             return cx.propagate();
         }
-        let entry = self.definition.shortcuts.iter().find(|s| {
-            binds(&Some(s.key.clone())) && s.when.as_ref().is_none_or(|w| path::condition(w, scope))
-        });
+        let entry = self
+            .definition
+            .shortcuts
+            .iter()
+            .find(|s| binds(&Some(s.key.clone())) && s.is_active(scope));
         match entry.map(|s| s.action.clone()) {
             Some(action) => self.run_action(&action, None, None, window, cx),
             None => cx.propagate(),
@@ -605,16 +602,11 @@ impl WindowView {
                 .get(id)
                 .is_some_and(|s| s.read(cx).focus_handle(cx).is_focused(window))
         })?;
-        if props
-            .disabled
-            .as_ref()
-            .is_some_and(|d| path::condition(d, scope))
-        {
+        if props.is_disabled(scope) {
             return None;
         }
         let entry = props.keys.iter().find(|k| {
-            shortcut::parse_focused(&k.key).ok().as_deref() == Some(key)
-                && k.when.as_ref().is_none_or(|w| path::condition(w, scope))
+            shortcut::parse_focused(&k.key).ok().as_deref() == Some(key) && k.is_active(scope)
         })?;
         Some((id, entry.action.clone()))
     }

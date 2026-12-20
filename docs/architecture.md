@@ -107,9 +107,15 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     same guard makes `$.actions.<name>` (`enabled`, `reason`) and the
     refusal of an action that cannot run, with that reason as its
     error, after the check that it names the open session; handlers
-    check only their arguments. Some `$.session.can_*` flags are built
-    from the guards (`can_abort`, `can_set_model`, `can_set_thinking`);
-    every engine test checks each action's outcome against its guard.
+    check only their arguments. `$.actions` is the one answer to whether
+    an action can run: the window disables an element or a key whose
+    action it refuses whatever the definition says (a definition can
+    narrow it, never widen it), and `view` reports the same
+    (`ActionSpec::refusal`). A preview engine (`Options::preview`, `ui
+    render`) says what the app's engine would allow: it leaves out what
+    it refuses only for lacking a transport, a driver or the right to
+    write, and still refuses all of it when asked to run;
+    every engine test but a preview's checks each action's outcome against its guard.
   - `engine::protocol`: the in-process API of `EngineHandle`: requests
     (`state`, `action`, `uses`), each with one response, and the events of
     `EngineHandle::subscribe`. A subscription gets a snapshot,
@@ -459,8 +465,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   after its stream ended, its driver reads the rest of the output (`babysit
   log`, which the stream may not have delivered yet) and stops. A deck session is
   `$.session.writable` only while it runs (not exited, its row not
-  ended): an ended one has no composer, and `connected` and `can_abort`
-  are false. A stored row (one the store kept, whose host's list has not
+  ended): an ended one has no composer, `connected` is false, and the
+  live commands' guards refuse them (`$.actions`). A stored row (one the store kept, whose host's list has not
   arrived in this run) tells the session's kind, which does not change,
   but not whether it runs now: it may have ended since, or (as a stored
   row that ended) started again. So until its host's list arrives, a
@@ -586,8 +592,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   queue an entry for the open deck session (or a controlled Claude
   session, prompts only; see Agent backends) (one that runs: its row has
   not ended) and answer at once, so the composer empties whether or not
-  the session is connected (`$.session.can_send`; the composer and the
-  dialogs' controls are enabled by it, and the note above the composer
+  the session is connected (`$.actions.send_prompt`, `answer_dialog`; the composer and the
+  dialogs' controls are enabled by them, and the note above the composer
   says that messages are sent once connected). Each entry has a key of
   this client's own (its random prefix of 64 bits and a counter), which is also the
   prompt's command id (an answer's id is pi's request id), and is sent
@@ -1208,7 +1214,7 @@ backend (`agent`) does. A backend provides:
   backend's (the engine and the definition pass it back). `set_model` and
   `set_thinking` take the live path, as `send_rpc` does: only while
   connected on an attachment, and only to an option offered now
-  (`$.session.can_set_model`, `can_set_thinking`: a model to switch to,
+  (the guards of `set_model` and `set_thinking`, `$.actions`: a model to switch to,
   more than one level). pi: the options come from
   `get_available_models` (asked when an attachment is first answered:
   pi reads it) and `get_available_thinking_levels` (the current model's,

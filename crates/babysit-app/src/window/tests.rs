@@ -1246,8 +1246,8 @@ fn update_notice(cx: &mut TestAppContext) {
     // Nothing offered: apply_update only says so.
     action(cx, &view, json!("apply_update"), None);
     assert_eq!(data(cx, &view)["app"]["update"], Value::Null);
-    // (The engine refuses it: its notice.)
-    assert_eq!(data(cx, &view)["deck"]["notices"][0]["error"], true);
+    // `$.actions` refuses it, so the window does not send it: no notice.
+    assert_eq!(data(cx, &view)["deck"]["notices"], json!([]));
 
     let dir =
         std::env::temp_dir().join(format!("babysit-app-window-update-{}", std::process::id()));
@@ -1362,8 +1362,8 @@ fn update_toast(cx: &mut TestAppContext) {
     assert!(tb(cx, "toast").is_none(), "no toast without an update");
     // Dismissing with nothing offered only says so.
     action(cx, &view, json!("dismiss_update"), None);
-    // (The engine refuses it: its notice.)
-    assert_eq!(data(cx, &view)["deck"]["notices"][0]["error"], true);
+    // `$.actions` refuses it, so the window does not send it: no notice.
+    assert_eq!(data(cx, &view)["deck"]["notices"], json!([]));
 
     let dir = std::env::temp_dir().join(format!("babysit-app-window-toast-{}", std::process::id()));
     let offer = |cx: &mut VisualTestContext, patch: u64| {
@@ -1768,7 +1768,7 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
 }
 
 /// ⌘. is the Stop Run button's `shortcut` in the default definition: it
-/// aborts only while the button is shown (`$.session.can_abort`), and the
+/// aborts only while the button is shown (`$.actions.abort` while `$.current.streaming`), and the
 /// abort names the open session (the engine refuses one for another
 /// session). On a read-only session it sends nothing (no "abort not sent"
 /// notice in the transcript).
@@ -1809,6 +1809,11 @@ fn abort_key_follows_can_abort(cx: &mut TestAppContext) {
     });
     abort(cx);
     assert!(!refused(cx), "{:#}", data(cx, &view)["current"]["items"]);
+    // Back as the engine has it (it patches only what changes).
+    view.update(cx, |v, cx| {
+        std::rc::Rc::make_mut(&mut v.data)["current"]["streaming"] = json!(false);
+        cx.notify();
+    });
 
     live_s1(cx, &view, &fake);
     let aborts = || fake.log(|l| l.writes.iter().filter(|w| w["type"] == "abort").count());
@@ -1818,15 +1823,20 @@ fn abort_key_follows_can_abort(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| {
         let d = std::rc::Rc::make_mut(&mut v.data);
         d["current"]["streaming"] = json!(true);
-        d["session"]["can_abort"] = json!(false);
+        // The engine refuses it: the key is off although its `when`
+        // (`$.current.streaming`) holds.
+        d["actions"]["abort"]["enabled"] = json!(false);
         cx.notify();
     });
     abort(cx);
+    // Back as the engine has it (it patches only what changes).
+    view.update(cx, |v, cx| {
+        std::rc::Rc::make_mut(&mut v.data)["actions"]["abort"]["enabled"] = json!(true);
+        cx.notify();
+    });
     // A run: ⌘. aborts it.
     fake.output(&json!({"type": "agent_start"}));
-    settle(cx, &view, "the run", |v, _| {
-        v.data()["session"]["can_abort"] == true
-    });
+    settle(cx, &view, "the run", |v, _| can_abort(v.data()));
     abort(cx);
     settle(cx, &view, "the abort", |_, _| aborts() >= 1);
     assert_eq!(aborts(), 1, "only the abort while it could abort");
@@ -1834,7 +1844,7 @@ fn abort_key_follows_can_abort(cx: &mut TestAppContext) {
 }
 
 /// On a touch screen, which has no Esc or ⌘., the default definition's
-/// composer has a Stop button while `$.session.can_abort`: beside Send
+/// composer has a Stop button while `$.actions.abort` and a run streams: beside Send
 /// when the composer has text (a prompt steers the run), alone when it
 /// has none. Tapping it aborts the run. The Mac has the keys and no such
 /// button.
@@ -1850,9 +1860,7 @@ fn touch_stop_button_follows_can_abort(cx: &mut TestAppContext) {
     let aborts = || fake.log(|l| l.writes.iter().filter(|w| w["type"] == "abort").count());
     live_s1(cx, &view, &fake);
     fake.output(&json!({"type": "agent_start"}));
-    settle(cx, &view, "the run", |v, _| {
-        v.data()["session"]["can_abort"] == true
-    });
+    settle(cx, &view, "the run", |v, _| can_abort(v.data()));
     assert!(drawn(cx, "touch-stop-slot").is_none(), "the Mac");
 
     view.update(cx, |v, _| {
@@ -1875,9 +1883,7 @@ fn touch_stop_button_follows_can_abort(cx: &mut TestAppContext) {
     assert_eq!(aborts(), 1);
 
     fake.output(&json!({"type": "agent_settled"}));
-    settle(cx, &view, "settled", |v, _| {
-        v.data()["session"]["can_abort"] == false
-    });
+    settle(cx, &view, "settled", |v, _| !can_abort(v.data()));
     assert!(drawn(cx, "touch-stop-slot").is_none(), "no run: no Stop");
 }
 
@@ -1918,9 +1924,7 @@ fn interrupt_puts_the_queue_back_in_the_composer(cx: &mut TestAppContext) {
     assert_eq!(count("clear_queue") + count("abort"), 0);
 
     fake.output(&json!({"type": "agent_start"}));
-    settle(cx, &view, "the run", |v, _| {
-        v.data()["session"]["can_abort"] == true
-    });
+    settle(cx, &view, "the run", |v, _| can_abort(v.data()));
     // A sheet is open: Esc closes it and interrupts nothing.
     action(cx, &view, json!("begin_rename"), None);
     redraw(cx, &view);
@@ -2094,9 +2098,7 @@ fn an_ended_deck_session_has_no_composer(cx: &mut TestAppContext) {
     assert!(!shown(cx, "session-ended"));
     live_s1(cx, &view, &fake);
     fake.output(&json!({"type": "agent_start"}));
-    settle(cx, &view, "the run", |v, _| {
-        v.data()["session"]["can_abort"] == true
-    });
+    settle(cx, &view, "the run", |v, _| can_abort(v.data()));
     redraw(cx, &view);
     assert!(shown(cx, "input"));
     assert!(!shown(cx, "read-only-note"));
@@ -2116,7 +2118,7 @@ fn an_ended_deck_session_has_no_composer(cx: &mut TestAppContext) {
     redraw(cx, &view);
     let d = data(cx, &view);
     assert_eq!(d["session"]["writable"], false);
-    assert_eq!(d["session"]["can_abort"], false);
+    assert!(!can_abort(&d));
     assert!(!shown(cx, "input"));
     assert!(shown(cx, "session-ended") && !shown(cx, "pi-read-only"));
     let writes = fake.log(|l| l.writes.len());
@@ -3336,9 +3338,9 @@ fn shown(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> String {
         .to_owned()
 }
 
-/// `$.app.nav.can_go_back`, what the Back buttons' `disabled` read.
+/// `$.actions.go_back.enabled`, what the Back buttons' `disabled` read.
 fn can_go_back(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> bool {
-    data(cx, view)["app"]["nav"]["can_go_back"] == true
+    data(cx, view)["actions"]["go_back"]["enabled"] == true
 }
 
 /// Sets the `parent` of the fake's row `host`/`id` (before the window
@@ -3517,7 +3519,7 @@ fn back_to_the_parent_and_keys(cx: &mut TestAppContext) {
         v.data()["session"]["id"] == row["id"]
     });
     settle(cx, &view, "its parent", |v, _| {
-        v.data()["app"]["nav"]["can_go_back"] == true
+        v.data()["actions"]["go_back"]["enabled"] == true
     });
     redraw(cx, &view);
     assert!(!focused(cx, &view, "input"));
@@ -4347,9 +4349,7 @@ fn keys_do_not_reach_behind_a_sheet(cx: &mut TestAppContext) {
     cx.update(|_, cx| super::bind_keys(cx));
     live_s1(cx, &view, &fake);
     fake.output(&json!({"type": "agent_start"}));
-    settle(cx, &view, "the run", |v, _| {
-        v.data()["session"]["can_abort"] == true
-    });
+    settle(cx, &view, "the run", |v, _| can_abort(v.data()));
     action(
         cx,
         &view,
@@ -5369,6 +5369,100 @@ fn view_disabled_follows_the_definition(cx: &mut TestAppContext) {
     assert_eq!(r["root"]["label"], "Back");
 }
 
+/// The engine decides whether an action can run: a button, a textarea's
+/// `submit`, a menu item and a key bound to an action `$.actions` refuses
+/// are disabled although the definition's `disabled` and `when` say
+/// otherwise, and `view` says so with the reason.
+#[gpui_kit::test]
+fn the_engine_refusal_disables_what_runs_the_action(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let def = babysit_app_core::ui::check(
+        &json!({"version": 1,
+          "shortcuts": [{"key": "cmd-k", "action": "abort", "when": "$.session.writable"}],
+          "layout": {"id": "root", "type": "column", "children": [
+            {"id": "stop", "type": "button", "label": "Stop", "action": "abort",
+             "disabled": "$.session.open"},
+            {"id": "field", "type": "textarea", "submit": "send_prompt",
+             "keys": [{"key": "alt-up", "action": "dequeue"}]},
+            {"id": "menu", "type": "menu_button", "icon": "list",
+             "items": [{"label": "Back", "action": "go_back"},
+                       {"label": "Filter", "action": "reset_filter"}]}
+        ]}})
+        .to_string(),
+    )
+    .definition
+    .expect("a valid definition");
+    cx.update(|window, cx| view.update(cx, |v, cx| v.set_definition(def, Vec::new(), window, cx)));
+    redraw(cx, &view);
+    // No session is open: abort, send_prompt, dequeue and go_back are
+    // refused; reset_filter is not.
+    let d = data(cx, &view);
+    for name in ["abort", "send_prompt", "dequeue", "go_back"] {
+        assert_eq!(d["actions"][name]["enabled"], false, "{name}");
+    }
+    let r = view_of(cx, &view, None, false).unwrap();
+    let node = |id: &str| {
+        nodes_of(&r["root"])
+            .into_iter()
+            .find(|n| n["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} in {r:#}"))
+    };
+    for id in ["stop", "field"] {
+        let n = node(id);
+        assert_eq!(n["disabled"], true, "{id}: {n}");
+        let a = &n["actions"][0];
+        assert_eq!(a["enabled"], false, "{id}: {a}");
+        assert_eq!(a["reason"], "no session is open", "{id}: {a}");
+    }
+    // The textarea's key too, and the menu's Back but not its Filter.
+    let field = node("field");
+    let key = field["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["on"] == "key alt-up")
+        .cloned()
+        .unwrap();
+    assert_eq!(key["enabled"], false, "{key}");
+    let menu = node("menu");
+    let items = menu["actions"].as_array().unwrap();
+    assert_eq!(items[0]["enabled"], false, "{menu}");
+    assert_eq!(items[1]["enabled"], true, "{menu}");
+    let rows = cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let env = v.env(cx);
+            let babysit_app_core::ui::NodeKind::MenuButton(p) =
+                &v.definition.layout.children[2].kind
+            else {
+                panic!()
+            };
+            crate::menu::entry_rows(&p.items, None, &env)
+        })
+    });
+    let disabled: Vec<bool> = rows
+        .iter()
+        .filter_map(|r| match r {
+            crate::menu::Row::Item { disabled, .. } => Some(*disabled),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(disabled, [true, false]);
+    assert!(!crate::menu::selectable(&rows[0]));
+    // The key bound in `shortcuts` runs nothing: no "no session is open"
+    // toast from resolving the abort (its `when` is about the session).
+    view.update(cx, |v, cx| {
+        std::rc::Rc::make_mut(&mut v.data)["session"]["writable"] = json!(true);
+        cx.notify();
+    });
+    redraw(cx, &view);
+    cx.simulate_keystrokes("cmd-k");
+    cx.run_until_parked();
+    let toasts = data(cx, &view)["view"]["toasts"].clone();
+    assert_eq!(toasts, json!([]), "{toasts:#}");
+}
+
 /// `screenshot` renders the window's frame offscreen: the same pixels the
 /// same hash, a change another; a node is its part of the window. Needs
 /// a GPU renderer (Metal on the Mac); skipped where there is none.
@@ -5453,4 +5547,10 @@ fn screenshot_hash_follows_what_is_shown() {
     cx.run_until_parked();
     let c = shot(&mut cx, None);
     assert_ne!(a["screen_hash"], c["screen_hash"], "the box is gone");
+}
+
+/// What `$.session.can_abort` said: abort can run (`$.actions.abort`) and
+/// a run streams, as the default definition's Stop and keys read it.
+fn can_abort(d: &Value) -> bool {
+    d["actions"]["abort"]["enabled"] == true && d["current"]["streaming"] == true
 }

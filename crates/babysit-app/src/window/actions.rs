@@ -268,7 +268,8 @@ impl WindowView {
     /// Runs an action from the definition: resolves its bindings (`$.input`,
     /// `item`) here and sends the result to the engine, or carries out a
     /// window-only one (the sheets, reading the composer, updating). `item`
-    /// is the template item the action was triggered from, if any.
+    /// is the template item the action was triggered from, if any. Nothing
+    /// runs while the engine refuses the action (`$.actions`).
     pub fn run_action(
         &mut self,
         prop: &ActionProp,
@@ -281,6 +282,12 @@ impl WindowView {
             let reason = prop.invalid_reason().unwrap_or_default();
             return self.set_local_notice(reason, cx);
         };
+        // Whatever ran it (a button, a key, a menu item, a row), an action
+        // the engine refuses now (`$.actions`) runs nothing: its element
+        // is drawn disabled and its keys are off (`ActionSpec::refusal`).
+        if spec.refusal(&self.data).is_some() {
+            return;
+        }
         let mut input = self.input_values(cx);
         if let Some(item) = item {
             // The item's own text fields (textareas inside its template).

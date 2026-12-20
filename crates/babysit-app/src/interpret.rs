@@ -2730,7 +2730,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             Some(_) => env.item_inputs.get(env.element_id(&node.id).as_ref()),
         } {
             Some(state) => {
-                let disabled = env.condition(&p.disabled);
+                let disabled = p.is_disabled(env.scope());
                 let field = Textarea::new(state).disabled(disabled);
                 let mut d = match p.variant.unwrap_or(TextareaVariant::Field) {
                     // Controls use the UI font, also in a `mono` container.
@@ -2805,7 +2805,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 p.icon,
                 p.tooltip.as_deref().map(|t| env.text(t)),
                 p.variant.unwrap_or(ButtonVariant::Bordered),
-                env.condition(&p.disabled),
+                p.is_disabled(env.scope()),
                 env.on_action(&p.action),
                 env.touch,
                 cx,

@@ -78,6 +78,7 @@ pub fn run() {
                         state: Some(StateFile::read_write(dir.join("state.json"))),
                         store: Some(dir.join("store")),
                         observe_only: false,
+                        preview: false,
                     },
                 );
                 let mut v = WindowView::new(first, Some(engine), window, cx);

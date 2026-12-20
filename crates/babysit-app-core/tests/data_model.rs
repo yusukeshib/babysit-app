@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NavData, NewSessionData, RenameData, RenameHostData, SettingsData, Shape,
+    AppData, AppSettings, NewSessionData, RenameData, RenameHostData, SettingsData, Shape,
     SheetsData, TextSizeData, UiData, UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage,
     ViewData, ViewNotice, shape,
 };
@@ -74,12 +74,11 @@ fn view_states() -> Vec<ViewData> {
 }
 
 /// `$.app` in states the engine tests here do not reach: each sheet
-/// open, Back, an update ready, installing or failed, and Check for
+/// open, an update ready, installing or failed, and Check for
 /// Updates… checking, up to date or failed.
 fn app_states() -> Vec<AppData> {
     let none = AppData {
         sheets: SheetsData::default(),
-        nav: NavData { can_go_back: false },
         settings: AppSettings::default(),
         update: None,
         update_check: None,
@@ -106,7 +105,6 @@ fn app_states() -> Vec<AppData> {
                 None,
             )),
         },
-        nav: NavData { can_go_back: true },
         settings: AppSettings {
             ui_font: Some("Lato".into()),
             mono_font: Some("Menlo".into()),

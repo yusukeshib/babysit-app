@@ -2,7 +2,7 @@
 //! when nothing else should have it, and typing outside text fields goes
 //! to it.
 
-use babysit_app_core::ui::path::{self, Scope};
+use babysit_app_core::ui::path::Scope;
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
@@ -41,10 +41,7 @@ impl WindowView {
         let mut shown = Vec::new();
         shown_textareas(&self.definition.layout, scope, &mut shown);
         let (id, props) = shown.into_iter().find(|(_, p)| p.autofocus)?;
-        let disabled = props
-            .disabled
-            .as_ref()
-            .is_some_and(|d| path::condition(d, scope));
+        let disabled = props.is_disabled(scope);
         if disabled {
             return None;
         }

@@ -165,6 +165,14 @@ pub struct Options {
     /// session opens read-only (deck sessions are replayed), and commands,
     /// New, Stop and Rename are refused.
     pub observe_only: bool,
+    /// The engine shows what the app would show (`ui render`): `$.actions`
+    /// says what the app's engine would allow, as if it had a transport
+    /// and the open session's driver and did more than observe, so a
+    /// rendered definition draws the controls the app enables (the
+    /// composer, Stop, New Session). What runs is refused as without the
+    /// flag: a preview engine writes nothing. The app's engines (desktop,
+    /// iOS) never set it.
+    pub preview: bool,
 }
 
 /// Where the engine persists its state.
@@ -240,6 +248,8 @@ pub struct Engine {
     transport: Option<SharedTransport>,
     /// See [`Options::observe_only`].
     observe_only: bool,
+    /// See [`Options::preview`].
+    preview: bool,
     /// The app the engine runs in.
     platform: SharedPlatform,
     /// The sheets, the fonts and the app update (`$.app`).
@@ -318,6 +328,7 @@ impl Engine {
             state: state_file,
             store: store_dir,
             observe_only,
+            preview,
         } = options;
         let (mut list, state_error) = SessionList::load(state_file);
         list.migrate_settings(legacy_settings);
@@ -334,6 +345,7 @@ impl Engine {
                 ex: Rc::new(LocalExecutor::new()),
                 transport,
                 observe_only,
+                preview,
                 platform: platform.unwrap_or_else(|| std::sync::Arc::new(NoPlatform)),
                 app: app::AppState::default(),
                 clients: HashMap::new(),
@@ -528,9 +540,11 @@ impl Engine {
             return self.done(reply, Err(text));
         }
         // Every engine test checks the action's outcome against its guard
-        // (`$.actions`) as it stands now.
+        // (`$.actions`) as it stands now; but a preview engine's, whose
+        // `$.actions` says what the app's engine would allow, not what it
+        // runs (see `Options::preview`).
         #[cfg(test)]
-        {
+        if !self.preview {
             let actions = self.actions_data();
             let reasons = actions.reasons();
             reply.guarded = Some((kind.name(), self.availability(kind), reasons));

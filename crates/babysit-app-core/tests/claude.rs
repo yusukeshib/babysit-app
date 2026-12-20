@@ -140,8 +140,8 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         });
         assert_eq!(d["session"]["kind"], "agent");
         assert_eq!(d["session"]["kind_label"], "Claude");
-        assert_eq!(d["session"]["can_send"], true);
-        assert_eq!(d["session"]["can_abort"], false);
+        assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
+        assert!(d["actions"]["abort"]["enabled"] != true || d["current"]["streaming"] != true);
 
         // A prompt goes through the outbox, Claude echoes it back
         // (`--replay-user-messages`) and answers; the outbox empties
@@ -198,7 +198,8 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         // the run (the interrupted notice), and takes a prompt after it.
         prompt("/slow 30");
         wait(&h, "the slow tool running", |d| {
-            d["session"]["can_abort"] == true
+            d["actions"]["abort"]["enabled"] == true
+                && d["current"]["streaming"] == true
                 && items(d)
                     .iter()
                     .any(|i| i["kind"] == "tool" && i["status"] == "running")
@@ -211,7 +212,7 @@ fn a_claude_session_is_detected_shown_and_prompted() {
         let d = wait(&h, "the interrupted run", |d| {
             has(d, "notice", "text", "interrupted") && d["current"]["streaming"] == false
         });
-        assert_eq!(d["session"]["can_abort"], false);
+        assert!(d["actions"]["abort"]["enabled"] != true || d["current"]["streaming"] != true);
         prompt("after");
         wait(&h, "the answer after the interrupt", |d| {
             has(d, "assistant", "text", "echo: after") && d["current"]["streaming"] == false

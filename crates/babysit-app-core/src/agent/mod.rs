@@ -155,14 +155,14 @@ impl SessionClass {
 
 /// What a backend can do for a session it controls (and, for the status
 /// line, for any session of its agent). The engine refuses what it cannot,
-/// and the `$.session.can_*` flags follow it.
+/// and the guards of `$.actions` follow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    /// Prompts can be sent (`$.session.can_send`).
+    /// Prompts can be sent (`send_prompt`).
     pub prompt: bool,
     /// A prompt sent while a run streams steers it.
     pub steer: bool,
-    /// A run can be interrupted (`abort`, `$.session.can_abort`).
+    /// A run can be interrupted (`abort`).
     pub abort: bool,
     /// The queued messages can be taken back (`dequeue`, and before an
     /// `abort`).
@@ -174,12 +174,11 @@ pub struct Capabilities {
     /// The agent answers a command by its id, so an outbox entry leaves
     /// once that answer accepts it.
     pub acks_by_id: bool,
-    /// The model can be changed (`set_model`, `$.session.can_set_model`)
+    /// The model can be changed (`set_model`)
     /// to one of the options the agent reports
     /// (`$.current.model_settings.models`).
     pub set_model: bool,
-    /// The thinking level can be changed (`set_thinking`,
-    /// `$.session.can_set_thinking`) to one of the options the agent
+    /// The thinking level can be changed (`set_thinking`) to one of the options the agent
     /// reports (`$.current.model_settings.thinking_levels`).
     pub set_thinking: bool,
 }
@@ -665,7 +664,7 @@ impl ModelSettingsData {
         self.thinking_levels.iter().any(|t| t.value == value)
     }
 
-    /// There is a choice of models (`$.session.can_set_model`, with the
+    /// There is a choice of models (the guard of `set_model`, with the
     /// capability and a live control path).
     pub fn model_choice(&self) -> bool {
         !self.models.is_empty()

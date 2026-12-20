@@ -20,6 +20,34 @@ use super::model::*;
 use super::path::{self, Path, Root, Segment};
 use super::shortcut;
 use super::{DATA_ROOTS, DataUses, Definition, Node, NodeKind, PRIMITIVES, Template};
+use crate::engine::ActionKind;
+
+/// Fields of the data model that were removed, below `$`, with what to
+/// use instead: whether an action can run is `$.actions.<name>`, from
+/// the engine's guards. A definition that reads one is an error.
+pub const REMOVED_FIELDS: &[(&str, &str)] = &[
+    ("session.can_send", "$.actions.send_prompt.enabled"),
+    ("session.can_dequeue", "$.actions.dequeue.enabled"),
+    (
+        "session.can_abort",
+        "$.actions.abort.enabled (and `$.current.streaming`: a run to interrupt)",
+    ),
+    ("session.can_set_model", "$.actions.set_model.enabled"),
+    ("session.can_set_thinking", "$.actions.set_thinking.enabled"),
+    ("app.nav.can_go_back", "$.actions.go_back.enabled"),
+    ("app.nav", "$.actions.go_back.enabled"),
+];
+
+/// The keys `p` starts with, up to its first index.
+fn key_prefix(p: &Path) -> Vec<&str> {
+    p.segments
+        .iter()
+        .map_while(|s| match s {
+            Segment::Key(k) => Some(k.as_str()),
+            Segment::Index(_) => None,
+        })
+        .collect()
+}
 
 /// Primitives that take `children` (a test checks them against the
 /// schema's node types).
@@ -322,6 +350,41 @@ impl Checker {
     /// Checks a path; `whole`: its value is shown or copied as a whole (see
     /// [`DataUses`]).
     fn check_path(&mut self, ptr: &str, p: &Path, ctx: Ctx<'_>, whole: bool) {
+        if p.root == Root::Data {
+            let keys = key_prefix(p);
+            if let Some((old, new)) = REMOVED_FIELDS
+                .iter()
+                .find(|(old, _)| keys.starts_with(&old.split('.').collect::<Vec<_>>()))
+            {
+                self.error(
+                    ptr,
+                    format!("`$.{old}` was removed: use `{new}`"),
+                    Some(format!("`{new}`")),
+                );
+                return;
+            }
+            if let ["actions", name, ..] = keys.as_slice()
+                && !ActionKind::ALL.iter().any(|k| k.name() == *name)
+            {
+                let names: Vec<String> = ActionKind::ALL
+                    .iter()
+                    .map(|k| k.name().to_owned())
+                    .collect();
+                let hint = data::nearest(name, &names)
+                    .map(|n| format!("; did you mean `{n}`?"))
+                    .unwrap_or_default();
+                self.warning(
+                    ptr,
+                    format!(
+                        "`$.actions.{name}`: the engine has no action `{name}`{hint} \
+                         (it evaluates to null)"
+                    ),
+                    Some("`$.actions.<an engine action>`, e.g. `$.actions.send_prompt`".into()),
+                );
+                self.uses.note(p, whole);
+                return;
+            }
+        }
         self.uses.note(p, whole);
         match p.root {
             Root::Item if !ctx.in_template() => self.error(
@@ -457,6 +520,36 @@ impl Checker {
         match path::parse_condition(s) {
             Ok((_, p)) => self.check_path(ptr, &p, ctx, false),
             Err(e) => self.error(ptr, e, Some("`path` or `!path`".into())),
+        }
+    }
+
+    /// Warns when the `disabled` condition `cond` (at `ptr`) of a node
+    /// whose action is `action` reads `$.actions.<name>` of another
+    /// engine action than the one `action` comes to: likely a slip (the
+    /// node is disabled anyway while its own action cannot run).
+    fn disabled_action(&mut self, ptr: &str, cond: &str, action: Option<&ActionProp>) {
+        let Some(own) = action.and_then(|a| a.spec()?.engine_kind()) else {
+            return;
+        };
+        let Ok((_, p)) = path::parse_condition(cond) else {
+            return;
+        };
+        if p.root != Root::Data {
+            return;
+        }
+        if let ["actions", name, ..] = key_prefix(&p).as_slice()
+            && *name != own.name()
+        {
+            self.warning(
+                ptr,
+                format!(
+                    "`disabled` reads `$.actions.{name}`, but the node runs `{}`: \
+                     it is disabled anyway while `$.actions.{}.enabled` is false",
+                    own.name(),
+                    own.name()
+                ),
+                Some(format!("`!$.actions.{}.enabled`", own.name())),
+            );
         }
     }
 
@@ -1324,6 +1417,7 @@ impl Checker {
                 }
                 if let Some(d) = &t.disabled {
                     self.condition(&format!("{p}/disabled"), d, ctx);
+                    self.disabled_action(&format!("{p}/disabled"), d, t.submit.as_ref());
                 }
                 if let Some(v) = &t.value {
                     self.template_string(&format!("{p}/value"), v, ctx);
@@ -1449,6 +1543,7 @@ impl Checker {
                 }
                 if let Some(d) = &t.disabled {
                     self.condition(&format!("{p}/disabled"), d, ctx);
+                    self.disabled_action(&format!("{p}/disabled"), d, Some(&t.action));
                 }
                 if let Some(k) = &t.shortcut {
                     self.shortcut(&format!("{p}/shortcut"), k, ctx);
@@ -3392,7 +3487,7 @@ mod tests {
         let ok = r#"{"version": 1, "shortcuts": [{"key": "cmd-k", "action": "reset_filter"}],
           "layout": {"id": "root", "type": "column", "children": [
             {"id": "in", "type": "textarea", "keys": [
-                {"key": "escape", "action": "abort", "when": "$.session.can_abort"},
+                {"key": "escape", "action": "abort", "when": "$.current.streaming"},
                 {"key": "alt-up", "action": "dequeue"},
                 {"key": "cmd-k", "action": {"name": "send_prompt", "input": "in"}}
             ]}
@@ -3436,6 +3531,103 @@ mod tests {
         );
     }
 
+    /// Whether an action can run is `$.actions.<name>`: the fields it
+    /// replaced are errors that name it, an action the engine does not
+    /// have is a warning, and so is a `disabled` that reads another
+    /// action's than its node runs.
+    #[test]
+    fn actions_paths() {
+        let def = r#"{"version": 1,
+          "shortcuts": [{"key": "cmd-.", "action": "abort", "when": "$.session.can_abort"}],
+          "layout": {"id": "root", "type": "column", "children": [
+            {"id": "a", "type": "textarea", "disabled": "!$.session.can_send", "submit": "send_prompt"},
+            {"id": "b", "type": "button", "label": "Back", "action": "go_back",
+             "disabled": "!$.app.nav.can_go_back"},
+            {"id": "c", "type": "button", "label": "Stop", "action": "abort",
+             "disabled": "!$.actions.abortt.enabled"},
+            {"id": "d", "type": "button", "label": "Send", "action": {"name": "send_prompt", "input": "a"},
+             "disabled": "!$.actions.abort.enabled"},
+            {"id": "e", "type": "textarea", "submit": "send_prompt",
+             "disabled": "!$.actions.answer_dialog.enabled"},
+            {"id": "f", "type": "button", "label": "Ok", "action": "go_back",
+             "disabled": "!$.actions.go_back.enabled"},
+            {"id": "g", "type": "button", "label": "Attach",
+             "action": {"name": "attach_files", "value": "a"},
+             "disabled": "!$.actions.send_prompt.enabled"},
+            {"id": "h", "type": "text", "text": "{{ $.session.can_dequeue }} {{ $.app.nav }}"}
+          ]}}"#;
+        let c = check(def);
+        let at = |ptr: &str| -> Vec<(Severity, String)> {
+            c.issues
+                .iter()
+                .filter(|i| i.pointer == ptr)
+                .map(|i| (i.severity, i.message.clone()))
+                .collect()
+        };
+        let error = |ptr: &str, text: &str| {
+            assert!(
+                at(ptr)
+                    .iter()
+                    .any(|(s, m)| *s == Severity::Error && m.contains(text)),
+                "{ptr}: {text} in {:#?}",
+                c.issues
+            )
+        };
+        error(
+            "/shortcuts/0/when",
+            "`$.session.can_abort` was removed: use `$.actions.abort.enabled",
+        );
+        error(
+            "/layout/children/0/disabled",
+            "`$.session.can_send` was removed: use `$.actions.send_prompt.enabled`",
+        );
+        error(
+            "/layout/children/1/disabled",
+            "`$.app.nav.can_go_back` was removed: use `$.actions.go_back.enabled`",
+        );
+        error(
+            "/layout/children/7/text",
+            "`$.session.can_dequeue` was removed",
+        );
+        error("/layout/children/7/text", "`$.app.nav` was removed");
+        let warning = |ptr: &str, text: &str| {
+            assert!(
+                at(ptr)
+                    .iter()
+                    .any(|(s, m)| *s == Severity::Warning && m.contains(text)),
+                "{ptr}: {text} in {:#?}",
+                c.issues
+            )
+        };
+        warning(
+            "/layout/children/2/disabled",
+            "no action `abortt`; did you mean `abort`?",
+        );
+        warning(
+            "/layout/children/3/disabled",
+            "reads `$.actions.abort`, but the node runs `send_prompt`",
+        );
+        warning(
+            "/layout/children/4/disabled",
+            "reads `$.actions.answer_dialog`, but the node runs `send_prompt`",
+        );
+        // Its own action, and a window-only action, are fine.
+        assert!(
+            at("/layout/children/5/disabled").is_empty(),
+            "{:#?}",
+            c.issues
+        );
+        assert!(
+            at("/layout/children/6/disabled").is_empty(),
+            "{:#?}",
+            c.issues
+        );
+        assert!(
+            c.definition.is_none(),
+            "removed fields reject the definition"
+        );
+    }
+
     /// The Back and adjacent-session actions, and the keys a definition
     /// may bind although text fields bind them too (⌘ arrows, ⌘[, ⌘]),
     /// in `shortcuts`, a button's `shortcut` or a textarea's `keys`; the
@@ -3452,7 +3644,7 @@ mod tests {
           ],
           "layout": {"id": "root", "type": "column", "children": [
             {"id": "back", "type": "button", "icon": "chevron_left", "action": "go_back",
-             "shortcut": "cmd-[", "disabled": "!$.app.nav.can_go_back"},
+             "shortcut": "cmd-[", "disabled": "!$.actions.go_back.enabled"},
             {"id": "in", "type": "textarea", "keys": [{"key": "cmd-]", "action": "go_back"}]}
           ]}}"#;
         let c = check(ok);
@@ -3470,7 +3662,7 @@ mod tests {
             {"key": "cmd-]", "action": "go_forward"}
           ],
           "layout": {"id": "root", "type": "column", "children": [
-            {"id": "t", "type": "text", "text": "{{ $.app.nav.can_go_up }}"},
+            {"id": "t", "type": "text", "text": "{{ $.app.sheets.can_go_up }}"},
             {"id": "h", "type": "text", "text": "{{ $.view.history.can_go_back }}"}
           ]}}"#;
         let c = check(bad);

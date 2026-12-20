@@ -69,6 +69,9 @@ pub enum Row {
         /// action runs with it), else the menu's item.
         item: Option<Rc<Value>>,
         checked: bool,
+        /// The engine refuses the entry's action now (`$.actions`, see
+        /// [`MenuEntry::is_disabled`]): shown dimmed, it runs nothing.
+        disabled: bool,
     },
     Header(String),
     Separator,
@@ -112,6 +115,7 @@ impl ContextMenuState {
                 action: Some(command.clone()),
                 item: None,
                 checked: matches!(command, MenuCommand::Select { current: true, .. }),
+                disabled: false,
             })
             .collect();
         let mut separator = !rows.is_empty();
@@ -152,6 +156,7 @@ impl ContextMenuState {
                             action: e.action.clone().map(MenuCommand::Action),
                             item: Some(el),
                             checked: e.checked.is_some() && scoped.condition(&e.checked),
+                            disabled: e.is_disabled(scoped.scope()),
                         });
                     }
                 }
@@ -175,6 +180,7 @@ impl ContextMenuState {
                     action: e.action.clone().map(MenuCommand::Action),
                     item: self.item.clone(),
                     checked: e.checked.is_some() && env.condition(&e.checked),
+                    disabled: e.is_disabled(env.scope()),
                 });
             }
         }
@@ -204,17 +210,20 @@ fn filtered(rows: Vec<Row>, filter: &str) -> Vec<Row> {
             action: None,
             item: None,
             checked: false,
+            disabled: false,
         });
     }
     out
 }
 
-/// Whether row `r` can be highlighted (an item with an action).
+/// Whether row `r` can be highlighted (an item with an action the engine
+/// does not refuse now).
 pub fn selectable(r: &Row) -> bool {
     matches!(
         r,
         Row::Item {
             action: Some(_),
+            disabled: false,
             ..
         }
     )
@@ -428,7 +437,9 @@ pub fn render(
                 action,
                 item: row_item,
                 checked,
+                disabled,
             } => {
+                let action = action.filter(|_| !disabled);
                 let on = state.highlighted == Some(i) && action.is_some();
                 let mut d = div()
                     .id(SharedString::from(format!("context-menu-item-{i}")))
@@ -592,6 +603,7 @@ mod tests {
             action: Some(MenuCommand::Action(ActionProp::parse("x".into()))),
             item: None,
             checked: false,
+            disabled: false,
         }
     }
 
