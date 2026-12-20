@@ -87,6 +87,8 @@ use toasts::{Source, Toasts};
 use update_offer::Updates;
 
 pub use downloads::Download;
+#[cfg_attr(not(target_os = "ios"), allow(unused_imports))]
+pub(crate) use drawer::ListSwipe;
 pub use keys::{CheckForUpdates, Quit, bind_keys, set_menus};
 use widgets::ItemInput;
 pub use widgets::OptionSelect;
@@ -610,8 +612,10 @@ impl WindowView {
                     lists,
                     expanded,
                 };
-                self.start_slide(kind, from, cx);
+                self.start_slide(kind, session_before.as_ref(), from, cx);
             }
+            // A session opened from the list slides in over it.
+            self.session_shown(cx);
             self.expanded = Rc::new(HashMap::new());
             self.focus_pending = true;
             self.swap_draft(session_before.as_ref(), session.as_ref(), window, cx);
@@ -784,9 +788,39 @@ impl WindowView {
         }
     }
 
-    /// A swipe to the right from the leading edge (iOS): Back, as the
-    /// button does ([`Self::go_back`]) in every window: the parent session
-    /// slides in, else a compact window brings the list in from that side.
+    /// A step of the swipe to the right from the leading edge (iOS). In a
+    /// compact window the page follows the finger off the list or off the
+    /// parent's kept page, and on release slides on to either end; any
+    /// other swipe goes back once released
+    /// ([`Self::swipe_from_leading_edge`]).
+    fn back_gesture(&mut self, phase: BackGesturePhase, progress: f32, cx: &mut Context<Self>) {
+        match phase {
+            // UIKit asks whether the swipe may begin for any touch at the
+            // edge, and ends no swipe that then never began: only a
+            // swipe that moves takes the page.
+            BackGesturePhase::Started => {}
+            BackGesturePhase::Progressed => {
+                if self.drawer_drag_allowed(cx) {
+                    self.drag_drawer(progress, cx);
+                } else if self.stack_drag_allowed(cx) {
+                    self.drag_stack(progress, cx);
+                }
+            }
+            BackGesturePhase::Committed => {
+                if !self.release_drawer(true, cx) && !self.release_stack(true, cx) {
+                    self.swipe_from_leading_edge(cx);
+                }
+            }
+            BackGesturePhase::Cancelled => {
+                self.release_drawer(false, cx);
+                self.release_stack(false, cx);
+            }
+        }
+    }
+
+    /// A swipe to the right from the leading edge (iOS) released: Back, as
+    /// the button does ([`Self::go_back`]) in every window: the parent
+    /// session slides in, else a compact window uncovers the list.
     /// In a compact window it does nothing while the list, the image
     /// preview, a sheet or a menu is shown.
     pub(crate) fn swipe_from_leading_edge(&mut self, cx: &mut Context<Self>) {
@@ -798,8 +832,8 @@ impl WindowView {
     /// Back (`go_back`): the engine shows the open session's parent
     /// session (the listed session it was started from), and a compact
     /// window slides the page out to the right; without one, a compact
-    /// window opens its drawer (the list), a wide one shows the list
-    /// beside the session already and does nothing.
+    /// window slides the page off the list under it, a wide one shows the
+    /// list beside the session already and does nothing.
     pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.current_session() else {
             return;
@@ -1137,16 +1171,9 @@ impl Render for WindowView {
         });
         div()
             .size_full()
-            .when_some(band, |d, c| d.bg(c))
-            .pt(insets.safe_area.top)
-            .pl(insets.safe_area.left)
-            .pr(insets.safe_area.right)
-            .pb(bottom)
-            // The leading edge swipe (see `swipe_from_leading_edge`).
+            // The leading edge swipe (see `back_gesture`).
             .on_back_gesture(move |e, _, cx| {
-                if e.phase == BackGesturePhase::Committed {
-                    let _ = weak.update(cx, |v, cx| v.swipe_from_leading_edge(cx));
-                }
+                let _ = weak.update(cx, |v, cx| v.back_gesture(e.phase, e.progress, cx));
             })
             .flex()
             .flex_col()
@@ -1233,11 +1260,15 @@ impl Render for WindowView {
             .font_family(ui_font())
             .text_size(px(style::base_text_size(env.scale)))
             .text_color(p.label)
+            // In a compact window the list lies under the page while the
+            // page slides over it, and over it while it rests shown.
+            .children(self.render_drawer(&env, bottom, window, cx))
             .child({
                 let page = render_node(&self.definition.layout, &env, cx);
-                self.render_page(page, &env, window, cx)
+                let page = self.render_page(page, &env, window, cx);
+                self.render_page_layer(page, band, bottom, window, cx)
             })
-            .children(self.render_drawer(&env, bottom, window, cx))
+            .children(self.render_drawer_shield())
             .children(
                 self.preview
                     .as_ref()
