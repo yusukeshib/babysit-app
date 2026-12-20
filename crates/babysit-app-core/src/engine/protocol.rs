@@ -86,12 +86,19 @@ pub enum Method {
 /// ([`crate::ui::action::ActionSpec`]) resolve to these (or to window-only
 /// ones).
 ///
-/// Actions on the open session (`send_prompt`, `abort`, `dequeue`,
-/// `send_rpc`, `answer_dialog`, `set_view`, `load_earlier`) name it with
-/// `host` and `id`; the engine refuses them when another session is open
-/// (the client's view of the open session can lag behind the engine's).
-/// That refusal is the action's error only, without a notice: it belongs to
-/// a session that is no longer shown.
+/// Actions on the open session (`abort`, `dequeue`, `send_rpc`,
+/// `set_model`, `set_thinking`, `answer_dialog`, `set_view`,
+/// `load_earlier`, `go_back`) name it with `host` and `id`; the engine
+/// refuses them when another session is open (the client's view of the
+/// open session can lag behind the engine's). That refusal is the action's
+/// error only, without a notice: it belongs to a session that is no longer
+/// shown (see [`Action::open_session_target`]).
+///
+/// The outbox's actions (`send_prompt`, `cancel_outbox`, `retry_outbox`)
+/// name a session too, which need not be open: for the open session they
+/// run as they always have, and for another one the engine decides from
+/// that session's list row (see [`Action::any_session_target`]). Nothing
+/// opens, and what the human sees does not change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "name", rename_all = "snake_case")]
 pub enum Action {
@@ -157,16 +164,25 @@ pub enum Action {
     },
     /// Drop a Stop waiting for its confirmation (`$.deck.confirm_stop`).
     CancelStop,
-    /// Send a prompt to the open (deck) session; steers while it streams
-    /// (`streamingBehavior: "steer"`, which pi uses only then). A session
-    /// that runs takes it into the outbox, connected or not: the reply comes
-    /// once it is queued, and `$.session.outbox` follows it until pi
-    /// accepts it. A prompt too long for the outbox (100 KiB of JSON) is
-    /// written on the live path: the reply comes once it is written (or
-    /// refused, while not connected or behind unsent outbox entries). A
-    /// controlled Claude session takes prompts the same way, as user
-    /// messages, without steering; it has no live path (a prompt too long
-    /// is refused), and an entry leaves the outbox once written.
+    /// Send a prompt to a session; steers while it streams
+    /// (`streamingBehavior: "steer"`, which pi uses only then). The open
+    /// (deck) session, when it runs, takes it into the outbox, connected or
+    /// not: the reply comes once it is queued, and `$.session.outbox`
+    /// follows it until pi accepts it. A prompt too long for the outbox
+    /// (100 KiB of JSON) is written on the live path: the reply comes once
+    /// it is written (or refused, while not connected or behind unsent
+    /// outbox entries). A controlled Claude session takes prompts the same
+    /// way, as user messages, without steering; it has no live path (a
+    /// prompt too long is refused), and an entry leaves the outbox once
+    /// written.
+    ///
+    /// A session that is not open takes it into the outbox too, as its
+    /// list row says: only a listed session the app controls whose row
+    /// does not say it ended, by an engine with a transport (see
+    /// [`Action::any_session_target`]). Nothing opens. Its entry
+    /// (`$.outbox`) leaves once written: no answer of the agent is read
+    /// for a session that is not open. There is no live path: a prompt
+    /// too long for the outbox is refused.
     SendPrompt {
         host: String,
         id: String,
@@ -231,7 +247,8 @@ pub enum Action {
         request_id: String,
         answer: Answer,
     },
-    /// Cancel the open session's outbox entry `key` (`$.session.outbox`):
+    /// Cancel outbox entry `key` of session `host`/`id`, open or not
+    /// (`$.session.outbox`, `$.outbox`):
     /// a queued or failed one at once, offline too; the reply holds the
     /// prompt's `text` for the client's composer (`null` for a dialog
     /// answer). One being sent is cancelled only if that send wrote
@@ -242,9 +259,10 @@ pub enum Action {
         id: String,
         key: String,
     },
-    /// Send the open session's failed outbox entry `key` again, with a new
-    /// key (after a partial send, a newline first ends the line it may have
-    /// torn).
+    /// Send failed outbox entry `key` of session `host`/`id`, open or not,
+    /// again, with a new key (after a partial send, a newline first ends
+    /// the line it may have torn). For a session that is not open, as
+    /// [`Action::SendPrompt`] checks its row.
     RetryOutbox {
         host: String,
         id: String,
@@ -451,21 +469,34 @@ impl Action {
         self.kind().writes_session()
     }
 
-    /// The session an action on the open session names.
+    /// The session an action on the open session names: the engine
+    /// refuses it for any other session.
     pub fn open_session_target(&self) -> Option<(&str, &str)> {
         match self {
-            Action::SendPrompt { host, id, .. }
-            | Action::Abort { host, id }
+            Action::Abort { host, id }
             | Action::Dequeue { host, id }
             | Action::SendRpc { host, id, .. }
             | Action::SetModel { host, id, .. }
             | Action::SetThinking { host, id, .. }
             | Action::AnswerDialog { host, id, .. }
-            | Action::CancelOutbox { host, id, .. }
-            | Action::RetryOutbox { host, id, .. }
             | Action::SetView { host, id, .. }
             | Action::LoadEarlier { host, id }
             | Action::GoBack { host, id } => Some((host, id)),
+            _ => None,
+        }
+    }
+
+    /// The session an action of the outbox names (`send_prompt`,
+    /// `cancel_outbox`, `retry_outbox`), which need not be open. For the
+    /// open session the action runs with its guard (`$.actions`), as it
+    /// always has; for another one, its list row decides instead of the
+    /// guard, which speaks of the open session (see
+    /// [`super::Engine::session_refusal`]).
+    pub fn any_session_target(&self) -> Option<(&str, &str)> {
+        match self {
+            Action::SendPrompt { host, id, .. }
+            | Action::CancelOutbox { host, id, .. }
+            | Action::RetryOutbox { host, id, .. } => Some((host, id)),
             _ => None,
         }
     }

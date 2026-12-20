@@ -16,6 +16,16 @@
 //! ([`super::Options::observe_only`]). Whether an action names the open
 //! session is not a guard (it depends on its `host` and `id`): see
 //! [`Action::open_session_target`].
+//!
+//! The outbox's actions (`send_prompt`, `cancel_outbox`, `retry_outbox`)
+//! are the exception to "whatever its arguments": their guards, and so
+//! `$.actions.send_prompt`, `$.actions.cancel_outbox` and
+//! `$.actions.retry_outbox`, speak of the open session only (what the
+//! composer and the outbox list offer). Named another session
+//! ([`Action::any_session_target`]), they are checked against that
+//! session's list row instead ([`Engine::session_refusal`]), which
+//! `$.actions` does not show: such an action may run while `$.actions`
+//! says no (no session is open, say), and be refused while it says yes.
 
 use std::borrow::Cow;
 
@@ -26,7 +36,13 @@ use serde::{Serialize, Serializer};
 use super::open::Body;
 use super::{Action, Engine};
 use crate::agent::{AgentCommand, Answer, Capabilities};
-use crate::driver::NoticeLevel;
+use crate::driver::{NoticeLevel, exit_text};
+use crate::transport::SessionRef;
+
+/// How refusals name a session: `<id> on <host>`.
+fn session_name(session: &SessionRef) -> String {
+    format!("{} on {}", session.id, session.host)
+}
 
 /// Declares [`ActionKind`] with one variant per [`Action`] (an exhaustive
 /// [`Action::kind`]) and their names, which a test checks against the
@@ -502,6 +518,86 @@ impl Engine {
             | K::SetFont
             | K::CopyText => None,
         }
+    }
+
+    /// The check of an outbox action of kind `kind` for `session`, which
+    /// is not open (see [`Action::any_session_target`]): what its guard is
+    /// for the open session, from `session`'s list row and its outbox
+    /// entries. Not a guard: it depends on the action's `host` and `id`,
+    /// so `$.actions` (the open session's) does not show it. `send_prompt`
+    /// needs a session that takes entries ([`Self::row_refusal`]; a
+    /// warning notice, as a prompt the open session does not take);
+    /// `cancel_outbox` an entry of `session`; `retry_outbox` a failed one,
+    /// and a session that takes entries (both refused without a notice).
+    pub(super) fn session_refusal(
+        &self,
+        kind: ActionKind,
+        session: &SessionRef,
+    ) -> Option<Refusal> {
+        use ActionKind as K;
+        let s = session_name(session);
+        match kind {
+            K::SendPrompt => self
+                .row_refusal(session)
+                .map(|why| Refusal::warning(format!("{why}: prompt not sent"))),
+            K::CancelOutbox => (!self.outbox.has_entries(session, false))
+                .then(|| Refusal::quiet(format!("cancel_outbox: the outbox has nothing for {s}"))),
+            K::RetryOutbox => {
+                if !self.outbox.has_entries(session, true) {
+                    return Some(Refusal::quiet(format!(
+                        "retry_outbox: no message to {s} failed"
+                    )));
+                }
+                self.row_refusal(session)
+                    .map(|why| Refusal::quiet(format!("retry_outbox: {why}")))
+            }
+            _ => None,
+        }
+    }
+
+    /// Why `session`, which is not open, takes no outbox entries now, by
+    /// its list row (the one `$.sessions` is made from): the engine has no
+    /// transport or only observes, the session is not listed, its row's
+    /// agent is not one the app controls (read-only: a process, an agent
+    /// run behind a wrapper), its row says it ended, its host is no longer
+    /// followed, or its babysit has no keyed send (`babysit send --key`;
+    /// the attachment it falls back on is the open session's only).
+    pub(super) fn row_refusal(&self, session: &SessionRef) -> Option<String> {
+        let s = session_name(session);
+        if self.observe_only {
+            return Some("this engine only observes sessions".to_owned());
+        }
+        if self.transport.is_none() {
+            return Some("no transport".to_owned());
+        }
+        if self.list.host_untracked(&session.host) {
+            return Some(format!(
+                "{} is no longer among the hosts",
+                crate::sessions::host_name(&session.host)
+            ));
+        }
+        let Some(row) = self.list.row(session) else {
+            return Some(format!("{s} is not in the session list"));
+        };
+        let class = crate::agent::detect(row);
+        if !class.controlled() {
+            return Some(format!(
+                "{s} is read-only ({}): the app does not write to it",
+                class.label()
+            ));
+        }
+        if !class.capabilities().prompt {
+            return Some(format!("{} sessions take no prompts", class.label()));
+        }
+        if let Some(status) = row.ended_status() {
+            return Some(format!("{s} ended ({})", exit_text(&status)));
+        }
+        if self.outbox.is_unkeyed(session) {
+            return Some(format!(
+                "{s}: its babysit has no keyed send (`babysit send --key`): open it first"
+            ));
+        }
+        None
     }
 
     /// Refused without a transport (`ui render`): an error notice saying

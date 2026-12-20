@@ -135,12 +135,21 @@ pub struct DataModel {
     hidden_hosts: Vec<HiddenHostItem>,
     /// Session list and action status.
     deck: DeckData<'static>,
+    /// Every session's outbox entries, open or not (`$.session.outbox`
+    /// has the open session's), in the order they were queued, each with
+    /// its session's `host` and `id`. An entry of a session that is not
+    /// open leaves once written (its agent's answer is not read). Null
+    /// unless the definition reads it (the control socket's clients get
+    /// it unless they say otherwise).
+    outbox: Option<Vec<crate::engine::OutboxEntryData>>,
     /// Whether each engine action can run now, by name (`enabled`), and
     /// why not (`reason`, the error it is refused with). The engine
     /// decides it from its state alone: an action it allows may still be
     /// refused for its arguments (a model not offered, another session
     /// than the open one). Window-only actions (sheets, text size, ...)
-    /// are not here.
+    /// are not here. `send_prompt`, `cancel_outbox` and `retry_outbox`
+    /// say it of the open session only: named another session, they are
+    /// decided by that session's list row instead, whatever these say.
     actions: crate::engine::ActionsData,
     /// The app's state the engine keeps for every client: its sheets,
     /// Back, the settings and the app update.

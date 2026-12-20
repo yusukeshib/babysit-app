@@ -71,7 +71,9 @@ pub enum Shortcut {
     /// Stop (kill) a session. With --yes at once; else the window asks the
     /// human to confirm (`$.deck.confirm_stop`).
     Stop(StopArgs),
-    /// Send a prompt to a session (it steers a run that streams).
+    /// Send a prompt to a session, open or not (it steers a run that
+    /// streams). A session that is not open gets it through the outbox,
+    /// as its list row allows; nothing opens.
     Prompt(PromptArgs),
     /// Interrupt a session's run as Esc does; print the queued messages
     /// it took back.
@@ -88,8 +90,9 @@ pub enum Shortcut {
     /// Print the open session's dialogs waiting for an answer, or answer
     /// one (--value, --confirmed or --cancelled).
     Dialog(DialogArgs),
-    /// The open session's outbox: list its entries (the default), cancel
-    /// or retry one.
+    /// The outbox: list the open session's entries (the default; another
+    /// session's with --session, every session's with --all), cancel or
+    /// retry one.
     Outbox {
         #[command(subcommand)]
         command: Option<OutboxCommand>,
@@ -214,8 +217,9 @@ pub struct DialogArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum OutboxCommand {
-    /// List the entries: key, kind, state and text.
-    Ls,
+    /// List the entries: key, kind, state and text (with --all, each
+    /// session's HOST/ID first).
+    Ls(OutboxLsArgs),
     /// Cancel entry KEY (queued or failed; one being sent if it wrote
     /// nothing).
     Cancel {
@@ -229,6 +233,18 @@ pub enum OutboxCommand {
         #[command(flatten)]
         session: SessionArg,
     },
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("which").args(["session", "all"])))]
+pub struct OutboxLsArgs {
+    /// This session's entries, open or not (HOST/ID, ID or a
+    /// `babysit://` link).
+    #[arg(long, value_name = "SESSION")]
+    session: Option<String>,
+    /// Every session's entries.
+    #[arg(long)]
+    all: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -479,17 +495,42 @@ fn plan(
         Shortcut::Model(a) => choice(state, a, Choice::Model)?,
         Shortcut::Thinking(a) => choice(state, a, Choice::Thinking)?,
         Shortcut::Dialog(a) => dialog(state, a)?,
-        Shortcut::Outbox { command } => match command.unwrap_or(OutboxCommand::Ls) {
-            OutboxCommand::Ls => {
-                open_session(state, false)?;
-                let entries = state.at("$.session.outbox")?;
+        Shortcut::Outbox { command } => match command.unwrap_or(OutboxCommand::Ls(OutboxLsArgs {
+            session: None,
+            all: false,
+        })) {
+            OutboxCommand::Ls(a) => {
+                let entries = if a.all {
+                    state.at("$.outbox")?
+                } else if let Some(s) = &a.session {
+                    let (host, id) = match resolve(state, s)? {
+                        Given::Session { host, id } | Given::Link { host, id } => (host, id),
+                    };
+                    let all = state.at("$.outbox")?;
+                    Value::Array(
+                        all.as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|e| e["host"] == host.as_str() && e["id"] == id.as_str())
+                            .cloned()
+                            .collect(),
+                    )
+                } else {
+                    open_session(state, false)?;
+                    state.at("$.session.outbox")?
+                };
                 let text = entries
                     .as_array()
                     .into_iter()
                     .flatten()
                     .map(|e| {
+                        let session = if a.all {
+                            format!("{}/{}  ", text_of(&e["host"]), text_of(&e["id"]))
+                        } else {
+                            String::new()
+                        };
                         format!(
-                            "{}  {}  {}  {}\n",
+                            "{session}{}  {}  {}  {}\n",
                             text_of(&e["key"]),
                             text_of(&e["kind"]),
                             text_of(&e["state_text"]),
@@ -1125,6 +1166,12 @@ mod tests {
             "session": {"open": open, "host": if open { "local" } else { "" },
                 "id": if open { "s1" } else { "" }, "title": "First",
                 "status": "live", "kind": "agent", "outbox": []},
+            "outbox": [
+                {"host": "ts://box", "id": "only", "key": "k1", "kind": "prompt",
+                 "state_text": "waiting to send", "text": "to only"},
+                {"host": "local", "id": "dup", "key": "k2", "kind": "prompt",
+                 "state_text": "sent", "text": "to dup"},
+            ],
             "sessions": [
                 {"kind": "host", "host": "local", "label": "This Mac", "collapsed": false},
                 {"kind": "session", "host": "local", "id": "s1", "depth": 0,
@@ -1581,6 +1628,16 @@ mod tests {
         assert_eq!(text, "4  info  cli: opened s1\n");
         let (json, text) = shown_of(&["outbox"]);
         assert_eq!((json, text.as_str()), (json!([]), ""));
+        // Another session's (open or not), or every session's.
+        let (json, text) = shown_of(&["outbox", "ls", "--session", "ts://box/only"]);
+        assert_eq!(json.as_array().unwrap().len(), 1);
+        assert_eq!(text, "k1  prompt  waiting to send  to only\n");
+        let (_, text) = shown_of(&["outbox", "ls", "--all"]);
+        assert_eq!(
+            text,
+            "ts://box/only  k1  prompt  waiting to send  to only\n\
+             local/dup  k2  prompt  sent  to dup\n"
+        );
         assert!(matches!(
             plan_of(&["transcript", "--follow", "--last", "0"], false),
             Ok(Plan::Follow { last: Some(0) })

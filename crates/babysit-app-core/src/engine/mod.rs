@@ -137,6 +137,7 @@ pub use data::render_data;
 pub use guard::{ActionKind, ActionsData, Availability};
 pub use handle::EngineHandle;
 pub use open::{Connection, View};
+pub use outbox::{OutboxEntryData, OutboxItemData};
 pub use platform::{AppVersion, NoPlatform, Platform, Report, SharedPlatform};
 pub use protocol::{
     Action, Actor, AppHeader, EngineNotice, Event, Method, Op, Request, Response, SessionHeader,
@@ -539,6 +540,34 @@ impl Engine {
             let text = format!("{id} on {host} is not the open session ({open})");
             return self.done(reply, Err(text));
         }
+        // An outbox action for a session that is not open: its list row
+        // decides, not the guard (`$.actions` speaks of the open session).
+        // Nothing opens. (`$.actions` is not checked against its outcome:
+        // it does not speak of that session.)
+        if let Some((host, id)) = action.any_session_target()
+            && !self
+                .open
+                .as_ref()
+                .is_some_and(|o| o.session.host == host && o.session.id == id)
+        {
+            let session = SessionRef::new(host, id);
+            if let Some(r) = self.session_refusal(kind, &session) {
+                return self.refuse(reply, r);
+            }
+            if let Actor::Agent(name) = actor
+                && actor::changes_what_the_human_sees(&action)
+            {
+                reply.agent = Some(Box::new((name.clone(), action.clone())));
+            }
+            return match action {
+                Action::SendPrompt { text, .. } => {
+                    self.send_prompt_elsewhere(session, &text, reply)
+                }
+                Action::CancelOutbox { key, .. } => self.cancel_outbox(&session, &key, reply),
+                Action::RetryOutbox { key, .. } => self.retry_outbox(&session, &key, reply),
+                other => unreachable!("`{}` names no session", other.kind().name()),
+            };
+        }
         // Every engine test checks the action's outcome against its guard
         // (`$.actions`) as it stands now; but a preview engine's, whose
         // `$.actions` says what the app's engine would allow, not what it
@@ -567,8 +596,12 @@ impl Engine {
             Action::AnswerDialog {
                 request_id, answer, ..
             } => return self.answer_dialog(request_id, answer, reply),
-            Action::CancelOutbox { key, .. } => return self.cancel_outbox(&key, reply),
-            Action::RetryOutbox { key, .. } => return self.retry_outbox(&key, reply),
+            Action::CancelOutbox { host, id, key } => {
+                return self.cancel_outbox(&SessionRef::new(host, id), &key, reply);
+            }
+            Action::RetryOutbox { host, id, key } => {
+                return self.retry_outbox(&SessionRef::new(host, id), &key, reply);
+            }
             Action::OpenSession { host, id } => {
                 self.open_session(SessionRef::new(host, id));
                 Ok(())

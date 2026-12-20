@@ -15,17 +15,19 @@ use babysit_app_core::control::{Bound, Hooks, bind_or_connect};
 use babysit_app_core::engine::{self, Engine, EngineHandle};
 use babysit_app_core::screen::Screen;
 use babysit_app_core::transport::{
-    Attachment, LogStream, RemoteHost, RunSpec, SessionInfo, SessionRef, SessionScope,
+    Attachment, KeyedSend, LogStream, RemoteHost, RunSpec, SessionInfo, SessionRef, SessionScope,
     SessionStatus, SharedTransport, Transport,
 };
 use serde_json::{Value, json};
 
-/// Two running pi sessions on `local`, `s1` and `s2`, which take titles
-/// and can be killed; nothing else works.
+/// Two running pi sessions on `local`, `s1` and `s2`, which take titles,
+/// keyed sends (`babysit send --key`, recorded) and can be killed;
+/// nothing else works.
 #[derive(Default)]
 struct Fake {
     titles: std::sync::Mutex<std::collections::HashMap<String, String>>,
     killed: std::sync::Mutex<Vec<String>>,
+    sent: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 impl Transport for Fake {
@@ -71,6 +73,16 @@ impl Transport for Fake {
         self.killed.lock().unwrap().push(s.id.clone());
         Ok(())
     }
+    async fn send_keyed(&self, s: &SessionRef, _: &str, text: &str) -> Result<KeyedSend> {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((s.id.clone(), text.to_owned()));
+        Ok(KeyedSend::Sent {
+            offset: 0,
+            duplicate: false,
+        })
+    }
     async fn set_title(&self, s: &SessionRef, title: Option<&str>) -> Result<()> {
         let mut titles = self.titles.lock().unwrap();
         match title {
@@ -88,6 +100,8 @@ const COLLAPSED: &str = "$.sessions[0].collapsed";
 struct App {
     socket: PathBuf,
     _engine: EngineHandle,
+    /// What the fake transport sent with `babysit send --key`.
+    sent: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 impl App {
@@ -96,10 +110,9 @@ impl App {
         let dir = std::env::temp_dir().join(format!("bsa-cli-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let socket = dir.join("control.sock");
-        let engine = Engine::spawn_with(
-            SharedTransport::new(Fake::default()),
-            engine::Options::default(),
-        );
+        let fake = Fake::default();
+        let sent = fake.sent.clone();
+        let engine = Engine::spawn_with(SharedTransport::new(fake), engine::Options::default());
         let Bound::Listening(listener) = bind_or_connect(&socket).unwrap() else {
             panic!("no app answers yet");
         };
@@ -107,6 +120,7 @@ impl App {
         let app = Self {
             socket,
             _engine: engine,
+            sent,
         };
         let loaded = app.run(&[
             "wait",
@@ -626,6 +640,70 @@ fn shortcuts_open_rename_and_list() {
             .any(|l| l.starts_with("* local/s1") && l.ends_with("Renamed")),
         "{table}"
     );
+}
+
+/// `prompt --session` sends to a session that is not open (the human's
+/// view stays), and `outbox ls --all` lists every session's entries.
+#[test]
+fn prompt_a_session_that_is_not_open() {
+    let app = App::new("prompt-elsewhere");
+    app.json(&["open", "local/s1"]);
+    wait_for(&app, "$.session.id", "\"s1\"");
+    // Nothing waits for it yet.
+    let all = app.json(&["outbox", "ls", "--all", "--json"]);
+    assert_eq!(all, json!([]));
+    app.json(&["prompt", "--session", "local/s2", "hello s2"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !app
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(id, t)| id == "s2" && t.contains("hello s2"))
+    {
+        assert!(Instant::now() < deadline, "not sent");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Written, it left the outbox; the open session is still s1.
+    wait_for(&app, "$.outbox", "[]");
+    assert_eq!(app.json(&["state", "--path", "$.session.id"]), "s1");
+    // A session that is not listed: refused, exit 1, saying why.
+    let out = app.run(&["prompt", "--session", "local/nope", "hi"]);
+    assert_eq!(code(&out), 1);
+    assert!(
+        text(&out.stderr).contains("not in the session list"),
+        "{}",
+        text(&out.stderr)
+    );
+    // Once stopped, s2 refuses it; its entry cannot have been queued.
+    app.json(&["stop", "--yes", "--session", "local/s2"]);
+    // (Refused once the host's next list says it ended.)
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = app.run(&["notices", "--json"]);
+        let ended = text(&out.stdout).contains("stopped s2");
+        if ended {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = app.run(&["prompt", "--session", "local/s2", "late"]);
+        if code(&out) == 1 {
+            assert!(
+                text(&out.stderr).contains("s2 on local ended"),
+                "{}",
+                text(&out.stderr)
+            );
+            break;
+        }
+        // Sent before the list said so: it fails as the row says, or was written.
+        assert!(Instant::now() < deadline, "never refused");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    wait_for(&app, "$.outbox", "[]");
 }
 
 #[test]

@@ -7,7 +7,9 @@
 //! every change cost more than the rest of the transcript together, so the
 //! engine leaves them out unless the definition in use references them
 //! ([`DataUses`], collected by [`super::check()`] from every binding,
-//! condition and template).
+//! condition and template). `$.outbox` (every session's outbox entries,
+//! which the built-in definition does not show) is built the same way:
+//! only for a client that reads it.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +35,11 @@ pub struct DataUses {
     pub blocks: bool,
     /// Session rows (`$.sessions`): `raw` (the babysit row).
     pub session_raw: bool,
+    /// `$.outbox`: every session's outbox entries (null without it). Not a
+    /// raw field, but one the built-in definition never reads (it shows
+    /// the open session's, `$.session.outbox`): built only for a client
+    /// that reads it.
+    pub outbox: bool,
 }
 
 impl Default for DataUses {
@@ -51,6 +58,7 @@ impl DataUses {
         result_images: true,
         blocks: true,
         session_raw: true,
+        outbox: true,
     };
     /// No optional field.
     pub const NONE: DataUses = DataUses {
@@ -60,6 +68,7 @@ impl DataUses {
         result_images: false,
         blocks: false,
         session_raw: false,
+        outbox: false,
     };
 
     fn transcript_all(&mut self) {
@@ -135,6 +144,8 @@ impl DataUses {
                     self.field(k, true, false)
                 }
                 [s] | [s, Index(_)] if whole && key(s, "sessions") => self.session_raw = true,
+                // Read at all (a condition on it, too).
+                [o, ..] if key(o, "outbox") => self.outbox = true,
                 [s, Index(_), Key(k), ..] if key(s, "sessions") => self.field(k, false, true),
                 _ => {}
             },
@@ -254,6 +265,16 @@ mod tests {
         assert_eq!(uses(&[("$.current.items[0]", true)]), t);
         assert_eq!(uses(&[("$.current.pi.queue", true)]), DataUses::NONE);
         assert!(uses(&[("$.sessions", true)]).session_raw);
+        // `$.outbox` is there once read at all.
+        for (p, whole) in [("$.outbox", false), ("$.outbox[0].text", true)] {
+            assert_eq!(
+                uses(&[(p, whole)]),
+                DataUses {
+                    outbox: true,
+                    ..DataUses::NONE
+                }
+            );
+        }
         // As a list source or a condition, a list or an item is not shown.
         assert_eq!(
             uses(&[

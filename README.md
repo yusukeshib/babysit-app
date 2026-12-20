@@ -85,8 +85,11 @@ action's JSON (`babysit-app help <command>` for each):
   (without `--yes` the window asks the human), `prompt <text | ->`,
   `abort`, `dequeue`, `model [<value>]`, `thinking [<level>]`, `dialog
   [--value T | --confirmed B | --cancelled] [--request-id ID]`, `outbox
-  [ls | cancel <key> | retry <key>]`. They act on the open session, or on
-  `--session <session>`.
+  [ls [--session S | --all] | cancel <key> | retry <key>]`. They act on
+  the open session, or on `--session <session>`. `prompt`, `rename`,
+  `stop` and `outbox` also work on a session that is not open (a prompt
+  goes through the outbox without opening it; `outbox ls --all` lists
+  every session's entries); the others are the open session's.
 - Sidebar: `filter [set <field> <value> | toggle <field> [<value>] |
   reset]`, `group-by [<value>]`, `sort-by [<value>]`, `section <name>`,
   `host add | rename | hide | show <host>`.

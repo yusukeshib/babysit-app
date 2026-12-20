@@ -31,7 +31,7 @@ use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
 /// The top-level keys of the data model, in order (see [`Engine::key_value`]).
-pub(super) const DATA_KEYS: [&str; 20] = [
+pub(super) const DATA_KEYS: [&str; 21] = [
     "session",
     "current",
     "children",
@@ -50,6 +50,7 @@ pub(super) const DATA_KEYS: [&str; 20] = [
     "host_items",
     "hidden_hosts",
     "deck",
+    "outbox",
     "actions",
     "app",
 ];
@@ -623,6 +624,9 @@ impl Engine {
             "host_items" => to_value(self.host_items()),
             "hidden_hosts" => to_value(self.hidden_host_items()),
             "deck" => self.deck_value(),
+            // Only for a client that reads it (see `DataUses::outbox`).
+            "outbox" if uses.outbox => to_value(self.all_outbox_data()),
+            "outbox" => Value::Null,
             "actions" => to_value(self.actions_data()),
             "app" => to_value(self.app_data()),
             other => unreachable!("`{other}` is not in DATA_KEYS"),

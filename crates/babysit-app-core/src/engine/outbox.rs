@@ -27,6 +27,19 @@
 //! the open session's driver, which takes them as its own
 //! ([`Controller::expect_response`](crate::agent::Controller::expect_response)).
 //!
+//! A prompt can be sent to a session that is not open, too (`send_prompt`
+//! naming it, see [`super::Action::any_session_target`]): the engine checks
+//! that session's list row instead of the open session's connection (a
+//! listed session the app controls whose row does not say it ended, see
+//! [`Engine::row_refusal`]), and queues the entry in the format of the
+//! agent the row says it runs. Nothing opens and nothing attaches: it is
+//! sent with `babysit send --key` like any entry, and leaves once written,
+//! as above. Unlike the open session's, its acceptance by the agent is not
+//! seen: written is as far as the outbox follows it. A prompt too long for
+//! one argument is refused (there is no live path), and so is one for a
+//! session whose babysit is known to have no keyed send (see Older
+//! babysit). `$.outbox` shows every session's entries.
+//!
 //! Every prompt says `streamingBehavior: "steer"`: pi 1.9.0 uses it only
 //! while a run streams (its `AgentSession.prompt` queues a steer then, and
 //! otherwise starts a run, ignoring it), so pi itself decides, when the
@@ -67,7 +80,8 @@
 //!   a session whose worker predates it (`unsupported: "key"`) falls back,
 //!   for that session, to the attachment: an entry is written with the
 //!   driver's commands only while the session is open and live, and fails
-//!   when that write fails (never tried again on its own). An agent
+//!   when that write fails (never tried again on its own); an entry of a
+//!   session that is not open waits until it is opened. An agent
 //!   without an attachment ([`ControlPath::KeyedSend`]) has no such
 //!   fallback: its entries fail.
 //!
@@ -191,6 +205,12 @@ impl Outbox {
         self.entries.iter().any(|e| {
             e.session == *session && (!failed || matches!(e.state, EntryState::Failed { .. }))
         })
+    }
+
+    /// `session`'s babysit does not take `send --key`: its entries are
+    /// written over the open session's attachment only.
+    pub(super) fn is_unkeyed(&self, session: &SessionRef) -> bool {
+        self.unkeyed.contains(session)
     }
 
     /// `session` has entries that will still be sent (queued or sending).
@@ -431,6 +451,17 @@ struct Job {
     entry: Option<String>,
 }
 
+/// An entry of `$.outbox`: one of any session's, with its session.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OutboxEntryData {
+    /// Its session's host.
+    host: String,
+    /// Its session's id.
+    id: String,
+    #[serde(flatten)]
+    item: OutboxItemData,
+}
+
 /// An entry of `$.session.outbox`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct OutboxItemData {
@@ -453,7 +484,8 @@ pub struct OutboxItemData {
     /// `cancel_outbox` applies (queued, sending without a cancel pending,
     /// failed).
     can_cancel: bool,
-    /// `retry_outbox` applies (failed, and the session still runs).
+    /// `retry_outbox` applies (failed, and the session still takes
+    /// entries).
     can_retry: bool,
 }
 
@@ -592,6 +624,50 @@ impl Engine {
         self.done(reply, Ok(json!({})));
     }
 
+    /// Sends a prompt to `session`, which is not open, through the outbox,
+    /// in the format of the agent its list row says it runs (its row was
+    /// checked: see [`Engine::session_refusal`]); answers once it is
+    /// queued. Its entry leaves once written (the agent's answer is read
+    /// only on the open session's attachment). There is no live path: a
+    /// prompt longer than [`MAX_COMMAND`] is refused.
+    pub(super) fn send_prompt_elsewhere(&mut self, session: SessionRef, text: &str, reply: Reply) {
+        if text.trim().is_empty() {
+            return self.done(reply, Err("send_prompt: empty prompt".into()));
+        }
+        let agent = self.class_of(&session).transcript_agent();
+        let key = self.outbox.new_key();
+        let cmd = AgentCommand::Prompt {
+            text,
+            steer: agent.capabilities().steer,
+        };
+        let encoded = match agent.encode(cmd, Some(&key)) {
+            Ok(e) => e,
+            Err(crate::agent::Unsupported(why)) => {
+                return self.done(reply, Err(format!("{why}: not sent")));
+            }
+        };
+        if line_of(&encoded.value).len() > MAX_COMMAND {
+            let text = format!(
+                "a prompt longer than {} KiB is too long for a session that is not open \
+                 ({} on {}): open it first: not sent",
+                MAX_COMMAND / 1024,
+                session.id,
+                session.host
+            );
+            self.notify(NoticeLevel::Warning, text.clone());
+            return self.done(reply, Err(text));
+        }
+        self.queue_for(
+            session,
+            agent,
+            key,
+            EntryKind::Prompt,
+            encoded,
+            text.to_owned(),
+        );
+        self.done(reply, Ok(json!({})));
+    }
+
     /// Answers dialog `request_id` of the open session through the outbox
     /// (the dialog was checked: shown, pending, not being answered, and
     /// the answer fits). False when the outbox does not take it (see
@@ -632,6 +708,20 @@ impl Engine {
             .expect("an open session")
             .transcript
             .agent();
+        self.queue_for(session, agent, key, kind, encoded, text);
+    }
+
+    /// Queues an entry (`encoded`, its command in `agent`'s format) for
+    /// `session`, open or not, and starts its delivery.
+    fn queue_for(
+        &mut self,
+        session: SessionRef,
+        agent: AgentId,
+        key: String,
+        kind: EntryKind,
+        encoded: Encoded,
+        text: String,
+    ) {
         let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
         // The agent answers a prompt by its id (the key); pi never answers
         // a dialog answer.
@@ -1179,16 +1269,15 @@ impl Engine {
         self.done(reply, Err(MAYBE_SENT.into()));
     }
 
-    /// `cancel_outbox`: cancels entry `key` of the open session (see the
-    /// [module](self), Cancel): one certainly not written at once; one
+    /// `cancel_outbox`: cancels entry `key` of `session`, open or not (see
+    /// the [module](self), Cancel): one certainly not written at once; one
     /// that may have been is kept, failed ([`Self::keep_maybe_sent`]), and
     /// dismissed once failed; one being sent once its call answers.
-    pub(super) fn cancel_outbox(&mut self, key: &str, reply: Reply) {
-        let session = self.current_ref();
+    pub(super) fn cancel_outbox(&mut self, session: &SessionRef, key: &str, reply: Reply) {
         let Some(i) = self
             .outbox
             .find(key)
-            .filter(|&i| Some(&self.outbox.entries[i].session) == session.as_ref())
+            .filter(|&i| self.outbox.entries[i].session == *session)
         else {
             return self.done(reply, Err(format!("cancel_outbox: no message {key}")));
         };
@@ -1229,15 +1318,14 @@ impl Engine {
             .then(|| NOT_FOUND.to_owned())
     }
 
-    /// `retry_outbox`: sends failed entry `key` of the open session again,
-    /// with a new key (and a prompt with a new command id); after a partial
-    /// send, a newline first ends the line it may have torn.
-    pub(super) fn retry_outbox(&mut self, key: &str, reply: Reply) {
-        let session = self.current_ref();
+    /// `retry_outbox`: sends failed entry `key` of `session`, open or not,
+    /// again, with a new key (and a prompt with a new command id); after a
+    /// partial send, a newline first ends the line it may have torn.
+    pub(super) fn retry_outbox(&mut self, session: &SessionRef, key: &str, reply: Reply) {
         let Some(i) = self
             .outbox
             .find(key)
-            .filter(|&i| Some(&self.outbox.entries[i].session) == session.as_ref())
+            .filter(|&i| self.outbox.entries[i].session == *session)
         else {
             return self.done(reply, Err(format!("retry_outbox: no message {key}")));
         };
@@ -1252,17 +1340,21 @@ impl Engine {
             return self.done(reply, Err(format!("retry_outbox: {why}")));
         }
         let new = self.outbox.new_key();
-        // A prompt is encoded again, with its new command id.
+        // A prompt is encoded again, with its new command id, in the
+        // format of the entry's agent (the open session's, when it is
+        // open).
         let prompt = match &self.outbox.entries[i].kind {
             EntryKind::Prompt => {
-                let text = self.outbox.entries[i].text.clone();
+                let e = &self.outbox.entries[i];
                 let cmd = AgentCommand::Prompt {
-                    text: &text,
-                    steer: self.steers(),
+                    text: &e.text,
+                    steer: e.agent.capabilities().steer,
                 };
-                match self.encode(cmd, Some(&new)) {
-                    Ok((_, e)) => Some(e.value),
-                    Err(why) => return self.done(reply, Err(format!("retry_outbox: {why}"))),
+                match e.agent.encode(cmd, Some(&new)) {
+                    Ok(e) => Some(e.value),
+                    Err(crate::agent::Unsupported(why)) => {
+                        return self.done(reply, Err(format!("retry_outbox: {why}: not sent")));
+                    }
                 }
             }
             EntryKind::Answer { .. } => None,
@@ -1416,56 +1508,84 @@ impl Engine {
         let Some(session) = self.current_ref() else {
             return Vec::new();
         };
-        let unkeyed = self.outbox.unkeyed.contains(&session);
-        let live = self.open.as_ref().is_some_and(|o| o.conn.is_live());
-        let usable = self.outbox_open().is_some();
         self.outbox
             .entries
             .iter()
             .filter(|e| e.session == session)
-            .map(|e| {
-                let (state, state_text) = match &e.state {
-                    EntryState::Queued if unkeyed && !live => {
-                        ("queued", "waiting for the connection".to_owned())
-                    }
-                    EntryState::Queued => match &e.retrying {
-                        Some(why) => ("queued", format!("waiting to send (last try: {why})")),
-                        None => ("queued", "waiting to send".to_owned()),
-                    },
-                    EntryState::Sending if e.cancel.is_some() => {
-                        ("sending", "sending… (cancel requested)".to_owned())
-                    }
-                    EntryState::Sending => ("sending", "sending…".to_owned()),
-                    EntryState::Written if e.uncancelled => {
-                        ("sent", "sent: it could not be cancelled".to_owned())
-                    }
-                    EntryState::Written => ("sent", "sent".to_owned()),
-                    EntryState::Failed { error, .. } => ("failed", error.clone()),
-                };
-                OutboxItemData {
-                    key: e.key.clone(),
-                    kind: match e.kind {
-                        EntryKind::Prompt => "prompt",
-                        EntryKind::Answer { .. } => "answer",
-                    },
-                    text: e.text.clone(),
-                    state,
-                    queued: state == "queued",
-                    sending: state == "sending",
-                    sent: state == "sent",
-                    failed: state == "failed",
-                    state_text,
-                    can_cancel: match e.state {
-                        EntryState::Queued | EntryState::Failed { .. } => true,
-                        EntryState::Sending => e.cancel.is_none(),
-                        EntryState::Written => false,
-                    },
-                    can_retry: usable
-                        && matches!(e.state, EntryState::Failed { .. })
-                        && self.entry_gone(e).is_none(),
-                }
+            .map(|e| self.outbox_item(e))
+            .collect()
+    }
+
+    /// `$.outbox`: every session's entries, open or not, in the order they
+    /// were queued.
+    pub(super) fn all_outbox_data(&self) -> Vec<OutboxEntryData> {
+        self.outbox
+            .entries
+            .iter()
+            .map(|e| OutboxEntryData {
+                host: e.session.host.clone(),
+                id: e.session.id.clone(),
+                item: self.outbox_item(e),
             })
             .collect()
+    }
+
+    /// How entry `e` shows (in `$.session.outbox` and `$.outbox`).
+    fn outbox_item(&self, e: &Entry) -> OutboxItemData {
+        let open = self.current_ref().as_ref() == Some(&e.session);
+        let unkeyed = self.outbox.unkeyed.contains(&e.session);
+        let live = open && self.open.as_ref().is_some_and(|o| o.conn.is_live());
+        // It can be sent again: the open session takes entries, or the
+        // row of one that is not open says it does.
+        let usable = if open {
+            self.outbox_open().is_some()
+        } else {
+            self.row_refusal(&e.session).is_none()
+        };
+        let (state, state_text) = match &e.state {
+            EntryState::Queued if unkeyed && !open => (
+                "queued",
+                "waiting for the session to be opened (its babysit has no keyed send)".to_owned(),
+            ),
+            EntryState::Queued if unkeyed && !live => {
+                ("queued", "waiting for the connection".to_owned())
+            }
+            EntryState::Queued => match &e.retrying {
+                Some(why) => ("queued", format!("waiting to send (last try: {why})")),
+                None => ("queued", "waiting to send".to_owned()),
+            },
+            EntryState::Sending if e.cancel.is_some() => {
+                ("sending", "sending… (cancel requested)".to_owned())
+            }
+            EntryState::Sending => ("sending", "sending…".to_owned()),
+            EntryState::Written if e.uncancelled => {
+                ("sent", "sent: it could not be cancelled".to_owned())
+            }
+            EntryState::Written => ("sent", "sent".to_owned()),
+            EntryState::Failed { error, .. } => ("failed", error.clone()),
+        };
+        OutboxItemData {
+            key: e.key.clone(),
+            kind: match e.kind {
+                EntryKind::Prompt => "prompt",
+                EntryKind::Answer { .. } => "answer",
+            },
+            text: e.text.clone(),
+            state,
+            queued: state == "queued",
+            sending: state == "sending",
+            sent: state == "sent",
+            failed: state == "failed",
+            state_text,
+            can_cancel: match e.state {
+                EntryState::Queued | EntryState::Failed { .. } => true,
+                EntryState::Sending => e.cancel.is_none(),
+                EntryState::Written => false,
+            },
+            can_retry: usable
+                && matches!(e.state, EntryState::Failed { .. })
+                && self.entry_gone(e).is_none(),
+        }
     }
 }
 

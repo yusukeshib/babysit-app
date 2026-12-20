@@ -86,7 +86,9 @@
 //! `$.app.nav` removed; the live commands refused while the session's row
 //! says it ended, `set_model` and `set_thinking` while the agent offers no
 //! choice, which changes their `$.actions` entries and the refusals that
-//! name them; nothing else changed).
+//! name them; nothing else changed), and for every session's outbox
+//! (`$.outbox` after `$.deck`: empty with every optional field, null
+//! without it; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

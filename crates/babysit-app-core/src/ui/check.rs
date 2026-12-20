@@ -2109,9 +2109,24 @@ mod tests {
                 ..DataUses::NONE
             }
         );
-        // Items without a template are shown whole.
+        // Every session's outbox, once read.
+        assert_eq!(
+            uses(&def("", "{{ $.outbox[0].host }} {{ $.outbox[0].text }}")),
+            DataUses {
+                outbox: true,
+                ..DataUses::NONE
+            }
+        );
+        // Items without a template are shown whole (`$.outbox` is not an
+        // item's field).
         let untemplated = r#"{"version": 1, "layout": {"id": "l", "type": "virtual_list", "items": "$.current.items"}}"#;
-        assert_eq!(uses(untemplated), DataUses::ALL);
+        assert_eq!(
+            uses(untemplated),
+            DataUses {
+                outbox: false,
+                ..DataUses::ALL
+            }
+        );
     }
 
     /// A dialog template answers with a `for_each` of buttons over
