@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use super::path::{self, Scope};
 use crate::agent::Answer;
-use crate::engine::{Action, SessionHeader, View};
+use crate::engine::{Action, ActionKind, SessionHeader, View};
 use crate::filter::{FilterField, parse_kind};
 use crate::sessions::{Direction, GroupBy, SessionGroup, SessionKind, SortBy};
 use crate::transport::SessionRef;
@@ -213,7 +213,7 @@ pub enum ActionSpec {
         /// previous (the row above) or next (the row below).
         direction: Direction,
     },
-    /// Go back from the open session (`$.app.nav.can_go_back`): show its
+    /// Go back from the open session (`$.actions.go_back`): show its
     /// parent session (the listed session it was started from); without
     /// one, show the session list (a compact window opens its drawer; a
     /// wide one shows the list beside the session and does nothing).
@@ -350,9 +350,9 @@ pub enum ActionSpec {
         rpc: Value,
     },
     /// Switch the open session's model to `value`, one of
-    /// `$.current.model_settings.models` (while
-    /// `$.session.can_set_model`). Refused unless the session is
-    /// connected and its agent offers that model now.
+    /// `$.current.model_settings.models` (while `$.actions.set_model`
+    /// is enabled). Refused unless the session is connected and its
+    /// agent offers that model now.
     SetModel {
         /// The model option's `value`. Default: the template item's
         /// `value` (an element of `$.current.model_settings.models`).
@@ -361,7 +361,7 @@ pub enum ActionSpec {
     },
     /// Switch the open session's thinking level to `value`, one of
     /// `$.current.model_settings.thinking_levels` (while
-    /// `$.session.can_set_thinking`), as `set_model`.
+    /// `$.actions.set_thinking` is enabled), as `set_model`.
     SetThinking {
         /// The level option's `value`. Default: the template item's
         /// `value` (an element of `$.current.model_settings.thinking_levels`).
@@ -372,7 +372,7 @@ pub enum ActionSpec {
     /// `extension_ui_response`: one of `value` (select, input, editor),
     /// `confirmed` (confirm) or `cancelled` (any). Refused unless the
     /// dialog is pending and takes that answer; it goes through the outbox
-    /// as a prompt does (`$.session.can_send`), and once written the dialog
+    /// as a prompt does (`$.actions.send_prompt`), and once written the dialog
     /// shows how it was answered.
     AnswerDialog {
         /// The dialog's request id. Default: the template item's
@@ -1192,6 +1192,107 @@ pub enum LocalAction {
     ShowList,
     /// Close the session list drawer.
     HideList,
+}
+
+impl ActionSpec {
+    /// The engine action that running this one comes to, whose guard
+    /// (`$.actions.<name>`) decides whether it can run now; `None` for an
+    /// action only the window carries out without the engine. The one
+    /// table from a definition's actions (window-only ones included: the
+    /// composer's `send_prompt` sends the engine's) to the engine's.
+    pub fn engine_kind(&self) -> Option<ActionKind> {
+        use ActionKind as K;
+        use ActionSpec as A;
+        Some(match self {
+            A::SendPrompt { .. } => K::SendPrompt,
+            A::Abort {} => K::Abort,
+            A::Dequeue {} => K::Dequeue,
+            A::OpenSession { .. } => K::OpenSession,
+            A::OpenAdjacentSession { .. } => K::OpenAdjacentSession,
+            A::GoBack {} => K::GoBack,
+            A::ShowList {} | A::HideList {} | A::DismissToast { .. } | A::AttachFiles { .. } => {
+                return None;
+            }
+            A::Reconnect {} => K::Reconnect,
+            A::NewSession { .. } => K::NewSession,
+            A::BeginNewSession { .. } => K::BeginNewSession,
+            A::CancelNewSession {} => K::CancelNewSession,
+            A::StopSession { .. } => K::StopSession,
+            A::CancelStop {} => K::CancelStop,
+            A::BeginRename { .. } => K::BeginRename,
+            A::CancelRename {} => K::CancelRename,
+            A::BeginRenameHost { .. } => K::BeginRenameHost,
+            A::ShowSettings {} => K::ShowSettings,
+            A::HideSettings {} => K::HideSettings,
+            A::MakeTextBigger {} => K::MakeTextBigger,
+            A::MakeTextSmaller {} => K::MakeTextSmaller,
+            A::MakeTextNormalSize {} => K::MakeTextNormalSize,
+            A::SetTextScale { .. } => K::SetTextScale,
+            A::SetFont { .. } => K::SetFont,
+            A::RenameSession { .. } => K::RenameSession,
+            A::SendRpc { .. } => K::SendRpc,
+            A::SetModel { .. } => K::SetModel,
+            A::SetThinking { .. } => K::SetThinking,
+            A::AnswerDialog { .. } => K::AnswerDialog,
+            A::CancelOutbox { .. } => K::CancelOutbox,
+            A::RetryOutbox { .. } => K::RetryOutbox,
+            A::SetFilter { .. } => K::SetFilter,
+            A::ToggleFilter { .. } => K::ToggleFilter,
+            A::ResetFilter {} => K::ResetFilter,
+            A::ToggleHost { .. } => K::ToggleHost,
+            A::SetGroupBy { .. } => K::SetGroupBy,
+            A::SetSortBy { .. } => K::SetSortBy,
+            A::ToggleGroup { .. } => K::ToggleGroup,
+            A::AddHost { .. } => K::AddHost,
+            A::RenameHost { .. } => K::RenameHost,
+            A::HideHost { .. } => K::HideHost,
+            A::ShowHost { .. } => K::ShowHost,
+            A::ShowQuietRecords {} | A::HideQuietRecords {} => K::ShowQuietRecords,
+            A::ToggleQuietRecords {} => K::ToggleQuietRecords,
+            A::SetView { .. } => K::SetView,
+            A::ApplyUpdate {} => K::ApplyUpdate,
+            A::DismissUpdate {} => K::DismissUpdate,
+            A::CopyText { .. } => K::CopyText,
+            A::LoadEarlier {} => K::LoadEarlier,
+        })
+    }
+
+    /// Why the engine cannot run this action now, as `data` (`$`) says
+    /// (`$.actions.<name>`, from its guard): `None` while it can, for an
+    /// action of the window alone, and for data without the entry (not
+    /// an engine's). The window and `view` treat an element or a key
+    /// whose action this refuses as disabled, whatever the definition's
+    /// `disabled` and `when` say: a definition can narrow what the
+    /// engine allows, never widen it. The guard does not depend on the
+    /// action's arguments, so one answer serves every row of a list.
+    ///
+    /// One exception, the window's own: Back in a compact window with a
+    /// session open opens the session list's drawer where the engine has
+    /// no parent to go to, so it is not refused there.
+    pub fn refusal(&self, data: &Value) -> Option<String> {
+        if matches!(self, ActionSpec::GoBack {})
+            && data["view"]["compact"] == true
+            && data["session"]["open"] == true
+        {
+            return None;
+        }
+        let kind = self.engine_kind()?;
+        let entry = &data["actions"][kind.name()];
+        (entry["enabled"] == Value::Bool(false)).then(|| {
+            entry["reason"]
+                .as_str()
+                .unwrap_or("not available now")
+                .to_owned()
+        })
+    }
+}
+
+impl ActionProp {
+    /// [`ActionSpec::refusal`] of a valid action (`None` for an invalid
+    /// one, which runs nothing anyway).
+    pub fn refusal(&self, data: &Value) -> Option<String> {
+        self.spec()?.refusal(data)
+    }
 }
 
 /// What a resolved action does.

@@ -2,7 +2,7 @@
   "version": 1,
   "shortcuts": [
     { "key": "cmd-n", "action": "begin_new_session" },
-    { "key": "cmd-.", "action": "abort", "when": "$.session.can_abort" },
+    { "key": "cmd-.", "action": "abort", "when": "$.current.streaming" },
     { "key": "cmd-shift-.", "action": "toggle_quiet_records" },
     { "key": "cmd-[", "action": "go_back" },
     { "key": "cmd-left", "action": "go_back" },
@@ -206,7 +206,7 @@
                 "min_width": 48,
                 "align": "center",
                 "children": [
-                  { "id": "nav-go-back", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "visible": "!$.view.compact", "disabled": "!$.app.nav.can_go_back" },
+                  { "id": "nav-go-back", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "visible": "!$.view.compact", "disabled": "!$.actions.go_back.enabled" },
                   { "id": "nav-go-back-compact", "type": "button", "icon": "chevron_left", "variant": "tinted", "tooltip": "Back", "action": "go_back", "visible": "$.view.compact", "disabled": "!$.session.open" }
                 ]
               },
@@ -286,7 +286,7 @@
             "drag": true,
             "visible": "!$.view.touch",
             "children": [
-              { "id": "go-back", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Back (⌘[ or ⌘←)", "action": "go_back", "disabled": "!$.app.nav.can_go_back" },
+              { "id": "go-back", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Back (⌘[ or ⌘←)", "action": "go_back", "disabled": "!$.actions.go_back.enabled" },
               { "id": "show-list", "type": "button", "icon": "chevron_left", "variant": "borderless", "tooltip": "Sessions", "action": "show_list", "visible": "$.view.compact" },
               {
                 "id": "header-titles",
@@ -536,7 +536,7 @@
                         "type": "row",
                         "visible": "$.view.touch",
                         "children": [
-                          { "id": "touch-attach", "type": "button", "icon": "paperclip", "variant": "tinted", "tooltip": "Attach Files", "action": { "name": "attach_files", "value": "input" }, "visible": "$.session.can_send" }
+                          { "id": "touch-attach", "type": "button", "icon": "paperclip", "variant": "tinted", "tooltip": "Attach Files", "action": { "name": "attach_files", "value": "input" }, "disabled": "!$.actions.send_prompt.enabled" }
                         ]
                       },
                       {
@@ -547,10 +547,10 @@
                         "max_rows": 8,
                         "grow": true,
                         "autofocus": true,
-                        "disabled": "!$.session.can_send",
+                        "disabled": "!$.actions.send_prompt.enabled",
                         "keys": [
-                          { "key": "escape", "action": "abort", "when": "$.session.can_abort" },
-                          { "key": "alt-up", "action": "dequeue", "when": "$.session.can_dequeue" }
+                          { "key": "escape", "action": "abort", "when": "$.current.streaming" },
+                          { "key": "alt-up", "action": "dequeue" }
                         ]
                       },
                       {
@@ -562,9 +562,16 @@
                           {
                             "id": "touch-stop-slot",
                             "type": "row",
-                            "visible": "$.session.can_abort",
+                            "visible": "$.current.streaming",
                             "children": [
-                              { "id": "touch-stop", "type": "button", "icon": "stop", "variant": "round", "tooltip": "Stop", "action": "abort" }
+                              {
+                                "id": "touch-stop-enabled",
+                                "type": "row",
+                                "visible": "$.actions.abort.enabled",
+                                "children": [
+                                  { "id": "touch-stop", "type": "button", "icon": "stop", "variant": "round", "tooltip": "Stop", "action": "abort" }
+                                ]
+                              }
                             ]
                           },
                           {
@@ -572,7 +579,7 @@
                             "type": "row",
                             "visible": "$.input.input",
                             "children": [
-                              { "id": "touch-send", "type": "button", "icon": "arrow_up", "variant": "round", "tooltip": "Send", "action": { "name": "send_prompt", "input": "input" }, "disabled": "!$.session.can_send" }
+                              { "id": "touch-send", "type": "button", "icon": "arrow_up", "variant": "round", "tooltip": "Send", "action": { "name": "send_prompt", "input": "input" }, "disabled": "!$.actions.send_prompt.enabled" }
                             ]
                           }
                         ]
@@ -629,7 +636,7 @@
                       {
                         "id": "status-model-fixed",
                         "type": "row",
-                        "visible": "!$.session.can_set_model",
+                        "visible": "!$.actions.set_model.enabled",
                         "children": [
                           { "id": "status-model", "type": "text", "text": "{{ $.current.stats.model_text }}", "style": "numeric", "truncate": true, "visible": "$.current.stats.available" }
                         ]
@@ -638,7 +645,7 @@
                         "id": "status-model-settings",
                         "type": "row",
                         "align": "center",
-                        "visible": "$.session.can_set_model",
+                        "visible": "$.actions.set_model.enabled",
                         "children": [
                           {
                             "id": "status-model-menu",
@@ -660,7 +667,7 @@
                             "style": "numeric",
                             "tooltip": "Thinking Level",
                             "upward": true,
-                            "visible": "$.session.can_set_thinking",
+                            "visible": "$.actions.set_thinking.enabled",
                             "items": [
                               { "label": "{{ item.label }}", "for_each": "$.current.model_settings.thinking_levels", "checked": "item.checked", "action": "set_thinking" }
                             ]
@@ -668,7 +675,7 @@
                           {
                             "id": "status-thinking-fixed",
                             "type": "row",
-                            "visible": "!$.session.can_set_thinking",
+                            "visible": "!$.actions.set_thinking.enabled",
                             "children": [
                               { "id": "status-thinking", "type": "text", "text": "{{ $.current.model_settings.thinking.label }}", "style": "numeric", "visible": "$.current.model_settings.thinking" }
                             ]
@@ -711,7 +718,7 @@
                       {
                         "id": "status-touch-model-fixed",
                         "type": "row",
-                        "visible": "!$.session.can_set_model",
+                        "visible": "!$.actions.set_model.enabled",
                         "children": [
                           { "id": "status-touch-model", "type": "text", "text": "{{ $.current.stats.model_text }}", "style": "numeric", "truncate": true, "visible": "$.current.stats.available" }
                         ]
@@ -722,10 +729,10 @@
                         "text": "{{ $.current.stats.model_text }}",
                         "style": "numeric",
                         "upward": true,
-                        "visible": "$.session.can_set_model",
+                        "visible": "$.actions.set_model.enabled",
                         "items": [
-                          { "header": "Thinking", "visible": "$.session.can_set_thinking" },
-                          { "label": "{{ item.label }}", "for_each": "$.current.model_settings.thinking_levels", "checked": "item.checked", "action": "set_thinking", "visible": "$.session.can_set_thinking" },
+                          { "header": "Thinking", "visible": "$.actions.set_thinking.enabled" },
+                          { "label": "{{ item.label }}", "for_each": "$.current.model_settings.thinking_levels", "checked": "item.checked", "action": "set_thinking", "visible": "$.actions.set_thinking.enabled" },
                           { "separator": true },
                           { "label": "{{ item.label }}", "for_each": "$.current.model_settings.models", "group": "item.group", "checked": "item.checked", "action": "set_model" }
                         ]
@@ -1427,7 +1434,7 @@
                             "type": "button",
                             "label": "{{ item.value }}",
                             "action": { "name": "answer_dialog", "value": "{{ item.value }}" },
-                            "disabled": "!$.session.can_send"
+                            "disabled": "!$.actions.answer_dialog.enabled"
                           }
                         ]
                       }
@@ -1440,7 +1447,7 @@
                     "value": "{{ item.prefill }}",
                     "max_rows": 12,
                     "visible": "item.is_text",
-                    "disabled": "!$.session.can_send",
+                    "disabled": "!$.actions.answer_dialog.enabled",
                     "submit": { "name": "answer_dialog", "value": "{{ $.input.ext-text }}" }
                   },
                   {
@@ -1457,7 +1464,7 @@
                         "variant": "default",
                         "visible": "item.is_text",
                         "action": { "name": "answer_dialog", "value": "{{ $.input.ext-text }}" },
-                        "disabled": "!$.session.can_send"
+                        "disabled": "!$.actions.answer_dialog.enabled"
                       },
                       {
                         "id": "ext-confirm",
@@ -1466,7 +1473,7 @@
                         "variant": "default",
                         "visible": "item.is_confirm",
                         "action": { "name": "answer_dialog", "confirmed": true },
-                        "disabled": "!$.session.can_send"
+                        "disabled": "!$.actions.answer_dialog.enabled"
                       },
                       {
                         "id": "ext-deny",
@@ -1474,7 +1481,7 @@
                         "label": "Deny",
                         "visible": "item.is_confirm",
                         "action": { "name": "answer_dialog", "confirmed": false },
-                        "disabled": "!$.session.can_send"
+                        "disabled": "!$.actions.answer_dialog.enabled"
                       }
                     ]
                   },
@@ -1488,7 +1495,7 @@
                         "type": "button",
                         "label": "Cancel",
                         "action": { "name": "answer_dialog", "cancelled": true },
-                        "disabled": "!$.session.can_send"
+                        "disabled": "!$.actions.answer_dialog.enabled"
                       }
                     ]
                   }

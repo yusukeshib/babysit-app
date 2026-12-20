@@ -151,14 +151,12 @@ pub struct DataModel {
 }
 
 /// `$.app`: what the engine keeps of the app besides sessions: the sheets
-/// (one open at a time), Back, the settings (saved in
+/// (one open at a time), the settings (saved in
 /// `~/.config/babysit-app/state.json`) and the app update.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct AppData {
     /// The sheets, null while closed.
     pub sheets: SheetsData,
-    /// What Back (`go_back`) can do.
-    pub nav: NavData,
     /// The settings as saved.
     pub settings: AppSettings,
     /// A verified update of Babysit.app is ready (only when the app runs
@@ -285,16 +283,6 @@ pub struct ViewData {
     /// in its drawer, `show_list` / `hide_list`). False elsewhere, so a
     /// definition read without `$.view` shows both.
     pub hide_list: bool,
-}
-
-/// `$.app.nav`: where Back (`go_back`) goes from the open session.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct NavData {
-    /// `go_back` does something: a session is open, and it has a listed
-    /// parent session (Back shows it). A compact window's Back also opens
-    /// the session list's drawer without one (a window's own doing, not
-    /// here: `$.session.open` and `$.view.compact` say it can).
-    pub can_go_back: bool,
 }
 
 /// How a toast looks and how long it stays.

@@ -97,11 +97,15 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   `change`, `dismiss`, `reach_start`, `menu`, `context_menu`, `key
   <key>`), `action` is resolved as running it now would resolve it
   (`{"name": ..., ...}`), and `kind` is `engine` (an action the socket's
-  `action` runs too; `enabled` and `reason` are its `$.actions` entry),
-  `local` (only the window carries it out: `send_prompt` from a text
+  `action` runs too), `local` (only the window carries it out: `send_prompt` from a text
   field, `dismiss_toast`, `attach_files`, `show_list`, `hide_list`, a
   menu's `download` or `select`), `none` (it does nothing now), `error`
-  or `invalid`. A `virtual_list` has the rows drawn on screen only, each
+  or `invalid`. `enabled` and `reason` are the `$.actions` entry of the
+  engine action it comes to (a text field's `send_prompt` is the
+  engine's), as the window applies it: while it is not enabled the
+  window runs nothing for it, and draws its node disabled (`disabled`)
+  whatever the definition says (see Whether an action can run in
+  [ui-definition.md](ui-definition.md)). A `virtual_list` has the rows drawn on screen only, each
   with its `index`, and `rows: {first, last, count}`. `shortcuts` are the
   definition's keys, `context_menu` an open context menu. With `node`
   (an id, else an element id), the result's `root` is that node's

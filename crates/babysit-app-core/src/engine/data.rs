@@ -18,7 +18,7 @@ use super::open::{Body, OpenSession, ProcessView};
 /// whether earlier output is loading.
 pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
 use super::protocol::{EngineNotice, Status};
-use super::{ActionKind, Connection, Engine, Options, SessionHeader, View};
+use super::{Connection, Engine, Options, SessionHeader, View};
 use crate::agent::{AgentData, SessionClass};
 use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::screen::Screen;
@@ -63,7 +63,15 @@ pub fn render_data(
     sessions: Option<Vec<SessionInfo>>,
     uses: DataUses,
 ) -> Value {
-    let engine = Engine::new(None, Options::default());
+    // A preview: `$.actions` as the app would have them for this session,
+    // although this engine has neither a transport nor a driver.
+    let engine = Engine::new(
+        None,
+        Options {
+            preview: true,
+            ..Options::default()
+        },
+    );
     let mut e = engine.borrow_mut();
     e.open = Some(OpenSession::detached(connection, transcript));
     if let Some(rows) = sessions {
@@ -100,13 +108,9 @@ pub struct SessionData {
     connected: bool,
     /// `writable` but not `connected` (connecting, reconnecting, or an
     /// engine that only observes): the composer shows; prompts and dialog
-    /// answers wait in the outbox (`can_send`), and live-only commands
+    /// answers wait in the outbox (`$.actions.send_prompt`), and live-only commands
     /// (Interrupt) cannot be sent.
     disconnected: bool,
-    /// Prompts and dialog answers can be sent: a `writable` session opened
-    /// with control (attached, or taking keyed sends) takes them into the
-    /// outbox, connected or not (they go once the network lets them).
-    can_send: bool,
     /// The output stream is attached (any kind; `connected` also needs
     /// `writable`).
     live: bool,
@@ -116,19 +120,9 @@ pub struct SessionData {
     loading: bool,
     reconnecting: bool,
     exited: bool,
-    /// Connected and pi is streaming (Abort makes sense); never for an
-    /// agent without interrupts (Claude). `$.actions.abort` while the
-    /// transcript streams.
-    can_abort: bool,
     /// Connected and an extension dialog waits for the user's answer
     /// (its session row's `needs_attention`).
     needs_attention: bool,
-    /// Connected, and the agent offers models to switch to
-    /// (`$.current.model_settings.models`; `set_model`).
-    can_set_model: bool,
-    /// Connected, and the agent offers more than one thinking level
-    /// (`$.current.model_settings.thinking_levels`; `set_thinking`).
-    can_set_thinking: bool,
     /// agent, subagent or process (empty when none is open).
     kind: &'static str,
     /// A session the app controls (a deck session, or a Claude session
@@ -143,9 +137,6 @@ pub struct SessionData {
     read_only: bool,
     /// The open session is a process (Log and Screen views).
     is_process: bool,
-    /// Writable, and the agent takes queued messages back without
-    /// interrupting (`dequeue`, pi's Alt+Up).
-    can_dequeue: bool,
     /// transcript (agent, subagent), log or screen (process).
     view: View,
     /// One flag per view.
@@ -233,21 +224,16 @@ impl SessionData {
             running: false,
             connected: false,
             disconnected: false,
-            can_send: false,
             live: false,
             connecting: false,
             loading: false,
             reconnecting: false,
             exited: false,
-            can_abort: false,
             needs_attention: false,
-            can_set_model: false,
-            can_set_thinking: false,
             kind: "",
             writable: false,
             read_only: false,
             is_process: false,
-            can_dequeue: false,
             view: View::Transcript,
             view_transcript: true,
             view_log: false,
@@ -317,8 +303,6 @@ impl Connection {
         let class = self.class;
         let writable = class.controlled() && !exited && !ended;
         let connected = writable && live && (self.control || self.keyed);
-        // What the session's agent takes (nothing for a process).
-        let caps = class.capabilities();
         SessionData {
             open: true,
             // Named as the app names the host by `Engine::session_data`.
@@ -327,33 +311,23 @@ impl Connection {
             show_transcript: view == View::Transcript && status != Status::Loading,
             // Not from a guard: about the open session (`stop_session`
             // names its session, and its guard is the same for every
-            // one), and true without a transport (`ui render`) and while
-            // busy, where `$.actions.stop_session` is not.
+            // one). An element that runs `stop_session` is disabled
+            // besides while `$.actions.stop_session` is not enabled.
             can_stop: !exited && !stop_pending,
             running: !exited,
             connected,
             disconnected: writable && !connected,
-            // Not from the guards of `send_prompt` and `answer_dialog`:
-            // true where they refuse, without a driver (`ui render`) and
-            // in an engine that only observes, which show the composer.
-            can_send: writable && (self.control || self.keyed) && caps.prompt,
             live,
             connecting: status == Status::Connecting,
             loading: status == Status::Loading,
             reconnecting: status == Status::Reconnecting,
             exited,
-            // From the guards, by `Engine::session_data`.
-            can_abort: false,
+            // By `Engine::session_data`.
             needs_attention: false,
-            can_set_model: false,
-            can_set_thinking: false,
             kind: self.kind().as_str(),
             writable,
             read_only: !class.controlled(),
             is_process: class == SessionClass::Process,
-            // Not from the guard of `dequeue`: true while not connected
-            // too (the guard refuses it then, as a warning).
-            can_dequeue: writable && caps.dequeue,
             view,
             view_transcript: view == View::Transcript,
             view_log: view == View::Log,
@@ -765,17 +739,6 @@ impl Engine {
             session.show_transcript = session.view_transcript;
         }
         session.needs_attention = self.attention().is_some();
-        // From the guards of the live commands (`$.actions`), while the
-        // session's row does not say it ended (its connection ends soon
-        // after; until then the guards let the commands try), and for
-        // a model or thinking level only while the agent offers one to
-        // switch to now (which `set_model` and `set_thinking` refuse a
-        // value that is not, an argument).
-        let enabled = |kind| !ended && self.availability(kind).enabled;
-        session.can_abort = open.transcript.streaming && enabled(ActionKind::Abort);
-        let settings = open.transcript.model_settings();
-        session.can_set_model = settings.model_choice() && enabled(ActionKind::SetModel);
-        session.can_set_thinking = settings.thinking_choice() && enabled(ActionKind::SetThinking);
         session.stale_text = self.session_stale_text();
         session.outbox = self.outbox_data();
         session

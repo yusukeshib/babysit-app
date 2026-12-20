@@ -200,14 +200,9 @@ impl Recorder {
             Ok(Resolved::Engine(action)) => {
                 let action = serde_json::to_value(&action).expect("an action");
                 let name = action["name"].as_str().unwrap_or_default().to_owned();
+                debug_assert_eq!(spec.engine_kind().map(|k| k.name()), Some(name.as_str()));
                 out.insert("kind".into(), json!("engine"));
                 out.insert("action".into(), action);
-                // What the engine's guard says of it now (`$.actions`).
-                let guard = &env.data["actions"][name.as_str()];
-                if !guard.is_null() {
-                    out.insert("enabled".into(), guard["enabled"].clone());
-                    out.insert("reason".into(), guard["reason"].clone());
-                }
             }
             Ok(Resolved::Local(local)) => {
                 out.insert("kind".into(), json!("local"));
@@ -222,6 +217,16 @@ impl Recorder {
                 out.insert("action".into(), json!({"name": spec.name()}));
                 out.insert("error".into(), json!(e));
             }
+        }
+        // What the engine's guard says now (`$.actions`) of the engine
+        // action it comes to (the composer's `send_prompt` too), as the
+        // window disables it (`ActionSpec::refusal`).
+        if let Some(kind) = spec.engine_kind()
+            && !env.data["actions"][kind.name()].is_null()
+        {
+            let refusal = spec.refusal(&env.data);
+            out.insert("enabled".into(), json!(refusal.is_none()));
+            out.insert("reason".into(), json!(refusal));
         }
         Value::Object(out)
     }
@@ -351,7 +356,7 @@ impl Recorder {
                 if let Some(k) = &p.shortcut {
                     prop("shortcut", json!(k));
                 }
-                disabled = env.condition(&p.disabled);
+                disabled = p.is_disabled(env.scope());
                 if let Some(a) = &p.submit {
                     actions.push(self.action("submit", a, env, Some(&node.id)));
                 }
@@ -397,7 +402,7 @@ impl Recorder {
                         prop("hidden_until_hover", json!(true));
                     }
                 }
-                disabled = env.condition(&p.disabled);
+                disabled = p.is_disabled(env.scope());
                 actions.push(self.action("click", &p.action, env, None));
                 "button"
             }
@@ -559,6 +564,7 @@ fn rows_actions(rec: &Recorder, on: &str, rows: &[Row], env: &Env) -> Vec<Value>
             action,
             item,
             checked,
+            ..
         } = r
         else {
             continue;

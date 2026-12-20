@@ -1030,13 +1030,12 @@ fn builtin_node(id: &str) -> Node {
 /// Evaluates a `disabled` condition of the built-in layout against `data`.
 fn disabled(data: &Value, id: &str) -> bool {
     let node = builtin_node(id);
-    let cond = match &node.kind {
-        NodeKind::Textarea(p) => p.disabled.clone(),
-        NodeKind::Button(p) => p.disabled.clone(),
+    let scope = Scope::new(data);
+    match &node.kind {
+        NodeKind::Textarea(p) => p.is_disabled(scope),
+        NodeKind::Button(p) => p.is_disabled(scope),
         other => panic!("{id} is {other:?}"),
     }
-    .unwrap_or_else(|| panic!("{id} has no disabled condition"));
-    path::condition(&cond, Scope::new(data))
 }
 
 /// A node of the built-in layout is shown with `data`: its `visible`
@@ -1063,7 +1062,7 @@ fn assert_composer(d: &Value, composer: bool) {
     let ended = !composer && d["session"]["read_only"] == false;
     assert_eq!(shown(d, "session-ended"), ended, "the ended note");
     if !composer {
-        assert_eq!(d["session"]["can_abort"], false);
+        assert!(!can_abort(d));
         assert_eq!(d["session"]["connected"], false);
     }
 }
@@ -2189,7 +2188,7 @@ fn interrupt_clears_the_queue_then_aborts() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![Update::Synced, line(json!({"type": "agent_start"}))]);
-    assert_eq!(deck.data()["session"]["can_abort"], true);
+    assert!(can_abort(&deck.data()));
 
     let r = deck
         .act_answering_queue("abort", Some((json!(["one"]), json!(["two"]))))
@@ -2282,7 +2281,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     let d = deck.data();
     assert_eq!(d["session"]["status"], "connecting");
     assert_eq!(d["session"]["connected"], false);
-    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
     assert!(!disabled(&d, "input"), "input disabled while connecting");
     assert!(shown(&d, "header-link-waiting"));
     // An empty prompt is not sent.
@@ -2324,7 +2323,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     assert!(!disabled(&d, "input"), "input disabled while live");
     assert!(shown(&d, "header-link-live"));
     // Abort is shown only while there is a run to abort.
-    assert_eq!(d["session"]["can_abort"], false);
+    assert!(!can_abort(&d));
     // The first prompt names the untitled session, and the label follows.
     deck.wait("the title", |f| !f.log(|l| l.titles.is_empty()));
     assert_eq!(
@@ -2335,7 +2334,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     assert_eq!(deck.data()["session"]["title"], "hello");
     deck.inject(vec![line(json!({"type": "agent_start"}))]);
     let d = deck.data();
-    assert_eq!(d["session"]["can_abort"], true);
+    assert!(can_abort(&d));
     assert!(!disabled(&d, "input"));
     // While streaming a prompt steers.
     deck.act(json!({"name": "send_prompt", "text": "faster"}))
@@ -2434,7 +2433,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     // Prompts still go through the outbox (no attachment needed); live-only
     // commands do not.
     assert_eq!(d["session"]["connected"], false);
-    assert_eq!(d["session"]["can_abort"], false);
+    assert!(!can_abort(&d));
 }
 
 #[test]
@@ -2755,7 +2754,7 @@ fn read_only_kinds_never_attach_or_write() {
         d["session"]["connected"], false,
         "never connected for writing"
     );
-    assert_eq!(d["session"]["can_abort"], false);
+    assert!(!can_abort(&d));
     assert!(
         d["current"]["items"]
             .as_array()
@@ -4715,13 +4714,18 @@ fn dead_sessions_are_replayed_not_followed() {
     assert_eq!(d["session"]["read_only"], false);
     assert!(has_text(&d, "what happened?") && has_text(&d, "it died"));
     assert_eq!(d["session"]["show_transcript"], true);
-    for a in [
-        json!({"name": "send_prompt", "text": "hello"}),
-        json!({"name": "abort"}),
-        json!({"name": "dequeue"}),
+    // A prompt is refused as to a read-only session; the live commands
+    // first because its row says it ended.
+    for (a, refusal) in [
+        (
+            json!({"name": "send_prompt", "text": "hello"}),
+            "read-only session",
+        ),
+        (json!({"name": "abort"}), "the session ended"),
+        (json!({"name": "dequeue"}), "the session ended"),
     ] {
         let e = deck.act(a.clone()).unwrap_err();
-        assert!(e.starts_with("read-only session"), "{a}: {e}");
+        assert!(e.starts_with(refusal), "{a}: {e}");
     }
     assert!(fake.log(|l| l.writes.is_empty()));
 }
@@ -4849,7 +4853,7 @@ fn pi_run_directly_is_controlled_with_or_without_a_parent() {
     let d = deck.data();
     assert_eq!(d["session"]["kind"], "subagent");
     assert_eq!(d["session"]["read_only"], false);
-    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
     assert_composer(&d, true);
     deck.act(json!({"name": "send_prompt", "text": "hello"}))
         .unwrap();
@@ -7466,7 +7470,7 @@ fn dialog_answers_go_through_the_outbox() {
         Update::State(ConnState::Reconnecting { offset: 1 }),
     ]);
     let d = deck.data();
-    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
     deck.act(json!({"name": "answer_dialog", "host": "local", "id": "s1",
         "request_id": "q", "answer": {"confirmed": true}}))
         .unwrap();
@@ -7621,7 +7625,7 @@ fn the_stored_list_shows_at_once_until_the_hosts_list() {
     deck.act(json!({"name": "restore_session"})).unwrap();
     let d = deck.data();
     assert_eq!(d["session"]["kind"], "agent");
-    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
     assert_eq!(d["session"]["connected"], false);
     assert_eq!(d["session"]["stale_text"], "updated 3 min ago");
     assert!(deck.driver_session().is_none());
@@ -7723,7 +7727,9 @@ fn outbox_entries_survive_a_restart_and_are_written_once() {
     assert_eq!(calls.iter().filter(|(k, _)| *k == hello).count(), 2);
     assert_eq!(calls.len(), 3);
     // This run's row says it runs: opened again with control.
-    deck.wait_data("the deck session", |d| d["session"]["can_send"] == true);
+    deck.wait_data("the deck session", |d| {
+        d["actions"]["send_prompt"]["enabled"] == true
+    });
     assert_eq!(deck.driver_session(), Some(SessionRef::new("local", "s1")));
     clean(&dir);
 }
@@ -8043,14 +8049,14 @@ fn a_stored_session_the_list_no_longer_has_is_only_read() {
     let deck = with_store(&fake, &dir);
     deck.act(json!({"name": "open_session", "host": "local", "id": "s9"}))
         .unwrap();
-    assert_eq!(deck.data()["session"]["can_send"], true);
+    assert_eq!(deck.data()["actions"]["send_prompt"]["enabled"], true);
     fake.fail_lists.store(false, Ordering::SeqCst);
     let s9 = SessionRef::new("local", "s9");
     deck.wait("the read-only driver", |f| {
         f.log(|l| l.logs.iter().any(|(s, _)| *s == s9))
     });
     let d = deck.data();
-    assert_eq!(d["session"]["can_send"], false);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], false);
     assert!(deck.h.with(|e| {
         e.open
             .as_ref()
@@ -9056,7 +9062,7 @@ fn a_deferred_deck_session_shows_its_mirror() {
     assert!(deck.driver_session().is_none());
     assert_eq!(d["current"]["items"], live["current"]["items"]);
     assert_eq!(d["session"]["stale_text"], "updated 3 min ago");
-    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
 
     let attaches = fake.log(|l| l.attaches.len());
     fake.fail_lists.store(false, Ordering::SeqCst);
@@ -9254,12 +9260,12 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
     let s = &d["session"];
     assert_eq!(s["kind"], "subagent");
     assert_eq!(s["kind_label"], "Claude");
-    assert_eq!(s["can_dequeue"], false);
+    assert_eq!(d["actions"]["dequeue"]["enabled"], false);
     assert_eq!(s["read_only"], false);
     assert_eq!(s["writable"], true);
     assert_eq!(s["connected"], true);
-    assert_eq!(s["can_send"], true);
-    assert_eq!(s["can_abort"], false);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
+    assert!(!can_abort(&d));
     assert_eq!(s["needs_attention"], false);
     assert_eq!(s["view"], "transcript");
     assert_composer(&d, true);
@@ -9370,7 +9376,7 @@ fn a_read_only_claude_session_takes_nothing() {
     assert_eq!(s["read_only"], true);
     assert_eq!(s["writable"], false);
     assert_eq!(s["connected"], false);
-    assert_eq!(s["can_send"], false);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], false);
     assert_composer(&d, false);
     assert!(shown(&d, "claude-read-only"));
     assert!(!shown(&d, "pi-read-only"));
@@ -9535,7 +9541,7 @@ fn a_claude_session_comes_back_from_its_replay_mirror() {
     assert_eq!(d["current"]["items"], live["current"]["items"]);
     assert_eq!(d["current"]["stats"], live["current"]["stats"]);
     assert_eq!(d["session"]["kind"], "subagent");
-    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
     deck.wait("the log", |f| f.log(|l| l.logs.len()) > logs);
     assert_eq!(fake.log(|l| l.logs.last().unwrap().clone()), (c1, end - 1));
     deck.act(json!({"name": "send_prompt", "text": "on the train"}))
@@ -9554,7 +9560,7 @@ fn a_claude_session_comes_back_from_its_replay_mirror() {
     });
     deck.wait_data("the outbox emptied", |d| outbox(d).is_empty());
     let d = deck.wait_data("this run's row", |d| d["session"]["connected"] == true);
-    assert_eq!(d["session"]["can_send"], true);
+    assert_eq!(d["actions"]["send_prompt"]["enabled"], true);
     assert_eq!(items_with(&d, "first answer"), 1);
     drop(deck);
     clean(&dir);
@@ -9574,12 +9580,16 @@ fn model_and_thinking_change_to_the_options_pi_offers() {
     assert!(e.starts_with("not connected"), "{e}");
     deck.inject(synced());
     let d = deck.data();
-    assert_eq!(d["session"]["can_set_model"], false, "nothing offered yet");
-    assert_eq!(d["session"]["can_set_thinking"], false);
+    assert_eq!(
+        d["actions"]["set_model"]["enabled"], false,
+        "nothing offered yet"
+    );
+    assert_eq!(d["actions"]["set_thinking"]["enabled"], false);
     let e = deck
         .act(json!({"name": "set_model", "value": "anthropic/m1"}))
         .unwrap_err();
-    assert_eq!(e, "model `anthropic/m1` is not offered: not sent");
+    // Refused by its guard while no model is offered at all.
+    assert_eq!(e, "no model is offered to switch to");
 
     let m1 = json!({"provider": "anthropic", "id": "m1", "name": "M1", "reasoning": true});
     let m2 = json!({"provider": "anthropic", "id": "m2", "reasoning": true});
@@ -9594,8 +9604,10 @@ fn model_and_thinking_change_to_the_options_pi_offers() {
             json!({"levels": ["off", "low", "high"]}),
         ),
     ]);
-    let d = deck.wait_data("options", |d| d["session"]["can_set_thinking"] == true);
-    assert_eq!(d["session"]["can_set_model"], true);
+    let d = deck.wait_data("options", |d| {
+        d["actions"]["set_thinking"]["enabled"] == true
+    });
+    assert_eq!(d["actions"]["set_model"]["enabled"], true);
     let s = &d["current"]["model_settings"];
     assert_eq!(s["model"]["label"], "M1");
     assert_eq!(s["models"][0]["checked"], true);
@@ -9705,3 +9717,60 @@ fn parent_of_prefers_the_same_host() {
 }
 
 mod control;
+
+/// What `$.session.can_abort` said: the open session's abort can run now
+/// (`$.actions.abort`) and a run streams (the default definition's
+/// condition for its Stop button and keys).
+fn can_abort(d: &Value) -> bool {
+    d["actions"]["abort"]["enabled"] == true && d["current"]["streaming"] == true
+}
+
+/// `ui render --fixture`'s data (`render_data`, a preview engine without
+/// a transport or a driver) says what the app would allow: the composer,
+/// Stop and New Session are enabled, for a pi session and for a Claude
+/// one taking keyed sends, as the default definition draws them.
+#[test]
+fn a_preview_offers_what_the_app_would() {
+    use crate::agent::{Access, AgentId, SessionClass};
+    use crate::transcript::Transcript;
+    for agent in [AgentId::Pi, AgentId::Claude] {
+        let connection = super::Connection {
+            host: "fixture".into(),
+            id: "f1".into(),
+            class: SessionClass::Agent {
+                agent,
+                access: Access::Control,
+                child: false,
+            },
+            control: agent == AgentId::Pi,
+            keyed: agent == AgentId::Claude,
+            state: ConnState::Live,
+            offset: 0,
+            catch_up: None,
+            note: None,
+        };
+        let d = super::render_data(
+            connection,
+            Transcript::for_agent(agent),
+            None,
+            crate::ui::DataUses::ALL,
+        );
+        for name in [
+            "send_prompt",
+            "stop_session",
+            "new_session",
+            "rename_session",
+        ] {
+            assert_eq!(
+                d["actions"][name]["enabled"], true,
+                "{agent:?} {name}: {d:#}"
+            );
+        }
+        assert!(shown(&d, "input"), "{agent:?}");
+        assert!(!disabled(&d, "input"), "{agent:?}: the composer is enabled");
+        // What the state says is still said: no run to interrupt, no
+        // model to switch to.
+        assert!(!can_abort(&d));
+        assert_eq!(d["actions"]["set_model"]["enabled"], false);
+    }
+}

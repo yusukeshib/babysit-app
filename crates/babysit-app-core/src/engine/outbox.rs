@@ -505,6 +505,12 @@ impl Engine {
     /// transport: a deck session (attached), or one taking keyed sends
     /// only (read by the read-only driver).
     pub(super) fn outbox_open(&self) -> Option<SessionRef> {
+        self.outbox_open_as(false)
+    }
+
+    /// [`Self::outbox_open`]; `preview`: as it would be with a transport
+    /// and the open session's driver (see [`super::Options::preview`]).
+    pub(super) fn outbox_open_as(&self, preview: bool) -> Option<SessionRef> {
         let open = self.open.as_ref()?;
         let ended = self
             .list
@@ -515,9 +521,9 @@ impl Engine {
             Body::Replay(_) => open.conn.keyed,
             Body::Process(_) => false,
         };
-        let usable = self.transport.is_some()
+        let usable = (self.transport.is_some() || preview)
             && opened
-            && (open.driver.is_some() || open.unconfirmed)
+            && (open.driver.is_some() || open.unconfirmed || preview)
             && !ended
             && !matches!(open.conn.state, ConnState::Exited(_));
         usable.then(|| open.session.clone())

@@ -372,7 +372,7 @@ pub enum Action {
         id: String,
     },
     /// Show the open session's parent session (the listed session it was
-    /// started from; `$.app.nav.can_go_back`). Refused without one.
+    /// started from; `$.actions.go_back`). Refused without one.
     GoBack {
         host: String,
         id: String,

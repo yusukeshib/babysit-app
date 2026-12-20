@@ -365,6 +365,7 @@ fn run_window(
                             state: Some(StateFile::read_write(dir.join("state.json"))),
                             store: Some(dir.join("store")),
                             observe_only: false,
+                            preview: false,
                         },
                     );
                     if let Some(listener) = control {
@@ -754,6 +755,9 @@ fn live_data(
             state: Some(StateFile::read_only(state)),
             store: None,
             observe_only: true,
+            // `$.actions` as the app would have them: what only observing
+            // refuses draws enabled (Stop, New Session, Rename).
+            preview: true,
             ..Default::default()
         },
     );

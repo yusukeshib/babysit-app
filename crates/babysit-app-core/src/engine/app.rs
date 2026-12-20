@@ -8,9 +8,9 @@ use super::platform::{AppVersion, Report};
 use crate::transport::SessionRef;
 use crate::ui::action::FontRole;
 use crate::ui::data::{
-    AppData, DEFAULT_TEXT_SCALE, DEFAULT_TEXT_SIZE, NavData, NewSessionData, RenameData,
-    RenameHostData, SettingsData, SheetsData, TextUnit, UpdateCheckData, UpdateCheckStage,
-    UpdateData, UpdateStage, is_text_scale, next_text_scale, next_text_size, text_size_data,
+    AppData, DEFAULT_TEXT_SCALE, DEFAULT_TEXT_SIZE, NewSessionData, RenameData, RenameHostData,
+    SettingsData, SheetsData, TextUnit, UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage,
+    is_text_scale, next_text_scale, next_text_size, text_size_data,
 };
 
 /// The open sheet.
@@ -157,9 +157,6 @@ impl Engine {
         }
         AppData {
             sheets,
-            nav: NavData {
-                can_go_back: self.go_back_target().is_some(),
-            },
             settings: self.list.settings.clone(),
             update: self.update_data(),
             update_check: self.update_check_data(),

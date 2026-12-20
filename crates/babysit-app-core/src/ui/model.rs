@@ -14,6 +14,52 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::action::ActionProp;
+use super::path::{self, Scope};
+
+/// `cond` holds in `scope` (none: false).
+fn holds(cond: &Option<String>, scope: Scope<'_>) -> bool {
+    cond.as_ref().is_some_and(|c| path::condition(c, scope))
+}
+
+/// The engine refuses `action` now (`$.actions`, see
+/// [`ActionProp::refusal`]).
+fn refused(action: Option<&ActionProp>, scope: Scope<'_>) -> bool {
+    action.is_some_and(|a| a.refusal(scope.data).is_some())
+}
+
+impl TextareaProps {
+    /// The textarea is disabled in `scope`: its `disabled` holds, or the
+    /// engine refuses its `submit` now. The one rule the window and
+    /// `view` follow.
+    pub fn is_disabled(&self, scope: Scope<'_>) -> bool {
+        holds(&self.disabled, scope) || refused(self.submit.as_ref(), scope)
+    }
+}
+
+impl ButtonProps {
+    /// The button is disabled in `scope`: its `disabled` holds, or the
+    /// engine refuses its `action` now.
+    pub fn is_disabled(&self, scope: Scope<'_>) -> bool {
+        holds(&self.disabled, scope) || refused(Some(&self.action), scope)
+    }
+}
+
+impl Shortcut {
+    /// The key runs its action in `scope`: its `when` holds (or it has
+    /// none), and the engine does not refuse the action now.
+    pub fn is_active(&self, scope: Scope<'_>) -> bool {
+        self.when.as_ref().is_none_or(|c| path::condition(c, scope))
+            && !refused(Some(&self.action), scope)
+    }
+}
+
+impl MenuEntry {
+    /// The entry's item is disabled in `scope` (shown, but it runs
+    /// nothing): the engine refuses its action now.
+    pub fn is_disabled(&self, scope: Scope<'_>) -> bool {
+        refused(self.action.as_ref(), scope)
+    }
+}
 
 /// Spacing in logical pixels.
 pub type Px = f32;
@@ -636,7 +682,9 @@ pub struct TextareaProps {
     #[serde(default)]
     pub autofocus: bool,
     /// Condition (`path` or `!path`); the textarea is disabled (and its
-    /// `submit` does not run) while it holds.
+    /// `submit` does not run) while it holds. It is disabled besides while
+    /// the engine refuses its `submit` (`$.actions.<name>.enabled` false):
+    /// a definition narrows what the engine allows, never widens it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<String>,
     /// Initial text (`{{ path }}` interpolation), set when the textarea is
@@ -701,7 +749,9 @@ pub struct ButtonProps {
     /// Look (default `bordered`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<ButtonVariant>,
-    /// Condition (`path` or `!path`); the button is disabled while it holds.
+    /// Condition (`path` or `!path`); the button is disabled while it holds,
+    /// and besides while the engine refuses its action
+    /// (`$.actions.<name>.enabled` false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<String>,
     /// Shown only while the pointer is over the enclosing pressable.
@@ -734,6 +784,8 @@ pub struct MenuEntry {
     /// Stop only for a session that can be stopped).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible: Option<String>,
+    /// The action the item runs; the item is disabled while the engine
+    /// refuses it (`$.actions.<name>.enabled` false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionProp>,
     /// Path to an array: one item per element, with the element as `item`.
@@ -900,7 +952,8 @@ pub struct Shortcut {
     /// The action it runs (bindings see `$`, no `item`).
     pub action: ActionProp,
     /// Condition (`path` or `!path`); the key does nothing unless it
-    /// holds.
+    /// holds, nor while the engine refuses its action
+    /// (`$.actions.<name>.enabled` false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
 }

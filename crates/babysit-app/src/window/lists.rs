@@ -334,6 +334,10 @@ impl WindowView {
         else {
             return;
         };
+        // Not while the engine refuses it (`$.actions`).
+        if spec.refusal(&self.data).is_some() {
+            return;
+        }
         let resolved = ui_action::resolve(
             spec,
             ui_action::Context {

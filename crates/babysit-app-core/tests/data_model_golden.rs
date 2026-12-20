@@ -80,7 +80,13 @@
 //! `$.group_by_kind`; nothing else changed), and for the actions' guards
 //! (`$.actions` after `$.deck`, and the failed action's notice, a
 //! `send_rpc` refused by its guard, names no command: `read-only session:
-//! command not sent`; nothing else changed).
+//! command not sent`; nothing else changed), and for `$.actions` as the
+//! one answer to whether an action can run (`$.session.can_send`,
+//! `can_dequeue`, `can_abort`, `can_set_model`, `can_set_thinking` and
+//! `$.app.nav` removed; the live commands refused while the session's row
+//! says it ended, `set_model` and `set_thinking` while the agent offers no
+//! choice, which changes their `$.actions` entries and the refusals that
+//! name them; nothing else changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

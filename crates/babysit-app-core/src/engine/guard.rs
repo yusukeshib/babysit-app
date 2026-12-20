@@ -9,7 +9,9 @@
 //!
 //! A guard checks what an action needs of the state: a transport, no
 //! started action in progress (`$.deck.busy`), the open session's
-//! agent taking it, a connection that takes it now, a dialog that waits,
+//! agent taking it, a connection that takes it now (and a session whose
+//! row does not say it ended, for the live commands), a choice the agent
+//! offers (a model, more than one thinking level), a dialog that waits,
 //! outbox entries, and an engine that does more than observe
 //! ([`super::Options::observe_only`]). Whether an action names the open
 //! session is not a guard (it depends on its `host` and `id`): see
@@ -200,6 +202,26 @@ pub struct Availability {
     pub reason: Option<String>,
 }
 
+/// What else a live command needs of the engine's state: why not, if
+/// it does not hold.
+type Needs = dyn Fn(&Engine) -> Option<String>;
+
+/// How a guard checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// What runs: [`Engine::action`], and `$.actions` of every engine but
+    /// a preview.
+    Run,
+    /// `$.actions` of a preview engine ([`super::Options::preview`]): as
+    /// the app's engine would check, which has a transport and the open
+    /// session's driver and does more than observe. Only those are left
+    /// out: the state (a session open, connected, busy, the outbox, what
+    /// its agent takes) is checked as when it runs. (An engine that only
+    /// observes opens sessions read-only, which a preview does not undo:
+    /// that is the session's state.)
+    Preview,
+}
+
 /// Why an action is refused by its guard, and how the refusal shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Refusal {
@@ -297,8 +319,18 @@ impl Engine {
     /// Whether an action of kind `kind` can run now (`$.actions.<name>`):
     /// refused neither by [`Self::observe_refusal`] nor by
     /// [`Self::refusal`], which [`Engine::action`] checks in that order.
+    /// A preview engine ([`super::Options::preview`]) says what the app's
+    /// engine would: it leaves out what only its own lack of a transport,
+    /// a driver or the right to write refuses (see [`Gate::Preview`]);
+    /// [`Engine::action`] still refuses that.
     pub(super) fn availability(&self, kind: ActionKind) -> Availability {
-        match self.observe_refusal(kind).or_else(|| self.refusal(kind)) {
+        let refusal = if self.preview {
+            self.refusal_as(kind, Gate::Preview)
+        } else {
+            self.observe_refusal(kind)
+                .or_else(|| self.refusal_as(kind, Gate::Run))
+        };
+        match refusal {
             Some(r) => Availability {
                 enabled: false,
                 reason: Some(r.text),
@@ -320,46 +352,77 @@ impl Engine {
     /// The guard of `kind`: why an action of that kind cannot run now
     /// (besides [`Self::observe_refusal`]), whatever its arguments.
     pub(super) fn refusal(&self, kind: ActionKind) -> Option<Refusal> {
+        self.refusal_as(kind, Gate::Run)
+    }
+
+    /// [`Self::refusal`], as `gate` checks it.
+    fn refusal_as(&self, kind: ActionKind, gate: Gate) -> Option<Refusal> {
         use ActionKind as K;
         match kind {
-            K::RenameSession => self.needs_transport("cannot rename sessions here (no transport)"),
-            K::RenameHost => self.needs_transport("cannot rename hosts here (no transport)"),
+            K::RenameSession => {
+                self.needs_transport("cannot rename sessions here (no transport)", gate)
+            }
+            K::RenameHost => self.needs_transport("cannot rename hosts here (no transport)", gate),
             K::NewSession => self
-                .needs_transport("cannot start sessions here (no transport)")
+                .needs_transport("cannot start sessions here (no transport)", gate)
                 .or_else(|| self.busy_refusal()),
             K::StopSession => self
-                .needs_transport("cannot stop sessions here (no transport)")
+                .needs_transport("cannot stop sessions here (no transport)", gate)
                 .or_else(|| self.busy_refusal()),
             K::AddHost => self
-                .needs_transport("cannot add hosts here (no transport)")
+                .needs_transport("cannot add hosts here (no transport)", gate)
                 .or_else(|| self.busy_refusal()),
             K::SendPrompt => self.no_session().or_else(|| {
                 // Through the outbox, connected or not; else on the live
                 // path, which a prompt must not overtake the outbox on.
-                if self.outbox_open().is_some() {
+                if self.outbox_takes(gate) {
                     return None;
                 }
                 self.overtakes_outbox_now("prompt")
-                    .or_else(|| self.live_refusal("prompt"))
+                    .or_else(|| self.live_refusal_as("prompt", gate))
                     .map(Refusal::warning)
             }),
-            K::Abort => self.live_command(|c| c.abort, "interrupts", AgentCommand::Abort),
-            K::Dequeue => self.live_command(|c| c.dequeue, "interrupts", AgentCommand::ClearQueue),
+            K::Abort => {
+                self.live_command(|c| c.abort, "interrupts", AgentCommand::Abort, None, gate)
+            }
+            K::Dequeue => self.live_command(
+                |c| c.dequeue,
+                "interrupts",
+                AgentCommand::ClearQueue,
+                None,
+                gate,
+            ),
             K::SendRpc => self.no_session().or_else(|| {
                 self.unsupported(|c| c.raw_commands, "raw commands")
                     // Its name depends on the command (an argument).
-                    .or_else(|| self.live_refusal("command"))
+                    .or_else(|| self.ended_refusal("command"))
+                    .or_else(|| self.live_refusal_as("command", gate))
                     .map(Refusal::warning)
             }),
+            // Only while the agent offers a choice: a model to switch to,
+            // more than one thinking level (which value is offered is an
+            // argument, refused by `set_model` and `set_thinking`).
             K::SetModel => self.live_command(
                 |c| c.set_model,
                 "model changes",
                 AgentCommand::SetModel { value: "" },
+                Some(&|e: &Engine| {
+                    let open = e.open.as_ref()?;
+                    (!open.transcript.model_settings().model_choice())
+                        .then(|| "no model is offered to switch to".to_owned())
+                }),
+                gate,
             ),
             K::SetThinking => self.live_command(
                 |c| c.set_thinking,
                 "thinking level changes",
                 AgentCommand::SetThinking { value: "" },
+                Some(&|e: &Engine| {
+                    let open = e.open.as_ref()?;
+                    (!open.transcript.model_settings().thinking_choice())
+                        .then(|| "no other thinking level is offered".to_owned())
+                }),
+                gate,
             ),
             K::AnswerDialog => self.no_session().or_else(|| {
                 let open = self.open.as_ref()?;
@@ -371,14 +434,14 @@ impl Engine {
                     .or_else(|| {
                         // Through the outbox, connected or not; else on
                         // the live path.
-                        if self.outbox_open().is_some() {
+                        if self.outbox_takes(gate) {
                             return None;
                         }
                         let answer = AgentCommand::Answer {
                             request_id: "",
                             answer: &Answer::Cancelled,
                         };
-                        self.live_refusal(&self.command_name(answer))
+                        self.live_refusal_as(&self.command_name(answer), gate)
                     })
                     .map(Refusal::warning)
             }),
@@ -392,8 +455,7 @@ impl Engine {
                 if !self.outbox.has_entries(&session, true) {
                     return Some(Refusal::quiet("retry_outbox: no message failed"));
                 }
-                self.outbox_open()
-                    .is_none()
+                (!self.outbox_takes(gate))
                     .then(|| Refusal::quiet("retry_outbox: the session takes no messages"))
             }),
             K::SetView | K::LoadEarlier => self.no_session(),
@@ -443,9 +505,29 @@ impl Engine {
     }
 
     /// Refused without a transport (`ui render`): an error notice saying
-    /// `text`.
-    fn needs_transport(&self, text: &str) -> Option<Refusal> {
-        self.transport.is_none().then(|| Refusal::error(text))
+    /// `text`. Not in a preview.
+    fn needs_transport(&self, text: &str, gate: Gate) -> Option<Refusal> {
+        (self.transport.is_none() && gate == Gate::Run).then(|| Refusal::error(text))
+    }
+
+    /// The open session takes outbox entries ([`Self::outbox_open`]); in
+    /// a preview, as it would with a transport and its driver.
+    fn outbox_takes(&self, gate: Gate) -> bool {
+        match gate {
+            Gate::Run => self.outbox_open().is_some(),
+            Gate::Preview => self.outbox_open_as(true).is_some(),
+        }
+    }
+
+    /// Why a command named `ty` is not sent to the open session while its
+    /// list row says it ended (its connection may still be up for a
+    /// moment).
+    fn ended_refusal(&self, ty: &str) -> Option<String> {
+        let open = self.open.as_ref()?;
+        self.list
+            .row(&open.session)
+            .is_some_and(|r| r.ended_status().is_some())
+            .then(|| format!("the session ended: {ty} not sent"))
     }
 
     /// Refused while a started action is in progress (`$.deck.busy`).
@@ -465,18 +547,24 @@ impl Engine {
     }
 
     /// The guard of a command on the live path: the open session's agent
-    /// takes it (`takes`, said as `what`), and its connection takes
-    /// commands now ([`Self::live_refusal`], naming `cmd` as its agent
-    /// does).
+    /// takes it (`takes`, said as `what`), its row does not say it ended,
+    /// its connection takes commands now ([`Self::live_refusal`], naming
+    /// `cmd` as its agent does), and what else the command needs
+    /// (`needs`) holds.
     fn live_command(
         &self,
         takes: impl Fn(Capabilities) -> bool,
         what: &str,
         cmd: AgentCommand<'_>,
+        needs: Option<&Needs>,
+        gate: Gate,
     ) -> Option<Refusal> {
         self.no_session().or_else(|| {
+            let name = self.command_name(cmd);
             self.unsupported(takes, what)
-                .or_else(|| self.live_refusal(&self.command_name(cmd)))
+                .or_else(|| self.ended_refusal(&name))
+                .or_else(|| self.live_refusal_as(&name, gate))
+                .or_else(|| needs.and_then(|n| n(self)))
                 .map(Refusal::warning)
         })
     }
@@ -521,14 +609,19 @@ impl Engine {
     /// output is read live. [`Self::submit`] gives commands to it only
     /// when this says nothing.
     pub(super) fn live_refusal(&self, ty: &str) -> Option<String> {
+        self.live_refusal_as(ty, Gate::Run)
+    }
+
+    /// [`Self::live_refusal`], as `gate` checks it: a preview does not
+    /// refuse for want of a transport.
+    fn live_refusal_as(&self, ty: &str, gate: Gate) -> Option<String> {
         let Some(open) = self.open.as_ref() else {
             return Some("no session is open: not sent".into());
         };
         let not_connected = || format!("not connected ({}): {ty} not sent", open.conn.status().1);
         match &open.body {
-            _ if open.conn.keyed && open.conn.is_live() => self
-                .transport
-                .is_none()
+            _ if open.conn.keyed && open.conn.is_live() => (self.transport.is_none()
+                && gate == Gate::Run)
                 .then(|| format!("no transport: {ty} not sent")),
             _ if open.conn.keyed => Some(not_connected()),
             _ if !open.conn.control => Some(format!("read-only session: {ty} not sent")),
