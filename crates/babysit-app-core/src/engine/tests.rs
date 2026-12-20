@@ -10113,6 +10113,39 @@ fn a_read_names_a_session_that_is_not_shown() {
     // Naming the shown session reads as without one.
     let d = deck.data_of("local", "s1").unwrap();
     assert_eq!(d["session"]["id"], "s1");
+    // The display's actions run on the shown session only: `$.actions`
+    // built for s2 says so, with the reason they are refused with.
+    let d = deck.data_of("local", "s2").unwrap();
+    let shown = deck.data();
+    for (name, action) in [
+        (
+            "set_view",
+            json!({"name": "set_view", "host": "local", "id": "s2", "view": "transcript"}),
+        ),
+        (
+            "load_earlier",
+            json!({"name": "load_earlier", "host": "local", "id": "s2"}),
+        ),
+        (
+            "go_back",
+            json!({"name": "go_back", "host": "local", "id": "s2"}),
+        ),
+    ] {
+        let a = &d["actions"][name];
+        assert_eq!(a["enabled"], false, "{name}: {a}");
+        let reason = a["reason"].as_str().unwrap();
+        assert_eq!(
+            reason,
+            "s2 on local is not the open session (s1 on local is open)"
+        );
+        assert_eq!(deck.act(action).unwrap_err(), reason, "{name}");
+        // Not refused for that reason on the shown session.
+        assert_ne!(
+            shown["actions"][name]["reason"].as_str(),
+            Some(reason),
+            "{name}"
+        );
+    }
     // A session no row has is not connected.
     let e = deck.data_of("local", "nope").unwrap_err();
     assert_eq!(e, "nope on local is not in the session list");

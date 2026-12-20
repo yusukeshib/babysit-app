@@ -19,9 +19,10 @@
 //! action names, else the shown one (see [`super::conns`]); one guard per
 //! kind, whichever session the action is for. `$.actions` is built for
 //! the shown session, and a read naming a session builds it for that
-//! one. An action of the display (`set_view`, `load_earlier`, `go_back`)
-//! naming another session than the shown one is refused before its guard
-//! (see [`Action::shown_session_target`]).
+//! one. The actions of the display (`set_view`, `load_earlier`,
+//! `go_back`, see [`Action::shown_session_target`]) run on the shown
+//! session only: their guard refuses any other target, so `$.actions`
+//! built for another session says so too.
 
 use std::borrow::Cow;
 
@@ -493,12 +494,15 @@ impl Engine {
                 (!self.outbox_takes(open, gate))
                     .then(|| Refusal::quiet("retry_outbox: the session takes no messages"))
             }),
-            K::SetView | K::LoadEarlier => no_session(open),
-            K::GoBack => no_session(open).or_else(|| {
-                self.go_back_target()
-                    .is_none()
-                    .then(|| Refusal::quiet("go_back: the open session has no listed parent"))
-            }),
+            K::SetView | K::LoadEarlier => self.not_shown(target).or_else(|| no_session(open)),
+            K::GoBack => self
+                .not_shown(target)
+                .or_else(|| no_session(open))
+                .or_else(|| {
+                    self.go_back_target()
+                        .is_none()
+                        .then(|| Refusal::quiet("go_back: the open session has no listed parent"))
+                }),
             K::CheckForUpdates => self.check_refusal().map(Refusal::quiet),
             K::ApplyUpdate => self.apply_refusal().map(Refusal::error),
             K::DismissUpdate => self.dismiss_update_refusal().map(Refusal::error),
@@ -675,6 +679,24 @@ impl Engine {
             Body::Deck { .. } => None,
             Body::Replay(_) | Body::Process(_) => Some(format!("not connected: {ty} not sent")),
         }
+    }
+}
+
+impl Engine {
+    /// An action of the display ([`Action::shown_session_target`]) for
+    /// `target`, which is not the shown session: refused without a notice
+    /// (it is not a failure of the shown session; a client may not know yet
+    /// that another one was opened).
+    pub(super) fn not_shown(&self, target: Option<&SessionRef>) -> Option<Refusal> {
+        let target = target.filter(|t| !self.is_shown(t))?;
+        let open = match &self.shown {
+            Some(s) => format!("{} on {} is open", s.id, s.host),
+            None => "no session is open".to_owned(),
+        };
+        Some(Refusal::quiet(format!(
+            "{} on {} is not the open session ({open})",
+            target.id, target.host
+        )))
     }
 }
 

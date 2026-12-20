@@ -166,7 +166,8 @@ then a call's result does not depend on what the human has open.
   list`.
 - The display's actions (`set_view`, `load_earlier`, `go_back`,
   `open_adjacent_session`, the sheets) stay the shown session's: naming
-  another one is refused.
+  another one is refused by their guard, so `$.actions` read for another
+  session says they cannot run, with that reason.
 - A read naming a session gets the records of its connection's window
   (as the window shows them); there is no way to read records older than
   that window for a session that is not shown (`load_earlier` is the

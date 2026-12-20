@@ -9,7 +9,7 @@ resolver = "3"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-version = "0.3.1"
+version = "0.3.2"
 
 [workspace.dependencies]
 babysit-app-core = { path = "crates/babysit-app-core" }

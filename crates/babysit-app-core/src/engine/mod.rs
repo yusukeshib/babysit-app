@@ -560,21 +560,19 @@ impl Engine {
         if let Some(r) = self.observe_refusal(kind) {
             return self.refuse(reply, r);
         }
-        // Actions on the shown session (the display's) name it: the client
-        // may not know yet that another one was opened. One for a session
-        // that is no longer shown (a list of its transcript that reached
-        // its start, a click that raced the switch) is refused without a
-        // notice: it is not a failure of the open session, and the window
-        // shows the session it opened, not the one the action was for.
+        // Actions of the display name the shown session: the client may not
+        // know yet that another one was opened. One for a session that is
+        // not shown (a list of its transcript that reached its start, a
+        // click that raced the switch, a client naming another session) is
+        // refused by its guard, against that session (see
+        // `Engine::not_shown`), without connecting it.
         if let Some((host, id)) = action.shown_session_target()
             && !self.shown_is(host, id)
         {
-            let open = match &self.shown {
-                Some(s) => format!("{} on {} is open", s.id, s.host),
-                None => "no session is open".to_owned(),
-            };
-            let text = format!("{id} on {host} is not the open session ({open})");
-            return self.done(reply, Err(text));
+            let target = SessionRef::new(host, id);
+            if let Some(r) = self.refusal(kind, Some(&target)) {
+                return self.refuse(reply, r);
+            }
         }
         // An action on a session that is not shown runs against that
         // session's connection (made in the background if need be), with
