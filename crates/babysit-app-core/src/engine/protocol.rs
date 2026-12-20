@@ -64,9 +64,15 @@ pub enum Method {
     /// result is `{"rev": n, "value": $}`: the state now, which shows
     /// revision `n` (and possibly changes not published yet). With
     /// `min_rev`, the answer waits until revision `min_rev` is published.
+    /// With a `session` other than the shown one, `$.session`,
+    /// `$.current`, `$.actions`, `$.log` and `$.screen` speak of that
+    /// session: the engine connects to it in the background if need be
+    /// and answers once its connection is usable (see `engine::conns`;
+    /// `min_rev` then does not apply), or fails when it cannot connect.
     State {
         uses: Option<DataUses>,
         min_rev: Option<u64>,
+        session: Option<crate::transport::SessionRef>,
     },
     /// Run an action. The result is `{"rev": n}`: the revision whose patch
     /// (or snapshot) shows the action's effect.
@@ -86,19 +92,20 @@ pub enum Method {
 /// ([`crate::ui::action::ActionSpec`]) resolve to these (or to window-only
 /// ones).
 ///
-/// Actions on the open session (`abort`, `dequeue`, `send_rpc`,
-/// `set_model`, `set_thinking`, `answer_dialog`, `set_view`,
-/// `load_earlier`, `go_back`) name it with `host` and `id`; the engine
-/// refuses them when another session is open (the client's view of the
-/// open session can lag behind the engine's). That refusal is the action's
-/// error only, without a notice: it belongs to a session that is no longer
-/// shown (see [`Action::open_session_target`]).
+/// Actions on a session (`send_prompt`, `abort`, `dequeue`, `send_rpc`,
+/// `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`,
+/// `retry_outbox`) name it with `host` and `id`, shown or not: the engine
+/// runs them against that session's connection, made in the background
+/// when it is not shown, with the same guard and handler (see
+/// [`Action::session_target`]). Nothing is shown, and what the human sees
+/// does not change.
 ///
-/// The outbox's actions (`send_prompt`, `cancel_outbox`, `retry_outbox`)
-/// name a session too, which need not be open: for the open session they
-/// run as they always have, and for another one the engine decides from
-/// that session's list row (see [`Action::any_session_target`]). Nothing
-/// opens, and what the human sees does not change.
+/// Actions of the display (`set_view`, `load_earlier`, `go_back`) name
+/// the shown session; the engine refuses them for any other (the
+/// client's view of the open session can lag behind the engine's). That
+/// refusal is the action's error only, without a notice: it belongs to a
+/// session that is no longer shown (see
+/// [`Action::shown_session_target`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "name", rename_all = "snake_case")]
 pub enum Action {
@@ -176,13 +183,9 @@ pub enum Action {
     /// prompt too long is refused), and an entry leaves the outbox once
     /// written.
     ///
-    /// A session that is not open takes it into the outbox too, as its
-    /// list row says: only a listed session the app controls whose row
-    /// does not say it ended, by an engine with a transport (see
-    /// [`Action::any_session_target`]). Nothing opens. Its entry
-    /// (`$.outbox`) leaves once written: no answer of the agent is read
-    /// for a session that is not open. There is no live path: a prompt
-    /// too long for the outbox is refused.
+    /// A session that is not shown takes it the same way, through its
+    /// connection, made in the background if need be (see
+    /// [`Action::session_target`]); nothing is shown.
     SendPrompt {
         host: String,
         id: String,
@@ -469,9 +472,23 @@ impl Action {
         self.kind().writes_session()
     }
 
-    /// The session an action on the open session names: the engine
-    /// refuses it for any other session.
-    pub fn open_session_target(&self) -> Option<(&str, &str)> {
+    /// The session an action of the display names (the view, loading
+    /// earlier output, Back): it works on the shown session only, and the
+    /// engine refuses it for any other.
+    pub fn shown_session_target(&self) -> Option<(&str, &str)> {
+        match self {
+            Action::SetView { host, id, .. }
+            | Action::LoadEarlier { host, id }
+            | Action::GoBack { host, id } => Some((host, id)),
+            _ => None,
+        }
+    }
+
+    /// The session an action on a session names, shown or not: the engine
+    /// runs it against that session's connection, connecting it in the
+    /// background when it is not shown (see `engine::conns`), with the
+    /// same guard and handler.
+    pub fn session_target(&self) -> Option<(&str, &str)> {
         match self {
             Action::Abort { host, id }
             | Action::Dequeue { host, id }
@@ -479,22 +496,7 @@ impl Action {
             | Action::SetModel { host, id, .. }
             | Action::SetThinking { host, id, .. }
             | Action::AnswerDialog { host, id, .. }
-            | Action::SetView { host, id, .. }
-            | Action::LoadEarlier { host, id }
-            | Action::GoBack { host, id } => Some((host, id)),
-            _ => None,
-        }
-    }
-
-    /// The session an action of the outbox names (`send_prompt`,
-    /// `cancel_outbox`, `retry_outbox`), which need not be open. For the
-    /// open session the action runs with its guard (`$.actions`), as it
-    /// always has; for another one, its list row decides instead of the
-    /// guard, which speaks of the open session (see
-    /// [`super::Engine::session_refusal`]).
-    pub fn any_session_target(&self) -> Option<(&str, &str)> {
-        match self {
-            Action::SendPrompt { host, id, .. }
+            | Action::SendPrompt { host, id, .. }
             | Action::CancelOutbox { host, id, .. }
             | Action::RetryOutbox { host, id, .. } => Some((host, id)),
             _ => None,

@@ -664,8 +664,32 @@ fn prompt_a_session_that_is_not_open() {
         assert!(Instant::now() < deadline, "not sent");
         std::thread::sleep(Duration::from_millis(20));
     }
-    // Written, it left the outbox; the open session is still s1.
-    wait_for(&app, "$.outbox", "[]");
+    // Written through s2's connection, made in the background: it stays
+    // until the agent answers it (as the open session's do); the open
+    // session is still s1.
+    wait_for(&app, "$.outbox[0].state", "\"sent\"");
+    assert_eq!(app.json(&["state", "--path", "$.session.id"]), "s1");
+    // Reads name a session too, without changing the open one.
+    assert_eq!(
+        app.json(&["state", "--session", "local/s2", "--path", "$.session.id"]),
+        "s2"
+    );
+    assert_eq!(
+        app.json(&[
+            "state",
+            "--session",
+            "local/s2",
+            "--path",
+            "$.session.outbox[0].text"
+        ]),
+        "hello s2"
+    );
+    let out = app.run(&["transcript", "--session", "local/s2", "--json"]);
+    assert_eq!(code(&out), 0, "{}", text(&out.stderr));
+    let out = app.run(&["model", "--session", "local/s2", "--json"]);
+    assert_eq!(code(&out), 0, "{}", text(&out.stderr));
+    let out = app.run(&["actions", "--available", "--session", "local/s2", "--json"]);
+    assert_eq!(code(&out), 0, "{}", text(&out.stderr));
     assert_eq!(app.json(&["state", "--path", "$.session.id"]), "s1");
     // A session that is not listed: refused, exit 1, saying why.
     let out = app.run(&["prompt", "--session", "local/nope", "hi"]);
@@ -693,7 +717,8 @@ fn prompt_a_session_that_is_not_open() {
         let out = app.run(&["prompt", "--session", "local/s2", "late"]);
         if code(&out) == 1 {
             assert!(
-                text(&out.stderr).contains("s2 on local ended"),
+                // Its guard says why, as for the open session.
+                text(&out.stderr).contains("not sent"),
                 "{}",
                 text(&out.stderr)
             );

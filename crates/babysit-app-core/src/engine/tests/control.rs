@@ -216,6 +216,7 @@ fn hello_actions_state_and_schemas() {
         Call::State {
             path: Some("$.sessions[0].collapsed".into()),
             min_rev: Some(rev),
+            session: None,
         },
     )
     .unwrap();
@@ -226,6 +227,7 @@ fn hello_actions_state_and_schemas() {
         Call::State {
             path: None,
             min_rev: None,
+            session: None,
         },
     )
     .unwrap();
@@ -243,7 +245,8 @@ fn hello_actions_state_and_schemas() {
             &mut c,
             Call::State {
                 path: Some("sessions".into()),
-                min_rev: None
+                min_rev: None,
+                session: None
             }
         )
         .is_err()
@@ -267,6 +270,7 @@ fn hello_actions_state_and_schemas() {
             c.call(Call::State {
                 path: Some("$.sessions[0].collapsed".into()),
                 min_rev: Some(rev + 1),
+                session: None,
             })
             .unwrap()
         })
@@ -282,6 +286,7 @@ fn hello_actions_state_and_schemas() {
             c.call(Call::State {
                 path: None,
                 min_rev: Some(rev + 1_000_000),
+                session: None,
             })
         })
     };
@@ -337,7 +342,14 @@ fn subscribers_learn_who_acted_and_agents_actions_show_notices() {
     let deck = Deck::new(&fake);
     let (path, _) = serve(&deck, "subscribe");
     let mut sub = Client::connect(&path).unwrap();
-    call(&mut sub, Call::Subscribe { uses: None }).unwrap();
+    call(
+        &mut sub,
+        Call::Subscribe {
+            uses: None,
+            session: None,
+        },
+    )
+    .unwrap();
     let Some(Event::Snapshot {
         mut data, mut rev, ..
     }) = sub.next_event().unwrap()
@@ -397,7 +409,7 @@ fn subscribers_learn_who_acted_and_agents_actions_show_notices() {
     assert_eq!(data["deck"]["notices"][0]["level"], "info");
     // The human's actions show no notice, and name the human.
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    deck.h.with(move |e| e.subscribe(0, tx));
+    deck.h.with(move |e| e.subscribe(0, tx, None));
     futures::executor::block_on(deck.h.action(crate::engine::Action::ToggleHost {
         host: "local".into(),
     }))

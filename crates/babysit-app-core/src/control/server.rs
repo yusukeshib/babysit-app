@@ -16,6 +16,7 @@ use super::protocol::{
 };
 use super::{APP_VERSION, Client};
 use crate::engine::{Action, Actor, EngineHandle, Event, Method};
+use crate::ui::DataUses;
 
 /// What [`bind_or_connect`] found.
 pub enum Bound {
@@ -254,11 +255,29 @@ impl Connection {
                 }
             };
             let id = request.id;
-            if let Call::Subscribe { uses } = request.call {
+            if let Call::Subscribe { uses, session } = request.call {
                 if let Some(uses) = uses {
                     self.engine.set_uses(uses);
                 }
-                let events = self.engine.subscribe();
+                // A session named is connected first (or the request fails).
+                if let Some(s) = &session
+                    && let Err(e) = futures::executor::block_on(self.engine.call_as(
+                        self.actor.clone(),
+                        Method::State {
+                            uses: Some(DataUses::NONE),
+                            min_rev: None,
+                            session: Some(s.clone()),
+                        },
+                    ))
+                {
+                    let response = Response {
+                        id: Some(id),
+                        outcome: Outcome::Error(e),
+                    };
+                    write_line(&self.writer, &response)?;
+                    continue;
+                }
+                let events = self.engine.subscribe_to(session);
                 let response = Response {
                     id: Some(id),
                     outcome: Outcome::Result(json!({})),
@@ -303,7 +322,11 @@ impl Connection {
                 self.engine
                     .call_as(self.actor.clone(), Method::Action(action)),
             ),
-            Call::State { path, min_rev } => {
+            Call::State {
+                path,
+                min_rev,
+                session,
+            } => {
                 // A bad path fails before waiting for anything.
                 if let Some(path) = &path {
                     super::select(&Value::Null, path)?;
@@ -313,6 +336,7 @@ impl Connection {
                     Method::State {
                         uses: None,
                         min_rev,
+                        session,
                     },
                 ))?;
                 let rev = state["rev"].as_u64().unwrap_or_default();

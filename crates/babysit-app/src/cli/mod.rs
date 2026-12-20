@@ -21,6 +21,7 @@ use std::process::ExitCode;
 
 use babysit_app_core::control::protocol::{Call, SchemaKind};
 use babysit_app_core::control::{self, Client};
+use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui;
 use clap::{Args, Subcommand};
 use serde_json::{Map, Value, json};
@@ -160,6 +161,12 @@ pub struct ActionsArgs {
     /// the list is the control socket's `schema actions`.)
     #[arg(long)]
     offline: bool,
+    /// With --available: speak of this session, shown or not (HOST/ID, ID or a `babysit://`
+    /// link): `$.session`, `$.current`, `$.actions`, `$.log` and
+    /// `$.screen` are its; the app connects to it in the background if
+    /// need be, and nothing the human sees changes. Agents: always pass it.
+    #[arg(long, value_name = "SESSION")]
+    session: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -192,6 +199,12 @@ pub struct StateArgs {
     /// Print `{rev, value}`: the value and the revision it shows.
     #[arg(long)]
     rev: bool,
+    /// Speak of this session, shown or not (HOST/ID, ID or a `babysit://`
+    /// link): `$.session`, `$.current`, `$.actions`, `$.log` and
+    /// `$.screen` are its; the app connects to it in the background if
+    /// need be, and nothing the human sees changes. Agents: always pass it.
+    #[arg(long, value_name = "SESSION")]
+    session: Option<String>,
 }
 
 /// JSON Lines is `watch`'s only output (`--json` is accepted).
@@ -201,6 +214,12 @@ pub struct WatchArgs {
     /// (and its first value), instead of every event.
     #[arg(long)]
     path: Option<String>,
+    /// Speak of this session, shown or not (HOST/ID, ID or a `babysit://`
+    /// link): `$.session`, `$.current`, `$.actions`, `$.log` and
+    /// `$.screen` are its; the app connects to it in the background if
+    /// need be, and nothing the human sees changes. Agents: always pass it.
+    #[arg(long, value_name = "SESSION")]
+    session: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -230,6 +249,12 @@ pub struct WaitArgs {
     /// waits for ever.
     #[arg(long, default_value = "30s", value_name = "DURATION", value_parser = args::parse_timeout)]
     timeout: args::Timeout,
+    /// Speak of this session, shown or not (HOST/ID, ID or a `babysit://`
+    /// link): `$.session`, `$.current`, `$.actions`, `$.log` and
+    /// `$.screen` are its; the app connects to it in the background if
+    /// need be, and nothing the human sees changes. Agents: always pass it.
+    #[arg(long, value_name = "SESSION")]
+    session: Option<String>,
 }
 
 /// Why a command failed: its exit status, and what it says on stderr
@@ -346,9 +371,10 @@ fn actions(a: ActionsArgs, g: &Global) -> Result<(), Failure> {
                 which: SchemaKind::Actions,
             },
         )?;
+        let session = shortcuts::given_session(&mut client, a.session.as_deref())?;
         let available = a
             .available
-            .then(|| state_at(&mut client, "$.actions"))
+            .then(|| state_of(&mut client, "$.actions", session))
             .transpose()?;
         (schema, available)
     };
@@ -385,11 +411,22 @@ fn actions(a: ActionsArgs, g: &Global) -> Result<(), Failure> {
 
 /// The value at `path` in the app's state now.
 fn state_at(client: &mut Client, path: &str) -> Result<Value, Failure> {
+    state_of(client, path, None)
+}
+
+/// The value at `path` in the app's state now, speaking of `session`
+/// (the shown one without it; see `Call::State`).
+fn state_of(
+    client: &mut Client,
+    path: &str,
+    session: Option<SessionRef>,
+) -> Result<Value, Failure> {
     let r = request(
         client,
         Call::State {
             path: Some(path.to_owned()),
             min_rev: None,
+            session,
         },
     )?;
     Ok(r["value"].clone())
@@ -551,11 +588,13 @@ fn schema(a: SchemaArgs, g: &Global) -> Result<(), Failure> {
 
 fn state(a: StateArgs, g: &Global) -> Result<(), Failure> {
     let mut client = connect(g)?;
+    let session = shortcuts::given_session(&mut client, a.session.as_deref())?;
     let r = request(
         &mut client,
         Call::State {
             path: a.path,
             min_rev: a.min_rev,
+            session,
         },
     )?;
     let out = if a.rev {

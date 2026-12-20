@@ -79,15 +79,16 @@ pub(super) struct SessionList {
     pub(super) sessions: Vec<Arc<SessionInfo>>,
     /// Changes whenever `sessions` does (see [`Engine::changes`]).
     pub(super) list_rev: u64,
-    /// The row of a session its host's list leaves out (it ended before
-    /// the list's `--recent` window), read from the host's full list to
-    /// open it (see `Engine::look_up_session`): [`Self::row`] falls back
-    /// to it, so it opens and follows as a listed session does, without a
-    /// row in the sidebar. Dropped when another session opens.
-    pub(super) looked_up: Option<Arc<SessionInfo>>,
-    /// The open session whose row is being looked up in its host's full
-    /// list (see `Engine::look_up_session`).
-    pub(super) looking_up: Option<SessionRef>,
+    /// The rows of sessions their host's list leaves out (they ended
+    /// before the list's `--recent` window), read from the host's full
+    /// list to open or connect them (see `Engine::look_up_session`):
+    /// [`Self::row`] falls back to them, so they open and follow as listed
+    /// sessions do, without a row in the sidebar. Each goes once another
+    /// session is shown and its session is not connected.
+    pub(super) looked_up: HashMap<SessionRef, Arc<SessionInfo>>,
+    /// The connected sessions whose rows are being looked up in their
+    /// hosts' full lists (see `Engine::look_up_session`).
+    pub(super) looking_up: HashSet<SessionRef>,
     /// The sessions of `sessions` (see [`super::SessionHeader::listed`]).
     pub(super) listed: Arc<BTreeSet<SessionRef>>,
     /// The transport's own hosts (see
@@ -223,8 +224,8 @@ impl SessionList {
         let list = Self {
             sessions: Vec::new(),
             list_rev: 0,
-            looked_up: None,
-            looking_up: None,
+            looked_up: HashMap::new(),
+            looking_up: HashSet::new(),
             listed: Arc::default(),
             base_hosts: vec!["local".to_owned()],
             configured_hosts: state.hosts,
@@ -274,19 +275,15 @@ impl SessionList {
     pub(super) fn row(&self, session: &SessionRef) -> Option<&SessionInfo> {
         self.sessions
             .iter()
-            .chain(&self.looked_up)
             .find(|s| s.host == session.host && s.id == session.id)
+            .or_else(|| self.looked_up.get(session))
             .map(|s| &**s)
     }
 
     /// Whether `session` has a row: a list row, or the one looked up for
     /// it (see [`Self::looked_up`]).
     pub(super) fn is_listed(&self, session: &SessionRef) -> bool {
-        self.listed.contains(session)
-            || self
-                .looked_up
-                .as_ref()
-                .is_some_and(|r| r.host == session.host && r.id == session.id)
+        self.listed.contains(session) || self.looked_up.contains_key(session)
     }
 
     /// Whether the ended sessions the filter shows are being read: the
@@ -737,7 +734,9 @@ impl Engine {
                 self.pending_restore = Some(s);
             }
         }
-        self.follow_open_row();
+        // Background connections waiting for their row connect.
+        self.connect_listed();
+        self.follow_rows(None);
         self.mark();
     }
 
@@ -771,11 +770,11 @@ impl Engine {
         };
         let mut hosts: BTreeSet<String> = BTreeSet::new();
         let sessions = self
-            .open
-            .as_ref()
+            .conns
+            .values()
             .filter(|o| o.unconfirmed)
             .map(|o| &o.session)
-            .into_iter()
+            .chain(self.connecting.keys())
             .chain(self.pending_open.as_ref().map(|p| &p.session))
             .chain(&self.pending_restore)
             .chain(self.outbox.entries.iter().map(|e| &e.session))
@@ -814,9 +813,8 @@ impl Engine {
 
     /// Hosts' ended rows arrived: a link waiting for a session of such a
     /// host whose list does not have it waits only `LINK_ROW_GRACE` more
-    /// (see [`Engine::open_link`]); the open session, when its row is
-    /// still missing, opens again read-only (see
-    /// [`Engine::follow_open_row`]); outbox entries waiting for their
+    /// (see [`Engine::open_link`]); a connection whose row is still
+    /// missing connects again read-only (see [`Engine::follow_row`]); outbox entries waiting for their
     /// sessions' rows go on.
     fn ended_rows_arrived(&mut self, hosts: &BTreeSet<String>) {
         if let Some(p) = &self.pending_open
@@ -827,12 +825,17 @@ impl Engine {
             let p = self.pending_open.take().expect("pending");
             self.open_listed(p.session, true);
         }
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|o| hosts.contains(&o.session.host))
-        {
-            self.follow_open_row();
+        self.follow_rows(Some(hosts));
+        // Background connections waiting for a row their host's ended rows
+        // do not have either are looked up now.
+        let waited: Vec<(SessionRef, u64)> = self
+            .connecting
+            .iter()
+            .filter(|(s, _)| hosts.contains(&s.host))
+            .map(|(s, seq)| (s.clone(), *seq))
+            .collect();
+        for (s, seq) in waited {
+            self.connect_waited(&s, seq);
         }
         self.outbox_held_rows_changed(Some(hosts));
         // Their lists are complete now.
@@ -954,8 +957,7 @@ impl Engine {
         let list = &self.list;
         let shown = list.shown();
         let rows = sessions::sidebar_sessions(&shown, &list.sidebar_hosts(), list.sections());
-        let current = self.current_ref();
-        if let Some(s) = sessions::adjacent(&rows, current.as_ref(), direction) {
+        if let Some(s) = sessions::adjacent(&rows, self.shown.as_ref(), direction) {
             self.open_session(s.clone());
         }
     }

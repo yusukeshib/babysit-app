@@ -1,9 +1,13 @@
-//! The open session: how it opens (by kind and liveness), its driver and
-//! the updates it applies, and the actions on it (commands, view, load
-//! earlier).
+//! A connection to a session: how it opens (by kind and liveness), its
+//! driver and the updates it applies, and the actions on it (commands,
+//! view, load earlier).
 //!
-//! One session is open at a time ([`Engine::open`]). What it holds besides
-//! its connection, driver and transcript depends on how it was opened
+//! The engine keeps connections to any number of sessions, one of them
+//! shown (see [`super::conns`]): everything here takes the session it
+//! acts on, unless it exists only for the display (the screen poller,
+//! the view, loading earlier output), which works on the shown session.
+//! What a connection holds besides its
+//! connection, driver and transcript depends on how it was opened
 //! ([`Body`]), so no field is there for a kind it does not apply to.
 
 use std::cell::{Cell, RefCell};
@@ -49,9 +53,12 @@ use crate::update::{Update, gap_source, line_source};
 enum LookUp {
     /// The pending open numbered `seq` (a link's or not).
     Open { seq: u64, link: bool },
-    /// The open session, opened from a stored row its host's list (with
-    /// its ended rows) does not have.
-    OpenSession,
+    /// A connection opened from a stored row its host's list (with its
+    /// ended rows) does not have (see [`Engine::follow_row`]).
+    Unconfirmed,
+    /// A background connection waiting for its row, numbered `seq` (see
+    /// [`Engine::connect`]).
+    Connect { seq: u64 },
 }
 
 /// Now, in milliseconds since the epoch (the clock of dialog timeouts:
@@ -82,7 +89,7 @@ fn write_path(class: SessionClass, may: bool) -> (bool, bool) {
 const SCREEN_INTERVAL: Duration = Duration::from_secs(1);
 /// How long opening a session waits for its row in the session list.
 /// (Short in tests, where every host has reported at once.)
-const PENDING_OPEN_TIMEOUT: Duration = if cfg!(test) {
+pub(super) const PENDING_OPEN_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_millis(200)
 } else {
     Duration::from_secs(15)
@@ -205,13 +212,24 @@ pub(super) struct OpenSession {
     /// wait too; any other opens read-only and is not told that it ended.
     /// Once its host's list arrives, it opens again as that row says,
     /// unless it was opened that way already, and read-only when the list
-    /// does not have it ([`Engine::follow_open_row`]).
+    /// does not have it ([`Engine::follow_row`]).
     pub(super) unconfirmed: bool,
     /// Last progress redraw while replaying a read-only backlog.
     last_progress: Option<Instant>,
     /// When the next pending dialog times out (milliseconds since the
     /// epoch), and the timer that marks it then.
     expiry: Option<(u64, Task<()>)>,
+    /// When something last named it (see [`super::conns`]): a background
+    /// connection nothing names goes after a while.
+    pub(super) used: Instant,
+    /// When it was connected.
+    pub(super) connected_at: Instant,
+    /// The subscriptions naming it: while there are any, it stays.
+    pub(super) holds: usize,
+    /// Its row did not say the session ended when it was connected: a
+    /// background connection goes when the session ends (one connected
+    /// to a session that had ended goes as an idle one does).
+    pub(super) ran: bool,
 }
 
 /// What an open session holds for the way it was opened.
@@ -392,6 +410,27 @@ impl OpenSession {
             unconfirmed: false,
             last_progress: None,
             expiry: None,
+            used: Instant::now(),
+            connected_at: Instant::now(),
+            holds: 0,
+            ran: true,
+        }
+    }
+
+    /// Whether work on it can run: it is connected and has caught up
+    /// (a deck session has reported its dialogs, a read-only one has read
+    /// its backlog), or its session ended or its driver gave up (work then
+    /// says why it cannot).
+    pub(super) fn usable(&self) -> bool {
+        match &self.conn.state {
+            ConnState::Connecting | ConnState::Reconnecting { .. } => self.driver.is_none(),
+            ConnState::Live => match &self.body {
+                Body::Deck {
+                    dialogs_reported, ..
+                } => *dialogs_reported,
+                _ => self.conn.catch_up.is_none(),
+            },
+            ConnState::Exited(_) | ConnState::Error(_) => true,
         }
     }
 
@@ -452,7 +491,7 @@ impl OpenSession {
         }
     }
 
-    fn process_mut(&mut self) -> Option<&mut Process> {
+    pub(super) fn process_mut(&mut self) -> Option<&mut Process> {
         match &mut self.body {
             Body::Process(p) => Some(p),
             _ => None,
@@ -484,11 +523,6 @@ pub(super) struct Driver {
 }
 
 impl Engine {
-    /// The open session's ref.
-    pub(super) fn current_ref(&self) -> Option<SessionRef> {
-        self.open.as_ref().map(|o| o.session.clone())
-    }
-
     /// The class of `session` from its list row. Sessions not in the list
     /// are treated as processes (read-only), so the app never writes to a
     /// session it cannot classify.
@@ -496,24 +530,22 @@ impl Engine {
         self.list
             .row(session)
             .map(crate::agent::detect)
-            .or_else(|| {
-                self.open
-                    .as_ref()
-                    .filter(|o| o.session == *session)
-                    .map(|o| o.conn.class)
-            })
+            .or_else(|| self.conn(session).map(|o| o.conn.class))
             .unwrap_or(SessionClass::Process)
     }
 
-    /// Keeps the open session in line with its row: a session opened before
-    /// its row arrived reopens when the row gives another kind, one opened
-    /// from a stored row reopens when this run's row says it opens another
-    /// way (see [`OpenSession::unconfirmed`]), and a driver still reading
-    /// is told when the row says the session ended (a dead session's output
-    /// never ends on its own). A stored row says nothing about whether the
+    /// Keeps `session`'s connection in line with its row: a session
+    /// connected before its row arrived connects again when the row gives
+    /// another kind, one connected from a stored row connects again when
+    /// this run's row says it opens another way (see
+    /// [`OpenSession::unconfirmed`]), and a driver still reading is told
+    /// when the row says the session ended (a dead session's output never
+    /// ends on its own). A stored row says nothing about whether the
     /// session ended.
-    pub(super) fn follow_open_row(&mut self) {
-        let Some(open) = &self.open else { return };
+    pub(super) fn follow_row(&mut self, session: &SessionRef) {
+        let Some(open) = self.conns.get(session) else {
+            return;
+        };
         let Some(row) = self.list.row(&open.session) else {
             // Opened from a stored row, and this run's list of its host
             // does not have it: it ended before the host's stream started,
@@ -531,9 +563,9 @@ impl Engine {
                 // Not among them either: an older one is looked up in its
                 // host's full list, as an open does.
                 if self.list.healthy_hosts.contains(&session.host) {
-                    return self.look_up_session(session, LookUp::OpenSession);
+                    return self.look_up_session(session, LookUp::Unconfirmed);
                 }
-                self.open_as(session, class, true);
+                self.connect_as(session, class, true);
             }
             return;
         };
@@ -541,7 +573,7 @@ impl Engine {
         let ended = row.ended_status();
         if class != open.conn.class {
             let session = open.session.clone();
-            self.open_session_as(session, class);
+            self.connect_as(session, class, false);
             return;
         }
         if self.list.row_is_stored(&open.session) {
@@ -551,27 +583,38 @@ impl Engine {
             let (control, keyed) = write_path(class, ended.is_none() && !self.observe_only);
             if open.driver.is_none() || open.conn.control != control || open.conn.keyed != keyed {
                 let session = open.session.clone();
-                return self.open_as(session, class, true);
+                self.connect_as(session, class, true);
+                return;
             }
-            if let Some(open) = self.open.as_mut() {
+            if let Some(open) = self.conns.get_mut(session) {
                 open.unconfirmed = false;
             }
         }
         if let Some(status) = ended
-            && let Some(driver) = self.open.as_mut().and_then(|o| o.driver.as_mut())
+            && let Some(driver) = self.conns.get_mut(session).and_then(|o| o.driver.as_mut())
             && let Some(end) = driver.end.take()
         {
             let _ = end.send(status);
         }
     }
 
-    /// Whether `session` is the open session, opened without a stored row
-    /// (one just started, say): nothing of it waits for its host's ended
-    /// rows (its row comes with the stream).
+    /// Whether `session` is connected, opened without a stored row (one
+    /// just started, say): nothing of it waits for its host's ended rows
+    /// (its row comes with the stream).
     pub(super) fn opened_live(&self, session: &SessionRef) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|o| o.session == *session && !o.unconfirmed)
+        self.conn(session).is_some_and(|o| !o.unconfirmed)
+    }
+
+    /// [`Self::follow_row`] for every connection (`hosts`: those of these
+    /// hosts only); a background one whose session ended goes (see
+    /// [`Self::drop_if_ended`]).
+    pub(super) fn follow_rows(&mut self, hosts: Option<&std::collections::BTreeSet<String>>) {
+        for s in self.conn_refs() {
+            if hosts.is_none_or(|h| h.contains(&s.host)) {
+                self.follow_row(&s);
+                self.drop_if_ended(&s);
+            }
+        }
     }
 
     /// Reopens the session opened last once the list shows it. Hosts
@@ -581,7 +624,7 @@ impl Engine {
         let Some(session) = self.list.last_session.clone() else {
             return;
         };
-        if self.open.is_some() || self.pending_open.is_some() {
+        if self.shown.is_some() || self.pending_open.is_some() {
             return;
         }
         if self.list.is_listed(&session) {
@@ -653,7 +696,7 @@ impl Engine {
         // list (see `look_up_session`). One timer (or lookup) per open:
         // asking again while it waits starts no other.
         // When the row arrives later with another kind, the session reopens
-        // as that (see `follow_open_row`).
+        // as that (see `follow_row`).
         if self.transport.is_some() && !self.list.is_listed(&session) {
             if self
                 .pending_open
@@ -736,10 +779,13 @@ impl Engine {
     ///   numbered `seq`): asking again meanwhile starts no other lookup, a
     ///   row that arrives opens the session at once, and any other open
     ///   drops its answer.
-    /// - [`LookUp::OpenSession`]: the open session, opened from a stored
-    ///   row, keeps going as the row says (see [`Self::follow_open_row`]);
-    ///   without one, it opens again read-only. One lookup at a time;
-    ///   opening another session drops its answer.
+    /// - [`LookUp::Unconfirmed`]: a connection opened from a stored row
+    ///   keeps going as the row says (see [`Self::follow_row`]); without
+    ///   one, it connects again read-only. One lookup per session at a
+    ///   time; its connection going drops its answer.
+    /// - [`LookUp::Connect`]: a background connection waiting for its row
+    ///   (see [`Self::connect`]) connects; without one, the work waiting
+    ///   for it is refused.
     fn look_up_session(&mut self, session: SessionRef, waiter: LookUp) {
         let Some(transport) = self.transport.clone() else {
             if let LookUp::Open { link, .. } = waiter {
@@ -747,6 +793,9 @@ impl Engine {
             }
             return;
         };
+        if let LookUp::Connect { seq } = waiter {
+            self.connecting.insert(session.clone(), seq);
+        }
         match waiter {
             LookUp::Open { seq, link } => {
                 self.pending_open = Some(PendingOpen {
@@ -755,12 +804,12 @@ impl Engine {
                     link,
                 });
             }
-            LookUp::OpenSession => {
-                if self.list.looking_up.as_ref() == Some(&session) {
+            LookUp::Unconfirmed => {
+                if !self.list.looking_up.insert(session.clone()) {
                     return;
                 }
-                self.list.looking_up = Some(session.clone());
             }
+            LookUp::Connect { .. } => {}
         }
         self.spawn_task(|weak| async move {
             let rows = transport.list(&session.host, SessionScope::ALL).await;
@@ -768,23 +817,43 @@ impl Engine {
             let mut e = e.borrow_mut();
             let waits = match waiter {
                 LookUp::Open { seq, .. } => e.pending_open.as_ref().map(|p| p.seq) == Some(seq),
-                LookUp::OpenSession => e.list.looking_up.as_ref() == Some(&session),
+                LookUp::Unconfirmed => e.list.looking_up.contains(&session),
+                LookUp::Connect { seq } => e.connecting.get(&session) == Some(&seq),
             };
             if !waits {
                 return;
             }
             match waiter {
                 LookUp::Open { .. } => e.pending_open = None,
-                LookUp::OpenSession => e.list.looking_up = None,
+                LookUp::Unconfirmed => {
+                    e.list.looking_up.remove(&session);
+                }
+                LookUp::Connect { .. } => {
+                    e.connecting.remove(&session);
+                }
             }
             let found = rows.map(|rows| {
                 rows.into_iter()
                     .find(|r| r.host == session.host && r.id == session.id)
             });
             if let Ok(Some(row)) = &found {
-                e.list.looked_up = Some(Arc::new(row.clone()));
+                e.list
+                    .looked_up
+                    .insert(session.clone(), Arc::new(row.clone()));
             }
             match (waiter, found) {
+                (LookUp::Connect { .. }, Ok(Some(_))) => e.connected_or_refused(&session),
+                (LookUp::Connect { .. }, Ok(None)) => {
+                    e.refuse_held(&session, super::conns::not_listed(&session))
+                }
+                (LookUp::Connect { .. }, Err(err)) => {
+                    let why = format!(
+                        "cannot look up session {} on {}: {err:#}",
+                        session.id,
+                        crate::sessions::host_name(&session.host)
+                    );
+                    e.refuse_held(&session, why)
+                }
                 (LookUp::Open { link, .. }, Ok(Some(_))) => e.open_listed(session, link),
                 (LookUp::Open { link: true, .. }, Err(err)) => {
                     let text = format!(
@@ -796,21 +865,27 @@ impl Engine {
                     e.notify(NoticeLevel::Error, text);
                 }
                 (LookUp::Open { link, .. }, _) => e.open_unlisted(session, link),
-                (LookUp::OpenSession, Ok(Some(_))) => e.follow_open_row(),
-                (LookUp::OpenSession, _) => {
+                (LookUp::Unconfirmed, Ok(Some(_))) => e.follow_row(&session),
+                (LookUp::Unconfirmed, _) => {
                     // Nothing says it runs: it is only read.
-                    if let Some(open) = &e.open
-                        && open.session == session
+                    if let Some(open) = e.conns.get(&session)
                         && open.unconfirmed
                     {
                         let class = open.conn.class;
-                        e.open_as(session, class, true);
+                        e.connect_as(session, class, true);
                     }
                 }
             }
             e.mark();
         })
         .detach();
+    }
+
+    /// Looks `session` up in its host's full list for the background
+    /// connection numbered `seq` waiting for its row (see
+    /// [`Self::connect_waited`]).
+    pub(super) fn look_up_for_connect(&mut self, session: SessionRef, seq: u64) {
+        self.look_up_session(session, LookUp::Connect { seq });
     }
 
     /// No row tells how to open `session` (its host's full list does not
@@ -831,32 +906,43 @@ impl Engine {
         self.open_session_as(session, class);
     }
 
-    /// Opens `session` as `class`, replacing the open one: a controlled
-    /// session that runs (by its row) with its agent's attached driver (a
-    /// deck session), or, on the [`ControlPath::KeyedSend`] path, with the
-    /// read-only driver and the outbox taking its prompts; anything else
-    /// read-only. Opening the open session again only reconnects when its
-    /// driver has stopped or it would now open as another class.
-    ///
-    /// A deck session switched away from keeps its transcript in the cache
-    /// ([`super::cache`]); reopened, it shows that at once and resumes from
-    /// its offset, unless its row says it started again since. Without one,
-    /// a transcript's mirror in the store ([`super::mirror`]: a deck
-    /// session's, a replay's) shows at once, and its driver reads on from
-    /// where it ends; so does a deck session opened from a stored row,
-    /// until its driver starts.
-    ///
-    /// A session whose row is a stored one (its host's list has not arrived
-    /// in this run) opens as [`OpenSession::unconfirmed`] says.
+    /// Opens `session` as `class`: connects it ([`Self::connect_as`]), then
+    /// shows it ([`Self::show`]). The session shown before stays
+    /// connected, in the background.
     pub(super) fn open_session_as(&mut self, session: SessionRef, class: SessionClass) {
-        self.open_as(session, class, false);
+        if self.connect_as(session.clone(), class, false) {
+            self.show(&session);
+        }
     }
 
-    /// See [`Self::open_session_as`]; `again`: opens the open session again
-    /// even when its driver runs (it was opened from a stored row, and its
-    /// host's list arrived, see [`Self::follow_open_row`]). Opened again
-    /// so while the list does not have it, it opens read-only.
-    fn open_as(&mut self, session: SessionRef, class: SessionClass, again: bool) {
+    /// Connects `session` as `class`, shown or not: a controlled session
+    /// that runs (by its row) with its agent's attached driver (a deck
+    /// session), or, on the [`ControlPath::KeyedSend`] path, with the
+    /// read-only driver and the outbox taking its prompts; anything else
+    /// read-only. A session connected already only connects again when its
+    /// driver has stopped, when it would now connect as another class, or
+    /// when `again`: it was connected from a stored row, and its host's
+    /// list arrived (see [`Self::follow_row`]); connected again so while
+    /// the list does not have it, it is read-only.
+    ///
+    /// A deck session whose connection went keeps its transcript in the
+    /// cache ([`super::cache`]); connected again, it shows that at once
+    /// and resumes from its offset, unless its row says it started again
+    /// since. Without one, a transcript's mirror in the store
+    /// ([`super::mirror`]: a deck session's, a replay's) shows at once,
+    /// and its driver reads on from where it ends; so does a deck session
+    /// connected from a stored row, until its driver starts.
+    ///
+    /// A session whose row is a stored one (its host's list has not arrived
+    /// in this run) connects as [`OpenSession::unconfirmed`] says.
+    ///
+    /// Whether `session` is connected now (not without a transport).
+    pub(super) fn connect_as(
+        &mut self,
+        session: SessionRef,
+        class: SessionClass,
+        again: bool,
+    ) -> bool {
         // Liveness comes from the row (`babysit status` says running for a
         // dead session). A session without a row is taken as running. A
         // stored row says what kind the session is, not whether it ended:
@@ -879,53 +965,33 @@ impl Engine {
         // from a stored row too: its outbox entries wait for this run's
         // row anyway (see `outbox::next_job`).
         let deferred = stored && control;
-        // A deck session that ends while open keeps its driver (told by
-        // `follow_open_row`) and its transcript.
-        if !again
-            && self.open.as_ref().is_some_and(|o| {
-                o.session == session
-                    && o.conn.class == class
-                    && o.driver.as_ref().is_some_and(|d| !d.done.get())
-            })
-        {
-            return;
+        // A deck session that ends while connected keeps its driver (told
+        // by `follow_row`) and its transcript.
+        let alive = |o: &OpenSession| {
+            o.conn.class == class && o.driver.as_ref().is_some_and(|d| !d.done.get())
+        };
+        if !again && self.conns.get(&session).is_some_and(alive) {
+            return true;
         }
-        if let Some(left) = self.current_ref().filter(|s| *s != session) {
-            self.outbox_left(&left);
-        }
-        self.leave_open_session();
+        // Its connection before (if any) is left as a session is left.
+        self.leave_session(&session);
         // A deck driver reports the dialogs that wait, and those kept from
         // earlier join them then (see `apply_updates`); until then the row
         // keeps `needs_attention`. An ended session's (this one's, or the
         // one just left, whose row ended before its driver read the end) no
         // longer wait.
         self.drop_ended_waiting();
-        // After `leave_open_session`, which reads the open transcript.
-        self.keep_open_transcript();
-        self.close_session();
-        // A looked-up row serves the session it was read for only.
-        if self
-            .list
-            .looked_up
-            .as_ref()
-            .is_some_and(|r| r.host != session.host || r.id != session.id)
-        {
-            self.list.looked_up = None;
-        }
-        if self.list.looking_up.as_ref() != Some(&session) {
-            self.list.looking_up = None;
-        }
-        self.pending_restore = None;
-        if self.list.last_session.as_ref() != Some(&session) {
-            self.list.last_session = Some(session.clone());
-            self.save_state();
-        }
+        // After `leave_session`, which reads its transcript. The new
+        // connection replaces it.
+        self.keep_transcript(&session);
+        self.close_driver(&session);
         let Some(transport) = self.transport.clone() else {
             self.notify(
                 NoticeLevel::Error,
                 "cannot open sessions here (no transport)",
             );
-            return self.mark();
+            self.mark();
+            return false;
         };
         let mut conn = Connection::new(&session, class, control, keyed);
         // What a stored row shows is as old as the host's stored list.
@@ -961,8 +1027,8 @@ impl Engine {
                 _ => (Transcript::for_agent(agent), Replay::default(), host_seen),
             };
             self.mirror_opened(&session, None);
-            self.open = Some(OpenSession {
-                session,
+            let open = OpenSession {
+                session: session.clone(),
                 body: Body::new(&conn, None, replay, self.list.process_view),
                 conn,
                 driver: None,
@@ -971,10 +1037,13 @@ impl Engine {
                 unconfirmed: true,
                 last_progress: None,
                 expiry: None,
-            });
-            self.track_dialogs();
-            self.outbox_opened();
-            return self.mark();
+                used: Instant::now(),
+                connected_at: Instant::now(),
+                holds: 0,
+                ran: true,
+            };
+            self.connected(open);
+            return true;
         }
         let unconfirmed_seen = stored.then_some(host_seen);
         // Kept when switched away from: only a deck session that runs and
@@ -1081,6 +1150,7 @@ impl Engine {
         let done = Rc::new(Cell::new(false));
         let done_flag = done.clone();
         let (end_tx, end_rx) = oneshot::channel();
+        let ran = ended.is_none();
         // Known to have ended: the driver reads what is there and stops.
         let end = match ended {
             Some(status) => {
@@ -1130,6 +1200,7 @@ impl Engine {
             });
             (None, run)
         };
+        let pumped = session.clone();
         let pump = self.spawn_task(|weak| async move {
             while let Some(u) = up_rx.next().await {
                 // Apply everything available as one batch.
@@ -1138,10 +1209,10 @@ impl Engine {
                     batch.push(u);
                 }
                 let Some(e) = weak.upgrade() else { break };
-                e.borrow_mut().apply_updates(batch);
+                e.borrow_mut().apply_updates(&pumped, batch);
             }
         });
-        self.open = Some(OpenSession {
+        let open = OpenSession {
             session,
             body: Body::new(&conn, deck, replay, self.list.process_view),
             conn,
@@ -1156,24 +1227,65 @@ impl Engine {
             unconfirmed: stored,
             last_progress: None,
             expiry: None,
-        });
+            used: Instant::now(),
+            connected_at: Instant::now(),
+            holds: 0,
+            ran,
+        };
+        self.connected(open);
+        true
+    }
+
+    /// `open` is the connection to its session now (replacing the one
+    /// before, whose subscriptions it keeps): its dialogs are tracked, its
+    /// outbox entries go on, and the shown one's display follows.
+    fn connected(&mut self, mut open: OpenSession) {
+        let session = open.session.clone();
+        if let Some(before) = self.conns.get(&session) {
+            open.holds = before.holds;
+        }
+        self.conns.insert(session.clone(), open);
         // A kept transcript's dialogs may have timed out while away.
-        self.track_dialogs();
-        self.outbox_opened();
-        // A process opened in the Screen view (the view chosen last).
+        self.track_dialogs(&session);
+        self.outbox_opened(&session);
+        // The shown process in the Screen view (the view chosen last).
         self.sync_screen_poller();
         self.mark();
     }
 
-    /// Keeps the open session's transcript in the cache when it can resume
-    /// later: a synced deck session whose dialogs were reported and that
-    /// has not exited. Left before, the next open reads a window and scans
-    /// again (the dialogs pending in it are kept apart by
-    /// `leave_open_session`).
-    fn keep_open_transcript(&mut self) {
+    /// `session` is shown now: a looked-up row serves the sessions
+    /// connected only, a lookup for a session that is not connected is
+    /// dropped, a restore waiting is over, and it is the session opened
+    /// last.
+    pub(super) fn shown_now(&mut self, session: &SessionRef) {
+        let keep: Vec<SessionRef> = self
+            .list
+            .looked_up
+            .keys()
+            .filter(|s| *s == session || self.is_connected(s))
+            .cloned()
+            .collect();
+        self.list.looked_up.retain(|s, _| keep.contains(s));
+        let connected: Vec<SessionRef> = self.conn_refs();
+        self.list
+            .looking_up
+            .retain(|s| s == session || connected.contains(s));
+        self.pending_restore = None;
+        if self.list.last_session.as_ref() != Some(session) {
+            self.list.last_session = Some(session.clone());
+            self.save_state();
+        }
+    }
+
+    /// Keeps `session`'s transcript in the cache when it can resume later,
+    /// as its connection goes or is replaced: a synced deck session whose
+    /// dialogs were reported and that has not exited. Left before, the
+    /// next connection reads a window and scans again (the dialogs pending
+    /// in it are kept apart by `leave_session`).
+    pub(super) fn keep_transcript(&mut self, session: &SessionRef) {
         // Its mirror gets what was recorded, whether or not it is kept.
-        self.mirror_left();
-        let Some(open) = self.open.as_mut() else {
+        self.mirror_left(session);
+        let Some(open) = self.conns.get_mut(session) else {
             return;
         };
         let Body::Deck {
@@ -1216,33 +1328,36 @@ impl Engine {
 
     /// Connects again at once (see [`super::Action::Reconnect`]): new list
     /// watchers, whose first `babysit events` start now, and a new
-    /// driver for the open session. A deck session resumes from its offset
+    /// driver for every connection. A deck session resumes from its offset
     /// with its transcript kept (as when switched back to); a read-only
     /// one reads its output again.
     pub(super) fn reconnect(&mut self) {
         crate::diag!("reconnect");
         self.start_list();
-        let Some((session, class)) = self
-            .open
-            .as_ref()
-            .map(|o| (o.session.clone(), o.conn.class))
-        else {
-            return;
-        };
-        self.keep_open_transcript();
-        self.close_session();
-        self.open_session_as(session, class);
+        for s in self.conn_refs() {
+            self.reconnect_conn(&s);
+        }
     }
 
-    /// Ends the open session's driver (and its screenshots). The session
-    /// keeps running.
-    pub(super) fn close_session(&mut self) {
+    /// A new driver for `session`'s connection (see [`Self::reconnect`]).
+    fn reconnect_conn(&mut self, session: &SessionRef) {
+        let Some(class) = self.conns.get(session).map(|o| o.conn.class) else {
+            return;
+        };
+        self.keep_transcript(session);
+        self.close_driver(session);
+        self.connect_as(session.clone(), class, false);
+    }
+
+    /// Ends `session`'s driver (and its screenshots). The session keeps
+    /// running.
+    pub(super) fn close_driver(&mut self, session: &SessionRef) {
         // Closing the command channel makes `run_session` return; dropping
         // its task also cancels it while it waits elsewhere (status,
         // reconnect delay). Either way the attachment is dropped, which kills
         // the attach process. The pump goes too, so late updates of the old
         // session never reach the new transcript.
-        if let Some(open) = &mut self.open {
+        if let Some(open) = self.conns.get_mut(session) {
             open.driver = None;
             if let Some(p) = open.process_mut() {
                 p.poller = None;
@@ -1250,9 +1365,22 @@ impl Engine {
         }
     }
 
-    /// Applies a batch of session updates.
-    pub(super) fn apply_updates(&mut self, updates: Vec<Update>) {
-        let Some(open) = self.open.as_mut() else {
+    /// Applies a batch of updates of `target`'s driver to its connection,
+    /// then runs the work that waited for it to be usable; a background
+    /// connection whose session ended goes.
+    pub(super) fn apply_updates(&mut self, target: &SessionRef, updates: Vec<Update>) {
+        if !self.is_connected(target) {
+            return;
+        }
+        self.apply_to_conn(target, &updates);
+        self.release_held(target);
+        self.drop_if_ended(target);
+    }
+
+    /// Applies a batch of updates to `target`'s connection.
+    fn apply_to_conn(&mut self, target: &SessionRef, updates: &[Update]) {
+        let shown = self.is_shown(target);
+        let Some(open) = self.conns.get_mut(target) else {
             return;
         };
         let OpenSession {
@@ -1267,7 +1395,7 @@ impl Engine {
         let mut responses = Vec::new();
         // Load-earlier requests a new window dropped: answered after.
         let mut unanswered = Vec::new();
-        for u in &updates {
+        for u in updates {
             // The oldest lines went for the bound: the earlier row was
             // shown before (see `Replay::push_line_within`).
             let mut trimmed = None;
@@ -1315,7 +1443,7 @@ impl Engine {
                                 if *start > 0 {
                                     transcript.run_state_unknown();
                                 }
-                                if let Some(rec) = self.mirrors.rec.as_mut() {
+                                if let Some(rec) = self.mirrors.recs.get_mut(target) {
                                     rec.tail(*start);
                                 }
                             }
@@ -1339,7 +1467,7 @@ impl Engine {
                     // when it holds much more (the `message_update` lines
                     // of messages that ended).
                     if pushed.kept
-                        && let Some(rec) = self.mirrors.rec.as_mut()
+                        && let Some(rec) = self.mirrors.recs.get_mut(target)
                     {
                         rec.frame(bytes, *start, *end);
                         if !pushed.trimmed && rec.outgrew(&r.history) {
@@ -1450,7 +1578,7 @@ impl Engine {
                     *transcript = rebuilt(replay, transcript, &self.answered);
                     // A new mirror starts with it (the lines its history
                     // kept).
-                    if let Some(rec) = self.mirrors.rec.as_mut() {
+                    if let Some(rec) = self.mirrors.recs.get_mut(target) {
                         rec.window(&replay.history, *from);
                     }
                 }
@@ -1468,7 +1596,7 @@ impl Engine {
                         }
                         transcript.add_open_requests(&kept);
                         mark_answered(transcript, &kept, &self.answered);
-                        if let Some(rec) = self.mirrors.rec.as_mut() {
+                        if let Some(rec) = self.mirrors.recs.get_mut(target) {
                             rec.dialogs(&kept);
                         }
                         waiting_changed = true;
@@ -1492,7 +1620,7 @@ impl Engine {
                     // Those the app answered already (e.g. before it
                     // opened another session).
                     mark_answered(transcript, &scan.open, &self.answered);
-                    if let Some(rec) = self.mirrors.rec.as_mut() {
+                    if let Some(rec) = self.mirrors.recs.get_mut(target) {
                         rec.dialogs(&scan.open);
                     }
                 }
@@ -1532,14 +1660,14 @@ impl Engine {
                     true,
                     self.list.quiet_shown,
                 );
-                if let Some(rec) = self.mirrors.rec.as_mut() {
+                if let Some(rec) = self.mirrors.recs.get_mut(target) {
                     rec.rebase(&r.history, r.from.unwrap_or(0));
                 }
             }
             // A deck transcript starts over: nothing is recorded until its
             // window.
             if let (Update::State(ConnState::Connecting), Some(rec)) =
-                (u, self.mirrors.rec.as_mut())
+                (u, self.mirrors.recs.get_mut(target))
             {
                 rec.connecting();
             }
@@ -1548,9 +1676,8 @@ impl Engine {
         let ended = updates
             .iter()
             .any(|u| matches!(u, Update::State(ConnState::Exited(_))));
-        if ended && let Some(open) = self.open.as_ref().filter(|o| o.conn.control) {
-            let session = open.session.clone();
-            self.drop_open_mirror(&session);
+        if ended && self.conns.get(target).is_some_and(|o| o.conn.control) {
+            self.drop_open_mirror(target);
         }
         if self.mirror_has_news() {
             self.store_touched();
@@ -1566,25 +1693,23 @@ impl Engine {
         // The outbox: responses to its prompts, the session's end, a start
         // over from a window (which may start after the responses to what
         // it wrote), and a live attachment for a session it writes over it.
-        if let Some(session) = self.current_ref() {
-            for resp in &responses {
-                self.outbox_response(resp);
+        for resp in &responses {
+            self.outbox_response(target, resp);
+        }
+        for u in updates {
+            match u {
+                Update::State(ConnState::Connecting) => self.outbox_resync(target),
+                Update::State(ConnState::Exited(_)) => self.outbox_exited(target),
+                _ => {}
             }
-            for u in &updates {
-                match u {
-                    Update::State(ConnState::Connecting) => self.outbox_resync(&session),
-                    Update::State(ConnState::Exited(_)) => self.outbox_exited(&session),
-                    _ => {}
-                }
-            }
-            if updates.iter().any(|u| {
-                matches!(
-                    u,
-                    Update::Synced | Update::Resumed | Update::State(ConnState::Live)
-                )
-            }) {
-                self.pump_outbox(&session);
-            }
+        }
+        if updates.iter().any(|u| {
+            matches!(
+                u,
+                Update::Synced | Update::Resumed | Update::State(ConnState::Live)
+            )
+        }) {
+            self.pump_outbox(target);
         }
         if waiting_changed {
             self.track_waiting();
@@ -1592,14 +1717,14 @@ impl Engine {
         for reply in unanswered {
             self.done(reply, Ok(json!({})));
         }
-        self.track_dialogs();
+        self.track_dialogs(target);
         let Some(OpenSession {
             conn,
             seen,
             last_progress,
             body,
             ..
-        }) = self.open.as_mut()
+        }) = self.conns.get_mut(target)
         else {
             return;
         };
@@ -1618,7 +1743,8 @@ impl Engine {
         // Replaying the backlog: publishing per batch scrolled the
         // transcript through the whole history for seconds. Publish only a
         // progress status (throttled) until the offset reaches the output
-        // size at open, then the whole transcript once.
+        // size at open, then the whole transcript once. The progress is
+        // the display's: only the shown session's redraws.
         if let Some((_, end)) = conn.catch_up {
             let exited = updates.iter().any(|u| {
                 matches!(
@@ -1628,7 +1754,8 @@ impl Engine {
             });
             if conn.offset < end && !exited {
                 let now = Instant::now();
-                if last_progress.is_none_or(|t| now.duration_since(t) >= PROGRESS_INTERVAL) {
+                if shown && last_progress.is_none_or(|t| now.duration_since(t) >= PROGRESS_INTERVAL)
+                {
                     *last_progress = Some(now);
                     self.mark();
                 }
@@ -1647,10 +1774,11 @@ impl Engine {
     /// Reads the output before what a transcript built from the output
     /// shows (one step: about [`TRANSCRIPT_STEP_BYTES`] of the lines it
     /// shows, see [`fetch_earlier`]; a read-only replay's or a deck
-    /// session's) and rebuilds the transcript with it.
+    /// session's) and rebuilds the transcript with it: the shown
+    /// session's (scrolling up is the display's).
     /// The reply comes when it is shown (or failed, or not possible).
     pub(super) fn load_earlier(&mut self, reply: Reply) {
-        let (Some(transport), Some(open)) = (self.transport.clone(), self.open.as_ref()) else {
+        let (Some(transport), Some(open)) = (self.transport.clone(), self.shown_conn()) else {
             return self.done(reply, Ok(json!({})));
         };
         if open.process().is_some() {
@@ -1680,14 +1808,9 @@ impl Engine {
             let Some(reply) = answer.borrow_mut().take() else {
                 return;
             };
-            // The task belongs to the open session's replay: another
-            // session opened meanwhile would have dropped it.
-            let Some(replay) = e
-                .open
-                .as_mut()
-                .filter(|o| o.session == session)
-                .and_then(OpenSession::replay_mut)
-            else {
+            // The task belongs to the session's replay: a new connection
+            // to it (or none) would have dropped it.
+            let Some(replay) = e.conns.get_mut(&session).and_then(OpenSession::replay_mut) else {
                 return e.done(reply, Ok(json!({})));
             };
             replay.loading = None;
@@ -1696,7 +1819,7 @@ impl Engine {
             }
             let result = match r {
                 Ok((frames, from)) => {
-                    e.prepend_history(frames, from);
+                    e.prepend_history(&session, frames, from);
                     Ok(json!({}))
                 }
                 Err(err) => {
@@ -1707,7 +1830,7 @@ impl Engine {
             };
             e.done(reply, result);
         });
-        if let Some(replay) = self.open.as_mut().and_then(OpenSession::replay_mut) {
+        if let Some(replay) = self.shown_conn_mut().and_then(OpenSession::replay_mut) {
             replay.loading = Some((task, slot));
         }
         self.mark();
@@ -1719,7 +1842,7 @@ impl Engine {
     /// keep ([`LogBuffer::kept_all`]). The reply comes when they are shown
     /// (or failed, or not possible).
     fn load_earlier_log(&mut self, reply: Reply) {
-        let (Some(transport), Some(open)) = (self.transport.clone(), self.open.as_ref()) else {
+        let (Some(transport), Some(open)) = (self.transport.clone(), self.shown_conn()) else {
             return self.done(reply, Ok(json!({})));
         };
         let Some(p) = open.process() else {
@@ -1739,14 +1862,9 @@ impl Engine {
             let r = fetch_earlier_log(&transport, &session, from, until).await;
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
-            // The task belongs to the open process: another session opened
-            // meanwhile would have dropped it.
-            let Some(p) = e
-                .open
-                .as_mut()
-                .filter(|o| o.session == session)
-                .and_then(OpenSession::process_mut)
-            else {
+            // The task belongs to the process's connection: a new one (or
+            // none) would have dropped it.
+            let Some(p) = e.conns.get_mut(&session).and_then(OpenSession::process_mut) else {
                 return e.done(reply, Ok(json!({})));
             };
             p.log_loading = None;
@@ -1784,7 +1902,7 @@ impl Engine {
             };
             e.done(reply, result);
         });
-        if let Some(p) = self.open.as_mut().and_then(OpenSession::process_mut) {
+        if let Some(p) = self.shown_conn_mut().and_then(OpenSession::process_mut) {
             p.log_loading = Some(task);
         }
         self.mark();
@@ -1801,8 +1919,8 @@ impl Engine {
     /// and `$.current.prepended` grows by exactly how far the items shown
     /// before moved in `$.current.items`. The history may hold more than
     /// [`HISTORY_MAX_BYTES`] now (see [`Replay::push_line_within`]).
-    pub(super) fn prepend_history(&mut self, frames: Vec<Frame>, from: u64) {
-        let Some(open) = self.open.as_mut() else {
+    pub(super) fn prepend_history(&mut self, target: &SessionRef, frames: Vec<Frame>, from: u64) {
+        let Some(open) = self.conns.get_mut(target) else {
             return;
         };
         let OpenSession {
@@ -1826,17 +1944,17 @@ impl Engine {
         );
         // Its mirror gets the newest lines it lacks (see
         // `Recorder::prepended`).
-        if let Some(rec) = self.mirrors.rec.as_mut() {
+        if let Some(rec) = self.mirrors.recs.get_mut(target) {
             rec.prepended(&replay.history, from);
         }
-        self.track_dialogs();
+        self.track_dialogs(target);
         if self.mirror_has_news() {
             self.store_touched();
         }
         self.mark();
     }
 
-    /// Sends a command to the open (deck) session on the live path: the
+    /// Sends a command to `target` (a deck session) on the live path: the
     /// driver writes it to the attachment, and the reply comes once it did
     /// (or failed to). Refused, never queued, while the live path does not
     /// take commands ([`Self::live_refusal`]; the actions' guards refuse
@@ -1846,8 +1964,8 @@ impl Engine {
     /// is a warning notice (`$.deck.notices`, a toast) and the action's
     /// error; the transcript keeps only what the session did. A dialog
     /// answer marks its dialog as answered once written.
-    pub(super) fn send(&mut self, cmd: AgentCommand<'_>, reply: Reply) {
-        let (agent, encoded) = match self.encode(cmd, None) {
+    pub(super) fn send(&mut self, target: &SessionRef, cmd: AgentCommand<'_>, reply: Reply) {
+        let (agent, encoded) = match self.encode(target, cmd, None) {
             Ok(e) => e,
             Err(text) => return self.done(reply, Err(text)),
         };
@@ -1855,64 +1973,67 @@ impl Engine {
         let ty = agent.command_name(&cmd);
         let kind = agent.describe(&cmd);
         // Behind the outbox's prompts, never before them.
-        if let Some(text) = self.overtakes_outbox(&kind, &ty) {
+        if let Some(text) = self.overtakes_outbox(target, &kind, &ty) {
             self.notify(NoticeLevel::Warning, text.clone());
             return self.done(reply, Err(text));
         }
-        match self.submit(&cmd) {
-            Ok(written) => self.sending(cmd, kind, ty, written, reply),
+        match self.submit(target, &cmd) {
+            Ok(written) => self.sending(target, cmd, kind, ty, written, reply),
             Err(text) => self.done(reply, Err(text)),
         }
     }
 
-    /// Sends a raw command in the open session's agent's format (see
+    /// Sends a raw command in `target`'s agent's format (see
     /// [`super::Action::SendRpc`]) on the live path ([`Self::send`]).
     /// (Its guard needs an agent taking raw commands, and the live path.)
-    pub(super) fn send_rpc(&mut self, rpc: Value, reply: Reply) {
-        self.send(AgentCommand::Raw(&rpc), reply);
+    pub(super) fn send_rpc(&mut self, target: &SessionRef, rpc: Value, reply: Reply) {
+        self.send(target, AgentCommand::Raw(&rpc), reply);
     }
 
-    /// Switches the open session's model (see
-    /// [`super::Action::SetModel`]) on the live path ([`Self::send`]):
-    /// only to a model its agent offers now. (Its guard needs an agent
-    /// taking model changes, and the live path.)
-    pub(super) fn set_model(&mut self, value: &str, reply: Reply) {
-        if self.offered().is_some_and(|s| !s.offers_model(value)) {
+    /// Switches `target`'s model (see [`super::Action::SetModel`]) on the
+    /// live path ([`Self::send`]): only to a model its agent offers now.
+    /// (Its guard needs an agent taking model changes, and the live path.)
+    pub(super) fn set_model(&mut self, target: &SessionRef, value: &str, reply: Reply) {
+        if self.offered(target).is_some_and(|s| !s.offers_model(value)) {
             let text = format!("model `{value}` is not offered: not sent");
             self.notify(NoticeLevel::Warning, text.clone());
             return self.done(reply, Err(text));
         }
-        self.send(AgentCommand::SetModel { value }, reply);
+        self.send(target, AgentCommand::SetModel { value }, reply);
     }
 
-    /// Switches the open session's thinking level (see
+    /// Switches `target`'s thinking level (see
     /// [`super::Action::SetThinking`]), as [`Self::set_model`].
-    pub(super) fn set_thinking(&mut self, value: &str, reply: Reply) {
-        if self.offered().is_some_and(|s| !s.offers_thinking(value)) {
+    pub(super) fn set_thinking(&mut self, target: &SessionRef, value: &str, reply: Reply) {
+        if self
+            .offered(target)
+            .is_some_and(|s| !s.offers_thinking(value))
+        {
             let text = format!("thinking level `{value}` is not offered: not sent");
             self.notify(NoticeLevel::Warning, text.clone());
             return self.done(reply, Err(text));
         }
-        self.send(AgentCommand::SetThinking { value }, reply);
+        self.send(target, AgentCommand::SetThinking { value }, reply);
     }
 
-    /// What the open session's agent offers to switch to (the guards of
+    /// What `target`'s agent offers to switch to (the guards of
     /// `set_model` and `set_thinking` let them run only while the live
     /// path takes commands).
-    fn offered(&self) -> Option<crate::agent::ModelSettingsData> {
-        Some(self.open.as_ref()?.transcript.model_settings())
+    fn offered(&self, target: &SessionRef) -> Option<crate::agent::ModelSettingsData> {
+        Some(self.conns.get(target)?.transcript.model_settings())
     }
 
-    /// `cmd` in the open session's agent's format, with command id `id`
-    /// when given.
+    /// `cmd` in `target`'s agent's format, with command id `id` when
+    /// given.
     pub(super) fn encode(
         &self,
+        target: &SessionRef,
         cmd: AgentCommand<'_>,
         id: Option<&str>,
     ) -> Result<(AgentId, crate::agent::Encoded), String> {
         let agent = self
-            .open
-            .as_ref()
+            .conns
+            .get(target)
             .map(|o| o.transcript.agent())
             .ok_or("no session is open: not sent")?;
         let encoded = agent
@@ -1921,7 +2042,7 @@ impl Engine {
         Ok((agent, encoded))
     }
 
-    /// Answers the open session's pending dialog `request_id` (see
+    /// Answers `target`'s pending dialog `request_id` (see
     /// [`super::Action::AnswerDialog`]) through the outbox (see
     /// [`super::outbox`]), or on the live path where the outbox does not
     /// take it. A dialog that is not shown, no longer pending, already
@@ -1929,10 +2050,16 @@ impl Engine {
     /// not take `answer` is refused (a warning notice). (Its guard needs
     /// an agent taking dialog answers, a dialog that waits, and the outbox
     /// or the live path.)
-    pub(super) fn answer_dialog(&mut self, request_id: String, answer: Answer, reply: Reply) {
+    pub(super) fn answer_dialog(
+        &mut self,
+        target: &SessionRef,
+        request_id: String,
+        answer: Answer,
+        reply: Reply,
+    ) {
         let refused = match self
-            .open
-            .as_ref()
+            .conns
+            .get(target)
             .map(|o| o.transcript.request(&request_id))
         {
             None => None, // `submit` says why
@@ -1953,35 +2080,35 @@ impl Engine {
             self.notify(NoticeLevel::Warning, text.clone());
             return self.done(reply, Err(text));
         }
-        let Err(reply) = self.queue_answer(&request_id, &answer, reply) else {
+        let Err(reply) = self.queue_answer(target, &request_id, &answer, reply) else {
             return;
         };
         let dialog_answer = AgentCommand::Answer {
             request_id: &request_id,
             answer: &answer,
         };
-        let (agent, cmd) = match self.encode(dialog_answer, None) {
+        let (agent, cmd) = match self.encode(target, dialog_answer, None) {
             Ok((agent, e)) => (agent, e.value),
             Err(text) => return self.done(reply, Err(text)),
         };
-        match self.submit(&cmd) {
+        match self.submit(target, &cmd) {
             Ok(written) => {
                 // Until it is written (or fails), another answer is
                 // refused: pi takes only the first.
                 self.answering.insert(request_id);
                 let (kind, ty) = (agent.describe(&cmd), agent.command_name(&cmd));
-                self.sending(cmd, kind, ty, written, reply)
+                self.sending(target, cmd, kind, ty, written, reply)
             }
             Err(text) => self.done(reply, Err(text)),
         }
     }
 
-    /// The open session is about to be replaced: the dialogs pending in it
-    /// (a deck session's) are kept, to show again when it is opened again,
-    /// and its row keeps `needs_attention` meanwhile (see
+    /// `session`'s connection is about to go or be replaced: the dialogs
+    /// pending in it (a deck session's) are kept, to show again when it is
+    /// connected again, and its row keeps `needs_attention` meanwhile (see
     /// [`Engine::waiting`](super::Engine)).
-    fn leave_open_session(&mut self) {
-        let Some(open) = self.open.as_ref().filter(|o| o.conn.control) else {
+    pub(super) fn leave_session(&mut self, session: &SessionRef) {
+        let Some(open) = self.conns.get(session).filter(|o| o.conn.control) else {
             return;
         };
         let session = open.session.clone();
@@ -2051,12 +2178,12 @@ impl Engine {
         });
     }
 
-    /// Keeps the open transcript's dialog timeouts: dialogs seen now get
+    /// Keeps `session`'s transcript's dialog timeouts: dialogs seen now get
     /// their latest expiry, those past it are marked `timed out`, and a
     /// timer marks the next one when it expires.
-    pub(super) fn track_dialogs(&mut self) {
+    pub(super) fn track_dialogs(&mut self, session: &SessionRef) {
         let now = now_ms();
-        let Some(open) = self.open.as_mut() else {
+        let Some(open) = self.conns.get_mut(session) else {
             return;
         };
         open.transcript.stamp_requests(now);
@@ -2066,37 +2193,43 @@ impl Engine {
         }
         let expiry = next.map(|at| {
             let wait = Duration::from_millis(at.saturating_sub(now));
+            let session = session.clone();
             let task = self.spawn_task(|weak| async move {
                 Timer::after(wait).await;
                 let Some(e) = weak.upgrade() else { return };
                 let mut e = e.borrow_mut();
-                if let Some(open) = e.open.as_mut() {
-                    open.expiry = None;
-                }
-                e.track_dialogs();
+                let Some(open) = e.conns.get_mut(&session) else {
+                    return;
+                };
+                open.expiry = None;
+                e.track_dialogs(&session);
                 e.mark();
             });
             (at, task)
         });
-        if let Some(open) = self.open.as_mut() {
+        if let Some(open) = self.conns.get_mut(session) {
             open.expiry = expiry;
         }
     }
 
-    /// Gives a command (encoded) to the open deck session's driver; the
-    /// receiver says whether it was written. Refused (see [`Self::send`]
-    /// and [`Self::live_refusal`]) with the error, shown as a warning
-    /// notice when a session is open.
-    fn submit(&mut self, cmd: &Value) -> Result<oneshot::Receiver<Result<(), String>>, String> {
-        let Some(open) = self.open.as_ref() else {
+    /// Gives a command (encoded) to `target`'s driver (a deck session's);
+    /// the receiver says whether it was written. Refused (see
+    /// [`Self::send`] and [`Self::live_refusal`]) with the error, shown as
+    /// a warning notice when it is connected.
+    fn submit(
+        &mut self,
+        target: &SessionRef,
+        cmd: &Value,
+    ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+        let Some(open) = self.conns.get(target) else {
             return Err("no session is open: not sent".into());
         };
         let ty = open.transcript.agent().command_name(cmd);
-        if let Some(refused) = self.live_refusal(&ty) {
+        if let Some(refused) = self.live_refusal(Some(target), &ty) {
             self.notify(NoticeLevel::Warning, refused.clone());
             return Err(refused);
         }
-        let Some(open) = self.open.as_ref() else {
+        let Some(open) = self.conns.get(target) else {
             return Err("no session is open: not sent".into());
         };
         let refused = match &open.body {
@@ -2150,28 +2283,28 @@ impl Engine {
         Err(refused)
     }
 
-    /// Takes the queued steering and follow-up messages out of the open
-    /// session ([`AgentCommand::ClearQueue`]), then, when `abort`,
+    /// Takes the queued steering and follow-up messages out of `target`
+    /// ([`AgentCommand::ClearQueue`]), then, when `abort`,
     /// interrupts the run ([`AgentCommand::Abort`], also when taking the
     /// queue fails), as pi's TUI does on Esc (an interrupt alone would go
     /// on with the queued messages). Replies with the texts taken (see
     /// [`super::Action::Abort`] and [`super::Action::Dequeue`]). (Their
     /// guards need an agent taking them, and the live path.)
-    pub(super) fn take_queue(&mut self, abort: bool, reply: Reply) {
+    pub(super) fn take_queue(&mut self, target: &SessionRef, abort: bool, reply: Reply) {
         // An agent that takes the queue back is asked to first; one that
         // only interrupts (Claude: what was written mid-turn stays and runs
         // after the interrupt) only interrupts, and answers no texts.
         let dequeue = self
-            .open
-            .as_ref()
+            .conns
+            .get(target)
             .is_some_and(|o| o.conn.class.capabilities().dequeue);
         let id = clear_queue_id();
-        let agent = match self.open.as_ref() {
+        let agent = match self.conns.get(target) {
             Some(o) => o.transcript.agent(),
             None => return self.done(reply, Err("no session is open: not sent".into())),
         };
         let clear = if dequeue {
-            match self.encode(AgentCommand::ClearQueue, Some(&id)) {
+            match self.encode(target, AgentCommand::ClearQueue, Some(&id)) {
                 Ok((_, e)) => Some(e.value),
                 Err(text) => return self.done(reply, Err(text)),
             }
@@ -2183,12 +2316,12 @@ impl Engine {
             .map(|c| agent.command_name(c))
             .unwrap_or_default();
         let cleared = clear.map(|clear| {
-            self.submit(&clear).map(|written| {
+            self.submit(target, &clear).map(|written| {
                 let (tx, rx) = oneshot::channel();
                 if let Some(OpenSession {
                     body: Body::Deck { awaiting, .. },
                     ..
-                }) = self.open.as_mut()
+                }) = self.conns.get_mut(target)
                 {
                     awaiting.insert(id.clone(), tx);
                 }
@@ -2203,10 +2336,10 @@ impl Engine {
             let abort = abort.map_err(|crate::agent::Unsupported(why)| format!("{why}: not sent"));
             abort.and_then(|e| {
                 let name = agent.command_name(&e.value);
-                self.submit(&e.value).map(|written| (name, written))
+                self.submit(target, &e.value).map(|written| (name, written))
             })
         });
-        let session = self.current_ref();
+        let session = target.clone();
         self.spawn_task(|weak| async move {
             // Refusals are notices already; failures after that become ones.
             let mut notices = Vec::new();
@@ -2235,8 +2368,7 @@ impl Engine {
             };
             let Some(e) = weak.upgrade() else { return };
             let mut e = e.borrow_mut();
-            let still_open = e.current_ref() == session;
-            if let Some(open) = e.open.as_mut().filter(|_| still_open)
+            if let Some(open) = e.conn_mut(&session)
                 && let Body::Deck { awaiting, .. } = &mut open.body
             {
                 awaiting.remove(&id);
@@ -2260,18 +2392,19 @@ impl Engine {
         .detach();
     }
 
-    /// Waits for a command given to the driver (`cmd`, of kind `kind`,
-    /// named `ty`) to be written, then replies: a prompt may name the
-    /// session, and a dialog answer shows on its dialog.
+    /// Waits for a command given to `target`'s driver (`cmd`, of kind
+    /// `kind`, named `ty`) to be written, then replies: a prompt may name
+    /// the session, and a dialog answer shows on its dialog.
     fn sending(
         &mut self,
+        target: &SessionRef,
         cmd: Value,
         kind: RawKind,
         ty: String,
         written: oneshot::Receiver<Result<(), String>>,
         reply: Reply,
     ) {
-        let session = self.current_ref();
+        let session = target.clone();
         let (prompt, answer) = match kind {
             RawKind::Prompt { title } => (title, None),
             RawKind::DialogAnswer { request_id } => (None, request_id),
@@ -2286,22 +2419,19 @@ impl Engine {
             if let Some(id) = &answer {
                 e.answering.remove(id);
             }
-            // Another session was opened meanwhile: its transcript is not
-            // this one's.
-            let still_open = e.current_ref() == session;
-            let open = e.open.as_mut().filter(|_| still_open);
             let result = match r {
                 Ok(()) => {
                     if let Some(id) = answer {
                         // Kept answered when the transcript is rebuilt
-                        // (`answered`).
-                        if let Some(o) = open {
+                        // (`answered`); shown so by the session's
+                        // connection, if it is still there.
+                        if let Some(o) = e.conn_mut(&session) {
                             o.transcript.request_answered(&id, &cmd);
                         }
                         e.answered.insert(id, cmd.clone());
                     }
-                    if let (Some(text), Some(s)) = (prompt, session) {
-                        e.title_from_prompt(s, &text);
+                    if let Some(text) = prompt {
+                        e.title_from_prompt(session, &text);
                     }
                     Ok(json!({}))
                 }
@@ -2321,7 +2451,7 @@ impl Engine {
     /// view chosen is the one every process opens with from then on
     /// (`process_view` in `state.json`).
     pub(super) fn set_view(&mut self, view: View) -> Result<(), String> {
-        let Some(open) = self.open.as_mut() else {
+        let Some(open) = self.shown_conn_mut() else {
             return self.fail("set_view: no session is open");
         };
         let kind = open.conn.kind();
@@ -2349,9 +2479,10 @@ impl Engine {
     }
 
     /// Polls screenshots while the open process (one with a driver) shows
-    /// its Screen view, and stops otherwise.
+    /// its Screen view, and stops otherwise. Only the shown session's: the
+    /// display's.
     pub(super) fn sync_screen_poller(&mut self) {
-        let Some(open) = self.open.as_mut() else {
+        let Some(open) = self.shown.as_ref().and_then(|s| self.conns.get_mut(s)) else {
             return;
         };
         let has_driver = open.driver.is_some();
@@ -2376,9 +2507,10 @@ impl Engine {
                 {
                     let Some(e) = weak.upgrade() else { return };
                     let mut e = e.borrow_mut();
-                    // The poller belongs to the open process: another
-                    // session opened meanwhile would have dropped it.
-                    if let Some(p) = e.open.as_mut().and_then(OpenSession::process_mut) {
+                    // The poller belongs to the shown process: showing
+                    // another one (or a new connection to it) would have
+                    // dropped it.
+                    if let Some(p) = e.conns.get_mut(&session).and_then(OpenSession::process_mut) {
                         match r {
                             Ok(screen) => {
                                 p.screen = Some(screen);
@@ -2394,8 +2526,8 @@ impl Engine {
                     // end): the screen no longer changes. (Showing the
                     // Screen view again takes another.)
                     let ended = e
-                        .open
-                        .as_ref()
+                        .conns
+                        .get(&session)
                         .and_then(|o| o.driver.as_ref())
                         .is_none_or(|d| d.done.get());
                     if ended {
@@ -2410,7 +2542,7 @@ impl Engine {
                 Timer::after(delay).await;
             }
         });
-        if let Some(p) = self.open.as_mut().and_then(OpenSession::process_mut) {
+        if let Some(p) = self.shown_conn_mut().and_then(OpenSession::process_mut) {
             p.poller = Some(poller);
         }
     }
@@ -2424,7 +2556,7 @@ impl Engine {
 /// nothing is lost. Loading earlier output may take a history past it
 /// while the session is open (see [`Replay::push_line_within`]); a
 /// transcript kept in the cache ([`super::cache`], up to 8) is cut back to
-/// it when kept (`Engine::keep_open_transcript`).
+/// it when kept (`Engine::keep_transcript`).
 pub(super) const HISTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// What a history past [`HISTORY_MAX_BYTES`] is cut back to (three

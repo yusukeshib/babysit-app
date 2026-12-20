@@ -10,7 +10,7 @@ use futures::channel::{mpsc, oneshot};
 use serde_json::Value;
 
 use super::{Action, Actor, Engine, Event, Method, Options, Request, Response, StateFile};
-use crate::transport::SharedTransport;
+use crate::transport::{SessionRef, SharedTransport};
 use crate::ui::DataUses;
 
 /// A client of the engine: the handles it was made for (an
@@ -50,7 +50,7 @@ impl Drop for Client {
 
 enum Msg {
     Request(ClientId, Request, oneshot::Sender<Response>),
-    Subscribe(ClientId, mpsc::UnboundedSender<Event>),
+    Subscribe(ClientId, mpsc::UnboundedSender<Event>, Option<SessionRef>),
     /// The client's last handle was dropped.
     Forget(ClientId),
     /// Runs a closure on the engine (tests: inspecting it, or applying
@@ -89,8 +89,19 @@ impl EngineHandle {
     /// Events: a snapshot of the data model, then its patches, with the
     /// fields this client reads ([`Method::Uses`]).
     pub fn subscribe(&self) -> mpsc::UnboundedReceiver<Event> {
+        self.subscribe_to(None)
+    }
+
+    /// [`Self::subscribe`]; with `session` (shown or not), the fields
+    /// of `$` that speak of one session speak of that one (see
+    /// [`Method::State`]), and its connection stays while the subscription
+    /// lasts. Ask [`Method::State`] with the session first: it connects,
+    /// and fails when it cannot.
+    pub fn subscribe_to(&self, session: Option<SessionRef>) -> mpsc::UnboundedReceiver<Event> {
         let (tx, rx) = mpsc::unbounded();
-        let _ = self.tx.unbounded_send(Msg::Subscribe(self.client.id, tx));
+        let _ = self
+            .tx
+            .unbounded_send(Msg::Subscribe(self.client.id, tx, session));
         rx
     }
 
@@ -125,6 +136,7 @@ impl EngineHandle {
         let state = self.call(Method::State {
             uses: None,
             min_rev: None,
+            session: None,
         });
         async move { state.await.map(|mut r| r["value"].take()) }
     }
@@ -227,7 +239,7 @@ fn run_thread(transport: SharedTransport, options: Options, mut rx: mpsc::Unboun
                 let mut e = engine.borrow_mut();
                 match msg {
                     Msg::Request(client, request, tx) => e.handle(client, request, tx),
-                    Msg::Subscribe(client, tx) => e.subscribe(client, tx),
+                    Msg::Subscribe(client, tx, session) => e.subscribe(client, tx, session),
                     Msg::Forget(client) => e.forget_client(client),
                     #[cfg(test)]
                     Msg::With(f) => f(&mut e),

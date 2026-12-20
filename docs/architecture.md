@@ -632,9 +632,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   `$.session.outbox` (the default definition lists them above the
   composer, with Cancel and Retry), and every session's in `$.outbox`
   (for the clients that read it). `send_prompt` naming a session that is
-  not open queues its prompt as that session's list row says (a listed,
-  controlled session whose row has not ended; see docs/control.md), and
-  the entry leaves once written. It leaves when pi's response to its
+  not shown goes through that session's connection, made in the
+  background (see Connections), as the shown session's does. It leaves when pi's response to its
   id accepts it (pi's own user message replaces it), when it is
   cancelled, or, written, when that can no longer be seen: an answer (pi
   does not answer one), and a prompt of a session switched away from or
@@ -1155,6 +1154,59 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   read-only (deck sessions are replayed), refuses every action that
   would write to, start, stop or rename a session, and neither reads nor
   writes the store (it renders what the hosts say now).
+
+### Connections
+
+The engine connects to more sessions than the one the window shows
+(`engine::conns`). Every connection is one `OpenSession` (driver,
+transcript, body, dialogs, connection state) in `Engine::conns`, by
+session, with its mirror's recorder in `Mirrors::recs`;
+`Engine::shown` says which one the window shows. The others are
+background connections.
+
+- One path builds a connection, shown or not: `Engine::connect_as` (its
+  row decides how; a stored row's session connects as
+  `OpenSession::unconfirmed` says, and is looked up in its host's full
+  list when this run's list does not have it). Opening a session
+  connects it, then shows it (`Engine::show`); showing a connected
+  session only sets `Engine::shown`, and the one shown before stays
+  connected.
+- Every guard, handler and per-session step takes the session it acts
+  on: the guards (`refusal(kind, target)`, `$.actions` is
+  `availability(kind, target)`), the handlers (`send`, `submit`,
+  `take_queue`, `answer_dialog`, `set_model`, ...), driver updates
+  (`apply_updates(session, ...)`: each driver's pump names its session),
+  row following, ending, reconnecting, dialog tracking and expiry,
+  `needs_attention`, outbox delivery and responses, the mirror and
+  keeping the transcript. Tasks and timers capture their session and look
+  it up again when they run. What only the display needs works on the
+  shown session alone: the screen poller, progress redraws while a
+  backlog replays, `$.current` and its scrolling (`load_earlier`), the
+  session opened last.
+- An action on a session (`send_prompt`, `abort`, `dequeue`, `send_rpc`,
+  `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`,
+  `retry_outbox`; `Action::session_target`) and a read naming one
+  (`Method::State`'s and a subscription's `session`) run against that
+  session's connection: it is connected in the background if need be
+  (without a row it waits as an open does, then is looked up in its
+  host's full list), the work waits until the connection is usable (at
+  most `HOLD_TIMEOUT`), and then the same guard and handler run with it
+  as their target. Any other action's target is the shown session. A
+  read builds `$.session`, `$.current`, `$.actions`, `$.log` and
+  `$.screen` for it; the rest of `$` is the shown session's. A
+  subscription naming a session stays bound to it, shown or not.
+- The display's actions (`set_view`, `load_earlier`, `go_back`,
+  `open_adjacent_session`, the sheets) stay the shown session's.
+- Lifetime: a background connection goes after `BACKGROUND_IDLE` (60 s)
+  without an action, read or subscription naming it (a subscription
+  holds it), beyond `MAX_BACKGROUND` (8; the least recently used goes),
+  and when its session ends while connected. Going does what leaving a
+  session does: its written prompts leave the outbox, its pending
+  dialogs are kept in `waiting`, its transcript goes to the cache and
+  its mirror, and a row looked up for it goes. The shown connection
+  never goes for these reasons.
+- Nothing of it changes what the human sees: the shown session, the
+  selection and `$.session` stay; connecting raises no notice.
 
 ## Agent backends
 

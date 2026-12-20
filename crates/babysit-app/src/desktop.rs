@@ -789,6 +789,7 @@ fn live_data(
                 let data = block(Method::State {
                     uses: Some(uses),
                     min_rev: None,
+                    session: None,
                 })
                 .map(|mut r| r["value"].take())
                 .map_err(anyhow::Error::msg)?;

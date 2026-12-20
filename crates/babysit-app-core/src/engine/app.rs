@@ -218,8 +218,7 @@ impl Engine {
 
     /// Where Back goes: the open session's listed parent session.
     pub(super) fn go_back_target(&self) -> Option<SessionRef> {
-        let open = self.open.as_ref()?;
-        self.list.parent_of(&open.session)
+        self.list.parent_of(self.shown.as_ref()?)
     }
 
     // -- Sheets --------------------------------------------------------------

@@ -82,7 +82,14 @@ pub fn watch(a: WatchArgs, g: &Global) -> Result<(), Failure> {
         check_path(path)?;
     }
     let mut client = connect(g)?;
-    request(&mut client, Call::Subscribe { uses: None })?;
+    let session = super::shortcuts::given_session(&mut client, a.session.as_deref())?;
+    request(
+        &mut client,
+        Call::Subscribe {
+            uses: None,
+            session,
+        },
+    )?;
     let mut follower = Follower::default();
     let mut last: Option<Value> = None;
     loop {
@@ -155,10 +162,14 @@ pub fn wait(a: WaitArgs, g: &Global) -> Result<(), Failure> {
         !left.is_zero() && client.set_read_timeout(Some(left)).is_ok()
     };
     let mut client = connect(g)?;
+    let session = super::shortcuts::given_session(&mut client, a.session.as_deref())?;
     if !set_left(&client) {
         return Err(expired(&follower));
     }
-    match client.call(Call::Subscribe { uses: None }) {
+    match client.call(Call::Subscribe {
+        uses: None,
+        session,
+    }) {
         Ok(Ok(_)) => {}
         Ok(Err(e)) => return Err(Failure::new(REFUSED, e)),
         Err(e) if timed_out(&e) => return Err(expired(&follower)),

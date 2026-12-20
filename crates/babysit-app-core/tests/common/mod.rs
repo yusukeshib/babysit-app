@@ -165,6 +165,7 @@ fn state(h: &EngineHandle) -> Value {
     let mut r = block(h.call(babysit_app_core::engine::Method::State {
         uses,
         min_rev: None,
+        session: None,
     }))
     .expect("state");
     r["value"].take()

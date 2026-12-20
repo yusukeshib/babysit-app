@@ -37,7 +37,8 @@ impl Engine {
     pub(super) fn agent_notice(&self, name: &str, action: &Action, result: &Value) -> String {
         let session = |host: &str, id: &str| format!("{id} on {host}");
         let open = || {
-            self.current_ref()
+            self.shown
+                .clone()
                 .map(|s| session(&s.host, &s.id))
                 .unwrap_or_else(|| "no session".to_owned())
         };

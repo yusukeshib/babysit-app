@@ -8,9 +8,9 @@
 //! shows its title. A command the app could
 //! not send to the open session is a warning notice too (see
 //! [`Engine::send`]); the open session's connection shows in its header
-//! (`$.session.status_text`), and its exit in its transcript. An action for a session
-//! that is no longer open is refused without a notice (see
-//! [`super::Action::open_session_target`]).
+//! (`$.session.status_text`), and its exit in its transcript. An action of the display
+//! for a session that is no longer shown is refused without a notice
+//! (see [`super::Action::shown_session_target`]).
 
 use std::time::{Duration, Instant};
 
