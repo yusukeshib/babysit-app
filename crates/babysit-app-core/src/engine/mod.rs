@@ -13,8 +13,11 @@
 //! - [`handle`]: [`EngineHandle`], the engine thread and its messages;
 //! - [`list`]: the session list and hosts (watchers, filter, collapsed
 //!   hosts, the persisted state);
-//! - [`open`]: the open session ([`open::OpenSession`]: its connection,
-//!   driver, transcript and [`open::Body`], the state of its kind);
+//! - [`open`]: a connection to a session ([`open::OpenSession`]: its
+//!   connection, driver, transcript and [`open::Body`], the state of its
+//!   kind), the open session's and every other;
+//! - [`conns`]: the connections to sessions, which one is shown, and those
+//!   made in the background for actions and reads naming a session;
 //! - [`actions`]: Stop, New, Rename, the busy state and notices;
 //! - [`actor`]: who takes an action, and the notices of an agent's
 //!   actions that change what the human sees;
@@ -45,15 +48,18 @@
 //! It runs on its own thread with a single-threaded executor; the drivers
 //! are runtime-agnostic futures (async-process / async-io), no tokio.
 //!
-//! One session driver at a time: opening a session drops the previous
-//! driver (its command channel and task), which ends the attached driver
-//! ([`crate::agent::run_attached`]) or `run_tail` and kills its attach (or log) process. The session itself
-//! keeps running. A deck transcript switched away from once its
-//! dialogs were reported is kept ([`cache`]), and resumes from its offset
-//! when the session is reopened. With a store, the transcripts' sources
-//! are kept on disk too ([`mirror`]): a session opened again without a
-//! kept transcript (after a restart too) shows the one rebuilt from them
-//! at once and reads on from where it stopped.
+//! One connection per session: the open session's (the one the window
+//! shows) and background ones, made for actions and reads that name
+//! another session, which stay a while (see [`conns`]). Dropping one ends
+//! its driver (its command channel and task), which ends the attached
+//! driver ([`crate::agent::run_attached`]) or `run_tail` and kills its
+//! attach (or log) process. The session itself keeps running. A deck
+//! transcript left once its dialogs were reported is kept ([`cache`]),
+//! and resumes from its offset when the session is connected again. With
+//! a store, the transcripts' sources are kept on disk too ([`mirror`]): a
+//! session opened again without a kept transcript (after a restart too)
+//! shows the one rebuilt from them at once and reads on from where it
+//! stopped.
 //!
 //! How a session opens depends on its kind and liveness, both taken from
 //! its list row (babysit's `status`; `babysit status` says `running` for a
@@ -100,6 +106,7 @@ mod actor;
 mod app;
 mod atomic;
 mod cache;
+mod conns;
 pub(crate) mod data;
 pub(crate) mod guard;
 mod handle;
@@ -262,8 +269,20 @@ pub struct Engine {
     list: SessionList,
     /// The session list's tasks.
     pollers: Vec<Task<()>>,
-    /// The open session: one at a time.
-    open: Option<OpenSession>,
+    /// Every connection to a session, shown or not (see [`conns`]).
+    conns: HashMap<SessionRef, OpenSession>,
+    /// The session the window shows (the open session): one of `conns`.
+    shown: Option<SessionRef>,
+    /// Sessions to connect in the background once their row is known,
+    /// with the number of their wait.
+    connecting: HashMap<SessionRef, u64>,
+    /// Work naming a session that waits for its connection.
+    held: HashMap<SessionRef, conns::Holding>,
+    /// The task dropping idle background connections runs.
+    sweeping: bool,
+    /// Tests: a session shown before goes at once (see `Engine::hide`).
+    #[cfg(test)]
+    drop_left: bool,
     /// Transcripts of deck sessions switched away from.
     cache: cache::SessionCache,
     /// A session to open once its list row tells its kind.
@@ -352,7 +371,13 @@ impl Engine {
                 clients: HashMap::new(),
                 list,
                 pollers: Vec::new(),
-                open: None,
+                conns: HashMap::new(),
+                shown: None,
+                connecting: HashMap::new(),
+                held: HashMap::new(),
+                sweeping: false,
+                #[cfg(test)]
+                drop_left: false,
                 cache,
                 pending_open: None,
                 pending_open_seq: 0,
@@ -406,13 +431,17 @@ impl Engine {
 
     /// The tasks to drop when the engine stops.
     fn shutdown(&mut self) -> Vec<Task<()>> {
-        // While the open session is there: its mirror gets what was
+        // While the connections are there: their mirrors get what was
         // recorded.
-        self.mirror_left();
-        let mut tasks = std::mem::take(&mut self.pollers);
-        if let Some(open) = self.open.take() {
-            tasks.extend(open.into_tasks());
+        for s in self.conn_refs() {
+            self.mirror_left(&s);
         }
+        let mut tasks = std::mem::take(&mut self.pollers);
+        self.shown = None;
+        for (_, conn) in self.conns.drain() {
+            tasks.extend(conn.into_tasks());
+        }
+        self.held.clear();
         tasks.extend(self.publishing.task.take());
         tasks.extend(self.clock_task.take());
         tasks.extend(self.waiting_timer.take().map(|(_, t)| t));
@@ -432,8 +461,18 @@ impl Engine {
     ) {
         let reply = Reply::new(request.id, tx);
         match request.method {
-            Method::State { uses, min_rev } => {
-                self.state(uses.unwrap_or(DataUses::ALL), min_rev, reply)
+            Method::State {
+                uses,
+                min_rev,
+                session,
+            } => {
+                let uses = uses.unwrap_or(DataUses::ALL);
+                match session.filter(|s| self.shown.as_ref() != Some(s)) {
+                    // Named, not shown: built for its connection, once it
+                    // is usable.
+                    Some(s) => self.on_named(s, conns::Held::State { uses, reply }),
+                    None => self.state(uses, min_rev, reply),
+                }
             }
             Method::Uses(uses) => {
                 self.clients.insert(client, uses);
@@ -460,7 +499,7 @@ impl Engine {
         self.clients.remove(&client);
     }
 
-    fn action(&mut self, action: Action, actor: &Actor, mut reply: Reply) {
+    fn action(&mut self, action: Action, actor: &Actor, reply: Reply) {
         // A host the definition gave starts a session there at once where
         // the platform says so: it is `new_session`, with its guard.
         if let Action::BeginNewSession {
@@ -521,81 +560,87 @@ impl Engine {
         if let Some(r) = self.observe_refusal(kind) {
             return self.refuse(reply, r);
         }
-        // Actions on the open session name it: the client may not know yet
-        // that another one was opened. One for a session that is no longer
-        // open (a list of its transcript that reached its start, a click
-        // that raced the switch) is refused without a notice: it is not a
-        // failure of the open session, and the window shows the session it
-        // opened, not the one the action was for.
-        if let Some((host, id)) = action.open_session_target()
-            && !self
-                .open
-                .as_ref()
-                .is_some_and(|o| o.session.host == host && o.session.id == id)
+        // Actions on the shown session (the display's) name it: the client
+        // may not know yet that another one was opened. One for a session
+        // that is no longer shown (a list of its transcript that reached
+        // its start, a click that raced the switch) is refused without a
+        // notice: it is not a failure of the open session, and the window
+        // shows the session it opened, not the one the action was for.
+        if let Some((host, id)) = action.shown_session_target()
+            && !self.shown_is(host, id)
         {
-            let open = match &self.open {
-                Some(o) => format!("{} on {} is open", o.session.id, o.session.host),
+            let open = match &self.shown {
+                Some(s) => format!("{} on {} is open", s.id, s.host),
                 None => "no session is open".to_owned(),
             };
             let text = format!("{id} on {host} is not the open session ({open})");
             return self.done(reply, Err(text));
         }
-        // An outbox action for a session that is not open: its list row
-        // decides, not the guard (`$.actions` speaks of the open session).
-        // Nothing opens. (`$.actions` is not checked against its outcome:
-        // it does not speak of that session.)
-        if let Some((host, id)) = action.any_session_target()
-            && !self
-                .open
-                .as_ref()
-                .is_some_and(|o| o.session.host == host && o.session.id == id)
+        // An action on a session that is not shown runs against that
+        // session's connection (made in the background if need be), with
+        // the same guard and handler; nothing is shown.
+        if let Some((host, id)) = action.session_target()
+            && !self.shown_is(host, id)
         {
             let session = SessionRef::new(host, id);
-            if let Some(r) = self.session_refusal(kind, &session) {
-                return self.refuse(reply, r);
-            }
-            if let Actor::Agent(name) = actor
-                && actor::changes_what_the_human_sees(&action)
-            {
-                reply.agent = Some(Box::new((name.clone(), action.clone())));
-            }
-            return match action {
-                Action::SendPrompt { text, .. } => {
-                    self.send_prompt_elsewhere(session, &text, reply)
-                }
-                Action::CancelOutbox { key, .. } => self.cancel_outbox(&session, &key, reply),
-                Action::RetryOutbox { key, .. } => self.retry_outbox(&session, &key, reply),
-                other => unreachable!("`{}` names no session", other.kind().name()),
-            };
+            let actor = actor.clone();
+            return self.on_named(
+                session,
+                conns::Held::Action {
+                    action,
+                    actor,
+                    reply,
+                },
+            );
         }
+        // Any other runs against the shown session's connection (when it
+        // acts on a session at all).
+        let target = self.shown.clone();
+        self.run_action(action, actor, target.as_ref(), reply);
+    }
+
+    /// Runs `action` against `target`'s connection (the session it names,
+    /// or the shown one: see [`conns`]): its guard, then its handler.
+    fn run_action(
+        &mut self,
+        action: Action,
+        actor: &Actor,
+        target: Option<&SessionRef>,
+        mut reply: Reply,
+    ) {
+        let kind = action.kind();
         // Every engine test checks the action's outcome against its guard
         // (`$.actions`) as it stands now; but a preview engine's, whose
         // `$.actions` says what the app's engine would allow, not what it
         // runs (see `Options::preview`).
         #[cfg(test)]
         if !self.preview {
-            let actions = self.actions_data();
+            let actions = self.actions_data(target);
             let reasons = actions.reasons();
-            reply.guarded = Some((kind.name(), self.availability(kind), reasons));
+            reply.guarded = Some((kind.name(), self.availability(kind, target), reasons));
         }
-        if let Some(r) = self.refusal(kind) {
+        if let Some(r) = self.refusal(kind, target) {
             return self.refuse(reply, r);
         }
+        // A guard that lets a session's action run found its connection.
+        let on = |target: Option<&SessionRef>| target.cloned().expect("its guard needs a session");
         if let Actor::Agent(name) = actor
             && actor::changes_what_the_human_sees(&action)
         {
             reply.agent = Some(Box::new((name.clone(), action.clone())));
         }
         let result = match action {
-            Action::SendPrompt { text, .. } => return self.send_prompt(&text, reply),
-            Action::Abort { .. } => return self.take_queue(true, reply),
-            Action::Dequeue { .. } => return self.take_queue(false, reply),
-            Action::SendRpc { rpc, .. } => return self.send_rpc(rpc, reply),
-            Action::SetModel { value, .. } => return self.set_model(&value, reply),
-            Action::SetThinking { value, .. } => return self.set_thinking(&value, reply),
+            Action::SendPrompt { text, .. } => return self.send_prompt(&on(target), &text, reply),
+            Action::Abort { .. } => return self.take_queue(&on(target), true, reply),
+            Action::Dequeue { .. } => return self.take_queue(&on(target), false, reply),
+            Action::SendRpc { rpc, .. } => return self.send_rpc(&on(target), rpc, reply),
+            Action::SetModel { value, .. } => return self.set_model(&on(target), &value, reply),
+            Action::SetThinking { value, .. } => {
+                return self.set_thinking(&on(target), &value, reply);
+            }
             Action::AnswerDialog {
                 request_id, answer, ..
-            } => return self.answer_dialog(request_id, answer, reply),
+            } => return self.answer_dialog(&on(target), request_id, answer, reply),
             Action::CancelOutbox { host, id, key } => {
                 return self.cancel_outbox(&SessionRef::new(host, id), &key, reply);
             }
@@ -805,7 +850,7 @@ impl Engine {
         self.clock = now;
         let up = self.list.up;
         self.list.seen.tick(now, up, gap);
-        if let Some(open) = &mut self.open {
+        for open in self.conns.values_mut() {
             let live = open.conn.is_live();
             open.seen.tick(now, live, gap);
         }

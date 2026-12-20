@@ -78,7 +78,7 @@ same result, `{"rev": n, ...}`) or read the state, without writing the
 action's JSON (`babysit-app help <command>` for each):
 
 - Navigation: `open <session>`, `next`, `prev`, `back`, `current`,
-  `sessions`, `transcript [--last N] [--follow]`. A session is
+  `sessions`, `transcript [--session S] [--last N] [--follow]`. A session is
   `HOST/ID`, an `ID` the sidebar lists on one host (else `local`), or a
   `babysit://open` link.
 - Session: `new <host>`, `rename [<title> | --clear]`, `stop [--yes]`
@@ -86,10 +86,12 @@ action's JSON (`babysit-app help <command>` for each):
   `abort`, `dequeue`, `model [<value>]`, `thinking [<level>]`, `dialog
   [--value T | --confirmed B | --cancelled] [--request-id ID]`, `outbox
   [ls [--session S | --all] | cancel <key> | retry <key>]`. They act on
-  the open session, or on `--session <session>`. `prompt`, `rename`,
-  `stop` and `outbox` also work on a session that is not open (a prompt
-  goes through the outbox without opening it; `outbox ls --all` lists
-  every session's entries); the others are the open session's.
+  `--session <session>`, shown or not (the app connects to it in the
+  background; nothing the human sees changes), or on the open session
+  without it. Agents should always pass `--session`. `outbox ls --all`
+  lists every session's entries. `state`, `watch`, `wait` and `actions
+  --available` take `--session` too: `$.session`, `$.current`,
+  `$.actions`, `$.log` and `$.screen` then speak of that session.
 - Sidebar: `filter [set <field> <value> | toggle <field> [<value>] |
   reset]`, `group-by [<value>]`, `sort-by [<value>]`, `section <name>`,
   `host add | rename | hide | show <host>`.

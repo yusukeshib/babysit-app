@@ -17,7 +17,8 @@ use serde_json::{Map, Value, json};
 
 use super::connect::{connect, request};
 use super::follow::{Follower, next_event};
-use super::{Failure, Global, REFUSED, USAGE, act, emit, print_json, state_at};
+use super::{Failure, Global, REFUSED, USAGE, act, emit, print_json, state_at, state_of};
+use babysit_app_core::transport::SessionRef;
 
 /// `set_filter` and `toggle_filter`'s fields (`FilterField`).
 const FILTER_FIELDS: [&str; 6] = [
@@ -58,8 +59,8 @@ pub enum Shortcut {
     /// List the sidebar's rows: the sessions its filter shows, under their
     /// sections (`--json`: `$.sessions`).
     Sessions,
-    /// Print the open session's transcript: a record a line, its role and
-    /// text (`--json`: `$.current.items`).
+    /// Print a session's transcript (the open session's, or --session's):
+    /// a record a line, its role and text (`--json`: `$.current.items`).
     Transcript(TranscriptArgs),
     /// Start pi on HOST, in the home folder there, and open it.
     New {
@@ -71,9 +72,8 @@ pub enum Shortcut {
     /// Stop (kill) a session. With --yes at once; else the window asks the
     /// human to confirm (`$.deck.confirm_stop`).
     Stop(StopArgs),
-    /// Send a prompt to a session, open or not (it steers a run that
-    /// streams). A session that is not open gets it through the outbox,
-    /// as its list row allows; nothing opens.
+    /// Send a prompt to a session, shown or not (it steers a run that
+    /// streams). Nothing the human sees changes.
     Prompt(PromptArgs),
     /// Interrupt a session's run as Esc does; print the queued messages
     /// it took back.
@@ -81,14 +81,14 @@ pub enum Shortcut {
     /// Take a session's queued messages back without interrupting; print
     /// them.
     Dequeue(SessionArg),
-    /// Print the open session's model and the models it offers, or switch
-    /// to VALUE.
+    /// Print a session's model and the models it offers, or switch to
+    /// VALUE.
     Model(ChoiceArgs),
-    /// Print the open session's thinking level and the levels it offers,
-    /// or switch to VALUE.
+    /// Print a session's thinking level and the levels it offers, or
+    /// switch to VALUE.
     Thinking(ChoiceArgs),
-    /// Print the open session's dialogs waiting for an answer, or answer
-    /// one (--value, --confirmed or --cancelled).
+    /// Print a session's dialogs waiting for an answer, or answer one
+    /// (--value, --confirmed or --cancelled).
     Dialog(DialogArgs),
     /// The outbox: list the open session's entries (the default; another
     /// session's with --session, every session's with --all), cancel or
@@ -141,20 +141,25 @@ pub enum Shortcut {
 
 #[derive(Args, Debug)]
 pub struct SessionArg {
-    /// The session (HOST/ID, ID or a `babysit://` link; default: the open
-    /// session).
+    /// The session, shown or not (HOST/ID, ID or a `babysit://` link;
+    /// default: the open session). The app connects to it in the
+    /// background if need be; nothing the human sees changes. Agents:
+    /// always pass it, so the result does not depend on what the human
+    /// has open.
     #[arg(long, value_name = "SESSION")]
     session: Option<String>,
 }
 
 #[derive(Args, Debug)]
 pub struct TranscriptArgs {
+    #[command(flatten)]
+    session: SessionArg,
     /// Only the last N records.
     #[arg(long, value_name = "N")]
     last: Option<usize>,
     /// Then follow it: each record that is new or changed, once it is
-    /// complete (not streaming or running), as JSON Lines. Ends when
-    /// another session is opened.
+    /// complete (not streaming or running), as JSON Lines. Without
+    /// --session, it ends when another session is opened.
     #[arg(long)]
     follow: bool,
 }
@@ -315,12 +320,32 @@ pub enum NoticesCommand {
 pub(super) trait State {
     /// The value at `path` (a missing one is null).
     fn at(&mut self, path: &str) -> Result<Value, Failure>;
+    /// The value at `path`, with the fields of one session speaking of
+    /// `session` (see `Call::State`): once the app's connection to it is
+    /// usable.
+    fn at_of(&mut self, path: &str, session: &(String, String)) -> Result<Value, Failure>;
 }
 
 impl State for Client {
     fn at(&mut self, path: &str) -> Result<Value, Failure> {
         state_at(self, path)
     }
+    fn at_of(&mut self, path: &str, session: &(String, String)) -> Result<Value, Failure> {
+        let s = SessionRef::new(session.0.clone(), session.1.clone());
+        state_of(self, path, Some(s))
+    }
+}
+
+/// The session `--session` gives (HOST/ID, ID or a `babysit://` link), if
+/// any.
+pub(super) fn given_session(
+    state: &mut dyn State,
+    given: Option<&str>,
+) -> Result<Option<SessionRef>, Failure> {
+    let Some(given) = given else { return Ok(None) };
+    Ok(Some(match resolve(state, given)? {
+        Given::Session { host, id } | Given::Link { host, id } => SessionRef::new(host, id),
+    }))
 }
 
 /// What a shortcut does.
@@ -333,9 +358,12 @@ enum Plan {
     },
     /// Prints `json` with `--json`, else `text`.
     Show { json: Value, text: String },
-    /// Follows the open session's transcript, from its last `last`
-    /// records (all without it).
-    Follow { last: Option<usize> },
+    /// Follows a session's transcript (the open session's, or
+    /// `session`'s), from its last `last` records (all without it).
+    Follow {
+        last: Option<usize>,
+        session: Option<(String, String)>,
+    },
 }
 
 /// Runs shortcut `s`.
@@ -363,7 +391,7 @@ pub fn run(s: Shortcut, g: &Global) -> Result<(), Failure> {
                 emit(text.trim_end())
             }
         }
-        Plan::Follow { last } => follow_transcript(client, last),
+        Plan::Follow { last, session } => follow_transcript(client, last, session),
     }
 }
 
@@ -426,11 +454,23 @@ fn plan(
             Plan::Show { json: rows, text }
         }
         Shortcut::Transcript(a) => {
+            let session = match &a.session.session {
+                Some(_) => Some(target(state, &a.session)?),
+                None => None,
+            };
             if a.follow {
-                return Ok(Plan::Follow { last: a.last });
+                return Ok(Plan::Follow {
+                    last: a.last,
+                    session,
+                });
             }
-            open_session(state, false)?;
-            let items = state.at("$.current.items")?;
+            let items = match &session {
+                Some(s) => state.at_of("$.current.items", s)?,
+                None => {
+                    open_session(state, false)?;
+                    state.at("$.current.items")?
+                }
+            };
             let items = items.as_array().cloned().unwrap_or_default();
             let from = items.len().saturating_sub(a.last.unwrap_or(usize::MAX));
             let items = items[from..].to_vec();
@@ -784,22 +824,6 @@ fn open_session(state: &mut dyn State, takes_session: bool) -> Result<(String, S
     Ok((text_of(&s["host"]), text_of(&s["id"])))
 }
 
-/// Fails unless `(host, id)` is the open session: what it shows is read
-/// from the open session's state only.
-fn shown(state: &mut dyn State, target: &(String, String), what: &str) -> Result<(), Failure> {
-    let open = open_session(state, false)?;
-    if &open != target {
-        return Err(Failure::new(
-            REFUSED,
-            format!(
-                "{what} of {}/{} cannot be read: only the open session's ({}/{})",
-                target.0, target.1, open.0, open.1
-            ),
-        ));
-    }
-    Ok(())
-}
-
 /// `model` or `thinking`.
 #[derive(Clone, Copy)]
 enum Choice {
@@ -824,8 +848,7 @@ fn choice(state: &mut dyn State, a: ChoiceArgs, which: Choice) -> Result<Plan, F
             json!({"host": target.0, "id": target.1, "value": value}),
         ));
     }
-    shown(state, &target, what)?;
-    let settings = state.at("$.current.model_settings")?;
+    let settings = state.at_of("$.current.model_settings", &target)?;
     let json = json!({current: settings[current], options: settings[options]});
     let mut text = format!("{current}: {}\n", choice_text(&settings[current]));
     let list = settings[options].as_array().cloned().unwrap_or_default();
@@ -867,8 +890,7 @@ fn dialog(state: &mut dyn State, a: DialogArgs) -> Result<Plan, Failure> {
         _ => None,
     };
     let pending = |state: &mut dyn State| -> Result<Vec<Value>, Failure> {
-        shown(state, &target, "the dialogs")?;
-        let items = state.at("$.current.items")?;
+        let items = state.at_of("$.current.items", &target)?;
         Ok(items
             .as_array()
             .into_iter()
@@ -1089,11 +1111,23 @@ fn settled(item: &Value) -> bool {
     item["streaming"] != true && item["running"] != true
 }
 
-/// `transcript --follow`: the open session's records from the last
-/// `last` ones, then each one that is new or changed once it settled, as
-/// JSON Lines, until another session is opened.
-fn follow_transcript(mut client: Client, last: Option<usize>) -> Result<(), Failure> {
-    request(&mut client, Call::Subscribe { uses: None })?;
+/// `transcript --follow`: a session's records (the open session's, or
+/// `session`'s) from the last `last` ones, then each one that is new or
+/// changed once it settled, as JSON Lines; the open session's until
+/// another session is opened.
+fn follow_transcript(
+    mut client: Client,
+    last: Option<usize>,
+    session: Option<(String, String)>,
+) -> Result<(), Failure> {
+    let session = session.map(|(host, id)| SessionRef::new(host, id));
+    request(
+        &mut client,
+        Call::Subscribe {
+            uses: None,
+            session,
+        },
+    )?;
     let mut follower = Follower::default();
     let mut open: Option<Value> = None;
     // What was printed (or skipped) of each record, by key.
@@ -1158,6 +1192,10 @@ mod tests {
     impl State for Fake {
         fn at(&mut self, path: &str) -> Result<Value, Failure> {
             control::select(&self.0, path).map_err(|e| Failure::new(REFUSED, e))
+        }
+        // One `$` for every session: it is that session's.
+        fn at_of(&mut self, path: &str, _: &(String, String)) -> Result<Value, Failure> {
+            self.at(path)
         }
     }
 
@@ -1556,8 +1594,16 @@ mod tests {
             plan_of(&["prompt", "--session", "local/s2", "hi"], false),
             Ok(Plan::Act { .. })
         ));
-        // A session that is not open shows nothing of the open one's.
-        assert_eq!(code_of(&["model", "--session", "local/s2"], true), REFUSED);
+        // Reads of a session that is not open read that session's (the
+        // app connects to it), not the open one's.
+        assert!(matches!(
+            plan_of(&["model", "--session", "local/s2"], false),
+            Ok(Plan::Show { .. })
+        ));
+        assert!(matches!(
+            plan_of(&["transcript", "--session", "local/s2"], false),
+            Ok(Plan::Show { .. })
+        ));
         // An empty prompt.
         assert_eq!(code_of(&["prompt", " "], true), USAGE);
         // A text size that is none.
@@ -1640,7 +1686,10 @@ mod tests {
         );
         assert!(matches!(
             plan_of(&["transcript", "--follow", "--last", "0"], false),
-            Ok(Plan::Follow { last: Some(0) })
+            Ok(Plan::Follow {
+                last: Some(0),
+                session: None
+            })
         ));
     }
 

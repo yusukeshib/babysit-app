@@ -2995,6 +2995,7 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
             futures::executor::block_on(engine.call(babysit_app_core::engine::Method::State {
                 uses,
                 min_rev: None,
+                session: None,
             }))
             .unwrap();
         mine == theirs["value"]

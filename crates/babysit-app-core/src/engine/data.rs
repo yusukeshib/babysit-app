@@ -74,7 +74,9 @@ pub fn render_data(
         },
     );
     let mut e = engine.borrow_mut();
-    e.open = Some(OpenSession::detached(connection, transcript));
+    let open = OpenSession::detached(connection, transcript);
+    e.shown = Some(open.session.clone());
+    e.conns.insert(open.session.clone(), open);
     if let Some(rows) = sessions {
         e.set_sessions(
             rows.into_iter().map(Arc::new).collect(),
@@ -596,17 +598,8 @@ impl Engine {
     ) -> Value {
         let rows = || self.list.shown();
         match key {
-            "session" => to_value(self.session_data()),
-            "current" => {
-                let mut current = self.current_meta();
-                current["items"] = Value::Array(
-                    self.row_ids()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, id)| self.row_value(*id, i, uses))
-                        .collect(),
-                );
-                current
+            k if super::conns::SESSION_KEYS.contains(&k) => {
+                self.session_key_value(k, self.shown_conn(), uses)
             }
             "children" => self.children_value(),
             "children_summary" => Value::from(self.children_summary()),
@@ -618,8 +611,6 @@ impl Engine {
             "sort_by" => to_value(self.list.sort_by),
             "sort_by_label" => Value::from(self.list.sort_by == sessions::SortBy::Label),
             "filter" => self.filter_value(shown.get_or_insert_with(rows)),
-            "log" => self.log_value(),
-            "screen" => self.screen_value(),
             "hosts" => to_value(self.list.host_options()),
             "host_items" => to_value(self.host_items()),
             "hidden_hosts" => to_value(self.hidden_host_items()),
@@ -627,9 +618,38 @@ impl Engine {
             // Only for a client that reads it (see `DataUses::outbox`).
             "outbox" if uses.outbox => to_value(self.all_outbox_data()),
             "outbox" => Value::Null,
-            "actions" => to_value(self.actions_data()),
             "app" => to_value(self.app_data()),
             other => unreachable!("`{other}` is not in DATA_KEYS"),
+        }
+    }
+
+    /// The top-level key `key` of `$` that speaks of one session (one of
+    /// [`super::conns::SESSION_KEYS`]), for the connection `open` (the
+    /// shown one, or the one a read names), with the optional fields in
+    /// `uses`.
+    pub(super) fn session_key_value(
+        &self,
+        key: &str,
+        open: Option<&OpenSession>,
+        uses: DataUses,
+    ) -> Value {
+        match key {
+            "session" => to_value(self.session_data(open)),
+            "current" => {
+                let mut current = self.current_meta(open);
+                current["items"] = Value::Array(
+                    row_ids(open, self.list.quiet_shown)
+                        .iter()
+                        .enumerate()
+                        .map(|(i, id)| row_value(open, *id, i, uses))
+                        .collect(),
+                );
+                current
+            }
+            "log" => log_value(open),
+            "screen" => screen_value(open),
+            "actions" => to_value(self.actions_data(open.map(|o| &o.session))),
+            other => unreachable!("`{other}` is not in SESSION_KEYS"),
         }
     }
 
@@ -653,7 +673,7 @@ impl Engine {
             update: self.update_data(),
             update_check: self.update_check_data(),
         };
-        let Some(open) = &self.open else {
+        let Some(open) = self.shown_conn() else {
             return SessionHeader {
                 notices,
                 listed,
@@ -688,27 +708,16 @@ impl Engine {
             title: self.list.title_of(&open.session).map(str::to_owned),
             log_view: log.is_some(),
             prepended,
-            can_load_earlier: !self.replaying() && can_load_earlier,
+            can_load_earlier: !replaying(Some(open)) && can_load_earlier,
             notices,
             listed,
             app,
         }
     }
 
-    /// While a read-only backlog is replayed, the transcript and log lists
-    /// stay empty: filling them at every progress update showed the history
-    /// scrolling by from the start. They are filled once the replay reaches
-    /// the end. (A transcript rebuilt from its mirror shows meanwhile, see
-    /// [`super::open::Replay::stored`].)
-    pub(super) fn replaying(&self) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|o| o.conn.catch_up.is_some() && !o.shows_stored())
-    }
-
-    /// `$.session`.
-    fn session_data(&self) -> SessionData {
-        let Some(open) = &self.open else {
+    /// `$.session` of the connection `open`.
+    fn session_data(&self, open: Option<&OpenSession>) -> SessionData {
+        let Some(open) = open else {
             return SessionData::closed();
         };
         let stop_pending = self
@@ -742,15 +751,15 @@ impl Engine {
             session.loading = false;
             session.show_transcript = session.view_transcript;
         }
-        session.needs_attention = self.attention().is_some();
-        session.stale_text = self.session_stale_text();
-        session.outbox = self.outbox_data();
+        session.needs_attention = attention_of(open).is_some();
+        session.stale_text = self.session_stale_text(Some(open));
+        session.outbox = self.outbox_data(&open.session);
         session
     }
 
-    /// `$.session.stale_text`.
-    fn session_stale_text(&self) -> String {
-        let Some(open) = &self.open else {
+    /// `$.session.stale_text` of the connection `open`.
+    fn session_stale_text(&self, open: Option<&OpenSession>) -> String {
+        let Some(open) = open else {
             return String::new();
         };
         let current = open.conn.is_live() && !open.shows_stored();
@@ -774,36 +783,28 @@ impl Engine {
     /// `$.session.stale_text` and `$.deck.list_stale_text`: the clock
     /// publishes `$` again when they change.
     pub(super) fn stale_texts(&self) -> (String, String) {
-        (self.session_stale_text(), self.list_stale_text())
+        (
+            self.session_stale_text(self.shown_conn()),
+            self.list_stale_text(),
+        )
     }
 
-    /// The sessions whose rows `needs_attention`: the open one (see
-    /// [`Self::attention`]) and those left while a dialog waited
-    /// ([`Engine::waiting`](super::Engine)), sorted.
+    /// The sessions whose rows `needs_attention`: the connected ones a
+    /// dialog waits in (see [`attention_of`]) and those left while a
+    /// dialog waited ([`Engine::waiting`](super::Engine)), sorted.
     pub(super) fn attention_rows(&self) -> Vec<SessionRef> {
         let mut out: Vec<SessionRef> = self.waiting.keys().cloned().collect();
-        out.extend(self.attention().cloned());
+        out.extend(self.conns.values().filter_map(|o| attention_of(o).cloned()));
         out.sort_by(|a, b| (&a.host, &a.id).cmp(&(&b.host, &b.id)));
         out.dedup();
         out
     }
 
-    /// The open session while it is connected and an extension dialog in
-    /// it waits for the user's answer (`$.session.needs_attention`).
-    pub(super) fn attention(&self) -> Option<&SessionRef> {
-        let open = self.open.as_ref()?;
-        let dialogs = open.conn.class.capabilities().dialogs;
-        (open.conn.control
-            && open.conn.is_live()
-            && dialogs
-            && open.transcript.has_pending_request())
-        .then_some(&open.session)
-    }
-
-    /// `$.current` with no `items` (see [`Self::row_ids`]).
-    pub(super) fn current_meta(&self) -> Value {
+    /// `$.current` of the connection `open`, with no `items` (see
+    /// [`row_ids`]).
+    pub(super) fn current_meta(&self, open: Option<&OpenSession>) -> Value {
         static EMPTY: std::sync::LazyLock<Transcript> = std::sync::LazyLock::new(Transcript::new);
-        let (t, prepended) = match &self.open {
+        let (t, prepended) = match open {
             // The mirror's transcript while a replay catches up without it
             // (a deck session's preview has the transcript's state).
             Some(o) if o.shows_stored() => (o.shown_transcript(), 0),
@@ -819,65 +820,10 @@ impl Engine {
         })
     }
 
-    /// The rows of `$.current.items`: none while replaying, else the items
-    /// after a first row for the earlier part when a transcript does not
-    /// start at the beginning of the output (loaded on scrolling up).
-    pub(super) fn row_ids(&self) -> Vec<RowId> {
-        let Some(open) = self.open.as_ref().filter(|_| !self.replaying()) else {
-            return Vec::new();
-        };
-        let earlier = open
-            .replay()
-            .filter(|r| r.from.is_some() && r.stored.is_none())
-            .map(|r| RowId::Earlier {
-                loading: r.loading.is_some(),
-            });
-        earlier
-            .into_iter()
-            .chain(
-                open.shown_transcript()
-                    .items
-                    .iter()
-                    .filter(|i| shows(i, self.list.quiet_shown))
-                    .map(|i| RowId::Item {
-                        key: i.key,
-                        rev: i.rev(),
-                    }),
-            )
-            .collect()
-    }
-
-    /// Row `index` of `$.current.items`, whose id is `id`, with the
-    /// optional fields in `uses`.
-    pub(super) fn row_value(&self, id: RowId, index: usize, uses: DataUses) -> Value {
-        let row = match id {
-            RowId::Earlier { loading } => Row::Earlier(EarlierRow {
-                key: EarlierKey,
-                kind: EarlierKey,
-                loading,
-            }),
-            RowId::Item { key, .. } => {
-                let open = self.open.as_ref().expect("items of the open session");
-                let offset = usize::from(
-                    open.replay()
-                        .is_some_and(|r| r.from.is_some() && r.stored.is_none()),
-                );
-                // Rows leave items out (see `shows`), never add any: the
-                // item is at the row's index or after it.
-                let item = open.shown_transcript().items[index - offset..]
-                    .iter()
-                    .find(|i| i.key == key)
-                    .expect("a row's item");
-                Row::Item(item.data(uses))
-            }
-        };
-        to_value(row)
-    }
-
     /// `$.sessions`: the sidebar.
     /// `$.children`: the running sessions started from the open one.
     pub(super) fn children_value(&self) -> Value {
-        match &self.open {
+        match self.shown_conn() {
             Some(open) => to_value(crate::sessions::child_rows(
                 self.list.sessions.iter().map(|s| &**s),
                 &open.session,
@@ -890,7 +836,7 @@ impl Engine {
 
     /// `$.children_summary`: [`Self::children_value`] counted by kind.
     pub(super) fn children_summary(&self) -> String {
-        self.open.as_ref().map_or_else(String::new, |open| {
+        self.shown_conn().map_or_else(String::new, |open| {
             crate::sessions::children_summary(
                 self.list.sessions.iter().map(|s| &**s),
                 &open.session,
@@ -901,7 +847,7 @@ impl Engine {
     /// Whether the open session has a running child (see
     /// [`Self::children_value`]): its durations tick.
     pub(super) fn has_children(&self) -> bool {
-        self.open.as_ref().is_some_and(|open| {
+        self.shown_conn().is_some_and(|open| {
             self.list
                 .sessions
                 .iter()
@@ -923,7 +869,7 @@ impl Engine {
                 hidden: &self.list.hidden_hosts,
             },
             sessions::RowMarks {
-                selected: self.current_ref().as_ref(),
+                selected: self.shown.as_ref(),
                 stop_pending,
                 attention: &self.attention_rows(),
                 this_host: self.list.this_host.as_deref(),
@@ -978,33 +924,11 @@ impl Engine {
         ))
     }
 
-    /// The revision of the open process's log (`None`: no log).
+    /// The revision of the shown process's log (`None`: no log).
     pub(super) fn log_revision(&self) -> Option<LogRevision> {
-        self.open
-            .as_ref()
+        self.shown_conn()
             .and_then(OpenSession::process)
             .map(|p| (p.log.revision(), p.log_from, p.log_loading.is_some()))
-    }
-
-    /// `$.log`.
-    pub(super) fn log_value(&self) -> Value {
-        let lines = !self.replaying();
-        match self.open.as_ref().and_then(OpenSession::process) {
-            Some(p) => {
-                let earlier = p.log_from.map(|_| p.log_loading.is_some());
-                to_value(p.log.data(lines, earlier, p.log_prepended))
-            }
-            None => to_value(LogData::empty()),
-        }
-    }
-
-    /// `$.screen`.
-    pub(super) fn screen_value(&self) -> Value {
-        let data = match self.open.as_ref().map(|o| &o.body) {
-            Some(Body::Process(p)) => ScreenData::new(p.screen.as_ref(), p.screen_error.as_deref()),
-            _ => ScreenData::new(None, None),
-        };
-        to_value(data)
     }
 
     /// `$.deck`.
@@ -1029,4 +953,103 @@ impl Engine {
             }),
         })
     }
+}
+
+/// While a read-only backlog is replayed (by the connection `open`), the
+/// transcript and log lists stay empty: filling them at every progress
+/// update showed the history scrolling by from the start. They are filled
+/// once the replay reaches the end. (A transcript rebuilt from its mirror
+/// shows meanwhile, see [`super::open::Replay::stored`].)
+pub(super) fn replaying(open: Option<&OpenSession>) -> bool {
+    open.is_some_and(|o| o.conn.catch_up.is_some() && !o.shows_stored())
+}
+
+/// The rows of `$.current.items` of the connection `open`: none while
+/// replaying, else the items after a first row for the earlier part when
+/// a transcript does not start at the beginning of the output (loaded on
+/// scrolling up). `quiet_shown`: the gray rows show.
+pub(super) fn row_ids(open: Option<&OpenSession>, quiet_shown: bool) -> Vec<RowId> {
+    let Some(open) = open.filter(|o| !replaying(Some(o))) else {
+        return Vec::new();
+    };
+    let earlier = open
+        .replay()
+        .filter(|r| r.from.is_some() && r.stored.is_none())
+        .map(|r| RowId::Earlier {
+            loading: r.loading.is_some(),
+        });
+    earlier
+        .into_iter()
+        .chain(
+            open.shown_transcript()
+                .items
+                .iter()
+                .filter(|i| shows(i, quiet_shown))
+                .map(|i| RowId::Item {
+                    key: i.key,
+                    rev: i.rev(),
+                }),
+        )
+        .collect()
+}
+
+/// Row `index` of `$.current.items` of the connection `open`, whose id is
+/// `id`, with the optional fields in `uses`.
+pub(super) fn row_value(
+    open: Option<&OpenSession>,
+    id: RowId,
+    index: usize,
+    uses: DataUses,
+) -> Value {
+    let row = match id {
+        RowId::Earlier { loading } => Row::Earlier(EarlierRow {
+            key: EarlierKey,
+            kind: EarlierKey,
+            loading,
+        }),
+        RowId::Item { key, .. } => {
+            let open = open.expect("items of a connection");
+            let offset = usize::from(
+                open.replay()
+                    .is_some_and(|r| r.from.is_some() && r.stored.is_none()),
+            );
+            // Rows leave items out (see `shows`), never add any: the
+            // item is at the row's index or after it.
+            let item = open.shown_transcript().items[index - offset..]
+                .iter()
+                .find(|i| i.key == key)
+                .expect("a row's item");
+            Row::Item(item.data(uses))
+        }
+    };
+    to_value(row)
+}
+
+/// `$.log` of the connection `open`.
+pub(super) fn log_value(open: Option<&OpenSession>) -> Value {
+    let lines = !replaying(open);
+    match open.and_then(OpenSession::process) {
+        Some(p) => {
+            let earlier = p.log_from.map(|_| p.log_loading.is_some());
+            to_value(p.log.data(lines, earlier, p.log_prepended))
+        }
+        None => to_value(LogData::empty()),
+    }
+}
+
+/// `$.screen` of the connection `open`.
+pub(super) fn screen_value(open: Option<&OpenSession>) -> Value {
+    let data = match open.map(|o| &o.body) {
+        Some(Body::Process(p)) => ScreenData::new(p.screen.as_ref(), p.screen_error.as_deref()),
+        _ => ScreenData::new(None, None),
+    };
+    to_value(data)
+}
+
+/// `open`'s session while it is connected and an extension dialog in it
+/// waits for the user's answer (`$.session.needs_attention`).
+fn attention_of(open: &super::open::OpenSession) -> Option<&SessionRef> {
+    let dialogs = open.conn.class.capabilities().dialogs;
+    (open.conn.control && open.conn.is_live() && dialogs && open.transcript.has_pending_request())
+        .then_some(&open.session)
 }

@@ -889,19 +889,17 @@ impl Deck {
     fn wait_window(&self) {
         wait_for("the window", || {
             self.h.with(|e| {
-                e.open
-                    .as_ref()
+                e.shown_conn()
                     .is_some_and(|o| matches!(o.body, Body::Deck { synced: true, .. }))
             })
         });
     }
     fn inject(&self, updates: Vec<Update>) {
-        self.h.with(move |e| e.apply_updates(updates));
+        self.h.with(move |e| e.apply_shown(updates));
     }
     fn driver_session(&self) -> Option<SessionRef> {
         self.h.with(|e| {
-            e.open
-                .as_ref()
+            e.shown_conn()
                 .filter(|o| o.driver.is_some())
                 .map(|o| o.session.clone())
         })
@@ -909,8 +907,19 @@ impl Deck {
     /// Opens `host/id` and waits until its driver is reading.
     fn open(&self, host: &str, id: &str) {
         let before = self.fake.log(|l| l.attaches.len() + l.logs.len());
+        // Connected in the background (shown before): it is only shown.
+        let s = SessionRef::new(host, id);
+        let connected = self.h.with(move |e| {
+            !e.is_shown(&s)
+                && e.conns
+                    .get(&s)
+                    .is_some_and(|o| o.driver.as_ref().is_some_and(|d| !d.done.get()))
+        });
         self.act(json!({"name": "open_session", "host": host, "id": id}))
             .unwrap();
+        if connected {
+            return;
+        }
         self.wait("the driver", |f| {
             f.log(|l| l.attaches.len() + l.logs.len()) > before
         });
@@ -918,7 +927,7 @@ impl Deck {
         // commands, and its transcript holds its window.
         if self
             .h
-            .with(|e| e.open.as_ref().is_some_and(|o| o.conn.control))
+            .with(|e| e.shown_conn().is_some_and(|o| o.conn.control))
         {
             let s = SessionRef::new(host, id);
             self.wait("the status commands", |f| {
@@ -926,6 +935,22 @@ impl Deck {
             });
             self.wait_window();
         }
+    }
+    /// Waits until the connection to `host/id` (not shown) went, as it
+    /// does after its idle time.
+    fn wait_gone(&self, host: &str, id: &str) {
+        let s = SessionRef::new(host, id);
+        wait_for("the idle connection to go", || {
+            let s = s.clone();
+            self.h.with(move |e| !e.is_connected(&s))
+        });
+    }
+    /// A session shown before goes at once, as after its idle time: for
+    /// tests of a connection that went while it was not shown (what is
+    /// kept of it), without waiting out the idle time at every switch
+    /// ([`Self::wait_gone`] waits for one).
+    fn drop_left(&self) {
+        self.h.with(|e| e.drop_left = true);
     }
     /// Shows every session (all kinds, stopped ones too).
     fn show_all(&self) {
@@ -1089,7 +1114,7 @@ fn polls_sessions_and_hosts() {
 }
 
 #[test]
-fn open_switch_and_back_keeps_one_driver() {
+fn open_switch_and_back_keeps_one_driver_per_session() {
     let fake = Fake::new();
     // Every session is running here, so each open attaches.
     for r in fake.rows.lock().unwrap().iter_mut() {
@@ -1112,14 +1137,14 @@ fn open_switch_and_back_keeps_one_driver() {
     let types: Vec<Value> = fake.log(|l| l.writes.iter().map(|(_, v)| v["type"].clone()).collect());
     assert_eq!(types, [json!("get_state"), json!("get_session_stats")]);
 
-    // Feed A some output, then switch to B: A's driver ends, B starts with
-    // an empty transcript.
+    // Feed A some output, then switch to B: A stays connected in the
+    // background (its one driver), B starts with an empty transcript.
     deck.inject(vec![
         Update::Synced,
         message(json!({"role": "user", "content": "from A"})),
     ]);
     deck.open(&b_ref.host, &b_ref.id);
-    assert_eq!(fake.open(), 1, "the previous attachment must be dropped");
+    assert_eq!(fake.open(), 2, "A stays attached in the background");
     assert_eq!(
         fake.log(|l| l.attaches.clone()),
         [a_ref.clone(), b_ref.clone()]
@@ -1149,8 +1174,7 @@ fn open_switch_and_back_keeps_one_driver() {
     // on the engine thread after the action, not after a pause).
     let driver = || {
         deck.h.with(|e| {
-            e.open
-                .as_ref()
+            e.shown_conn()
                 .and_then(|o| o.driver.as_ref())
                 .map(|d| Rc::as_ptr(&d.done) as usize)
         })
@@ -1160,10 +1184,10 @@ fn open_switch_and_back_keeps_one_driver() {
     assert_eq!(driver(), before);
     assert_eq!(fake.log(|l| l.attaches.len()), 2);
 
-    // And back to A.
+    // And back to A: its connection is reused, nothing attaches again.
     deck.open(&a_ref.host, &a_ref.id);
-    assert_eq!(fake.open(), 1);
-    assert_eq!(fake.log(|l| l.attaches.len()), 3);
+    assert_eq!(fake.open(), 2);
+    assert_eq!(fake.log(|l| l.attaches.len()), 2);
     assert_eq!(deck.driver_session(), Some(a_ref));
 
     // Dropping the last handle stops the engine and ends the last driver.
@@ -1831,6 +1855,10 @@ fn dialogs_from_before_the_window_and_sessions_left_waiting() {
 fn dialogs_left_pending_come_back() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
+    // About a connection that went while not shown (its dialogs, kept
+    // transcript or mirror come back): a session switched away from goes
+    // at once, as after its idle time, without the test waiting it out.
+    deck.drop_left();
     let kinds = |d: &Value| -> Vec<(String, Value)> {
         d["current"]["items"]
             .as_array()
@@ -1995,6 +2023,10 @@ fn a_session_left_before_its_dialogs_were_reported_opens_afresh() {
     fake.set_output(&s1, out);
     let reads = || fake.log(|l| l.logs.len());
     let deck = Deck::new(&fake);
+    // About a connection that went while not shown (its dialogs, kept
+    // transcript or mirror come back): a session switched away from goes
+    // at once, as after its idle time, without the test waiting it out.
+    deck.drop_left();
 
     // The read of the output before the attach does not answer.
     fake.hold_reads.store(true, Ordering::SeqCst);
@@ -2014,7 +2046,7 @@ fn a_session_left_before_its_dialogs_were_reported_opens_afresh() {
     assert_eq!(dialog_item(&d, "before")["pending"], true);
     deck.wait("the dialogs reported", |_| {
         deck.h.with(|e| {
-            e.open.as_ref().is_some_and(|o| {
+            e.shown_conn().is_some_and(|o| {
                 matches!(
                     o.body,
                     Body::Deck {
@@ -2055,7 +2087,7 @@ fn a_dialog_takes_one_answer_at_a_time() {
         let mut replies = Vec::new();
         for value in ["a", "b"] {
             let (tx, rx) = oneshot::channel();
-            e.answer_dialog("q".into(), Answer::Value(value.into()), Reply::new(0, tx));
+            e.answer_shown("q".into(), Answer::Value(value.into()), Reply::new(0, tx));
             replies.push(rx);
         }
         let second = replies.pop().unwrap();
@@ -2781,7 +2813,11 @@ fn read_only_kinds_never_attach_or_write() {
         proc_row["host"].as_str().unwrap(),
         proc_row["id"].as_str().unwrap(),
     );
-    assert_eq!(fake.open(), 1, "the previous log stream ended");
+    assert_eq!(
+        fake.open(),
+        2,
+        "the subagent's stream stays, in the background"
+    );
     let d = deck.data();
     assert_eq!(d["session"]["kind"], "process");
     assert_eq!(d["session"]["view_log"], true);
@@ -2812,7 +2848,7 @@ fn read_only_kinds_never_attach_or_write() {
     deck.act(json!({"name": "set_view", "view": "log"}))
         .unwrap();
     assert!(deck.h.with(|e| matches!(
-        &e.open.as_ref().unwrap().body,
+        &e.shown_conn().unwrap().body,
         Body::Process(p) if p.poller.is_none()
     )));
     // No transcript view for processes.
@@ -2845,8 +2881,7 @@ fn an_ended_process_is_screenshot_once() {
     deck.open("local", "p");
     wait_for("the driver to read the end", || {
         deck.h.with(|e| {
-            e.open
-                .as_ref()
+            e.shown_conn()
                 .and_then(|o| o.driver.as_ref())
                 .is_some_and(|d| d.done.get())
         })
@@ -2891,8 +2926,17 @@ fn processes_open_in_the_view_chosen_last() {
     assert_eq!(d["session"]["view"], "screen");
     deck.act(json!({"name": "set_view", "view": "log"}))
         .unwrap();
+    // p, still connected, shows the view it had: its connection is only
+    // shown again. A new connection to it opens in the view chosen last.
     deck.open("local", "p");
-    assert_eq!(deck.data()["session"]["view"], "log");
+    assert_eq!(deck.data()["session"]["view"], "screen");
+    deck.act(json!({"name": "set_view", "view": "log"}))
+        .unwrap();
+    deck.act(json!({"name": "set_view", "view": "screen"}))
+        .unwrap();
+    deck.open("local", "q");
+    deck.act(json!({"name": "reconnect"})).unwrap();
+    assert_eq!(deck.data()["session"]["view"], "screen");
 }
 
 #[test]
@@ -3705,7 +3749,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         // `result`, for images).
         futures::executor::block_on(deck.h.call(Method::Uses(DataUses::NONE))).unwrap();
         step(&deck, &mut rx, &mut client, move |e| {
-            e.apply_updates(vec![Update::Tail {
+            e.apply_shown(vec![Update::Tail {
                 start,
                 output_bytes: start,
             }])
@@ -3713,7 +3757,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         for f in late {
             let (bytes, start, end) = (f.bytes.clone(), f.start, f.end);
             step(&deck, &mut rx, &mut client, move |e| {
-                e.apply_updates(vec![Update::Frame { bytes, start, end }])
+                e.apply_shown(vec![Update::Frame { bytes, start, end }])
             });
         }
         // The subscriber's copy: its client reads none of them.
@@ -3743,7 +3787,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         // Load earlier: rebuilt from the raw lines, as from parsed lines.
         let earlier = early.to_vec();
         step(&deck, &mut rx, &mut client, move |e| {
-            e.prepend_history(earlier, 0)
+            e.prepend_shown(earlier, 0)
         });
         // The records a transcript omits change nothing, not even the key
         // source: the history does not keep them.
@@ -3781,7 +3825,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
             .flat_map(|f| f.bytes.iter().copied().chain(*b"\n"))
             .collect();
         assert!(deck.h.with(move |e| {
-            let open = e.open.as_ref().unwrap();
+            let open = e.shown_conn().unwrap();
             // The history keeps what a rebuild needs, no more.
             open.transcript == parsed
                 && open
@@ -3790,7 +3834,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         }));
         // Items change in place (settle), the filter and the list change.
         step(&deck, &mut rx, &mut client, |e| {
-            e.open.as_mut().unwrap().transcript.settle()
+            e.shown_conn_mut().unwrap().transcript.settle()
         });
         // The open session's row gets a title; a row Stop waits for its
         // confirmation, then is dropped.
@@ -3827,7 +3871,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         step(&deck, &mut rx, &mut client, |e| {
             e.clients.insert(0, DataUses::NONE);
         });
-        step(&deck, &mut rx, &mut client, |e| e.close_session());
+        step(&deck, &mut rx, &mut client, |e| e.close_shown());
     }
 }
 
@@ -3856,7 +3900,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
         let session = item_ref(row);
         step(&deck, rx, client, move |e| {
             e.open_session(session);
-            e.close_session();
+            e.close_shown();
         });
     };
 
@@ -3864,7 +3908,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     let process = row_by_kind(&deck.data(), "process", true);
     open(&process, &mut client, &mut rx);
     step(&deck, &mut rx, &mut client, |e| {
-        e.apply_updates(vec![
+        e.apply_shown(vec![
             Update::Tail {
                 start: 0,
                 output_bytes: 8,
@@ -3878,7 +3922,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     });
     assert_eq!(deck.data()["log"]["lines"], json!([]), "still reading");
     step(&deck, &mut rx, &mut client, |e| {
-        e.apply_updates(vec![
+        e.apply_shown(vec![
             Update::LogLine {
                 text: "two".into(),
                 start: 4,
@@ -3895,13 +3939,13 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     )
     .unwrap();
     step(&deck, &mut rx, &mut client, move |e| {
-        if let Some(Body::Process(p)) = e.open.as_mut().map(|o| &mut o.body) {
+        if let Some(Body::Process(p)) = e.shown_conn_mut().map(|o| &mut o.body) {
             p.screen = Some(screenshot);
         }
     });
     assert_eq!(deck.data()["screen"]["loaded"], true);
     step(&deck, &mut rx, &mut client, |e| {
-        if let Some(Body::Process(p)) = e.open.as_mut().map(|o| &mut o.body) {
+        if let Some(Body::Process(p)) = e.shown_conn_mut().map(|o| &mut o.body) {
             p.screen_error = Some("screenshot failed".into());
         }
     });
@@ -3909,7 +3953,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
         e.set_view(View::Log).unwrap()
     });
     step(&deck, &mut rx, &mut client, |e| {
-        e.apply_updates(vec![Update::State(ConnState::Exited(SessionStatus {
+        e.apply_shown(vec![Update::State(ConnState::Exited(SessionStatus {
             state: SessionState::Stopped("exited".into()),
             output_bytes: 8,
             exit_code: Some(0),
@@ -3949,7 +3993,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     let frames = Framer::new(0).push(SESSION_FIXTURES[0].1);
     let start = frames[frames.len() / 2].start;
     step(&deck, &mut rx, &mut client, move |e| {
-        e.apply_updates(vec![Update::Tail {
+        e.apply_shown(vec![Update::Tail {
             start,
             output_bytes: start,
         }])
@@ -3957,7 +4001,7 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     for f in frames.iter().skip(frames.len() / 2).take(20) {
         let (bytes, start, end) = (f.bytes.clone(), f.start, f.end);
         step(&deck, &mut rx, &mut client, move |e| {
-            e.apply_updates(vec![Update::Frame { bytes, start, end }])
+            e.apply_shown(vec![Update::Frame { bytes, start, end }])
         });
     }
     assert_eq!(deck.data()["current"]["items"][0]["kind"], "earlier");
@@ -3973,13 +4017,13 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
                 child: false,
             },
         );
-        e.close_session();
+        e.close_shown();
     });
     step(&deck, &mut rx, &mut client, |e| {
-        e.apply_updates(vec![Update::Synced, line(json!({"type": "agent_start"}))])
+        e.apply_shown(vec![Update::Synced, line(json!({"type": "agent_start"}))])
     });
     assert_eq!(deck.data()["session"]["connected"], true);
-    step(&deck, &mut rx, &mut client, |e| e.close_session());
+    step(&deck, &mut rx, &mut client, |e| e.close_shown());
 }
 
 /// A transport with `babysit events`: the test feeds each host's stream,
@@ -4185,6 +4229,7 @@ fn session_rows_follow_the_reported_activity() {
             &call(Method::State {
                 uses: None,
                 min_rev: None,
+                session: None,
             })["value"],
         ) == Some((json!("busy"), json!(true)))
     });
@@ -4203,6 +4248,7 @@ fn session_rows_follow_the_reported_activity() {
                 &call(Method::State {
                     uses: None,
                     min_rev: None,
+                    session: None,
                 })["value"],
             ) == Some(want.clone())
         });
@@ -4561,6 +4607,7 @@ fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
                 Method::State {
                     uses: None,
                     min_rev: None,
+                    session: None,
                 },
             )["value"],
         )
@@ -4593,7 +4640,8 @@ fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
             &h,
             Method::State {
                 uses: None,
-                min_rev: None
+                min_rev: None,
+                session: None,
             }
         )["value"]["session"]["id"],
         "s"
@@ -4613,7 +4661,8 @@ fn a_restored_session_missing_from_the_stream_gets_its_ended_row() {
             &h,
             Method::State {
                 uses: None,
-                min_rev: None
+                min_rev: None,
+                session: None,
             }
         )["value"]["session"]["id"],
         "s"
@@ -4884,10 +4933,11 @@ fn session_actions_must_name_the_open_session() {
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
     deck.inject(vec![Update::Synced, line(json!({"type": "agent_start"}))]);
+    // Only the display's actions; the others run against the session they
+    // name (see `background_connections_take_session_actions`).
     for a in [
-        json!({"name": "abort", "host": "local", "id": "s2"}),
-        json!({"name": "send_rpc", "host": "local", "id": "s2", "rpc": {"type": "get_state"}}),
         json!({"name": "set_view", "host": "local", "id": "s2", "view": "transcript"}),
+        json!({"name": "go_back", "host": "local", "id": "s2"}),
         json!({"name": "load_earlier", "host": "ts://h1", "id": "s1"}),
     ] {
         let e = deck.act(a.clone()).unwrap_err();
@@ -5115,7 +5165,7 @@ fn this_machines_tailnet_host_is_local() {
     // In one go: the wait for a row of `ts://me/s2` would end in time.
     deck.h.with(|e| {
         e.open_link(SessionRef::new("ts://me", "s2"), None);
-        assert!(e.open.is_none(), "waits for the row");
+        assert!(e.shown_conn().is_none(), "waits for the row");
         e.set_this_host("ts://me".into());
     });
     wait_open(&deck, "local", "s2");
@@ -5269,7 +5319,7 @@ fn a_link_opens_a_session_that_ended_before_the_list_window() {
     assert_eq!(d["session"]["writable"], false);
     assert!(
         deck.h
-            .with(|e| e.open.as_ref().is_some_and(|o| !o.conn.control))
+            .with(|e| e.shown_conn().is_some_and(|o| !o.conn.control))
     );
     assert_eq!(d["session"]["title"], "an old task");
     assert_eq!(d["deck"]["notices"][0], Value::Null);
@@ -5279,8 +5329,13 @@ fn a_link_opens_a_session_that_ended_before_the_list_window() {
     assert!(!sessions(&d).iter().any(|r| r["id"] == "old"));
     assert!(!deck.h.with(|e| e.header().listed).contains(&old));
 
+    // Its looked-up row serves it while it is connected, and goes with
+    // its connection.
     deck.open("ts://h1", "r1");
-    assert!(deck.h.with(|e| e.list.looked_up.is_none()));
+    assert!(deck.h.with(move |e| e.list.looked_up.contains_key(&old)));
+    wait_for("the idle connection to go", || {
+        deck.h.with(|e| e.list.looked_up.is_empty())
+    });
 }
 
 /// A link to such a session whose host's full list cannot be read is not
@@ -5528,7 +5583,7 @@ fn live_lines_past_the_bound_keep_the_view_where_it_was() {
         assert_eq!(new_row - old_row, moved);
     }
     assert!(deck.h.with(|e| {
-        let r = e.open.as_ref().unwrap().replay().unwrap();
+        let r = e.shown_conn().unwrap().replay().unwrap();
         r.history.bytes.len() <= super::open::HISTORY_MAX_BYTES && r.from.is_some()
     }));
 }
@@ -5830,6 +5885,10 @@ fn sync_s1_then_open_s2(deck: &Deck, before: Vec<u8>) -> u64 {
 fn switching_back_shows_the_kept_transcript_and_resumes_it() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
+    // About a connection that went while not shown (its dialogs, kept
+    // transcript or mirror come back): a session switched away from goes
+    // at once, as after its idle time, without the test waiting it out.
+    deck.drop_left();
     let a = SessionRef::new("local", "s1");
     let offset = sync_s1_then_open_s2(&deck, user_rec("before"));
     // The session goes on while another one is shown.
@@ -5906,6 +5965,10 @@ fn switching_back_starts_over_when_the_kept_transcript_cannot_resume() {
     for (case, change) in cases {
         let fake = Fake::new();
         let deck = Deck::new(&fake);
+        // About a connection that went while not shown (its dialogs, kept
+        // transcript or mirror come back): a session switched away from goes
+        // at once, as after its idle time, without the test waiting it out.
+        deck.drop_left();
         sync_s1_then_open_s2(&deck, user_rec("before"));
         change(&fake);
         // The engine has the row as it is now.
@@ -6422,9 +6485,9 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     // The clock publishes it again only when it reads differently.
     let (texts, patches) = deck.h.with(|e| {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        e.subscribe(0, tx);
+        e.subscribe(0, tx, None);
         let now = e.clock;
-        e.open.as_mut().unwrap().seen.set_at(now - 58);
+        e.shown_conn_mut().unwrap().seen.set_at(now - 58);
         e.mark();
         e.publish();
         while rx.try_recv().is_ok() {}
@@ -6467,7 +6530,7 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     deck.inject(vec![Update::State(ConnState::Reconnecting { offset: 0 })]);
     deck.h.with(|e| {
         let at = e.clock - 120;
-        e.open.as_mut().unwrap().seen.set_at(at);
+        e.shown_conn_mut().unwrap().seen.set_at(at);
     });
     assert_eq!(stale(&deck.data()), "updated 2 min ago");
     deck.inject(vec![Update::State(ConnState::Exited(SessionStatus {
@@ -6486,6 +6549,10 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
 fn a_kept_transcript_is_as_old_as_when_it_was_left() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
+    // About a connection that went while not shown (its dialogs, kept
+    // transcript or mirror come back): a session switched away from goes
+    // at once, as after its idle time, without the test waiting it out.
+    deck.drop_left();
     deck.open("local", "s1");
     deck.inject(vec![
         Update::Window {
@@ -6497,7 +6564,7 @@ fn a_kept_transcript_is_as_old_as_when_it_was_left() {
     ]);
     let left = deck.h.with(|e| {
         let at = e.clock - 600;
-        e.open.as_mut().unwrap().seen.set_at(at);
+        e.shown_conn_mut().unwrap().seen.set_at(at);
         at
     });
     deck.open("local", "s2");
@@ -6506,7 +6573,7 @@ fn a_kept_transcript_is_as_old_as_when_it_was_left() {
     let d = deck.data();
     assert_eq!(d["session"]["status"], "reconnecting");
     assert_eq!(
-        deck.h.with(|e| e.open.as_ref().unwrap().seen.at()),
+        deck.h.with(|e| e.shown_conn().unwrap().seen.at()),
         Some(left)
     );
     assert_eq!(d["session"]["stale_text"], "updated 10 min ago");
@@ -6707,8 +6774,10 @@ fn a_deck_session_opens_from_the_end_of_its_output_and_loads_earlier() {
     let keys: HashSet<String> = items.iter().map(|i| i["key"].to_string()).collect();
     assert_eq!(keys.len(), items.len());
 
-    // Switched away and back: the kept transcript, from where it starts.
+    // Switched away until its connection went, and back: the kept
+    // transcript, from where it starts.
     deck.open("local", "s2");
+    deck.wait_gone("local", "s1");
     deck.open("local", "s1");
     let d = deck.wait_data("resumed", |d| d["session"]["status"] == "live");
     assert!(d["current"]["items"].to_string().contains("line 0000"));
@@ -6737,7 +6806,7 @@ fn a_resumed_deck_transcript_loads_earlier_output() {
     deck.wait_data("dialogs reported", |d| d["session"]["status"] == "live");
     deck.wait("the dialogs", |_| {
         deck.h.with(|e| {
-            e.open.as_ref().is_some_and(|o| {
+            e.shown_conn().is_some_and(|o| {
                 matches!(
                     o.body,
                     Body::Deck {
@@ -6869,7 +6938,7 @@ fn a_process_log_loads_earlier_output_and_keeps_its_end() {
     // Past the bound: the first lines go, and the row comes back.
     let count = lines.len();
     deck.h.with(|e| {
-        let p = match &mut e.open.as_mut().unwrap().body {
+        let p = match &mut e.shown_conn_mut().unwrap().body {
             Body::Process(p) => p,
             _ => unreachable!(),
         };
@@ -6923,7 +6992,7 @@ fn a_new_window_answers_a_load_earlier_in_flight() {
     let in_flight = deck.h.action(action);
     deck.wait("the earlier read", |_| reads() > before);
     deck.h.with(|e| {
-        e.apply_updates(vec![Update::Window {
+        e.apply_shown(vec![Update::Window {
             frames: Vec::new(),
             from: 10,
         }])
@@ -6931,7 +7000,7 @@ fn a_new_window_answers_a_load_earlier_in_flight() {
     assert!(futures::executor::block_on(in_flight).is_ok());
     assert!(
         deck.h
-            .with(|e| e.open.as_ref().unwrap().replay().unwrap().loading.is_none())
+            .with(|e| e.shown_conn().unwrap().replay().unwrap().loading.is_none())
     );
 }
 
@@ -7026,14 +7095,14 @@ fn outbox_prompts_are_expected_again_when_the_driver_starts_over() {
     let d = deck.wait_data("the entry", |d| !outbox(d).is_empty());
     let key = outbox(&d)[0]["key"].as_str().unwrap().to_owned();
     let (forgot, expected) = deck.h.with(move |e| {
-        let Some(Body::Deck { controller, .. }) = e.open.as_ref().map(|o| &o.body) else {
+        let Some(Body::Deck { controller, .. }) = e.shown_conn().map(|o| &o.body) else {
             panic!("a deck session")
         };
         let crate::agent::Controller::Pi(sync) = controller.clone();
         // What the driver does when it starts over, then reports.
         sync.borrow_mut().resync();
         let forgot = !sync.borrow().is_ours(&key);
-        e.apply_updates(vec![Update::State(ConnState::Connecting)]);
+        e.apply_shown(vec![Update::State(ConnState::Connecting)]);
         let expected = sync.borrow().is_ours(&key);
         (forgot, expected)
     });
@@ -7511,7 +7580,8 @@ fn dialog_answers_go_through_the_outbox() {
 }
 
 /// Entries go on being sent when another session is opened; a written
-/// prompt of a session that is not open leaves (its response is not seen).
+/// prompt of a session whose connection went leaves (its response is not
+/// seen).
 #[test]
 fn delivery_goes_on_in_other_sessions() {
     let fake = Fake::new();
@@ -7526,6 +7596,10 @@ fn delivery_goes_on_in_other_sessions() {
         fake.keyed.lock().unwrap().calls[0].0,
         SessionRef::new("local", "s1")
     );
+    // s1, connected in the background, waits for its response; once its
+    // connection goes, the entry leaves.
+    assert_eq!(deck.h.with(|e| e.outbox.entries.len()), 1);
+    deck.wait_gone("local", "s1");
     assert!(deck.h.with(|e| e.outbox.entries.is_empty()));
 }
 
@@ -7710,7 +7784,7 @@ fn outbox_entries_survive_a_restart_and_are_written_once() {
     assert_eq!(d["session"]["writable"], false);
     assert!(
         deck.h
-            .with(|e| e.open.as_ref().is_some_and(|o| !o.conn.control))
+            .with(|e| e.shown_conn().is_some_and(|o| !o.conn.control))
     );
     let items = outbox(&d);
     assert_eq!(items.len(), 2);
@@ -7763,6 +7837,8 @@ fn dialog_state_survives_a_restart() {
             && dialog_item(d, "asked")["pending"] == false
     });
     deck.open("local", "s2");
+    // Its connection went (after its idle time): its dialogs are kept.
+    deck.wait_gone("local", "s1");
     let s1 = SessionRef::new("local", "s1");
     let waiting = {
         let s1 = s1.clone();
@@ -8059,8 +8135,7 @@ fn a_stored_session_the_list_no_longer_has_is_only_read() {
     let d = deck.data();
     assert_eq!(d["actions"]["send_prompt"]["enabled"], false);
     assert!(deck.h.with(|e| {
-        e.open
-            .as_ref()
+        e.shown_conn()
             .is_some_and(|o| !o.conn.control && !o.unconfirmed)
     }));
     assert!(!fake.log(|l| l.attaches.contains(&s9)));
@@ -8406,7 +8481,7 @@ fn an_ended_session_restored_at_launch_keeps_its_row_and_mirror() {
         }));
         assert!(
             deck.h
-                .with(|e| e.open.as_ref().is_some_and(|o| !o.unconfirmed))
+                .with(|e| e.shown_conn().is_some_and(|o| !o.unconfirmed))
         );
         stop(deck, &dir);
         assert_eq!(
@@ -8455,7 +8530,7 @@ fn an_older_session_restored_at_launch_is_looked_up_and_keeps_its_mirror() {
     assert_eq!(deck.data()["session"]["id"], "r1");
     fake.release_events();
     wait_for("its row from the full list", || {
-        deck.h.with(|e| e.list.looked_up.is_some())
+        deck.h.with(|e| !e.list.looked_up.is_empty())
     });
     std::thread::sleep(Duration::from_millis(50));
     let d = deck.data();
@@ -8464,7 +8539,7 @@ fn an_older_session_restored_at_launch_is_looked_up_and_keeps_its_mirror() {
     assert!(fake.log(|l| l.full_lists) >= 1);
     assert!(
         deck.h
-            .with(|e| e.open.as_ref().is_some_and(|o| !o.unconfirmed))
+            .with(|e| e.shown_conn().is_some_and(|o| !o.unconfirmed))
     );
     stop(deck, &dir);
     assert_eq!(mirror_started_at(&dir, "local", "r1"), start);
@@ -9005,7 +9080,7 @@ fn a_deck_mirror_too_far_behind_is_replaced_by_a_new_window() {
     assert!(writes_of(&fake, "get_messages").is_empty());
     deck.wait("the dialogs reported", |_| {
         deck.h.with(|e| {
-            e.open.as_ref().is_some_and(|o| {
+            e.shown_conn().is_some_and(|o| {
                 matches!(
                     o.body,
                     Body::Deck {
@@ -9149,6 +9224,10 @@ fn sessions_switched_away_from_come_back_from_their_mirrors() {
     let out = message_line("user", "replayed");
     fake.set_output(&r1, out.clone());
     let deck = with_store(&fake, &dir);
+    // About a connection that went while not shown (its dialogs, kept
+    // transcript or mirror come back): a session switched away from goes
+    // at once, as after its idle time, without the test waiting it out.
+    deck.drop_left();
     deck.wait_data("the list", |d| d["deck"]["list_loaded"] == true);
     let mut shown = Vec::new();
     for id in ["s1", "s2", "s3"] {
@@ -9280,12 +9359,12 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
     assert!(fake.log(|l| l.attaches.is_empty()));
     assert_eq!(
         deck.h
-            .with(|e| e.open.as_ref().map(|o| (o.conn.control, o.conn.keyed))),
+            .with(|e| e.shown_conn().map(|o| (o.conn.control, o.conn.keyed))),
         Some((false, true))
     );
     assert!(
         deck.h
-            .with(|e| matches!(e.open.as_ref().map(|o| &o.body), Some(Body::Replay(_))))
+            .with(|e| matches!(e.shown_conn().map(|o| &o.body), Some(Body::Replay(_))))
     );
 
     // A prompt goes through the outbox, as a user message, and leaves it
@@ -9839,14 +9918,12 @@ fn a_prompt_goes_to_a_session_that_is_not_open() {
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["message"], "hello s2");
     assert_eq!(prompts[0]["streamingBehavior"], "steer");
-    // Written: it leaves (no answer of pi is read for s2).
-    deck.wait_data("the entry left", |d| d["outbox"] == json!([]));
+    // Through s2's connection, made in the background: s1 stays shown.
     assert_eq!(deck.data()["session"]["id"], "s1");
-    // Nothing attached to s2.
-    assert!(
-        fake.log(|l| l.attaches.iter().all(|s| s.id != "s2")),
-        "s2 attached"
-    );
+    assert!(deck.h.with(|e| {
+        let s = SessionRef::new("local", "s2");
+        e.is_connected(&s) && !e.is_shown(&s)
+    }));
 }
 
 /// What a session that is not open does not take is refused, saying why;
@@ -9869,25 +9946,17 @@ fn a_prompt_to_a_session_that_is_not_open_is_refused_by_its_row() {
         )
         .unwrap_err()
     };
+    // Not listed: no connection.
     let e = prompt("nope", "hi");
-    assert_eq!(
-        e,
-        "nope on local is not in the session list: prompt not sent"
-    );
-    let e = prompt("c2", "hi");
-    assert!(e.starts_with("c2 on local is read-only"), "{e}");
-    assert!(e.ends_with("prompt not sent"), "{e}");
-    let e = prompt("p1", "hi");
-    assert!(e.starts_with("p1 on local is read-only (process)"), "{e}");
-    let e = prompt("s3", "hi");
-    assert!(e.starts_with("s3 on local ended"), "{e}");
-    let e = prompt("s2", &"x".repeat(101 * 1024));
-    assert!(e.contains("too long for a session that is not open"), "{e}");
-    // Each a warning, without the agent's info notice.
-    let d = deck.data();
-    assert_eq!(d["deck"]["notices"][0]["text"], e);
-    assert_eq!(d["deck"]["notices"][0]["level"], "warning");
-    assert_eq!(d["outbox"], json!([]));
+    assert_eq!(e, "nope on local is not in the session list");
+    // Read-only and ended sessions: refused by the guard, against their
+    // connection, as the shown session's would be.
+    for id in ["c2", "p1", "s3"] {
+        let e = prompt(id, "hi");
+        assert!(e.contains("not sent"), "{id}: {e}");
+    }
+    assert_eq!(deck.data()["outbox"], json!([]));
+    assert_eq!(deck.data()["session"]["id"], "s1");
     // A controlled Claude session takes it, in its own format.
     deck.act_as(
         "lead",
@@ -9901,19 +9970,6 @@ fn a_prompt_to_a_session_that_is_not_open_is_refused_by_its_row() {
                 .any(|(s, v)| s.id == "c1" && *v == claude_prompt("to claude"))
         })
     });
-    // The live commands and the others of the open session are refused
-    // for another one, as before.
-    for a in [
-        json!({"name": "abort", "host": "local", "id": "s2"}),
-        json!({"name": "dequeue", "host": "local", "id": "s2"}),
-        json!({"name": "set_model", "host": "local", "id": "s2", "value": "x"}),
-        json!({"name": "set_thinking", "host": "local", "id": "s2", "value": "x"}),
-        json!({"name": "send_rpc", "host": "local", "id": "s2", "rpc": {"type": "get_state"}}),
-        json!({"name": "load_earlier", "host": "local", "id": "s2"}),
-    ] {
-        let e = deck.act_as("lead", a.clone()).unwrap_err();
-        assert!(e.contains("is not the open session"), "{a}: {e}");
-    }
     assert_eq!(deck.data()["session"]["id"], "s1");
 
     // An engine that only observes refuses it too.
@@ -9952,10 +10008,11 @@ fn outbox_entries_of_a_session_that_is_not_open_cancel_and_retry() {
         deck.act(a)
     };
     // Nothing to cancel or retry yet.
+    // (The guards of the outbox's actions, against s2's connection.)
     let e = on_s2("cancel_outbox", json!({"key": "k"})).unwrap_err();
-    assert_eq!(e, "cancel_outbox: the outbox has nothing for s2 on local");
+    assert!(e.starts_with("cancel_outbox"), "{e}");
     let e = on_s2("retry_outbox", json!({"key": "k"})).unwrap_err();
-    assert_eq!(e, "retry_outbox: no message to s2 on local failed");
+    assert!(e.starts_with("retry_outbox"), "{e}");
     // The first send may have been partly written: it fails, holding the
     // second.
     fake.script(&[SendHow::Maybe]);
@@ -10002,8 +10059,268 @@ fn every_sessions_outbox_only_for_clients_that_read_it() {
     let none = futures::executor::block_on(deck.h.call(Method::State {
         uses: Some(crate::ui::DataUses::NONE),
         min_rev: None,
+        session: None,
     }))
     .unwrap();
     assert_eq!(none["value"]["outbox"], Value::Null);
     fake.hold_sends(false);
+}
+
+// -- Background connections ---------------------------------------------------
+
+impl Deck {
+    /// `$` with the fields of one session speaking of `host/id`.
+    fn data_of(&self, host: &str, id: &str) -> Result<Value, String> {
+        let r = futures::executor::block_on(self.h.call(Method::State {
+            uses: None,
+            min_rev: None,
+            session: Some(SessionRef::new(host, id)),
+        }))?;
+        Ok(r["value"].clone())
+    }
+    /// Applies `updates` to `host/id`'s connection, shown or not.
+    fn inject_to(&self, host: &str, id: &str, updates: Vec<Update>) {
+        let s = SessionRef::new(host, id);
+        self.h.with(move |e| e.apply_updates(&s, updates));
+    }
+    fn background(&self) -> Vec<SessionRef> {
+        let mut v = self
+            .h
+            .with(|e| e.background_refs().cloned().collect::<Vec<_>>());
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        v
+    }
+}
+
+/// A read naming a session that is not shown connects it in the
+/// background and speaks of it; the shown session, its transcript and the
+/// selection stay.
+#[test]
+fn a_read_names_a_session_that_is_not_shown() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let before = deck.data();
+    let d = deck.data_of("local", "s2").unwrap();
+    assert_eq!(d["session"]["id"], "s2");
+    assert_eq!(d["session"]["open"], true);
+    // The rest is the shown session's world.
+    assert_eq!(d["sessions"], before["sessions"]);
+    let after = deck.data();
+    assert_eq!(after["session"]["id"], "s1");
+    assert_eq!(after["current"]["items"], before["current"]["items"]);
+    assert_eq!(deck.background(), vec![SessionRef::new("local", "s2")]);
+    // Naming the shown session reads as without one.
+    let d = deck.data_of("local", "s1").unwrap();
+    assert_eq!(d["session"]["id"], "s1");
+    // A session no row has is not connected.
+    let e = deck.data_of("local", "nope").unwrap_err();
+    assert_eq!(e, "nope on local is not in the session list");
+}
+
+/// Each session action runs against the connection of the session it
+/// names, with its guard: success, the guard's refusal, and an agent's
+/// notice naming the session; the shown session stays.
+#[test]
+fn background_connections_take_session_actions() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.inject(vec![Update::Synced, line(json!({"type": "agent_start"}))]);
+    let before = deck.data();
+    // Connected, then synced with a run going.
+    deck.data_of("local", "s2").unwrap();
+    deck.inject_to(
+        "local",
+        "s2",
+        vec![
+            Update::Window {
+                frames: Vec::new(),
+                from: 0,
+            },
+            Update::Synced,
+            scanned(vec![], &[], true),
+            line(json!({"type": "agent_start"})),
+        ],
+    );
+    let d = deck.data_of("local", "s2").unwrap();
+    assert_eq!(d["actions"]["abort"]["enabled"], true, "{d:#}");
+    // The shown session's guard says what it says for s1.
+    assert_eq!(deck.data()["actions"], before["actions"]);
+    deck.act_as(
+        "lead",
+        json!({"name": "abort", "host": "local", "id": "s2"}),
+    )
+    .unwrap();
+    let aborts: Vec<SessionRef> = fake.log(|l| {
+        l.writes
+            .iter()
+            .filter(|(_, v)| v["type"] == "abort")
+            .map(|(s, _)| s.clone())
+            .collect()
+    });
+    assert_eq!(aborts, vec![SessionRef::new("local", "s2")]);
+    let d = deck.data();
+    assert_eq!(
+        d["deck"]["notices"][0]["text"],
+        "lead: interrupted s2 on local"
+    );
+    assert_eq!(d["session"]["id"], "s1");
+    assert_eq!(d["current"]["items"], before["current"]["items"]);
+    // Its guard refuses what s2 does not take: a model it does not offer
+    // (none offered: the live path refuses it as for the shown session).
+    for a in [
+        json!({"name": "set_model", "host": "local", "id": "s2", "value": "nope/x"}),
+        json!({"name": "answer_dialog", "host": "local", "id": "s2",
+            "request_id": "none", "answer": {"confirmed": true}}),
+        json!({"name": "cancel_outbox", "host": "local", "id": "s2", "key": "k"}),
+    ] {
+        let e = deck.act(a.clone()).unwrap_err();
+        assert!(!e.contains("not the open session"), "{a}: {e}");
+    }
+    // A send_rpc goes to s2.
+    deck.act(json!({"name": "send_rpc", "host": "local", "id": "s2",
+        "rpc": {"type": "get_state"}}))
+        .unwrap();
+    assert!(fake.log(|l| {
+        l.writes
+            .iter()
+            .any(|(s, v)| s.id == "s2" && v["type"] == "get_state")
+    }));
+    assert_eq!(deck.data()["session"]["id"], "s1");
+}
+
+/// Showing a session connected in the background only moves it: no new
+/// driver; the session shown before stays connected in the background.
+#[test]
+fn showing_a_background_session_promotes_its_connection() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.data_of("local", "s2").unwrap();
+    let attaches = fake.log(|l| l.attaches.len());
+    deck.act(json!({"name": "open_session", "host": "local", "id": "s2"}))
+        .unwrap();
+    let d = deck.wait_data("s2 shown", |d| d["session"]["id"] == "s2");
+    assert_eq!(d["session"]["open"], true);
+    assert_eq!(fake.log(|l| l.attaches.len()), attaches);
+    assert_eq!(deck.background(), vec![SessionRef::new("local", "s1")]);
+    assert_eq!(deck.driver_session(), Some(SessionRef::new("local", "s2")));
+}
+
+/// A background connection nothing names goes after its idle time; one a
+/// subscription names stays.
+#[test]
+fn idle_background_connections_go() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.data_of("local", "s2").unwrap();
+    let rx = deck.h.subscribe_to(Some(SessionRef::new("local", "s2")));
+    std::thread::sleep(super::conns::BACKGROUND_IDLE * 2);
+    assert_eq!(deck.background(), vec![SessionRef::new("local", "s2")]);
+    drop(rx);
+    // The subscription's end is seen on the next publish.
+    deck.inject(vec![line(json!({"type": "agent_start"}))]);
+    wait_for("the idle connection to go", || deck.background().is_empty());
+    assert_eq!(deck.data()["session"]["id"], "s1");
+}
+
+/// At most `MAX_BACKGROUND` background connections: the least recently
+/// used go first.
+#[test]
+fn background_connections_are_capped() {
+    let fake = Fake::new();
+    let n = super::conns::MAX_BACKGROUND + 2;
+    for i in 0..n {
+        fake.put_row(
+            json!({"id": format!("b{i:02}"), "host": "local", "state": "running",
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]}),
+        );
+    }
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    deck.open("local", "s1");
+    // Connected one after the other at once (a read waits for each).
+    for i in 0..n {
+        let s = SessionRef::new("local", format!("b{i:02}"));
+        deck.h.with(move |e| e.connect(&s)).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let bg = deck.background();
+    assert_eq!(bg.len(), super::conns::MAX_BACKGROUND);
+    // The first two went.
+    assert_eq!(bg[0].id, "b02");
+}
+
+/// A dialog in a background session makes its row need attention.
+#[test]
+fn a_dialog_in_a_background_session_needs_attention() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.data_of("local", "s2").unwrap();
+    deck.inject_to(
+        "local",
+        "s2",
+        vec![
+            Update::Window {
+                frames: Vec::new(),
+                from: 0,
+            },
+            Update::Synced,
+            scanned(vec![], &[], true),
+            line(json!({"type": "agent_start"})),
+            dialog_request("q", "confirm", json!({})),
+        ],
+    );
+    let d = deck.wait_data("attention", |d| {
+        row(d, "local", "s2")["needs_attention"] == true
+    });
+    assert_eq!(d["session"]["needs_attention"], false);
+    assert_eq!(d["session"]["id"], "s1");
+}
+
+/// A background session that ends while connected is dropped.
+#[test]
+fn an_ended_background_session_is_dropped() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.data_of("local", "s2").unwrap();
+    assert_eq!(deck.background().len(), 1);
+    deck.inject_to(
+        "local",
+        "s2",
+        vec![Update::State(ConnState::Exited(SessionStatus {
+            state: SessionState::Stopped("exited".into()),
+            exit_code: Some(0),
+            output_bytes: 0,
+        }))],
+    );
+    assert!(deck.background().is_empty());
+    assert_eq!(deck.data()["session"]["id"], "s1");
+}
+
+/// Tests acting on the shown session's connection directly.
+impl Engine {
+    fn shown_ref_for_test(&self) -> SessionRef {
+        self.shown.clone().expect("a shown session")
+    }
+    fn apply_shown(&mut self, updates: Vec<Update>) {
+        let s = self.shown_ref_for_test();
+        self.apply_updates(&s, updates);
+    }
+    fn close_shown(&mut self) {
+        let s = self.shown_ref_for_test();
+        self.close_driver(&s);
+    }
+    fn prepend_shown(&mut self, frames: Vec<crate::framing::Frame>, from: u64) {
+        let s = self.shown_ref_for_test();
+        self.prepend_history(&s, frames, from);
+    }
+    fn answer_shown(&mut self, request_id: String, answer: Answer, reply: Reply) {
+        let s = self.shown_ref_for_test();
+        self.answer_dialog(&s, request_id, answer, reply);
+    }
 }

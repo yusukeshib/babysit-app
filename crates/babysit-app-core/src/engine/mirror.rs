@@ -464,8 +464,8 @@ impl Op {
 pub(super) struct Mirrors {
     /// The mirrors kept, least recently opened first.
     pub(super) entries: Vec<Entry>,
-    /// Records the open session's sources.
-    pub(super) rec: Option<Recorder>,
+    /// Records each connected session's sources, by session.
+    pub(super) recs: HashMap<SessionRef, Recorder>,
     /// File operations for the writer.
     ops: Vec<Op>,
     /// How many operations sent to the writer each file has that are not
@@ -787,10 +787,11 @@ fn frame_payload(bytes: &[u8], start: u64, end: u64) -> Vec<u8> {
 
 /// The positions in `entries` (least recently opened first) to drop so
 /// that at most `max_count` of them, of at most `max_bytes` in all, are
-/// left, the least recently opened first; `open`'s is never dropped.
+/// left, the least recently opened first; those `kept` says are never
+/// dropped (the connected sessions', whose recorders write them).
 pub(super) fn evicted(
     entries: &[Entry],
-    open: Option<&SessionRef>,
+    kept: impl Fn(&SessionRef) -> bool,
     max_count: usize,
     max_bytes: u64,
 ) -> Vec<usize> {
@@ -801,7 +802,7 @@ pub(super) fn evicted(
         if count <= max_count && bytes <= max_bytes {
             break;
         }
-        if Some(&e.session) == open {
+        if kept(&e.session) {
             continue;
         }
         out.push(i);
@@ -969,7 +970,10 @@ impl Engine {
             return;
         }
         self.mirrors.touch(session);
-        self.mirrors.rec = rec;
+        match rec {
+            Some(rec) => self.mirrors.recs.insert(session.clone(), rec),
+            None => self.mirrors.recs.remove(session),
+        };
     }
 
     /// The length of `session`'s mirror file, when it has one.
@@ -980,32 +984,30 @@ impl Engine {
     /// The open session ended (a deck session: it opens as a replay now):
     /// its mirror goes.
     pub(super) fn drop_open_mirror(&mut self, session: &SessionRef) {
-        self.mirrors.rec = None;
+        self.mirrors.recs.remove(session);
         self.mirrors.drop_mirror(session);
         self.store_touched();
     }
 
-    /// The open session is about to be replaced: what its recorder holds
-    /// is handed to the writer, with when its connection was last known to
-    /// work.
-    pub(super) fn mirror_left(&mut self) {
-        self.take_open_mirror(true);
-        self.mirrors.rec = None;
+    /// `session`'s connection is about to go or be replaced: what its
+    /// recorder holds is handed to the writer, with when its connection
+    /// was last known to work.
+    pub(super) fn mirror_left(&mut self, session: &SessionRef) {
+        self.take_mirror(session, true);
+        self.mirrors.recs.remove(session);
         if !self.mirrors.ops.is_empty() {
             self.store_touched();
         }
     }
 
-    /// Hands what the open session's recorder holds to the writer, with
-    /// when its connection was last known to work (only with records,
-    /// unless `seen`: the index is not written again for that alone).
-    fn take_open_mirror(&mut self, seen: bool) {
-        let (Some(rec), Some(open)) = (self.mirrors.rec.as_mut(), self.open.as_ref()) else {
+    /// Hands what `session`'s recorder holds to the writer, with when its
+    /// connection was last known to work (only with records, unless
+    /// `seen`: the index is not written again for that alone).
+    fn take_mirror(&mut self, session: &SessionRef, seen: bool) {
+        let (Some(rec), Some(open)) = (self.mirrors.recs.get_mut(session), self.conns.get(session))
+        else {
             return;
         };
-        if rec.session != open.session {
-            return;
-        }
         let taken = rec.take(&open.transcript, open.conn.offset);
         let session = rec.session.clone();
         let at = open.seen.at();
@@ -1033,8 +1035,13 @@ impl Engine {
 
     /// Drops the least recently opened mirrors beyond the limits.
     fn evict_mirrors(&mut self) {
-        let open = self.current_ref();
-        let drop = evicted(&self.mirrors.entries, open.as_ref(), MAX_MIRRORS, MAX_BYTES);
+        let conns = &self.conns;
+        let drop = evicted(
+            &self.mirrors.entries,
+            |s| conns.contains_key(s),
+            MAX_MIRRORS,
+            MAX_BYTES,
+        );
         for i in drop.into_iter().rev() {
             let e = self.mirrors.entries.remove(i);
             self.mirrors.ops.push(Op::Remove {
@@ -1043,12 +1050,13 @@ impl Engine {
         }
     }
 
-    /// The open session's recorder has something to hand to the writer.
+    /// A connection's recorder has something to hand to the writer.
     pub(super) fn mirror_has_news(&self) -> bool {
-        match (&self.mirrors.rec, &self.open) {
-            (Some(rec), Some(open)) => rec.has_news(open.conn.offset),
-            _ => false,
-        }
+        self.mirrors.recs.iter().any(|(s, rec)| {
+            self.conns
+                .get(s)
+                .is_some_and(|o| rec.has_news(o.conn.offset))
+        })
     }
 
     /// What to write of the mirrors now: the file operations, and the index
@@ -1062,7 +1070,10 @@ impl Engine {
         if self.store.dir().is_none() {
             return (Vec::new(), None);
         }
-        self.take_open_mirror(all);
+        let recorded: Vec<SessionRef> = self.mirrors.recs.keys().cloned().collect();
+        for s in &recorded {
+            self.take_mirror(s, all);
+        }
         let ops = std::mem::take(&mut self.mirrors.ops);
         let index = self.mirrors.index_bytes();
         let index = (written != Some(index.as_slice())).then_some(index);
@@ -1106,11 +1117,11 @@ impl Engine {
         for s in &failed {
             self.mirrors.drop_mirror(s);
         }
-        if let Some(rec) = self.mirrors.rec.as_mut()
-            && names.contains(&file_name(&rec.session))
-        {
-            rec.state = RecState::Off;
-            rec.pending.clear();
+        for rec in self.mirrors.recs.values_mut() {
+            if names.contains(&file_name(&rec.session)) {
+                rec.state = RecState::Off;
+                rec.pending.clear();
+            }
         }
     }
 }
@@ -1617,16 +1628,16 @@ mod tests {
     #[test]
     fn the_least_recently_opened_go_first_but_never_the_open_one() {
         let entries: Vec<Entry> = (0..5).map(|i| entry(i, 10)).collect();
-        assert!(evicted(&entries, None, 5, 50).is_empty());
+        assert!(evicted(&entries, |_| false, 5, 50).is_empty());
         // By count.
-        assert_eq!(evicted(&entries, None, 3, 1000), vec![0, 1]);
+        assert_eq!(evicted(&entries, |_| false, 3, 1000), vec![0, 1]);
         // By bytes.
-        assert_eq!(evicted(&entries, None, 10, 25), vec![0, 1, 2]);
+        assert_eq!(evicted(&entries, |_| false, 10, 25), vec![0, 1, 2]);
         // The open session is kept, even when it is the least recent.
-        assert_eq!(evicted(&entries, Some(&s(0)), 3, 1000), vec![1, 2]);
+        assert_eq!(evicted(&entries, |x| *x == s(0), 3, 1000), vec![1, 2]);
         // One open mirror over the limit stays alone.
         let big = vec![entry(0, 500), entry(1, 10)];
-        assert_eq!(evicted(&big, Some(&s(0)), 20, 100), vec![1]);
+        assert_eq!(evicted(&big, |x| *x == s(0), 20, 100), vec![1]);
     }
 
     #[test]

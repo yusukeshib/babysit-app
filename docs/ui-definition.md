@@ -116,11 +116,16 @@ refused.
   request."
 - **Needs attention**: `$.session.needs_attention` is true while the open
   session is connected and a dialog in it is pending; a session row's
-  `needs_attention` is that for the open session, and stays for a running
+  `needs_attention` is that for the open session and for each session
+  connected in the background (see Connections in
+  [architecture.md](architecture.md)), and stays for a running
   session left with a dialog pending until the dialog times out or the
   session, opened again, shows its dialogs (the session list does not say whether a
   session waits, so a dialog asked in a session the app has not opened
-  since does not show). The default sidebar shows an orange dot.
+  since does not show). The default sidebar shows an orange dot. A
+  client reading `$` with a `session` (see [control.md](control.md))
+  gets `$.session`, `$.current`, `$.actions`, `$.log` and `$.screen` of
+  that session; the window always reads the open session's.
 - **Wrapping rows**: a `row` with `"wrap": true` puts children that do
   not fit on further lines, as inline blocks in text (`gap` spaces them
   both ways). The default dialog template lays out a select's options so.

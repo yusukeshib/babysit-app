@@ -44,22 +44,27 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   result is `{app_version, protocol}`; another protocol is an error.
 - `action {action: <action>}`: runs an engine action, an object tagged by
   `name` (see `schema` `actions`), exactly as the window's: the same guards
-  (`$.actions`), and actions on the open session name it with `host` and
-  `id` and are refused for another one. The result is the engine's,
+  (`$.actions`). Actions on a session name it with `host` and `id`, shown
+  or not (see Sessions that are not shown). The result is the engine's,
   `{"rev": n, ...}`: revision `n` shows the action's effect.
-  `send_prompt`, `cancel_outbox` and `retry_outbox` also take a session
-  that is not open (see Sessions that are not open).
-- `state {path?: string, min_rev?: n}`: the data model `$` with every field,
-  or the value at `path` (`$`, then `.key` and `[index]` segments, as in UI
-  definitions; a missing value is `null`). With `min_rev`, the answer waits
-  until revision `min_rev` is published. The result is `{rev, value}`: the
-  state now, which shows revision `rev`.
+- `state {path?: string, min_rev?: n, session?: {host, id}}`: the data
+  model `$` with every field, or the value at `path` (`$`, then `.key` and
+  `[index]` segments, as in UI definitions; a missing value is `null`).
+  With `min_rev`, the answer waits until revision `min_rev` is published.
+  The result is `{rev, value}`: the state now, which shows revision `rev`.
+  With `session`, `$.session`, `$.current`, `$.actions`, `$.log` and
+  `$.screen` speak of that session, shown or not (see Sessions that are
+  not shown); `min_rev` does not apply then.
 - `schema {which: "data" | "actions" | "ui"}`: the data model's JSON Schema,
   the actions (`{"schema": <JSON Schema of an action>, "actions": [{name,
   description, args: [{name, required, description, kind}]}]}`, built from
   the engine's actions as `x-actions` is from the definition's), or the UI
   definition schema (`babysit-app schema`).
-- `subscribe {uses?: {...}}`: makes the connection a subscription. After its
+- `subscribe {uses?: {...}, session?: {host, id}}`: makes the connection a
+  subscription; with `session`, its `$` speaks of that session as
+  `state`'s does (whichever session the window shows, then or later),
+  and the app keeps its connection while the subscription lasts (a session that cannot be connected fails the
+  request). After its
   response (`{}`), each line is an event: a snapshot, then patches, as the
   window gets them (`engine::protocol::Event`):
 
@@ -129,36 +134,43 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   app: brings the window forward and, with `session`, opens it as a
   `babysit://` link from outside would (the human's action).
 
-### Sessions that are not open
+### Sessions that are not shown
 
-`send_prompt`, `cancel_outbox` and `retry_outbox` take any session, open
-or not; `rename_session` and `stop_session` always did. The live commands
-(`abort`, `dequeue`, `set_model`, `set_thinking`, `send_rpc`),
-`answer_dialog` and the view's actions (`set_view`, `load_earlier`,
-`go_back`) stay the open session's.
+Every action on a session (`send_prompt`, `abort`, `dequeue`,
+`set_model`, `set_thinking`, `send_rpc`, `answer_dialog`,
+`cancel_outbox`, `retry_outbox`; `rename_session` and `stop_session`
+always did) and every read (`state` and `subscribe` with `session`)
+takes any session, shown or not. Agents should always name the session:
+then a call's result does not depend on what the human has open.
 
-- For the open session, nothing changed: the composer's path, steering,
-  and the outbox entry that leaves once the agent's answer accepts it.
-- For another one, the engine checks that session's list row (the one
-  `$.sessions` is made from), not `$.actions`: it must be listed, be an
-  agent the app controls (not read-only: a process, or an agent behind a
-  wrapper), not have ended, and its babysit must take `send --key`; the
-  engine must have a transport and do more than observe. The prompt is
-  queued in the outbox in the row's agent's format and sent with
-  `babysit send --key`; nothing opens or attaches, and the human's view
-  does not change. Its entry leaves once written: the agent's answer is
-  not read for a session that is not open, so written is as far as it is
-  followed. A prompt too long for one argument (100 KiB of JSON) is
-  refused (there is no live path): open the session first.
-- Refusals say why, e.g. `nope on local is not in the session list:
-  prompt not sent`, `p1 on local is read-only (process): the app does
-  not write to it: prompt not sent`, `s3 on local ended (...): prompt
-  not sent`. A refused prompt is also a warning notice.
-- `$.actions` does not depend on an action's arguments, except here:
-  `$.actions.send_prompt`, `cancel_outbox` and `retry_outbox` speak of
-  the open session (what the composer and its outbox list offer). Named
-  another session, these actions may run while `$.actions` says no (no
-  session is open, say), or be refused while it says yes.
+- The app connects to a session that is not shown in the background,
+  as it would to open it (its list row says how; a session without a
+  row is waited for, then looked up in its host's full list, as an open
+  is), and the action or read waits until that connection is usable (a
+  deck session has reported its dialogs, a read-only one has read its
+  backlog; at most as long as an open waits for a row). Then the same
+  guard and the same handler run against that connection: an action
+  is refused for the same reasons, with the same messages, as on the
+  shown session (`$.actions` read with `session` says them).
+- Nothing the human sees changes: the shown session, the selection and
+  `$.session` (without `session`) stay. Connecting raises no notice; an
+  agent's action raises its usual notice, naming the session.
+- A background connection stays for 60 s after the last action, read or
+  subscription naming it (a subscription keeps it while it lasts), at
+  most 8 are kept (the least recently used goes), and it goes when its
+  session ends. Showing a session connected in the background only moves
+  it; the session shown before stays connected in the background.
+  Leaving a connection keeps its dialogs and transcript, as leaving the
+  shown session always did.
+- A session no row has is refused: `nope on local is not in the session
+  list`.
+- The display's actions (`set_view`, `load_earlier`, `go_back`,
+  `open_adjacent_session`, the sheets) stay the shown session's: naming
+  another one is refused.
+- A read naming a session gets the records of its connection's window
+  (as the window shows them); there is no way to read records older than
+  that window for a session that is not shown (`load_earlier` is the
+  display's).
 - `$.outbox` lists every session's outbox entries, in the order they
   were queued, each with `host` and `id` besides the fields of
   `$.session.outbox` (`key`, `kind`, `state`, `text`, `can_cancel`,
@@ -173,6 +185,6 @@ An agent's action that changes what the human sees (`open_session`,
 `begin_rename`, `begin_rename_host`, `show_settings`, `new_session`,
 `stop_session`, `rename_session`, `rename_host`, `send_prompt`, `abort`)
 shows an info notice in `$.deck.notices` once it succeeds, for example
-`pi 01512bb8: opened 4f39 on local`, also for a prompt to a session that is
-not open (`... : sent a prompt to 4f39 on local`). A failed action shows its failure as
+`pi 01512bb8: opened 4f39 on local`, also for an action on a session that is
+not shown (`... : sent a prompt to 4f39 on local`, `... : interrupted 4f39 on local`). A failed action shows its failure as
 the window's actions do.

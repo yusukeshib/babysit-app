@@ -87,6 +87,10 @@ pub(super) struct Subscriber {
     /// patch goes from these to those.
     uses: DataUses,
     tx: mpsc::UnboundedSender<Event>,
+    /// The session it names (shown or not), and what it got last:
+    /// its `$` speaks of that session (see [`Engine::data_for`]), built
+    /// whole for it each revision.
+    session: Option<(SessionRef, Value)>,
 }
 
 impl Publishing {
@@ -219,6 +223,16 @@ impl Engine {
             return;
         }
         self.publishing.dirty = false;
+        let gone: Vec<SessionRef> = self
+            .publishing
+            .subscribers
+            .iter()
+            .filter(|s| s.tx.is_closed())
+            .filter_map(|s| s.session.as_ref().map(|(r, _)| r.clone()))
+            .collect();
+        for s in &gone {
+            self.hold_connection(s, false);
+        }
         self.publishing.subscribers.retain(|s| !s.tx.is_closed());
         // The fields each subscriber's client reads now, each set once.
         let mut wanted: Vec<DataUses> = Vec::new();
@@ -276,7 +290,30 @@ impl Engine {
         );
         // The header can change alone: `listed` is not in `$`.
         let header = self.header();
-        if switched.is_empty() && ops.iter().all(Vec::is_empty) && header == self.publishing.header
+        // Those naming a session: their `$` built for it.
+        let mut named: Vec<Option<Value>> = Vec::new();
+        for i in 0..self.publishing.subscribers.len() {
+            let s = &self.publishing.subscribers[i];
+            let Some((r, _)) = &s.session else {
+                named.push(None);
+                continue;
+            };
+            let (r, uses) = (r.clone(), self.client_uses(s.client));
+            named.push(Some(self.data_for(uses, Some(&r))));
+        }
+        let named_changed = self
+            .publishing
+            .subscribers
+            .iter()
+            .zip(&named)
+            .any(|(s, full)| match (&s.session, full) {
+                (Some((_, last)), Some(full)) => last != full,
+                _ => false,
+            });
+        if switched.is_empty()
+            && ops.iter().all(Vec::is_empty)
+            && header == self.publishing.header
+            && !named_changed
         {
             // The actions taken since changed nothing.
             self.publishing.pending_actors.clear();
@@ -288,7 +325,22 @@ impl Engine {
         p.actors = std::mem::take(&mut p.pending_actors);
         let (rev, actors) = (p.rev, p.actors.clone());
         let mut subscribers = std::mem::take(&mut p.subscribers);
+        let mut named = named.into_iter();
         subscribers.retain_mut(|s| {
+            if let (Some(full), Some((_, last))) = (named.next().flatten(), s.session.as_mut()) {
+                let ops = patch::diff(last, &full);
+                *last = full;
+                s.uses = self.client_uses(s.client);
+                return s
+                    .tx
+                    .unbounded_send(Event::Patch {
+                        rev,
+                        ops,
+                        header: header.clone(),
+                        actors: actors.clone(),
+                    })
+                    .is_ok();
+            }
             let uses = self.client_uses(s.client);
             let i = self
                 .publishing
@@ -315,17 +367,35 @@ impl Engine {
 
     /// Subscribes `client`: a snapshot of the data model with the fields
     /// it reads, then the patches.
-    pub(super) fn subscribe(&mut self, client: ClientId, tx: mpsc::UnboundedSender<Event>) {
+    /// With `session`, its `$` speaks of that session (shown or not,
+    /// whichever is shown later), whose connection stays while it lasts
+    /// (see [`Engine::data_for`]).
+    pub(super) fn subscribe(
+        &mut self,
+        client: ClientId,
+        tx: mpsc::UnboundedSender<Event>,
+        session: Option<SessionRef>,
+    ) {
         self.publish();
         let uses = self.client_uses(client);
-        let data = match self.publishing.view(uses) {
-            Some(i) => self.publishing.views[i].value.clone(),
-            None => {
+        let data = match (&session, self.publishing.view(uses)) {
+            (Some(s), _) => {
+                let s = s.clone();
+                self.data_for(uses, Some(&s))
+            }
+            (None, Some(i)) => self.publishing.views[i].value.clone(),
+            (None, None) => {
                 let data = self.data_with(uses);
                 self.publishing.views.push(View::new(uses, data.clone()));
                 data
             }
         };
+        // Even with only such subscribers, a view of these fields is kept.
+        if self.publishing.view(uses).is_none() {
+            let data = self.data_with(uses);
+            self.publishing.views.push(View::new(uses, data));
+        }
+        let session = session.map(|s| (s, data.clone()));
         let snapshot = Event::Snapshot {
             rev: self.publishing.rev,
             data,
@@ -333,9 +403,15 @@ impl Engine {
             actors: self.publishing.actors.clone(),
         };
         if tx.unbounded_send(snapshot).is_ok() {
-            self.publishing
-                .subscribers
-                .push(Subscriber { client, uses, tx });
+            if let Some((s, _)) = &session {
+                self.hold_connection(s, true);
+            }
+            self.publishing.subscribers.push(Subscriber {
+                client,
+                uses,
+                tx,
+                session,
+            });
         }
     }
 
@@ -428,14 +504,17 @@ impl Engine {
             group_by: self.list.group_by,
             sort_by: self.list.sort_by,
             collapsed_groups: self.list.collapsed_groups.clone(),
-            selected: self.current_ref(),
+            selected: self.shown.clone(),
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),
         };
-        let log = (self.log_revision(), self.replaying());
+        let log = (
+            self.log_revision(),
+            super::data::replaying(self.shown_conn()),
+        );
         let children = (
             self.list.list_rev,
-            self.current_ref(),
+            self.shown.clone(),
             self.clock,
             self.list.host_labels.clone(),
         );
@@ -475,7 +554,8 @@ impl Engine {
         uses: DataUses,
         ops: &mut Vec<Op>,
     ) {
-        let (Value::Object(old), Value::Object(new)) = (old, self.current_meta()) else {
+        let (Value::Object(old), Value::Object(new)) = (old, self.current_meta(self.shown_conn()))
+        else {
             unreachable!("`current` is an object")
         };
         let gone: Vec<String> = old
@@ -490,9 +570,10 @@ impl Engine {
                     .get_mut("items")
                     .and_then(Value::as_array_mut)
                     .expect("`current.items` is a list");
-                let new_ids = self.row_ids();
+                let open = self.shown_conn();
+                let new_ids = super::data::row_ids(open, self.list.quiet_shown);
                 ops.extend(patch::splice_rows(&path, rows, ids, &new_ids, |i| {
-                    self.row_value(new_ids[i], i, uses)
+                    super::data::row_value(open, new_ids[i], i, uses)
                 }));
                 continue;
             }

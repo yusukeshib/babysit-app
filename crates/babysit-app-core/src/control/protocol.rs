@@ -39,22 +39,34 @@ pub enum Call {
     /// The data model `$` with every field, or the value at `path` in it
     /// (`$`, then `.key` and `[index]` segments; a missing value is
     /// `null`). With `min_rev`, once revision `min_rev` is published. The
-    /// result is a [`StateResult`].
+    /// result is a [`StateResult`]. With `session` (`{host, id}`),
+    /// `$.session`, `$.current`, `$.actions`, `$.log` and `$.screen` speak
+    /// of that session, shown or not: the app connects to it in the
+    /// background if need be, and answers once its connection is usable
+    /// (`min_rev` does not apply then); nothing the human sees changes.
     State {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         min_rev: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionRef>,
     },
     /// A JSON Schema (see [`SchemaKind`]).
     Schema { which: SchemaKind },
     /// Makes the connection a subscription: after its response (`{}`),
     /// the connection gets a snapshot, then patches, one event per line;
     /// it takes no other request. `uses`: the optional fields of `$` it
-    /// gets (every field without it).
+    /// gets (every field without it). With `session`, its fields that
+    /// speak of one session do so of that session, as in [`Call::State`];
+    /// the connection to it stays while the subscription lasts. A session
+    /// that cannot be connected fails the request (the connection stays
+    /// unsubscribed).
     Subscribe {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uses: Option<DataUses>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionRef>,
     },
     /// What the window shows now: the UI definition as it was drawn in a
     /// frame drawn for the request, as a tree of nodes (see
@@ -209,14 +221,19 @@ mod tests {
             r.call,
             Call::State {
                 path: Some("$.session".into()),
-                min_rev: Some(4)
+                min_rev: Some(4),
+                session: None
             }
         );
         let r: Request = serde_json::from_value(
             json!({"id": 2, "method": "subscribe", "uses": {"session_raw": false}}),
         )
         .unwrap();
-        let Call::Subscribe { uses: Some(uses) } = r.call else {
+        let Call::Subscribe {
+            uses: Some(uses),
+            session: None,
+        } = r.call
+        else {
             panic!("{r:?}")
         };
         assert!(!uses.session_raw && uses.args);

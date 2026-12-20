@@ -27,18 +27,14 @@
 //! the open session's driver, which takes them as its own
 //! ([`Controller::expect_response`](crate::agent::Controller::expect_response)).
 //!
-//! A prompt can be sent to a session that is not open, too (`send_prompt`
-//! naming it, see [`super::Action::any_session_target`]): the engine checks
-//! that session's list row instead of the open session's connection (a
-//! listed session the app controls whose row does not say it ended, see
-//! [`Engine::row_refusal`]), and queues the entry in the format of the
-//! agent the row says it runs. Nothing opens and nothing attaches: it is
-//! sent with `babysit send --key` like any entry, and leaves once written,
-//! as above. Unlike the open session's, its acceptance by the agent is not
-//! seen: written is as far as the outbox follows it. A prompt too long for
-//! one argument is refused (there is no live path), and so is one for a
-//! session whose babysit is known to have no keyed send (see Older
-//! babysit). `$.outbox` shows every session's entries.
+//! A prompt to a session that is not shown goes the same way, through
+//! that session's connection, made in the background for it (see
+//! [`super::conns`]): the same guard, the same path, its response read
+//! as the shown session's is. Entries kept for a session that is not
+//! connected (from an earlier run, or whose connection went) are sent
+//! with `babysit send --key` as before; whether such a session takes
+//! them is told by its row ([`Engine::row_refusal`]). `$.outbox` shows
+//! every session's entries.
 //!
 //! Every prompt says `streamingBehavior: "steer"`: pi 1.9.0 uses it only
 //! while a run streams (its `AgentSession.prompt` queues a steer then, and
@@ -112,7 +108,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::open::Body;
+use super::open::{Body, OpenSession};
 use super::{Engine, Reply};
 use crate::agent::{
     AgentCommand, AgentId, Answer, Command, CommandResponse, ControlPath, Encoded, RawKind,
@@ -531,19 +527,21 @@ fn row_gone(row: &SessionInfo, started_at: &Option<String>) -> Option<String> {
 }
 
 impl Engine {
-    /// The open session takes outbox entries: a controlled session that
-    /// runs, opened with its driver (or waiting for this run's row, see
-    /// [`super::open::OpenSession::unconfirmed`]), by an engine with a
-    /// transport: a deck session (attached), or one taking keyed sends
-    /// only (read by the read-only driver).
-    pub(super) fn outbox_open(&self) -> Option<SessionRef> {
-        self.outbox_open_as(false)
+    /// `session`'s connection takes outbox entries (see
+    /// [`Self::takes_outbox`]).
+    pub(super) fn outbox_open(&self, session: &SessionRef) -> bool {
+        self.conn(session)
+            .is_some_and(|o| self.takes_outbox(o, false))
     }
 
-    /// [`Self::outbox_open`]; `preview`: as it would be with a transport
-    /// and the open session's driver (see [`super::Options::preview`]).
-    pub(super) fn outbox_open_as(&self, preview: bool) -> Option<SessionRef> {
-        let open = self.open.as_ref()?;
+    /// Whether the connection `open` takes outbox entries: a controlled
+    /// session that runs, connected with its driver (or waiting for this
+    /// run's row, see [`super::open::OpenSession::unconfirmed`]), by an
+    /// engine with a transport: a deck session (attached), or one taking
+    /// keyed sends only (read by the read-only driver). `preview`: as it
+    /// would with a transport and its driver (see
+    /// [`super::Options::preview`]).
+    pub(super) fn takes_outbox(&self, open: &OpenSession, preview: bool) -> bool {
         let ended = self
             .list
             .live_row(&open.session)
@@ -553,60 +551,63 @@ impl Engine {
             Body::Replay(_) => open.conn.keyed,
             Body::Process(_) => false,
         };
-        let usable = (self.transport.is_some() || preview)
+        (self.transport.is_some() || preview)
             && opened
             && (open.driver.is_some() || open.unconfirmed || preview)
             && !ended
-            && !matches!(open.conn.state, ConnState::Exited(_));
-        usable.then(|| open.session.clone())
+            && !matches!(open.conn.state, ConnState::Exited(_))
     }
 
-    /// The open session takes messages only through the outbox (no live
-    /// path, see [`ControlPath::KeyedSend`]).
-    fn keyed_only(&self) -> bool {
-        self.open.as_ref().is_some_and(|o| o.conn.keyed)
+    /// `session` takes messages only through the outbox (no live path, see
+    /// [`ControlPath::KeyedSend`]).
+    fn keyed_only(&self, session: &SessionRef) -> bool {
+        self.conn(session).is_some_and(|o| o.conn.keyed)
     }
 
     /// Whether a live-path command of kind `kind` named `ty` (see
-    /// [`Self::send`]) would overtake the open session's unsent entries: a
-    /// prompt (or another message for the agent, as its backend describes
-    /// it) while it has some. Returns why it is refused.
-    pub(super) fn overtakes_outbox(&self, kind: &RawKind, ty: &str) -> Option<String> {
+    /// [`Self::send`]) would overtake `session`'s unsent entries: a prompt
+    /// (or another message for the agent, as its backend describes it)
+    /// while it has some. Returns why it is refused.
+    pub(super) fn overtakes_outbox(
+        &self,
+        session: &SessionRef,
+        kind: &RawKind,
+        ty: &str,
+    ) -> Option<String> {
         if !matches!(kind, RawKind::Prompt { .. }) {
             return None;
         }
-        self.overtakes_outbox_now(ty)
+        self.overtakes_outbox_now(session, ty)
     }
 
-    /// A prompt to the open session may steer a run (its agent's
+    /// A prompt to `session` may steer a run (its agent's
     /// [`Capabilities::steer`](crate::agent::Capabilities::steer)).
-    fn steers(&self) -> bool {
-        self.open
-            .as_ref()
+    fn steers(&self, session: &SessionRef) -> bool {
+        self.conn(session)
             .is_some_and(|o| o.transcript.agent().capabilities().steer)
     }
 
-    /// Sends a prompt to the open session through the outbox (see the
+    /// Sends a prompt to `target` through the outbox (see the
     /// [module](self)); answers once it is queued. A session that takes no
     /// entries (read-only, ended, no transport) and a prompt longer than
     /// [`MAX_COMMAND`] take the live path, which refuses what it cannot
     /// write now.
-    pub(super) fn send_prompt(&mut self, text: &str, reply: Reply) {
+    pub(super) fn send_prompt(&mut self, target: &SessionRef, text: &str, reply: Reply) {
         if text.trim().is_empty() {
             return self.done(reply, Err("send_prompt: empty prompt".into()));
         }
         let key = self.outbox.new_key();
         // Every outbox prompt may steer (pi reads that only while a run
         // streams, so it decides when the prompt arrives).
-        let steer = self.steers();
+        let steer = self.steers(target);
         let prompt = |steer| AgentCommand::Prompt { text, steer };
-        let encoded = match self.encode(prompt(steer), Some(&key)) {
+        let encoded = match self.encode(target, prompt(steer), Some(&key)) {
             Ok((_, e)) => e,
             Err(text) => return self.done(reply, Err(text)),
         };
         let too_long = line_of(&encoded.value).len() > MAX_COMMAND;
-        if too_long && self.keyed_only() {
-            let label = self.open.as_ref().map_or("", |o| o.conn.class.label());
+        if too_long && self.keyed_only(target) {
+            let label = self.conn(target).map_or("", |o| o.conn.class.label());
             let text = format!(
                 "{label} sessions take no prompts longer than {} KiB: not sent",
                 MAX_COMMAND / 1024
@@ -614,57 +615,13 @@ impl Engine {
             self.notify(NoticeLevel::Warning, text.clone());
             return self.done(reply, Err(text));
         }
-        if self.outbox_open().is_none() || too_long {
+        if !self.outbox_open(target) || too_long {
             // A steer only while the agent streams: the live path writes at
             // once.
-            let streaming = self.open.as_ref().is_some_and(|o| o.transcript.streaming);
-            return self.send(prompt(steer && streaming), reply);
+            let streaming = self.conn(target).is_some_and(|o| o.transcript.streaming);
+            return self.send(target, prompt(steer && streaming), reply);
         }
-        self.queue(key, EntryKind::Prompt, encoded, text.to_owned());
-        self.done(reply, Ok(json!({})));
-    }
-
-    /// Sends a prompt to `session`, which is not open, through the outbox,
-    /// in the format of the agent its list row says it runs (its row was
-    /// checked: see [`Engine::session_refusal`]); answers once it is
-    /// queued. Its entry leaves once written (the agent's answer is read
-    /// only on the open session's attachment). There is no live path: a
-    /// prompt longer than [`MAX_COMMAND`] is refused.
-    pub(super) fn send_prompt_elsewhere(&mut self, session: SessionRef, text: &str, reply: Reply) {
-        if text.trim().is_empty() {
-            return self.done(reply, Err("send_prompt: empty prompt".into()));
-        }
-        let agent = self.class_of(&session).transcript_agent();
-        let key = self.outbox.new_key();
-        let cmd = AgentCommand::Prompt {
-            text,
-            steer: agent.capabilities().steer,
-        };
-        let encoded = match agent.encode(cmd, Some(&key)) {
-            Ok(e) => e,
-            Err(crate::agent::Unsupported(why)) => {
-                return self.done(reply, Err(format!("{why}: not sent")));
-            }
-        };
-        if line_of(&encoded.value).len() > MAX_COMMAND {
-            let text = format!(
-                "a prompt longer than {} KiB is too long for a session that is not open \
-                 ({} on {}): open it first: not sent",
-                MAX_COMMAND / 1024,
-                session.id,
-                session.host
-            );
-            self.notify(NoticeLevel::Warning, text.clone());
-            return self.done(reply, Err(text));
-        }
-        self.queue_for(
-            session,
-            agent,
-            key,
-            EntryKind::Prompt,
-            encoded,
-            text.to_owned(),
-        );
+        self.queue(target, key, EntryKind::Prompt, encoded, text.to_owned());
         self.done(reply, Ok(json!({})));
     }
 
@@ -674,16 +631,17 @@ impl Engine {
     /// [`Self::send_prompt`]): the caller writes it on the live path.
     pub(super) fn queue_answer(
         &mut self,
+        target: &SessionRef,
         request_id: &str,
         answer: &Answer,
         reply: Reply,
     ) -> Result<(), Reply> {
         let cmd = AgentCommand::Answer { request_id, answer };
-        let Ok((_, encoded)) = self.encode(cmd, None) else {
+        let Ok((_, encoded)) = self.encode(target, cmd, None) else {
             // The live path says why.
             return Err(reply);
         };
-        if self.outbox_open().is_none() || line_of(&encoded.value).len() > MAX_COMMAND {
+        if !self.outbox_open(target) || line_of(&encoded.value).len() > MAX_COMMAND {
             return Err(reply);
         }
         // Until it is sent (or fails, or is cancelled), another answer is
@@ -693,35 +651,27 @@ impl Engine {
         let kind = EntryKind::Answer {
             request_id: request_id.to_owned(),
         };
-        self.queue(key, kind, encoded, answer_text(answer));
+        self.queue(target, key, kind, encoded, answer_text(answer));
         self.done(reply, Ok(json!({})));
         Ok(())
     }
 
-    /// Queues an entry (`encoded`, its command) for the open session and
-    /// starts its delivery.
-    fn queue(&mut self, key: String, kind: EntryKind, encoded: Encoded, text: String) {
-        let session = self.current_ref().expect("an open session");
-        let agent = self
-            .open
-            .as_ref()
-            .expect("an open session")
-            .transcript
-            .agent();
-        self.queue_for(session, agent, key, kind, encoded, text);
-    }
-
-    /// Queues an entry (`encoded`, its command in `agent`'s format) for
-    /// `session`, open or not, and starts its delivery.
-    fn queue_for(
+    /// Queues an entry (`encoded`, its command) for `target` (connected)
+    /// and starts its delivery.
+    fn queue(
         &mut self,
-        session: SessionRef,
-        agent: AgentId,
+        target: &SessionRef,
         key: String,
         kind: EntryKind,
         encoded: Encoded,
         text: String,
     ) {
+        let session = target.clone();
+        let agent = self
+            .conn(target)
+            .expect("a connected session")
+            .transcript
+            .agent();
         let started_at = self.list.row(&session).and_then(|r| r.started_at.clone());
         // The agent answers a prompt by its id (the key); pi never answers
         // a dialog answer.
@@ -752,7 +702,7 @@ impl Engine {
     /// The open session's driver takes the responses to `keys` as its own,
     /// when `session` is open with one.
     fn expect_responses(&mut self, session: &SessionRef, keys: &[String]) {
-        if let Some(open) = self.open.as_ref().filter(|o| o.session == *session)
+        if let Some(open) = self.conn(session)
             && let Body::Deck { controller, .. } = &open.body
         {
             for key in keys {
@@ -761,15 +711,12 @@ impl Engine {
         }
     }
 
-    /// The open session was (re)opened: its driver takes the responses to
-    /// its entries' prompts as its own, and a fallback session's entries
-    /// wait for it to be live.
-    pub(super) fn outbox_opened(&mut self) {
-        let Some(session) = self.current_ref() else {
-            return;
-        };
-        self.expect_prompt_responses(&session);
-        self.pump_outbox(&session);
+    /// `session` was (re)connected: its driver takes the responses to its
+    /// entries' prompts as its own, and a fallback session's entries wait
+    /// for it to be live.
+    pub(super) fn outbox_opened(&mut self, session: &SessionRef) {
+        self.expect_prompt_responses(session);
+        self.pump_outbox(session);
     }
 
     /// The open session's driver takes the responses to `session`'s
@@ -1087,7 +1034,7 @@ impl Engine {
         let EntryKind::Answer { request_id } = &e.kind else {
             return None;
         };
-        let waits = match self.open.as_ref().filter(|o| o.session == e.session) {
+        let waits = match self.conn(&e.session) {
             Some(open) => open.transcript.request(request_id).is_none_or(|(_, p)| p),
             None => self
                 .waiting
@@ -1192,11 +1139,11 @@ impl Engine {
             e.uncancelled = true;
             self.done(reply, Err("already sent: it could not be cancelled".into()));
         }
-        let open = self.current_ref().as_ref() == Some(&session);
+        let open = self.is_connected(&session);
         match kind {
             EntryKind::Answer { request_id } => {
                 self.answering.remove(&request_id);
-                if let Some(o) = self.open.as_mut().filter(|_| open) {
+                if let Some(o) = self.conn_mut(&session) {
                     o.transcript.request_answered(&request_id, &rpc);
                 }
                 self.answered.insert(request_id, rpc);
@@ -1385,10 +1332,11 @@ impl Engine {
     /// An answer the open session's driver read: one to an entry's prompt
     /// accepts it (it leaves; the agent's user message replaces it) or, on
     /// failure, fails it with the agent's error.
-    pub(super) fn outbox_response(&mut self, resp: &CommandResponse) {
-        let (Some(id), Some(session)) = (resp.id.as_deref(), self.current_ref()) else {
+    pub(super) fn outbox_response(&mut self, session: &SessionRef, resp: &CommandResponse) {
+        let Some(id) = resp.id.as_deref() else {
             return;
         };
+        let session = session.clone();
         let Some(i) = self.outbox.find(id).filter(|&i| {
             let e = &self.outbox.entries[i];
             e.session == session && e.kind == EntryKind::Prompt
@@ -1415,7 +1363,7 @@ impl Engine {
             }
         } else {
             let why = resp.error.clone().unwrap_or_else(|| "failed".into());
-            let agent = self.open.as_ref().map(|o| o.conn.class.label());
+            let agent = self.conn(&session).map(|o| o.conn.class.label());
             let agent = agent.unwrap_or("the agent");
             // The agent read it and took nothing: whatever a try without
             // an answer did, a cancel takes it back now.
@@ -1443,12 +1391,9 @@ impl Engine {
             let why = "not sent: this host's babysit has no keyed send (`babysit send --key`)";
             return self.fail_unsent(session, why.into());
         }
-        if self.current_ref().as_ref() != Some(session) {
-            return;
-        }
         loop {
-            let live = self.open.as_ref().is_some_and(|o| o.conn.is_live());
-            if !live || self.outbox_open().is_none() {
+            let live = self.conn(session).is_some_and(|o| o.conn.is_live());
+            if !live || !self.outbox_open(session) {
                 return;
             }
             self.fail_gone(session);
@@ -1468,7 +1413,7 @@ impl Engine {
                 continue;
             }
             let (command, written) = Command::new(self.outbox.entries[i].rpc.clone());
-            let sent = match self.open.as_ref().map(|o| &o.body) {
+            let sent = match self.conn(session).map(|o| &o.body) {
                 Some(Body::Deck { commands, .. }) => commands.unbounded_send(command).is_ok(),
                 _ => false,
             };
@@ -1503,15 +1448,12 @@ impl Engine {
         }
     }
 
-    /// `$.session.outbox`: the open session's entries.
-    pub(super) fn outbox_data(&self) -> Vec<OutboxItemData> {
-        let Some(session) = self.current_ref() else {
-            return Vec::new();
-        };
+    /// `$.session.outbox`: `session`'s entries.
+    pub(super) fn outbox_data(&self, session: &SessionRef) -> Vec<OutboxItemData> {
         self.outbox
             .entries
             .iter()
-            .filter(|e| e.session == session)
+            .filter(|e| e.session == *session)
             .map(|e| self.outbox_item(e))
             .collect()
     }
@@ -1532,15 +1474,15 @@ impl Engine {
 
     /// How entry `e` shows (in `$.session.outbox` and `$.outbox`).
     fn outbox_item(&self, e: &Entry) -> OutboxItemData {
-        let open = self.current_ref().as_ref() == Some(&e.session);
+        let conn = self.conn(&e.session);
+        let open = conn.is_some();
         let unkeyed = self.outbox.unkeyed.contains(&e.session);
-        let live = open && self.open.as_ref().is_some_and(|o| o.conn.is_live());
-        // It can be sent again: the open session takes entries, or the
-        // row of one that is not open says it does.
-        let usable = if open {
-            self.outbox_open().is_some()
-        } else {
-            self.row_refusal(&e.session).is_none()
+        let live = conn.is_some_and(|o| o.conn.is_live());
+        // It can be sent again: its connection takes entries, or the row
+        // of a session that is not connected says it does.
+        let usable = match conn {
+            Some(o) => self.takes_outbox(o, false),
+            None => self.row_refusal(&e.session).is_none(),
         };
         let (state, state_text) = match &e.state {
             EntryState::Queued if unkeyed && !open => (
