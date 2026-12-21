@@ -7,6 +7,34 @@ use crate::agent::Access;
 use crate::agent::detect::{runs_directly, runs_program};
 use crate::transport::SessionInfo;
 
+/// The command New Session runs for Claude Code: stream-json input and
+/// output (`--verbose`, which `-p` needs for stream-json output), the
+/// app's prompts replayed so the transcript shows them
+/// (`--replay-user-messages`), every tool allowed without a prompt
+/// (`--permission-mode bypassPermissions`: the app answers no permission
+/// prompt, and babysit's Claude plugin starts its agents so too), no
+/// direct Bash (`--disallowedTools Bash`: shell commands go through
+/// babysit's `babysit_run`, as pi's babysit extension makes them), run
+/// directly, so [`detect`] gives the app control of it.
+pub fn claude_command() -> Vec<String> {
+    [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--replay-user-messages",
+        "--permission-mode",
+        "bypassPermissions",
+        "--disallowedTools",
+        "Bash",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 /// Whether a command line runs `claude` with `--output-format
 /// stream-json`, however it is wrapped (see [`runs_program`]): directly,
 /// as the arguments of a wrapper, or as a command of a shell's `-c`

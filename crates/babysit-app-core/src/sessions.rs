@@ -112,18 +112,19 @@ pub fn command_text(cmd: &[String]) -> String {
 /// call that failed (also after earlier ones succeeded).
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// `babysit --host HOST run -d --no-tty --json --id ID -- pi --mode rpc`,
+/// `babysit --host HOST run -d --no-tty --json --id ID -- pi --mode rpc`
+/// (or `agent`'s command, see [`crate::agent::new_session_command`]),
 /// in the home folder of `host` (see [`crate::transport::RunSpec`]), with
 /// an id of the app's own ([`new_session_id`]), so a `run` whose answer
 /// was lost can be repeated without starting a second session. It has no
 /// parent (the app is not a babysit session, and its babysit calls drop
 /// the variables of one it may have been started from), so it is a
 /// top-level agent the app controls.
-pub fn new_session_spec(host: &str) -> RunSpec {
+pub fn new_session_spec(host: &str, agent: crate::agent::AgentId) -> RunSpec {
     RunSpec {
         host: host.to_owned(),
         id: Some(new_session_id()),
-        command: crate::agent::new_session_command(),
+        command: crate::agent::new_session_command(agent),
     }
 }
 
@@ -2050,16 +2051,45 @@ mod tests {
         }
     }
 
+    /// Claude Code runs in stream-json mode, directly: a session the app
+    /// controls.
+    #[test]
+    fn new_session_spec_runs_claude_in_stream_json_mode() {
+        let s = new_session_spec("local", crate::agent::AgentId::Claude);
+        let info = SessionInfo::from_value(json!({"id": "x", "cmd": s.command})).unwrap();
+        assert_eq!(
+            crate::claude::detect::detect(&info),
+            Some(crate::agent::Access::Control)
+        );
+        assert!(s.command.iter().any(|a| a == "--verbose"));
+        assert!(s.command.iter().any(|a| a == "--replay-user-messages"));
+        assert!(
+            s.command
+                .windows(2)
+                .any(|w| w == ["--permission-mode", "bypassPermissions"])
+        );
+        assert!(
+            s.command
+                .windows(2)
+                .any(|w| w == ["--disallowedTools", "Bash"])
+        );
+    }
+
     #[test]
     fn new_session_spec_runs_pi_in_rpc_mode() {
-        let s = new_session_spec("ts://h");
+        let s = new_session_spec("ts://h", crate::agent::AgentId::Pi);
         assert_eq!(s.host, "ts://h");
         let id = s.id.clone().expect("an id of the app's own");
         assert!(
             id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "{id}"
         );
-        assert_ne!(new_session_spec("ts://h").id.unwrap(), id);
+        assert_ne!(
+            new_session_spec("ts://h", crate::agent::AgentId::Pi)
+                .id
+                .unwrap(),
+            id
+        );
         assert_eq!(s.command, ["pi", "--mode", "rpc"]);
         // No namespace: babysit runs it as the app asks.
         assert_eq!(

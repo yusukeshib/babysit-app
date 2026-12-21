@@ -645,10 +645,12 @@ refused.
   `copy_text` (puts `text` on the clipboard; a session
   row's `info` is the session as another host names it), `attach_files`
   (window-only, see Attaching files), `go_back` (see Back), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
-  Session sheet, where the host is chosen; `$.app.sheets.new_session.host` is the `host` given, else the
-  open session's, else `""`, and `$.app.sheets.new_session.hosts` the hosts to
-  choose from, `{host, label}`. On the Mac a `host` given needs no
-  choice: it runs `new_session` at once on that host, without the sheet), `show_settings` / `hide_settings` (the Settings sheet;
+  Session sheet, where the host and the agent are chosen; `$.app.sheets.new_session.host` is the `host` given, else the
+  open session's, else `""`, `$.app.sheets.new_session.hosts` the hosts to
+  choose from, `{host, label}`, and `$.app.sheets.new_session.agents` the
+  agents, `{agent, label}` (`pi` first, the default of `new_session`'s
+  `agent`; `claude` runs Claude Code in stream-json mode). On the Mac a `host` given needs no
+  choice: it runs `new_session` with pi at once on that host, without the sheet), `show_settings` / `hide_settings` (the Settings sheet;
   on the Mac babysit > Settings… (⌘,) runs `show_settings`.
   `$.app.sheets.settings` while it is open, with `text_size` (`{text, smaller,
   larger, normal}`: the size as shown, `13 pt` on the Mac or `120%` on

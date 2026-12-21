@@ -240,17 +240,17 @@ impl Engine {
         .detach();
     }
 
-    /// Starts `pi --mode rpc` on `host` (in the home folder there), then
-    /// opens it (New Session starts pi only, see
+    /// Starts `agent` (`pi --mode rpc`, or Claude Code in stream-json
+    /// mode) on `host` (in the home folder there), then opens it (see
     /// [`sessions::new_session_spec`]). The session gets an id of the app's own (`run --id`), so
     /// a `run` whose answer was lost is repeated with it (see
     /// [`run_once`]): it never starts two sessions. (Its guard needs a
     /// transport and no started action in progress.)
-    pub(super) fn new_session(&mut self, host: String, reply: Reply) {
+    pub(super) fn new_session(&mut self, host: String, agent: AgentId, reply: Reply) {
         let transport = self.guarded_transport();
-        let spec = sessions::new_session_spec(&host);
+        let spec = sessions::new_session_spec(&host, agent);
         let class = SessionClass::Agent {
-            agent: AgentId::Pi,
+            agent,
             access: Access::Control,
             child: false,
         };
@@ -272,7 +272,7 @@ impl Engine {
                     // or the wait ends. (Not in `open_session_as`, which
                     // also reopens the open session as its row's kind.)
                     e.pending_open = None;
-                    // `pi --mode rpc` without a parent: a deck session.
+                    // An agent without a parent: a deck session.
                     // Its row comes with the host's next list event.
                     e.open_session_as(s, class);
                     Ok(json!({"session": started}))

@@ -63,7 +63,7 @@ impl Engine {
             }
             Action::BeginRenameHost { host, .. } => format!("opened Rename for host {host}"),
             Action::ShowSettings => "opened Settings".to_owned(),
-            Action::NewSession { host } => match result["session"]["id"].as_str() {
+            Action::NewSession { host, .. } => match result["session"]["id"].as_str() {
                 Some(id) => format!("started {}", session(host, id)),
                 None => format!("started a session on {host}"),
             },

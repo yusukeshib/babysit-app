@@ -328,6 +328,7 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
         &h,
         Action::NewSession {
             host: "local".into(),
+            agent: babysit_app_core::agent::AgentId::Pi,
         },
     );
     let _ = act(
