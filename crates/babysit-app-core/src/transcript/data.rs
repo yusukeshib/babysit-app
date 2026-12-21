@@ -804,11 +804,15 @@ fn tool_summary<'a>(args: &'a Value, stream: &str) -> Summary<'a> {
     }
 }
 
+/// A tool call's duration: `107 ms`, `6.0 s` under a minute, else as the
+/// session list shows ages (`26m 34s`, `1h 58m`).
 pub(crate) fn format_duration(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms} ms")
-    } else {
+    } else if ms < 59_950 {
         format!("{:.1} s", ms as f64 / 1000.)
+    } else {
+        crate::sessions::duration_text((ms + 500) / 1000)
     }
 }
 
