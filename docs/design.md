@@ -324,7 +324,10 @@ the session already. There is no browser-like history and no Forward.
   document or media; anything else (an app, a script, an archive) is
   shown in the Finder, with a toast that says so. Downloads are marked
   as downloaded from the internet, as Safari marks them, so Gatekeeper
-  checks them when they are opened.
+  checks them when they are opened. On iOS a tap on a file path
+  downloads it into the app's temporary directory and previews it with
+  Quick Look, whose share button saves or sends it; the copy is removed
+  when the preview closes.
 - **Read-only sessions look like the ones the app controls**: a pi
   session behind a wrapper or a shell has the same header (its kind reads
   `pi`), transcript, extension widgets, status line and dialog cards, each

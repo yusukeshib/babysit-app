@@ -30,6 +30,8 @@ mod ios_list_swipe;
 mod ios_network;
 #[cfg(target_os = "ios")]
 mod ios_pinch;
+#[cfg(target_os = "ios")]
+mod ios_preview;
 mod menu;
 mod platform;
 // Read and written by the iOS app (and tests) only.

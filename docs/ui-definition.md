@@ -351,7 +351,11 @@ refused.
   internet (`com.apple.quarantine`), as a browser marks what it saves,
   so Gatekeeper checks it when it is opened. The click is the
   file's alone (a collapsible's toggle target under it does not toggle).
-  With `grow` only the text is the file. On iOS it is plain text. A tool item's
+  With `grow` only the text is the file. On iOS it has no context menu
+  and no drag; a tap downloads the file into the app's temporary
+  directory and previews it with Quick Look (any kind; its share button
+  saves it to Files or sends it elsewhere), and the copy is removed when
+  the preview closes. A tool item's
   `item.file` is the `path` or `file_path` argument its summary shows, in
   full (empty when the summary is something else); the default tool
   template gives it to its summary.
