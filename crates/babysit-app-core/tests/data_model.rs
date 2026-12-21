@@ -300,7 +300,7 @@ fn the_schema_matches_the_data_model() {
     // Every list of kinds was reached, with each of its kinds.
     let kinds = |at: &str| c.kinds.get(at).map(|(_, seen)| seen.len());
     assert_eq!(kinds("$.current.items[]"), Some(9));
-    assert_eq!(kinds("$.sessions[]"), Some(3));
+    assert_eq!(kinds("$.sessions[]"), Some(4));
     assert_eq!(kinds("$.log.lines[]"), Some(2));
 }
 
