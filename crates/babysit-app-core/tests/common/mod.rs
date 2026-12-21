@@ -289,6 +289,30 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
     )
     .unwrap();
     states.push(state(&h));
+
+    // Grouped by parent below a Bookmarked section (a `space` item).
+    let marked = running_row(&states[1], "process");
+    let bookmark = |bookmarked| {
+        act(
+            &h,
+            Action::BookmarkSession {
+                host: marked.host.clone(),
+                id: marked.id.clone(),
+                bookmarked,
+            },
+        )
+        .unwrap()
+    };
+    bookmark(true);
+    act(
+        &h,
+        Action::SetGroupBy {
+            value: GroupBy::Parent,
+        },
+    )
+    .unwrap();
+    states.push(state(&h));
+    bookmark(false);
     act(
         &h,
         Action::SetGroupBy {

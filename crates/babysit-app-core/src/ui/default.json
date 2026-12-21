@@ -1164,6 +1164,11 @@
       }
     },
     {
+      "name": "space",
+      "match": { "kind": "space" },
+      "layout": { "id": "space", "type": "row", "padding_y": 7 }
+    },
+    {
       "name": "session",
       "match": { "kind": "session" },
       "layout": {

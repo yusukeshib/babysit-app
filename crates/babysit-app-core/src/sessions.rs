@@ -279,6 +279,7 @@ impl SessionGroup {
 const_str!(HostRowKind = "host");
 const_str!(GroupRowKind = "group");
 const_str!(SessionRowKind = "session");
+const_str!(SpaceRowKind = "space");
 
 /// A row of `$.sessions`; `kind` picks the template.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -287,6 +288,16 @@ pub enum SidebarItem<'a> {
     Host(HostRow<'a>),
     Group(GroupRow),
     Session(SessionRow<'a>),
+    Space(SpaceRow),
+}
+
+/// The gap above a section without a heading (grouped by parent, below
+/// the Bookmarked section), where a heading would leave one.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SpaceRow {
+    /// `space:<n>`, `n` counting the sidebar's items before it.
+    key: String,
+    kind: SpaceRowKind,
 }
 
 /// The heading of a section of sessions of one type, when the sidebar is
@@ -1040,7 +1051,8 @@ pub fn host_name(host: &str) -> String {
 /// (`layout.kinds`; it shows also while it has no session), then its
 /// sessions of `shown` on `hosts`, newest first. Grouped by parent, no
 /// heading, and the sessions of `shown` on `hosts`, each under its
-/// parent's row with its `depth` ([`by_parent`]).
+/// parent's row with its `depth` ([`by_parent`]); below the Bookmarked
+/// section, a `space` item first.
 ///
 /// Above them all, while `bookmarked` has a session, a `group` item
 /// `bookmarked` followed by those sessions, whatever the filter shows: a
@@ -1066,6 +1078,12 @@ pub fn sidebar_items<'a>(
         } = section;
         let (count, first) = (rows.len(), out.is_empty());
         let in_bookmarks = matches!(heading, Some(Heading::Group(SessionGroup::Bookmarked)));
+        if heading.is_none() && !first && !rows.is_empty() {
+            out.push(SidebarItem::Space(SpaceRow {
+                key: format!("space:{}", out.len()),
+                kind: SpaceRowKind,
+            }));
+        }
         out.extend(heading.map(|heading| match heading {
             Heading::Host(host) => {
                 let names = states.labels.item(host);
@@ -1756,6 +1774,23 @@ mod tests {
             adjacent(&keyboard, Some(&SessionRef::new(t4, "p1")), Direction::Next),
             Some(&SessionRef::new("local", "p2"))
         );
+        // Below the Bookmarked section, a space where a heading would be.
+        let other = shown.iter().copied().find(|s| s.id == "other").unwrap();
+        let marked = sidebar_items(
+            &shown,
+            &[other],
+            &hosts,
+            parent_mode(&[]),
+            states,
+            RowMarks::default(),
+            false,
+        );
+        let kinds: Vec<_> = values(marked)
+            .iter()
+            .take(4)
+            .map(|v| v["kind"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(kinds, ["group", "session", "space", "session"]);
 
         assert_eq!(
             rows(&shown, by_host(&[])),

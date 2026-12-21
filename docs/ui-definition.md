@@ -795,7 +795,9 @@ refused.
   across hosts and kinds; or `parent` (`$.group_by_parent` true), no
   heading item, the filtered rows of the hosts the sidebar shows by
   kind, each kind in `$.sort_by` order, with children under their
-  `parent` if shown on any host (the one on the child's host first). `$.sort_by` is `recent` (newest first, the
+  `parent` if shown on any host (the one on the child's host first);
+  below the Bookmarked section they follow a `space` item (`key`,
+  `kind`), the gap a heading would leave. `$.sort_by` is `recent` (newest first, the
   default; `$.sort_by_label` false) or `label` (`$.sort_by_label`
   true). A `group` item has `key` (`group:<group>`), `group`,
   `label` (`Agents`, `Subagents`, `Processes`), `first`, `collapsed`,
