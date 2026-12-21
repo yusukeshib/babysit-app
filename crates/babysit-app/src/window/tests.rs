@@ -4077,8 +4077,9 @@ fn the_transcript_keeps_its_position(cx: &mut TestAppContext) {
         )],
     );
     assert_eq!(scroll_top(cx, &view, "transcript"), (105, 3.));
-    // Shown from the `earlier` row: the items that were below it stay where
-    // they were.
+    // Shown from the `earlier` row: at the item that was below it (moved
+    // up by the part of the row shown once drawn, see
+    // `earlier_output_loaded_from_the_earlier_row_keeps_the_item_below_in_place`).
     scroll(cx, &view, "transcript", 0, 7.);
     let mut more = vec![earlier(false)];
     more.extend(rows(2000..2003, "e"));
@@ -4087,7 +4088,7 @@ fn the_transcript_keeps_its_position(cx: &mut TestAppContext) {
         &view,
         vec![patch(vec![splice("/current/items", 0, 1, more)], "s1", 8)],
     );
-    assert_eq!(scroll_top(cx, &view, "transcript"), (3, 7.));
+    assert_eq!(scroll_top(cx, &view, "transcript"), (4, 0.));
     view.read_with(cx, |v, _| {
         assert_eq!(v.list_item_count("transcript"), 308);
         assert_eq!(
@@ -4095,6 +4096,125 @@ fn the_transcript_keeps_its_position(cx: &mut TestAppContext) {
             *v.data()["current"]["items"].as_array().unwrap()
         );
     });
+}
+
+/// Earlier output loaded while the transcript shows its `earlier` row (a
+/// fast scroll up reaches it before the load ends) shows the item that was
+/// below the row at the top: it moves up by the part of the row that was
+/// shown, whatever the height of the items loaded above it. The last
+/// loaded item put where the row was moved the text being read down by
+/// that item's height (a tall image or reply moved it by a screen).
+#[gpui_kit::test]
+fn earlier_output_loaded_from_the_earlier_row_keeps_the_item_below_in_place(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = bare_window(cx, None);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
+    let earlier = json!({"key": "earlier", "kind": "earlier", "loading": false});
+    let reply = |k: u64, words: usize| {
+        json!({"key": k, "kind": "assistant", "has_content": true,
+               "text": format!("reply {k}: {}", "lorem ipsum dolor sit amet ".repeat(words))})
+    };
+    let mut items = vec![earlier.clone()];
+    items.extend((100..120).map(|k| reply(k, 20)));
+    events(
+        cx,
+        &view,
+        vec![snapshot(
+            json!({"sessions": [], "session": {"id": "s1", "show_transcript": true},
+                   "current": {"items": items}}),
+            "s1",
+        )],
+    );
+    scroll(cx, &view, "transcript", 0, 7.);
+    redraw(cx, &view);
+    let state = view.read_with(cx, |v, _| v.lists["transcript"].state.clone());
+    let row = state.bounds_for_item(0).expect("the earlier row is drawn");
+    let below = state.bounds_for_item(1).expect("the item below is drawn");
+    // Three items, the last one far taller than the row.
+    let mut loaded = vec![earlier];
+    loaded.extend([reply(1, 5), reply(2, 5), reply(3, 300)]);
+    events(
+        cx,
+        &view,
+        vec![patch(vec![splice("/current/items", 0, 1, loaded)], "s1", 3)],
+    );
+    redraw(cx, &view);
+    assert_eq!(state.logical_scroll_top().item_ix, 4, "at the item below");
+    let tall = state.bounds_for_item(3);
+    assert!(tall.is_none(), "the loaded items are above: {tall:?}");
+    // It moved up by the part of the row that was shown, not down by the
+    // tall item's height.
+    let now = state.bounds_for_item(4).expect("drawn").origin.y;
+    assert_eq!(below.origin.y - now, row.size.height - gpui_kit::px(7.));
+}
+
+/// A wheel event that comes after earlier output was loaded and before the
+/// list is drawn again scrolls from the position kept on the old items, not
+/// from where the list was last drawn, and not across the loaded items
+/// before they are measured: from the very top it went back to the
+/// `earlier` row, which loaded earlier output again, and again, while the
+/// trackpad kept sending events (patches/gpui).
+#[gpui_kit::test]
+fn a_wheel_event_before_the_next_frame_scrolls_from_the_kept_position(cx: &mut TestAppContext) {
+    let (view, cx) = bare_window(cx, None);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
+    let earlier = json!({"key": "earlier", "kind": "earlier", "loading": false});
+    let reply = |k: u64| {
+        json!({"key": k, "kind": "assistant", "has_content": true,
+               "text": format!("reply {k}: {}", "lorem ipsum dolor sit amet ".repeat(20))})
+    };
+    let mut items = vec![earlier.clone()];
+    items.extend((100..120).map(reply));
+    events(
+        cx,
+        &view,
+        vec![snapshot(
+            json!({"sessions": [], "session": {"id": "s1", "show_transcript": true},
+                   "current": {"items": items}}),
+            "s1",
+        )],
+    );
+    scroll(cx, &view, "transcript", 0, 0.);
+    redraw(cx, &view);
+    let state = view.read_with(cx, |v, _| v.lists["transcript"].state.clone());
+    let b = state.bounds_for_item(1).expect("drawn");
+    // Earlier output loaded at the very top, then the trackpad's next event
+    // before a frame.
+    let mut loaded = vec![earlier];
+    loaded.extend((1..4).map(reply));
+    let load = patch(vec![splice("/current/items", 0, 1, loaded)], "s1", 3);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| v.apply_events(vec![load], window, cx));
+        assert_eq!(state.logical_scroll_top().item_ix, 4);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position: b.center(),
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(10.),
+                )),
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    redraw(cx, &view);
+    // Not back on the `earlier` row: the loaded items above were not
+    // measured yet, so it stayed at the kept position.
+    assert_eq!(scroll_top(cx, &view, "transcript"), (4, 0.));
+    // Drawn (they are measured now), the next event scrolls into them.
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: b.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(10.))),
+        ..Default::default()
+    });
+    redraw(cx, &view);
+    assert_eq!(
+        scroll_top(cx, &view, "transcript").0,
+        3,
+        "in the last loaded item"
+    );
 }
 
 /// A process's Log view keeps its reading position when earlier output
