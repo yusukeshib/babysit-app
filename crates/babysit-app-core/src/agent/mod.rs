@@ -252,6 +252,10 @@ pub enum AgentCommand<'a> {
     /// Switch to the thinking level of option `value` (an element of
     /// [`ModelSettingsData::thinking_levels`]).
     SetThinking { value: &'a str },
+    /// Ask for what [`ModelSettingsData`] shows: `options`, the models and
+    /// thinking levels on offer; else the current model and thinking level.
+    /// The answer comes in the output, where the reducer reads it.
+    AskModelSettings { options: bool },
 }
 
 /// A command in the agent's format, as written to its input (one JSON
@@ -471,6 +475,24 @@ impl AgentId {
         }
     }
 
+    /// The app asks for the model settings itself
+    /// ([`AgentCommand::AskModelSettings`]) when it takes control of a
+    /// session: Claude's, whose keyed sends have no driver to ask (pi's
+    /// driver asks when it attaches, and after a change).
+    pub fn asks_model_settings(self) -> bool {
+        matches!(self, AgentId::Claude)
+    }
+
+    /// `resp` accepts a change of the model settings this process asked
+    /// for, so the app asks what is in use again (see
+    /// [`Self::asks_model_settings`]).
+    pub fn changed_model_settings(self, resp: &CommandResponse) -> bool {
+        match self {
+            AgentId::Pi => false,
+            AgentId::Claude => crate::claude::agent::changed_model_settings(resp),
+        }
+    }
+
     /// The texts an accepted [`AgentCommand::ClearQueue`] took: steering,
     /// then follow-up messages.
     pub fn queue_taken(self, resp: &CommandResponse) -> (Vec<String>, Vec<String>) {
@@ -540,12 +562,14 @@ impl AgentState {
     /// Keeps what `old` knows from the answers to commands when this state
     /// read none: a controlled transcript's earlier output is read without
     /// them, and the lines that had them may have gone for the history's
-    /// bound (pi: the status line's `get_state` and `get_session_stats`).
+    /// bound (pi: the status line's `get_state` and `get_session_stats`;
+    /// Claude: the model settings of `initialize` and `get_settings`).
     pub(crate) fn keep_status_of(&mut self, old: &AgentState) {
-        // Claude answers no command; another agent's state has nothing for
-        // this one.
-        if let (AgentState::Pi(p), AgentState::Pi(old)) = (self, old) {
-            p.keep_status_of(old);
+        // Another agent's state has nothing for this one.
+        match (self, old) {
+            (AgentState::Pi(p), AgentState::Pi(old)) => p.keep_status_of(old),
+            (AgentState::Claude(c), AgentState::Claude(old)) => c.keep_status_of(old),
+            _ => {}
         }
     }
 

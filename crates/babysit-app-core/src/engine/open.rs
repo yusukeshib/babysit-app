@@ -1393,6 +1393,10 @@ impl Engine {
         let mut waiting_changed = false;
         // Responses to the outbox's prompts are looked for after the batch.
         let mut responses = Vec::new();
+        // The model settings to ask for after the batch (see
+        // `Self::ask_model_settings`): `Some(true)` with the options.
+        let mut ask_settings: Option<bool> = None;
+        let agent = transcript.agent();
         // Load-earlier requests a new window dropped: answered after.
         let mut unanswered = Vec::new();
         for u in updates {
@@ -1420,6 +1424,12 @@ impl Engine {
                 ) => {
                     conn.state = ConnState::Live;
                     conn.catch_up = (*output_bytes > *start).then_some((*start, *output_bytes));
+                    // Keyed sends work from now on: the model settings
+                    // and their options are asked for (again, after a
+                    // reconnection: they may have changed meanwhile).
+                    if conn.keyed && agent.asks_model_settings() {
+                        ask_settings = Some(true);
+                    }
                     match body {
                         Body::Replay(r) => match r.resume.take() {
                             // Reads on from the transcript rebuilt from its
@@ -1512,6 +1522,20 @@ impl Engine {
                     let _ = tx.send(resp.clone());
                 }
                 responses.push(resp.clone());
+            }
+            // This process changed the model or the effort: what is in use
+            // now is asked for (the answer to the change does not say).
+            if let Some((
+                _,
+                LineFacts {
+                    response: Some(resp),
+                    ..
+                },
+            )) = &line
+                && conn.keyed
+                && agent.changed_model_settings(resp)
+            {
+                ask_settings.get_or_insert(false);
             }
             if let Update::State(s) = u {
                 conn.state = s.clone();
@@ -1713,6 +1737,9 @@ impl Engine {
         }
         if waiting_changed {
             self.track_waiting();
+        }
+        if let Some(options) = ask_settings {
+            self.ask_model_settings(target, options);
         }
         for reply in unanswered {
             self.done(reply, Ok(json!({})));
@@ -2014,6 +2041,41 @@ impl Engine {
             return self.done(reply, Err(text));
         }
         self.send(target, AgentCommand::SetThinking { value }, reply);
+    }
+
+    /// Asks `target`'s agent for the model and the thinking level in use,
+    /// and with `options` for those on offer
+    /// ([`AgentCommand::AskModelSettings`]), on the keyed path: the answers
+    /// come in its output, where the reducer reads them. Only for an agent
+    /// the app asks itself ([`AgentId::asks_model_settings`]). Nothing
+    /// waits for the answers, and a send that fails is only logged: the
+    /// status line goes without what it would have said, and the next
+    /// connection asks again.
+    fn ask_model_settings(&mut self, target: &SessionRef, options: bool) {
+        let asks = [options.then_some(true), Some(false)];
+        for options in asks.into_iter().flatten() {
+            let cmd = match self.encode(target, AgentCommand::AskModelSettings { options }, None) {
+                Ok((_, e)) => e.value,
+                Err(text) => return crate::diag!("{} {}: {text}", target.host, target.id),
+            };
+            if self.live_refusal(Some(target), "model settings").is_some() {
+                return;
+            }
+            let Ok(written) = self.submit(target, &cmd) else {
+                return;
+            };
+            let target = target.clone();
+            self.spawn_task(|_| async move {
+                if let Ok(Err(e)) = written.await {
+                    crate::diag!(
+                        "{} {}: model settings not asked: {e}",
+                        target.host,
+                        target.id
+                    );
+                }
+            })
+            .detach();
+        }
     }
 
     /// What `target`'s agent offers to switch to (the guards of
