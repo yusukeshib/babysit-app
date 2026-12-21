@@ -1110,6 +1110,10 @@ fn one_line_and_caps() {
     assert!(capped.ends_with("… (100 more lines)"));
     assert_eq!(format_duration(107), "107 ms");
     assert_eq!(format_duration(6012), "6.0 s");
+    assert_eq!(format_duration(59_949), "59.9 s");
+    assert_eq!(format_duration(59_950), "1m 00s");
+    assert_eq!(format_duration(1_594_300), "26m 34s");
+    assert_eq!(format_duration(7_083_600), "1h 58m");
 }
 
 #[test]
