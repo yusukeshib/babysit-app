@@ -633,9 +633,8 @@ refused.
   `state.json`; `reset_filter` keeps them. While a bookmarked session is
   listed, `$.sessions` starts with a `group` item `bookmarked` and the
   bookmarked sessions, whatever the filter shows and however it is
-  grouped; each also shows in its own section when the filter shows it.
-  Their rows' keys are `bookmark:<host>/<id>` and their `in_bookmarks`
-  is true; every row of a bookmarked session has `bookmarked`, and a
+  grouped; they are moved there, not shown in their own sections. Their
+  rows have `bookmarked`, and a
   row whose section holds more than one host's sessions has
   `mixed_hosts`),
   `add_host` (a host followed besides the transport's own, saved in

@@ -371,8 +371,7 @@ pub struct HostStates<'a> {
 /// A session.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionRow<'a> {
-    /// `host/id`; `bookmark:host/id` in the Bookmarked section, where the
-    /// session is shown a second time.
+    /// `host/id`.
     key: String,
     kind: SessionRowKind,
     /// Nesting under parent rows when grouped by parent; zero at the top
@@ -424,12 +423,9 @@ pub struct SessionRow<'a> {
     started: Option<String>,
     /// This is the open session.
     selected: bool,
-    /// The session is bookmarked (`bookmark_session`): it is listed in
-    /// the Bookmarked section too.
+    /// The session is bookmarked (`bookmark_session`): in the sidebar it
+    /// is listed in the Bookmarked section instead of its own.
     bookmarked: bool,
-    /// This row is the one in the Bookmarked section (sessions of every
-    /// host and kind, whatever the sidebar is grouped by).
-    in_bookmarks: bool,
     /// The row's section holds sessions of more than one host (grouped
     /// by type or by parent, and the Bookmarked section): the row names
     /// its host (`host_label`).
@@ -506,33 +502,22 @@ pub fn session_rows<'a>(
 ) -> Vec<SessionRow<'a>> {
     sorted(list, GroupBy::Host, SortBy::Recent)
         .into_iter()
-        .map(|(class, s)| session_row(class, s, 0, RowPlace::default(), marks, labels, with_raw))
+        .map(|(class, s)| session_row(class, s, 0, false, marks, labels, with_raw))
         .collect()
 }
 
-/// Where a session row is: in the Bookmarked section, and in a section
-/// of sessions of more than one host.
-#[derive(Debug, Clone, Copy, Default)]
-struct RowPlace {
-    in_bookmarks: bool,
-    mixed_hosts: bool,
-}
-
-/// The row of `s` (of class `class`, nested `depth` levels, in the
-/// place); see [`session_rows`].
+/// The row of `s` (of class `class`, nested `depth` levels, in a section
+/// of sessions of more than one host when `mixed_hosts`); see
+/// [`session_rows`].
 fn session_row<'a>(
     class: SessionClass,
     s: &'a SessionInfo,
     depth: usize,
-    place: RowPlace,
+    mixed_hosts: bool,
     marks: RowMarks<'_>,
     labels: &HostLabels,
     with_raw: bool,
 ) -> SessionRow<'a> {
-    let RowPlace {
-        in_bookmarks,
-        mixed_hosts,
-    } = place;
     let RowMarks {
         selected,
         stop_pending,
@@ -545,11 +530,7 @@ fn session_row<'a>(
     let is_selected = is(selected);
     let pending = is(stop_pending);
     SessionRow {
-        key: if in_bookmarks {
-            format!("bookmark:{}/{}", s.host, s.id)
-        } else {
-            format!("{}/{}", s.host, s.id)
-        },
+        key: format!("{}/{}", s.host, s.id),
         kind: SessionRowKind,
         depth,
         session_kind: kind,
@@ -577,8 +558,7 @@ fn session_row<'a>(
         started_at: s.started_at.as_deref(),
         started: s.started_at.as_deref().map(short_time),
         selected: is_selected,
-        bookmarked: in_bookmarks || bookmarks.iter().any(|b| is(Some(b))),
-        in_bookmarks,
+        bookmarked: bookmarks.iter().any(|b| is(Some(b))),
         mixed_hosts,
         needs_attention: s.is_running() && attention.iter().any(|a| is(Some(a))),
         info: session_info(s, this_host),
@@ -708,8 +688,9 @@ fn by_parent(rows: Vec<(SessionClass, &SessionInfo)>) -> Vec<(SessionClass, &Ses
 /// ([`SessionGroup::KINDS`] order) that holds a kind the filter shows,
 /// with its sessions of `shown` on `hosts`, or one without a heading with
 /// the sessions of `shown` on `hosts`, each under its parent's row
-/// ([`by_parent`]). A bookmarked session is also in its own section, when
-/// the filter shows it.
+/// ([`by_parent`]). A bookmarked session is only in the Bookmarked
+/// section, not in its own (grouped by parent, its children not
+/// bookmarked are top-level).
 fn sections<'a>(
     shown: &[&'a SessionInfo],
     bookmarked: &[&'a SessionInfo],
@@ -727,6 +708,11 @@ fn sections<'a>(
             .map(|(class, s)| (class, s, 0))
             .collect(),
     });
+    let shown: Vec<&SessionInfo> = shown
+        .iter()
+        .copied()
+        .filter(|s| !bookmarked.iter().any(|b| b.host == s.host && b.id == s.id))
+        .collect();
     let rest = match sections.group_by {
         GroupBy::Host => hosts
             .iter()
@@ -781,20 +767,17 @@ fn sections<'a>(
 
 /// The sessions of the sidebar's rows, in its order (see
 /// [`sidebar_items`]): those of the sections of `shown` on `hosts` and of
-/// `bookmarked` that are not closed, each once (where it shows first: a
-/// bookmarked session in the Bookmarked section, unless it is closed).
+/// `bookmarked` that are not closed.
 pub fn sidebar_sessions(
     shown: &[&SessionInfo],
     bookmarked: &[&SessionInfo],
     hosts: &[String],
     layout: Sections<'_>,
 ) -> Vec<SessionRef> {
-    let mut seen = std::collections::HashSet::new();
     sections(shown, bookmarked, hosts, layout)
         .into_iter()
         .filter(|s| !s.collapsed)
         .flat_map(|s| s.rows)
-        .filter(|(_, s, _)| seen.insert((s.host.as_str(), s.id.as_str())))
         .map(|(_, s, _)| SessionRef::new(s.host.clone(), s.id.clone()))
         .collect()
 }
@@ -1061,8 +1044,8 @@ pub fn host_name(host: &str) -> String {
 ///
 /// Above them all, while `bookmarked` has a session, a `group` item
 /// `bookmarked` followed by those sessions, whatever the filter shows: a
-/// bookmarked session shows there also when it has ended and the filter
-/// leaves it out of its own section.
+/// bookmarked session shows there (also when it has ended and the filter
+/// would leave it out) and not in its own section.
 ///
 /// Session items are the rows of [`session_rows`].
 pub fn sidebar_items<'a>(
@@ -1124,10 +1107,7 @@ pub fn sidebar_items<'a>(
                     class,
                     s,
                     depth,
-                    RowPlace {
-                        in_bookmarks,
-                        mixed_hosts: in_bookmarks || layout.group_by != GroupBy::Host,
-                    },
+                    in_bookmarks || layout.group_by != GroupBy::Host,
                     marks,
                     states.labels,
                     with_raw,

@@ -2599,10 +2599,9 @@ fn adjacent_sessions_follow_the_sidebar_rows() {
     assert_eq!(open_ref(&deck.data()), before);
 }
 
-/// A bookmarked session is listed again in the Bookmarked section at the
-/// top of the sidebar, however it is grouped and whatever the filter
-/// shows (an ended session too while Running Only leaves it out of its
-/// own section). The section shows only while it has a session, can be
+/// A bookmarked session is moved to the Bookmarked section at the top of
+/// the sidebar, however it is grouped and whatever the filter shows (an
+/// ended session too while Running Only would leave it out). The section shows only while it has a session, can be
 /// closed, the keyboard visits each session once, and the bookmarks are
 /// saved (Reset Filter keeps them) and loaded at the next start.
 #[test]
@@ -2636,23 +2635,12 @@ fn bookmarked_sessions_head_the_sidebar() {
     assert_eq!(d["sessions"][0]["label"], "Bookmarked");
     assert_eq!(d["sessions"][0]["count"], 2);
     assert_eq!(d["sessions"][0]["first"], true);
-    assert_eq!(
-        &k[1..3],
-        [
-            "bookmark:local/d1fd-7701ee",
-            "bookmark:local/worker-1-1b1802"
-        ]
-    );
-    // The other sections are as they were: the sessions show there too.
-    assert_eq!(k[3..], before[..]);
-    assert_eq!(d["sessions"][1]["in_bookmarks"], true);
+    assert_eq!(&k[1..3], ["local/d1fd-7701ee", "local/worker-1-1b1802"]);
+    // Moved: the other sections are as they were without them.
+    let rest: Vec<&String> = before.iter().filter(|b| !k[1..3].contains(b)).collect();
+    assert_eq!(k[3..].iter().collect::<Vec<_>>(), rest);
+    assert_eq!(k.iter().filter(|x| *x == "local/d1fd-7701ee").count(), 1);
     assert_eq!(row(&d, "local", "d1fd-7701ee")["bookmarked"], true);
-    let own = sessions(&d)
-        .into_iter()
-        .find(|r| r["key"] == "local/d1fd-7701ee")
-        .unwrap();
-    assert_eq!(own["bookmarked"], true);
-    assert_eq!(own["in_bookmarks"], false);
 
     // The keyboard visits each session once, the bookmarked first (newest first, as
     // the other sections).
@@ -2674,8 +2662,7 @@ fn bookmarked_sessions_head_the_sidebar() {
     deck.act(json!({"name": "set_filter", "field": "running_only", "value": "true"}))
         .unwrap();
     let k = keys(&deck.data());
-    assert!(k.contains(&"bookmark:local/d1fd-7701ee".to_owned()));
-    assert!(!k.contains(&"local/d1fd-7701ee".to_owned()));
+    assert_eq!(k[1], "local/d1fd-7701ee");
     deck.act(json!({"name": "set_filter", "field": "query", "value": "no such session"}))
         .unwrap();
     assert_eq!(sessions(&deck.data()).len(), 2);
@@ -2686,7 +2673,8 @@ fn bookmarked_sessions_head_the_sidebar() {
             .unwrap();
         let k = keys(&deck.data());
         assert_eq!(k[0], "group:bookmarked", "{group_by}");
-        assert_eq!(k[1], "bookmark:local/d1fd-7701ee", "{group_by}");
+        assert_eq!(k[1], "local/d1fd-7701ee", "{group_by}");
+        assert_eq!(k.iter().filter(|x| *x == "local/d1fd-7701ee").count(), 1);
     }
 
     // Closed: the heading stays, its rows are left out.
@@ -2694,7 +2682,7 @@ fn bookmarked_sessions_head_the_sidebar() {
         .unwrap();
     let d = deck.data();
     assert_eq!(d["sessions"][0]["collapsed"], true);
-    assert!(!keys(&d).iter().any(|k| k.starts_with("bookmark:")));
+    assert!(!keys(&d).contains(&"local/d1fd-7701ee".to_owned()));
     deck.act(json!({"name": "toggle_group", "group": "bookmarked"}))
         .unwrap();
 

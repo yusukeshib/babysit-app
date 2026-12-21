@@ -341,8 +341,8 @@ pub enum Action {
     },
     /// Bookmark session `host`/`id` (`bookmarked: true`) or remove its
     /// bookmark: a bookmarked session is listed in the Bookmarked section
-    /// at the top of the sidebar, whatever the filter shows, as long as
-    /// babysit lists it. Saved in the state file (`bookmarks`); a session
+    /// at the top of the sidebar instead of its own section, whatever the
+    /// filter shows, as long as babysit lists it. Saved in the state file (`bookmarks`); a session
     /// already (not) bookmarked is left as it is.
     BookmarkSession {
         host: String,
