@@ -228,7 +228,9 @@ the session already. There is no browser-like history and no Forward.
   not send, an action refused. A success that shows by itself has no
   toast: a new session opens, a stopped one dims and its header says it
   ended, a renamed one shows its title, uploaded paths appear in the
-  composer. Toasts stack under each other,
+  composer. Toasts belong to the window, not to a page: they float over
+  whatever it shows (on an iPhone the session list too) and stay put
+  while a page slides. They stack under each other,
   newest on top, three at most (an older one goes); one has an icon by
   level (an `i` for info, a check for success, the orange warning sign
   for warnings and errors, a spinner for progress), its text, the error

@@ -87,6 +87,9 @@ pub struct Env {
     pub inert: bool,
     /// Inside a `toast_stack`: toasts are placed by the stack.
     pub in_toast_stack: bool,
+    /// Drawing a page: a `toast_stack` is left out, since the window draws
+    /// it once over every page and the list (see [`find_toast_stack`]).
+    pub in_page: bool,
     /// A touch screen in a compact width (an iPhone): sheets come up from
     /// the bottom edge.
     pub compact: bool,
@@ -2218,6 +2221,17 @@ fn bottom_sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement 
 /// bar, over the content.
 const TOAST_TOP: f32 = TITLEBAR_HEIGHT + 10.;
 
+/// The layout's `toast_stack`, if it has one (`ui check` allows it only
+/// outside any other stack). The window draws it once over everything it
+/// shows (each page, the pages a push or a pop moves, the list), not in
+/// the pages, so its toasts stay put while they move.
+pub fn find_toast_stack(node: &Node) -> Option<&Node> {
+    if matches!(node.kind, NodeKind::ToastStack(_)) {
+        return Some(node);
+    }
+    node.children.iter().find_map(find_toast_stack)
+}
+
 /// A `toast_stack`: its toasts one under the other, floating at the top
 /// center of its parent (absolutely placed, so it takes no room).
 fn toast_stack(node: &Node, p: &ToastStackProps, env: &Env, cx: &App) -> AnyElement {
@@ -2405,6 +2419,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .into_any_element(),
         NodeKind::Sheet(p) => sheet(node, p, env, cx),
         NodeKind::Toast(p) => toast(node, p, env, cx),
+        NodeKind::ToastStack(_) if env.in_page => Empty.into_any_element(),
         NodeKind::ToastStack(p) => toast_stack(node, p, env, cx),
         NodeKind::Pressable(p) => {
             let style = p.style.unwrap_or(PressStyle::Row);
