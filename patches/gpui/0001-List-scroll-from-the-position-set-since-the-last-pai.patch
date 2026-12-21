@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patch-deps <patch-deps@localhost>
+Date: Sun, 20 Dec 2026 19:43:40 -0500
+Subject: [PATCH] List: scroll from the position set since the last paint, not
+ across unmeasured items
+
+The scroll handler is registered at paint with the position laid out
+then. A position set before the next frame (scroll_to, or a splice that
+moved it with its items) was undone by a scroll event in between: the
+list scrolled from the stale position, which after items were prepended
+is on other items. It now scrolls from the current position.
+
+Items spliced in or remeasured since the last layout count as zero
+height, so a scroll across them landed on the wrong items (from the
+items below prepended ones, on the item above them all). A scroll now
+stops at them; the next layout measures them.
+
+diff --git a/src/elements/list.rs b/src/elements/list.rs
+index c8da5c18ba0618ccb74000d42b99cab8721455e1..71d80df1c93355e2ea6b872a8d5972abc9a45582 100644
+--- a/src/elements/list.rs
++++ b/src/elements/list.rs
+@@ -871,6 +871,17 @@ impl StateInner {
+             return;
+         }
+ 
++        // `scroll_top` is the position laid out at the last paint, when this
++        // handler was registered. The position may have been set since,
++        // before the next frame: by `scroll_to`, or by a splice that moved
++        // it with its items. Scrolling from the stale one would undo that
++        // (with items prepended, jump to the items now at its index).
++        let scroll_top = match self.scroll_anchor {
++            Some(anchor) if anchor.position.item_ix < self.items.summary().count => anchor.position,
++            _ => *scroll_top,
++        };
++        let scroll_top = &scroll_top;
++
+         let padding = self.last_padding.unwrap_or_default();
+         let scroll_max =
+             (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
+@@ -878,10 +889,54 @@ impl StateInner {
+             .max(px(0.))
+             .min(scroll_max);
+ 
+-        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
+-            self.set_scroll_anchor(None);
++        // Items not measured yet (spliced in or remeasured since the last
++        // layout) count as zero height: a scroll across them would land on
++        // the wrong items. It stops at them; the next layout measures them,
++        // and the next scroll goes on.
++        let current = self.scroll_top(scroll_top);
++        let up = new_scroll_top < current;
++        let unmeasured = |range: std::ops::Range<usize>| -> Option<usize> {
++            let mut found = None;
++            let mut cursor = self.items.cursor::<Count>(());
++            cursor.seek(&Count(range.start), Bias::Right);
++            while let Some(item) = cursor.item() {
++                let ix = cursor.start().0;
++                if ix >= range.end {
++                    break;
++                }
++                if item.size().is_none() {
++                    found = Some(ix);
++                    // Going down, the first one; going up, the last one.
++                    if !up {
++                        break;
++                    }
++                }
++                cursor.next();
++            }
++            found
++        };
++        if up {
++            let target = self.list_offset_at_y(new_scroll_top);
++            let stop = unmeasured(target.item_ix..scroll_top.item_ix).map(|ix| ListOffset {
++                item_ix: ix + 1,
++                offset_in_item: px(0.),
++            });
++            self.set_scroll_anchor(Some(stop.unwrap_or(target)));
+         } else {
+-            self.set_scroll_anchor(Some(self.list_offset_at_y(new_scroll_top)));
++            let count = self.items.summary().count;
++            let stop = unmeasured(scroll_top.item_ix + 1..count)
++                .map(|ix| ListOffset {
++                    item_ix: ix,
++                    offset_in_item: px(0.),
++                })
++                .filter(|stop| self.scroll_top(stop) <= new_scroll_top);
++            if let Some(stop) = stop {
++                self.set_scroll_anchor(Some(stop));
++            } else if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
++                self.set_scroll_anchor(None);
++            } else {
++                self.set_scroll_anchor(Some(self.list_offset_at_y(new_scroll_top)));
++            }
+         }
+ 
+         if delta.y > px(0.) {

@@ -9,7 +9,7 @@ resolver = "3"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-version = "0.3.3"
+version = "0.3.4"
 
 [workspace.dependencies]
 babysit-app-core = { path = "crates/babysit-app-core" }
@@ -32,6 +32,7 @@ gpui-component-macros = { path = "vendor/gpui-kit/crates/component-macros" }
 gpui-kit-assets = { path = "vendor/gpui-kit/crates/assets" }
 
 [patch.crates-io]
+gpui = { path = "vendor/gpui" }
 gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
 gpui_platform_ios = { path = "vendor/gpui_platform_ios" }
 

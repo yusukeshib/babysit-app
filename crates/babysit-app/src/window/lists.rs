@@ -263,12 +263,27 @@ impl WindowView {
             // prepended ones; one on an item above them (the `earlier` row,
             // which stays first) or on one that went is moved here.
             if let Some(top) = top {
-                let moved = i64::try_from(top.item_ix).unwrap_or(i64::MAX) + added;
-                let shown = ListOffset {
-                    item_ix: usize::try_from(moved.max(0))
+                let clamp = |ix: i64| {
+                    usize::try_from(ix.max(0))
                         .unwrap_or(0)
-                        .min(entry.state.item_count()),
-                    offset_in_item: top.offset_in_item,
+                        .min(entry.state.item_count())
+                };
+                let shown = if top.item_ix == 0 {
+                    // On the `earlier` row: at the top of the item that was
+                    // below it (old index 1), which moves up by at most the
+                    // part of the row that was shown. Putting the last
+                    // loaded item where the row was moved the item below
+                    // down by that item's height (a screen for an image or
+                    // a long reply).
+                    ListOffset {
+                        item_ix: clamp(1 + added),
+                        offset_in_item: px(0.),
+                    }
+                } else {
+                    ListOffset {
+                        item_ix: clamp(i64::try_from(top.item_ix).unwrap_or(i64::MAX) + added),
+                        offset_in_item: top.offset_in_item,
+                    }
                 };
                 if entry.state.logical_scroll_top() != shown {
                     entry.state.scroll_to(shown);

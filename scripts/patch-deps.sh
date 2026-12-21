@@ -11,6 +11,7 @@
 #
 # - gpui-kit: the whole GPUI Kit workspace at the revision pinned in
 #   crates/babysit-app/Cargo.toml (codeload tarball).
+# - gpui: GPUI from crates.io.
 # - gpui_platform_macos: GPUI's macOS platform crate from crates.io.
 # - gpui_platform_ios: GPUI's iOS platform crate from crates.io.
 #
@@ -28,6 +29,8 @@ rev=$(sed -n 's/^gpui-kit = .*rev = "\([0-9a-f]*\)".*/\1/p' crates/babysit-app/C
 # Pinned sources and the SHA-256 of their archives.
 gpui_kit_rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f
 gpui_kit_sha256=360c70ed3667f8cf3c311e4457d07e622493a64a551f88028f4f7fbe4b551496
+gpui_version=0.3.0
+gpui_sha256=92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c
 gpui_platform_macos_version=0.3.0
 gpui_platform_macos_sha256=c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd
 gpui_platform_ios_version=0.3.0
@@ -97,6 +100,9 @@ stage() { # name, archive URL, its SHA-256, version label
 stage gpui-kit \
   "https://codeload.github.com/longbridge/gpui-kit/tar.gz/$rev" \
   "$gpui_kit_sha256" "$rev"
+stage gpui \
+  "https://static.crates.io/crates/gpui/gpui-$gpui_version.crate" \
+  "$gpui_sha256" "$gpui_version"
 stage gpui_platform_macos \
   "https://static.crates.io/crates/gpui_platform_macos/gpui_platform_macos-$gpui_platform_macos_version.crate" \
   "$gpui_platform_macos_sha256" "$gpui_platform_macos_version"
