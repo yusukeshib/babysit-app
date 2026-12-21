@@ -1178,6 +1178,8 @@
         "gap": 6,
         "context_menu": [
           { "label": "Rename…", "action": "begin_rename" },
+          { "label": "Bookmark", "action": "bookmark_session", "visible": "!item.bookmarked" },
+          { "label": "Remove Bookmark", "action": "unbookmark_session", "visible": "item.bookmarked" },
           { "label": "Copy Session Info", "action": { "name": "copy_text", "text": "{{ item.info }}" }, "visible": "item.info" },
           { "label": "Stop", "action": "stop_session", "visible": "item.can_stop" }
         ],
@@ -1193,7 +1195,7 @@
             ]
           },
           { "id": "session-label", "type": "text", "text": "{{ item.label }}", "truncate": true, "grow": true },
-          { "id": "session-host", "type": "text", "text": "{{ item.host_label }}", "style": "tertiary", "truncate": true, "visible": "!$.group_by_host" },
+          { "id": "session-host", "type": "text", "text": "{{ item.host_label }}", "style": "tertiary", "truncate": true, "visible": "item.mixed_hosts" },
           { "id": "session-busy", "type": "icon", "symbol": "busy", "style": "secondary", "visible": "item.busy" },
           { "id": "session-attention", "type": "icon", "symbol": "dot", "tint": "orange", "visible": "item.needs_attention" },
           { "id": "session-failed", "type": "icon", "symbol": "dot", "tint": "red", "visible": "item.failed" }

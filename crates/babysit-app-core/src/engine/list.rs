@@ -168,6 +168,9 @@ pub(super) struct SessionList {
     /// Types of session whose sidebar section is closed, by
     /// [`SessionGroup::as_str`] (persisted).
     pub(super) collapsed_groups: Vec<String>,
+    /// The bookmarked sessions, in the order they were bookmarked
+    /// (persisted).
+    pub(super) bookmarks: Vec<SessionRef>,
     /// Collapsibles toggled on sessions' pages, the latest last
     /// (persisted).
     pub(super) collapsibles: Vec<crate::filter::SavedCollapsible>,
@@ -256,6 +259,11 @@ impl SessionList {
             group_by: state.group_by,
             sort_by: state.sort_by,
             collapsed_groups: state.collapsed_groups,
+            bookmarks: state
+                .bookmarks
+                .into_iter()
+                .map(|s| SessionRef::new(s.host, s.id))
+                .collect(),
             collapsibles: state.collapsibles,
             process_view: state.process_view,
             last_session: state.last_session.map(|s| SessionRef::new(s.host, s.id)),
@@ -520,6 +528,20 @@ impl SessionList {
         }
     }
 
+    /// The rows of the bookmarked sessions babysit lists, whatever the
+    /// filter shows (the sidebar's Bookmarked section).
+    pub(super) fn bookmarked(&self) -> Vec<&SessionInfo> {
+        self.sessions
+            .iter()
+            .filter(|s| {
+                self.bookmarks
+                    .iter()
+                    .any(|b| b.host == s.host && b.id == s.id)
+            })
+            .map(|s| &**s)
+            .collect()
+    }
+
     /// The rows the filter shows, in list order.
     pub(super) fn shown(&self) -> Vec<&SessionInfo> {
         let active = self.filter.active_hosts(&self.sessions);
@@ -543,6 +565,14 @@ impl SessionList {
             group_by: self.group_by,
             sort_by: self.sort_by,
             collapsed_groups: self.collapsed_groups.clone(),
+            bookmarks: self
+                .bookmarks
+                .iter()
+                .map(|s| SavedSession {
+                    host: s.host.clone(),
+                    id: s.id.clone(),
+                })
+                .collect(),
             last_session: self.last_session.as_ref().map(|s| SavedSession {
                 host: s.host.clone(),
                 id: s.id.clone(),
@@ -956,7 +986,12 @@ impl Engine {
     pub(super) fn open_adjacent_session(&mut self, direction: Direction) {
         let list = &self.list;
         let shown = list.shown();
-        let rows = sessions::sidebar_sessions(&shown, &list.sidebar_hosts(), list.sections());
+        let rows = sessions::sidebar_sessions(
+            &shown,
+            &list.bookmarked(),
+            &list.sidebar_hosts(),
+            list.sections(),
+        );
         if let Some(s) = sessions::adjacent(&rows, self.shown.as_ref(), direction) {
             self.open_session(s.clone());
         }
@@ -1000,6 +1035,23 @@ impl Engine {
                 collapsed.remove(i);
             }
             None => collapsed.push(group.as_str().to_owned()),
+        }
+        self.save_state();
+    }
+
+    /// Bookmarks `session` (`bookmarked`) or removes its bookmark (see
+    /// [`Action::BookmarkSession`]). Saved when it changes.
+    ///
+    /// [`Action::BookmarkSession`]: super::Action::BookmarkSession
+    pub(super) fn bookmark_session(&mut self, session: SessionRef, bookmarked: bool) {
+        let marks = &mut self.list.bookmarks;
+        let at = marks.iter().position(|b| *b == session);
+        match (at, bookmarked) {
+            (None, true) => marks.push(session),
+            (Some(i), false) => {
+                marks.remove(i);
+            }
+            _ => return,
         }
         self.save_state();
     }

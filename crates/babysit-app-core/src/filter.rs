@@ -450,6 +450,11 @@ pub struct SavedState {
     /// from `collapsed_hosts`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub collapsed_groups: Vec<String>,
+    /// The bookmarked sessions, in the order they were bookmarked
+    /// (`bookmark_session`). Not part of the filter: Reset Filter keeps
+    /// them, and one babysit no longer lists stays.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<SavedSession>,
     /// The session opened last, reopened at the next start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_session: Option<SavedSession>,
@@ -542,6 +547,7 @@ impl SavedState {
             "group_by",
             "sort_by",
             "collapsed_groups",
+            "bookmarks",
             "last_session",
             "hosts",
             "process_view",
@@ -568,6 +574,7 @@ impl SavedState {
                 &mut dropped,
             )
             .unwrap_or_default(),
+            bookmarks: field(&fields, "bookmarks", "bookmarks", &mut dropped).unwrap_or_default(),
             last_session: field::<Option<SavedSession>>(
                 &fields,
                 "last_session",

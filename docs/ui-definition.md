@@ -625,8 +625,19 @@ refused.
   `label`; orders each section's rows of `$.sessions` newest first or by
   label (title, else id, case-insensitively A to Z), saved in
   `state.json`; `reset_filter` keeps it), `toggle_group` (`value`: `agents`,
-  `subagents` or `processes`, by default the item's `group`: opens or
-  closes a type's section, saved apart from the hosts' sections),
+  `subagents`, `processes` or `bookmarked`, by default the item's
+  `group`: opens or closes a type's section or the Bookmarked section,
+  saved apart from the hosts' sections), `bookmark_session` /
+  `unbookmark_session` (a session by `session`/`host`, the item's, or
+  the open one: bookmarks it or removes its bookmark, saved in
+  `state.json`; `reset_filter` keeps them. While a bookmarked session is
+  listed, `$.sessions` starts with a `group` item `bookmarked` and the
+  bookmarked sessions, whatever the filter shows and however it is
+  grouped; each also shows in its own section when the filter shows it.
+  Their rows' keys are `bookmark:<host>/<id>` and their `in_bookmarks`
+  is true; every row of a bookmarked session has `bookmarked`, and a
+  row whose section holds more than one host's sessions has
+  `mixed_hosts`),
   `add_host` (a host followed besides the transport's own, saved in
   `state.json` once it answers; one that does not is refused with an error
   toast), `rename_host` (`host`, by default the item's; `value`: the host's
@@ -711,8 +722,9 @@ refused.
   (the item's `group`), and the `host` of
   `rename_host`, `begin_rename_host`, `hide_host` and `show_host`; the
   same table, `ActionSpec::item_default`, is what the window reads them
-  with. `stop_session`, `begin_rename` and `rename_session` take the open
-  session without an item's `id`),
+  with. `stop_session`, `begin_rename`, `rename_session`,
+  `bookmark_session` and `unbookmark_session` take the open session
+  without an item's `id`),
   and an `input` or `$.input.<id>` naming no textarea or select, in any
   action (menu entries and the strings of `send_rpc`'s `rpc` included).
   It warns about a `session` given without `host` in a template whose

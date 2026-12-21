@@ -467,9 +467,9 @@ pub enum ActionSpec {
         value: Bound<SortBy>,
     },
     /// Open or close the sidebar section of the type `value` (agents,
-    /// subagents or processes; default: the template item's `group`), when
-    /// the sidebar is grouped by type. Persisted, apart from the hosts'
-    /// sections.
+    /// subagents or processes, when the sidebar is grouped by type), or
+    /// the Bookmarked section (`bookmarked`); default: the template item's
+    /// `group`. Persisted, apart from the hosts' sections.
     ToggleGroup {
         /// The type whose section opens or closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -495,6 +495,27 @@ pub enum ActionSpec {
         /// The new name (empty: the host's own).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
+    },
+    /// Bookmark a session (`session`/`host`, the template item, or the
+    /// open one): it is listed in the Bookmarked section at the top of
+    /// `$.sessions` (a row's `bookmarked`), whatever the filter shows, as
+    /// long as babysit lists it. Persisted.
+    BookmarkSession {
+        /// Host of `session` (default `local`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<Text>,
+        /// Session id. Default: the template item's, else the open session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<Text>,
+    },
+    /// Remove a session's bookmark (see `bookmark_session`). Persisted.
+    UnbookmarkSession {
+        /// Host of `session` (default `local`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<Text>,
+        /// Session id. Default: the template item's, else the open session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<Text>,
     },
     /// Hide a host (`host`, else the template item's `host`) while its
     /// list is not followed (Hide While Offline): its section and rows,
@@ -995,6 +1016,8 @@ impl ActionSpec {
             ActionSpec::ToggleGroup { .. } => "toggle_group",
             ActionSpec::AddHost { .. } => "add_host",
             ActionSpec::RenameHost { .. } => "rename_host",
+            ActionSpec::BookmarkSession { .. } => "bookmark_session",
+            ActionSpec::UnbookmarkSession { .. } => "unbookmark_session",
             ActionSpec::HideHost { .. } => "hide_host",
             ActionSpec::ShowHost { .. } => "show_host",
             ActionSpec::ShowQuietRecords {} => "show_quiet_records",
@@ -1043,7 +1066,9 @@ impl ActionSpec {
             A::OpenSession { session, .. } => ("session", "id", session, false),
             A::StopSession { session, .. }
             | A::BeginRename { session, .. }
-            | A::RenameSession { session, .. } => ("session", "id", session, true),
+            | A::RenameSession { session, .. }
+            | A::BookmarkSession { session, .. }
+            | A::UnbookmarkSession { session, .. } => ("session", "id", session, true),
             A::AnswerDialog { request_id, .. } => ("request_id", "request_id", request_id, false),
             A::SetModel { value } | A::SetThinking { value } => ("value", "value", value, false),
             A::CancelOutbox { key } | A::RetryOutbox { key } | A::DismissToast { key } => {
@@ -1079,7 +1104,9 @@ impl ActionSpec {
         if let ActionSpec::OpenSession { host, session }
         | ActionSpec::StopSession { host, session, .. }
         | ActionSpec::BeginRename { host, session, .. }
-        | ActionSpec::RenameSession { host, session, .. } = self
+        | ActionSpec::RenameSession { host, session, .. }
+        | ActionSpec::BookmarkSession { host, session }
+        | ActionSpec::UnbookmarkSession { host, session } = self
             && host.is_some()
             && session.is_none()
         {
@@ -1133,7 +1160,7 @@ impl ActionSpec {
             } if !v.contains("{{") && SessionGroup::parse(v.trim()).is_none() => problem(
                 Some("value"),
                 format!("unknown group `{}`", v.trim()),
-                "agents, subagents, processes (or a `{{ path }}` giving one)",
+                "agents, subagents, processes, bookmarked (or a `{{ path }}` giving one)",
             ),
             _ => {}
         }
@@ -1249,6 +1276,7 @@ impl ActionSpec {
             A::ToggleGroup { .. } => K::ToggleGroup,
             A::AddHost { .. } => K::AddHost,
             A::RenameHost { .. } => K::RenameHost,
+            A::BookmarkSession { .. } | A::UnbookmarkSession { .. } => K::BookmarkSession,
             A::HideHost { .. } => K::HideHost,
             A::ShowHost { .. } => K::ShowHost,
             A::ShowQuietRecords {} | A::HideQuietRecords {} => K::ShowQuietRecords,
@@ -1658,8 +1686,9 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             Engine(Action::ToggleGroup {
                 group: SessionGroup::parse(group.trim()).ok_or_else(|| {
                     format!(
-                        "toggle_group: `{}` is not a group (agents, subagents, processes)",
-                        group.trim()
+                        "toggle_group: `{}` is not a group ({})",
+                        group.trim(),
+                        SessionGroup::NAMES
                     )
                 })?,
             })
@@ -1671,6 +1700,22 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             host: from_item("no host (needs `host` or a host item)")?,
             label: text(value),
         }),
+        ActionSpec::BookmarkSession { host, .. } => {
+            let s = target_or_open(host, "no session is open")?;
+            Engine(Action::BookmarkSession {
+                host: s.host,
+                id: s.id,
+                bookmarked: true,
+            })
+        }
+        ActionSpec::UnbookmarkSession { host, .. } => {
+            let s = target_or_open(host, "no session is open")?;
+            Engine(Action::BookmarkSession {
+                host: s.host,
+                id: s.id,
+                bookmarked: false,
+            })
+        }
         ActionSpec::HideHost { .. } => Engine(Action::HideHost {
             host: from_item("no host (needs `host` or a host item)")?,
         }),
@@ -1780,6 +1825,8 @@ mod tests {
                 "toggle_group",
                 "add_host",
                 "rename_host",
+                "bookmark_session",
+                "unbookmark_session",
                 "hide_host",
                 "show_host",
                 "show_quiet_records",
@@ -2246,7 +2293,10 @@ mod tests {
                 &spec(json!({"name": "toggle_group", "value": "{{ $.input.new-host }}"})),
                 cx(scope, None)
             ),
-            Err("toggle_group: `ts://h2` is not a group (agents, subagents, processes)".into())
+            Err(
+                "toggle_group: `ts://h2` is not a group (agents, subagents, processes, bookmarked)"
+                    .into()
+            )
         );
 
         // A `session` or `host` given but empty is an error, not the item's
@@ -2583,7 +2633,7 @@ mod tests {
             let err = resolve(&given, cx(scope.with_item(&item), Some(&current))).expect_err(name);
             assert_eq!(err, format!("{name}: `{}` is empty", d.arg));
         }
-        assert_eq!(seen, 16);
+        assert_eq!(seen, 18);
         // Not an item default, but no fallback when given empty either.
         let begin = with("begin_new_session", json!({"host": "{{ $.missing }}"})).unwrap();
         assert_eq!(

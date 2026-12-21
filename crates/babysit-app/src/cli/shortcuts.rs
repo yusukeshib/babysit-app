@@ -33,8 +33,9 @@ const FILTER_FIELDS: [&str; 6] = [
 const GROUP_BY: [&str; 3] = ["host", "kind", "parent"];
 /// `set_sort_by`'s values (`SortBy`).
 const SORT_BY: [&str; 2] = ["recent", "label"];
-/// The sidebar's sections by type (`SessionGroup`, `toggle_group`).
-const SESSION_GROUPS: [&str; 3] = ["agents", "subagents", "processes"];
+/// The sidebar's sections by type and the Bookmarked section
+/// (`SessionGroup`, `toggle_group`).
+const SESSION_GROUPS: [&str; 4] = ["agents", "subagents", "processes", "bookmarked"];
 /// `set_font`'s roles (`FontRole`).
 const FONT_ROLES: [&str; 2] = ["ui", "mono"];
 
@@ -69,6 +70,10 @@ pub enum Shortcut {
     },
     /// Set a session's title, or remove it with --clear.
     Rename(RenameArgs),
+    /// Bookmark a session, or remove its bookmark with --remove: a
+    /// bookmarked session is listed in the Bookmarked section at the top
+    /// of the sidebar, whatever the filter shows.
+    Bookmark(BookmarkArgs),
     /// Stop (kill) a session. With --yes at once; else the window asks the
     /// human to confirm (`$.deck.confirm_stop`).
     Stop(StopArgs),
@@ -117,8 +122,9 @@ pub enum Shortcut {
     },
     /// Open or close a sidebar section: a host's, or a type's.
     Section {
-        /// A host (`local`, `ts://name`), or `agents`, `subagents` or
-        /// `processes` (the sections when grouped by kind).
+        /// A host (`local`, `ts://name`), `agents`, `subagents` or
+        /// `processes` (the sections when grouped by kind), or
+        /// `bookmarked`.
         name: String,
     },
     /// Follow, label, hide or show a host.
@@ -174,6 +180,15 @@ pub struct RenameArgs {
     /// Remove the title.
     #[arg(long)]
     clear: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct BookmarkArgs {
+    #[command(flatten)]
+    session: SessionArg,
+    /// Remove the bookmark.
+    #[arg(long)]
+    remove: bool,
 }
 
 #[derive(Args, Debug)]
@@ -488,6 +503,13 @@ fn plan(
                 args["title"] = title.into();
             }
             action("rename_session", args)
+        }
+        Shortcut::Bookmark(a) => {
+            let (host, id) = target(state, &a.session)?;
+            action(
+                "bookmark_session",
+                json!({"host": host, "id": id, "bookmarked": !a.remove}),
+            )
         }
         Shortcut::Stop(a) => {
             let (host, id) = target(state, &a.session)?;
@@ -1317,6 +1339,14 @@ mod tests {
                 json!({"name": "rename_session", "host": "ts://box", "id": "only"}),
             ),
             (
+                &["bookmark"],
+                json!({"name": "bookmark_session", "host": "local", "id": "s1", "bookmarked": true}),
+            ),
+            (
+                &["bookmark", "--remove", "--session", "local/s2"],
+                json!({"name": "bookmark_session", "host": "local", "id": "s2", "bookmarked": false}),
+            ),
+            (
                 &["stop"],
                 json!({"name": "stop_session", "host": "local", "id": "s1"}),
             ),
@@ -1498,7 +1528,12 @@ mod tests {
         assert_eq!(GROUP_BY.len(), count_g(G::Host));
         assert_eq!(SORT_BY.len(), count_o(O::Recent));
         assert_eq!(FONT_ROLES.len(), count_r(R::Ui));
-        assert_eq!(SESSION_GROUPS, S::ALL.map(S::as_str));
+        let all: Vec<&str> = S::KINDS
+            .into_iter()
+            .chain([S::Bookmarked])
+            .map(S::as_str)
+            .collect();
+        assert_eq!(SESSION_GROUPS[..], all[..]);
         for (name, values) in [
             ("filter field", &FILTER_FIELDS[..]),
             ("group_by", &GROUP_BY[..]),
