@@ -2068,6 +2068,11 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--permission-mode", "bypassPermissions"])
         );
+        assert!(
+            s.command
+                .windows(2)
+                .any(|w| w == ["--disallowedTools", "Bash"])
+        );
     }
 
     #[test]

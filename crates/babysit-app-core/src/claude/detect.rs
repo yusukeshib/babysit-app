@@ -12,7 +12,9 @@ use crate::transport::SessionInfo;
 /// app's prompts replayed so the transcript shows them
 /// (`--replay-user-messages`), every tool allowed without a prompt
 /// (`--permission-mode bypassPermissions`: the app answers no permission
-/// prompt, and babysit's Claude plugin starts its agents so too), run
+/// prompt, and babysit's Claude plugin starts its agents so too), no
+/// direct Bash (`--disallowedTools Bash`: shell commands go through
+/// babysit's `babysit_run`, as pi's babysit extension makes them), run
 /// directly, so [`detect`] gives the app control of it.
 pub fn claude_command() -> Vec<String> {
     [
@@ -26,6 +28,8 @@ pub fn claude_command() -> Vec<String> {
         "--replay-user-messages",
         "--permission-mode",
         "bypassPermissions",
+        "--disallowedTools",
+        "Bash",
     ]
     .map(String::from)
     .to_vec()
