@@ -305,8 +305,9 @@ pub enum Action {
         value: SortBy,
     },
     /// Open or close the sidebar section of the type `group` (when
-    /// grouped by type). Saved in the state file (`collapsed_groups`),
-    /// apart from the hosts' sections.
+    /// grouped by type), or the Bookmarked section (`bookmarked`). Saved
+    /// in the state file (`collapsed_groups`), apart from the hosts'
+    /// sections.
     ToggleGroup {
         group: SessionGroup,
     },
@@ -337,6 +338,16 @@ pub enum Action {
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+    },
+    /// Bookmark session `host`/`id` (`bookmarked: true`) or remove its
+    /// bookmark: a bookmarked session is listed in the Bookmarked section
+    /// at the top of the sidebar, whatever the filter shows, as long as
+    /// babysit lists it. Saved in the state file (`bookmarks`); a session
+    /// already (not) bookmarked is left as it is.
+    BookmarkSession {
+        host: String,
+        id: String,
+        bookmarked: bool,
     },
     /// Hide `host` while its list is not followed (Hide While Offline):
     /// its section, its rows, its entries in `$.filter.host_items` and
@@ -948,6 +959,7 @@ mod tests {
             json!({"name": "check_for_updates"}),
             json!({"name": "apply_update"}),
             json!({"name": "dismiss_update"}),
+            json!({"name": "bookmark_session", "host": "local", "id": "x", "bookmarked": true}),
             json!({"name": "copy_text", "text": "x"}),
         ] {
             let a = action(json.clone());
@@ -1032,6 +1044,7 @@ mod tests {
             action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
             action(json!({"name": "hide_host", "host": "ts://h"})),
             action(json!({"name": "show_host", "host": "ts://h"})),
+            with("bookmark_session", json!({"bookmarked": true})),
             with("set_view", json!({"view": "log"})),
             with("load_earlier", json!({})),
         ];

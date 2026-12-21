@@ -209,8 +209,10 @@ impl SortBy {
     }
 }
 
-/// A section of the sidebar grouped by type ([`GroupBy::Kind`]): the
-/// kinds of session it holds.
+/// A section of the sidebar under a `group` heading: grouped by type
+/// ([`GroupBy::Kind`]), the kinds of session it holds; and the
+/// bookmarked sessions ([`SessionGroup::Bookmarked`]), above the others
+/// however the sidebar is grouped.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -222,11 +224,14 @@ pub enum SessionGroup {
     Subagents,
     /// Anything else (process).
     Processes,
+    /// The bookmarked sessions, whatever their kind: the first section
+    /// of every grouping, while it has a session.
+    Bookmarked,
 }
 
 impl SessionGroup {
-    /// In the sidebar's order.
-    pub const ALL: [SessionGroup; 3] = [
+    /// The types of session, in the sidebar's order (grouped by type).
+    pub const KINDS: [SessionGroup; 3] = [
         SessionGroup::Agents,
         SessionGroup::Subagents,
         SessionGroup::Processes,
@@ -237,11 +242,18 @@ impl SessionGroup {
             SessionGroup::Agents => "agents",
             SessionGroup::Subagents => "subagents",
             SessionGroup::Processes => "processes",
+            SessionGroup::Bookmarked => "bookmarked",
         }
     }
 
+    /// Every group's name, for messages.
+    pub const NAMES: &str = "agents, subagents, processes, bookmarked";
+
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|g| g.as_str() == s)
+        Self::KINDS
+            .into_iter()
+            .chain([SessionGroup::Bookmarked])
+            .find(|g| g.as_str() == s)
     }
 
     /// The section's heading.
@@ -250,6 +262,7 @@ impl SessionGroup {
             SessionGroup::Agents => "Agents",
             SessionGroup::Subagents => "Subagents",
             SessionGroup::Processes => "Processes",
+            SessionGroup::Bookmarked => "Bookmarked",
         }
     }
 
@@ -277,15 +290,16 @@ pub enum SidebarItem<'a> {
 }
 
 /// The heading of a section of sessions of one type, when the sidebar is
-/// grouped by type ([`GroupBy::Kind`]).
+/// grouped by type ([`GroupBy::Kind`]), or of the bookmarked sessions.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GroupRow {
     /// `group:<group>`.
     key: String,
     kind: GroupRowKind,
-    /// agents (agent), subagents (subagent) or processes (process).
+    /// agents (agent), subagents (subagent), processes (process) or
+    /// bookmarked (the bookmarked sessions).
     group: SessionGroup,
-    /// `Agents`, `Subagents` or `Processes`.
+    /// `Agents`, `Subagents`, `Processes` or `Bookmarked`.
     label: &'static str,
     /// The first section of the list (no section above it).
     first: bool,
@@ -357,7 +371,8 @@ pub struct HostStates<'a> {
 /// A session.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionRow<'a> {
-    /// `host/id`.
+    /// `host/id`; `bookmark:host/id` in the Bookmarked section, where the
+    /// session is shown a second time.
     key: String,
     kind: SessionRowKind,
     /// Nesting under parent rows when grouped by parent; zero at the top
@@ -409,6 +424,16 @@ pub struct SessionRow<'a> {
     started: Option<String>,
     /// This is the open session.
     selected: bool,
+    /// The session is bookmarked (`bookmark_session`): it is listed in
+    /// the Bookmarked section too.
+    bookmarked: bool,
+    /// This row is the one in the Bookmarked section (sessions of every
+    /// host and kind, whatever the sidebar is grouped by).
+    in_bookmarks: bool,
+    /// The row's section holds sessions of more than one host (grouped
+    /// by type or by parent, and the Bookmarked section): the row names
+    /// its host (`host_label`).
+    mixed_hosts: bool,
     /// An extension dialog in it waits for the user's answer: in the open
     /// session while it is connected (`$.session.needs_attention`), or in
     /// a running session that was left with one waiting, until it times
@@ -455,13 +480,15 @@ fn session_info(s: &SessionInfo, this_host: Option<&str>) -> Option<String> {
 
 /// Which rows are marked: the open session (`selected`), the one whose
 /// Stop waits for its confirmation (`stop_pending`), and those that
-/// `needs_attention`; and this machine's tailnet host (`this_host`,
-/// `ts://<name>`), which names `local` in a row's `info`.
+/// `needs_attention`, those that are `bookmarked`; and this machine's
+/// tailnet host (`this_host`, `ts://<name>`), which names `local` in a
+/// row's `info`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RowMarks<'r> {
     pub selected: Option<&'r SessionRef>,
     pub stop_pending: Option<&'r SessionRef>,
     pub attention: &'r [SessionRef],
+    pub bookmarks: &'r [SessionRef],
     pub this_host: Option<&'r str>,
 }
 
@@ -479,24 +506,38 @@ pub fn session_rows<'a>(
 ) -> Vec<SessionRow<'a>> {
     sorted(list, GroupBy::Host, SortBy::Recent)
         .into_iter()
-        .map(|(class, s)| session_row(class, s, 0, marks, labels, with_raw))
+        .map(|(class, s)| session_row(class, s, 0, RowPlace::default(), marks, labels, with_raw))
         .collect()
 }
 
-/// The row of `s` (of class `class`, nested `depth` levels); see
-/// [`session_rows`].
+/// Where a session row is: in the Bookmarked section, and in a section
+/// of sessions of more than one host.
+#[derive(Debug, Clone, Copy, Default)]
+struct RowPlace {
+    in_bookmarks: bool,
+    mixed_hosts: bool,
+}
+
+/// The row of `s` (of class `class`, nested `depth` levels, in the
+/// place); see [`session_rows`].
 fn session_row<'a>(
     class: SessionClass,
     s: &'a SessionInfo,
     depth: usize,
+    place: RowPlace,
     marks: RowMarks<'_>,
     labels: &HostLabels,
     with_raw: bool,
 ) -> SessionRow<'a> {
+    let RowPlace {
+        in_bookmarks,
+        mixed_hosts,
+    } = place;
     let RowMarks {
         selected,
         stop_pending,
         attention,
+        bookmarks,
         this_host,
     } = marks;
     let kind = SessionKind::from(class);
@@ -504,7 +545,11 @@ fn session_row<'a>(
     let is_selected = is(selected);
     let pending = is(stop_pending);
     SessionRow {
-        key: format!("{}/{}", s.host, s.id),
+        key: if in_bookmarks {
+            format!("bookmark:{}/{}", s.host, s.id)
+        } else {
+            format!("{}/{}", s.host, s.id)
+        },
         kind: SessionRowKind,
         depth,
         session_kind: kind,
@@ -532,6 +577,9 @@ fn session_row<'a>(
         started_at: s.started_at.as_deref(),
         started: s.started_at.as_deref().map(short_time),
         selected: is_selected,
+        bookmarked: in_bookmarks || bookmarks.iter().any(|b| is(Some(b))),
+        in_bookmarks,
+        mixed_hosts,
         needs_attention: s.is_running() && attention.iter().any(|a| is(Some(a))),
         info: session_info(s, this_host),
         raw: with_raw.then_some(&s.raw),
@@ -653,17 +701,33 @@ fn by_parent(rows: Vec<(SessionClass, &SessionInfo)>) -> Vec<(SessionClass, &Ses
     out
 }
 
-/// The sidebar's sections, in order: one per host of `hosts` with its
-/// sessions of `shown`, one per type of session ([`SessionGroup::ALL`]
-/// order) that holds a kind the filter shows, with its sessions of
-/// `shown` on `hosts`, or one without a heading with the sessions of
-/// `shown` on `hosts`, each under its parent's row ([`by_parent`]).
+/// The sidebar's sections, in order: the Bookmarked section with the
+/// sessions of `bookmarked` (whatever the filter shows, flat, in
+/// `sort_by` order) unless it is none; then one per host of `hosts` with
+/// its sessions of `shown`, one per type of session
+/// ([`SessionGroup::KINDS`] order) that holds a kind the filter shows,
+/// with its sessions of `shown` on `hosts`, or one without a heading with
+/// the sessions of `shown` on `hosts`, each under its parent's row
+/// ([`by_parent`]). A bookmarked session is also in its own section, when
+/// the filter shows it.
 fn sections<'a>(
     shown: &[&'a SessionInfo],
+    bookmarked: &[&'a SessionInfo],
     hosts: &'a [String],
     sections: Sections<'_>,
 ) -> Vec<Section<'a>> {
-    match sections.group_by {
+    let bookmarks = (!bookmarked.is_empty()).then(|| Section {
+        heading: Some(Heading::Group(SessionGroup::Bookmarked)),
+        collapsed: sections
+            .collapsed_groups
+            .iter()
+            .any(|c| c == SessionGroup::Bookmarked.as_str()),
+        rows: sorted(bookmarked.iter().copied(), GroupBy::Kind, sections.sort_by)
+            .into_iter()
+            .map(|(class, s)| (class, s, 0))
+            .collect(),
+    });
+    let rest = match sections.group_by {
         GroupBy::Host => hosts
             .iter()
             .map(|host| Section {
@@ -685,7 +749,7 @@ fn sections<'a>(
                 GroupBy::Kind,
                 sections.sort_by,
             );
-            SessionGroup::ALL
+            SessionGroup::KINDS
                 .into_iter()
                 .filter(|g| sections.kinds.iter().any(|k| SessionGroup::of(*k) == *g))
                 .map(|group| Section {
@@ -711,21 +775,26 @@ fn sections<'a>(
                 sections.sort_by,
             )),
         }],
-    }
+    };
+    bookmarks.into_iter().chain(rest).collect()
 }
 
 /// The sessions of the sidebar's rows, in its order (see
-/// [`sidebar_items`]): those of the sections of `shown` on `hosts` that
-/// are not closed.
+/// [`sidebar_items`]): those of the sections of `shown` on `hosts` and of
+/// `bookmarked` that are not closed, each once (where it shows first: a
+/// bookmarked session in the Bookmarked section, unless it is closed).
 pub fn sidebar_sessions(
     shown: &[&SessionInfo],
+    bookmarked: &[&SessionInfo],
     hosts: &[String],
     layout: Sections<'_>,
 ) -> Vec<SessionRef> {
-    sections(shown, hosts, layout)
+    let mut seen = std::collections::HashSet::new();
+    sections(shown, bookmarked, hosts, layout)
         .into_iter()
         .filter(|s| !s.collapsed)
         .flat_map(|s| s.rows)
+        .filter(|(_, s, _)| seen.insert((s.host.as_str(), s.id.as_str())))
         .map(|(_, s, _)| SessionRef::new(s.host.clone(), s.id.clone()))
         .collect()
 }
@@ -990,9 +1059,15 @@ pub fn host_name(host: &str) -> String {
 /// heading, and the sessions of `shown` on `hosts`, each under its
 /// parent's row with its `depth` ([`by_parent`]).
 ///
+/// Above them all, while `bookmarked` has a session, a `group` item
+/// `bookmarked` followed by those sessions, whatever the filter shows: a
+/// bookmarked session shows there also when it has ended and the filter
+/// leaves it out of its own section.
+///
 /// Session items are the rows of [`session_rows`].
 pub fn sidebar_items<'a>(
     shown: &[&'a SessionInfo],
+    bookmarked: &[&'a SessionInfo],
     hosts: &'a [String],
     layout: Sections<'_>,
     states: HostStates<'a>,
@@ -1000,13 +1075,14 @@ pub fn sidebar_items<'a>(
     with_raw: bool,
 ) -> Vec<SidebarItem<'a>> {
     let mut out = Vec::new();
-    for section in sections(shown, hosts, layout) {
+    for section in sections(shown, bookmarked, hosts, layout) {
         let Section {
             heading,
             collapsed,
             rows,
         } = section;
         let (count, first) = (rows.len(), out.is_empty());
+        let in_bookmarks = matches!(heading, Some(Heading::Group(SessionGroup::Bookmarked)));
         out.extend(heading.map(|heading| match heading {
             Heading::Host(host) => {
                 let names = states.labels.item(host);
@@ -1044,7 +1120,18 @@ pub fn sidebar_items<'a>(
         }));
         if !collapsed {
             out.extend(rows.into_iter().map(|(class, s, depth)| {
-                SidebarItem::Session(session_row(class, s, depth, marks, states.labels, with_raw))
+                SidebarItem::Session(session_row(
+                    class,
+                    s,
+                    depth,
+                    RowPlace {
+                        in_bookmarks,
+                        mixed_hosts: in_bookmarks || layout.group_by != GroupBy::Host,
+                    },
+                    marks,
+                    states.labels,
+                    with_raw,
+                ))
             }));
         }
     }
@@ -1101,6 +1188,7 @@ mod tests {
         };
         let items = values(sidebar_items(
             &shown,
+            &[],
             &hosts,
             by_host(&[]),
             states,
@@ -1146,6 +1234,7 @@ mod tests {
 
         let items = values(sidebar_items(
             &shown,
+            &[],
             &hosts,
             by_host(&["ts://a".to_owned()]),
             states,
@@ -1163,7 +1252,7 @@ mod tests {
         // The sessions of the rows, in the same order; none of a collapsed
         // host.
         let ids = |collapsed: &[String]| -> Vec<String> {
-            sidebar_sessions(&shown, &hosts, by_host(collapsed))
+            sidebar_sessions(&shown, &[], &hosts, by_host(collapsed))
                 .into_iter()
                 .map(|s| format!("{}/{}", s.host, s.id))
                 .collect()
@@ -1232,7 +1321,7 @@ mod tests {
                 collapsed_groups: &[],
                 kinds: &SessionKind::ALL,
             };
-            sidebar_sessions(&shown, &hosts, layout)
+            sidebar_sessions(&shown, &[], &hosts, layout)
                 .into_iter()
                 .map(|r| r.id)
                 .collect()
@@ -1264,6 +1353,7 @@ mod tests {
                 selected: Some(&sel),
                 stop_pending: Some(&pending),
                 attention: &[sel.clone(), pending.clone()],
+                bookmarks: &[],
                 this_host: Some("ts://mac"),
             },
             &labels,
@@ -1389,6 +1479,7 @@ mod tests {
         let errors = BTreeMap::from([("ts://b".to_owned(), "event stream ended".to_owned())]);
         let items = values(sidebar_items(
             &shown,
+            &[],
             &hosts,
             by_host(&[]),
             HostStates {
@@ -1457,6 +1548,7 @@ mod tests {
         let items = |shown: &[&SessionInfo], layout| {
             values(sidebar_items(
                 shown,
+                &[],
                 &hosts,
                 layout,
                 states,
@@ -1538,7 +1630,7 @@ mod tests {
 
         // The keyboard goes through the rows shown, in their order.
         let ids = |layout| -> Vec<String> {
-            sidebar_sessions(&shown, &hosts, layout)
+            sidebar_sessions(&shown, &[], &hosts, layout)
                 .into_iter()
                 .map(|s| format!("{}/{}", s.host, s.id))
                 .collect()
@@ -1553,7 +1645,7 @@ mod tests {
                 "ts://a/p-a"
             ]
         );
-        let rows = sidebar_sessions(&shown, &hosts, by_kind(&SessionKind::ALL, &subagents));
+        let rows = sidebar_sessions(&shown, &[], &hosts, by_kind(&SessionKind::ALL, &subagents));
         let ids_closed: Vec<String> = rows
             .iter()
             .map(|s| format!("{}/{}", s.host, s.id))
@@ -1606,7 +1698,15 @@ mod tests {
             hidden: &[],
         };
         let items = |shown, layout| {
-            sidebar_items(shown, &hosts, layout, states, RowMarks::default(), false)
+            sidebar_items(
+                shown,
+                &[],
+                &hosts,
+                layout,
+                states,
+                RowMarks::default(),
+                false,
+            )
         };
         let rows = |shown, layout| {
             items(shown, layout)
@@ -1669,7 +1769,7 @@ mod tests {
                 ("p1", 0),
             ]
         );
-        let keyboard = sidebar_sessions(&shown, &hosts, parent_mode(&[]));
+        let keyboard = sidebar_sessions(&shown, &[], &hosts, parent_mode(&[]));
         let ids: Vec<_> = keyboard.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, nested.map(|(id, _)| id));
         assert_eq!(

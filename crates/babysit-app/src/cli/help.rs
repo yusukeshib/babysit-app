@@ -26,8 +26,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     (
         "Session",
         &[
-            "new", "rename", "stop", "prompt", "abort", "dequeue", "model", "thinking", "dialog",
-            "outbox",
+            "new", "rename", "bookmark", "stop", "prompt", "abort", "dequeue", "model", "thinking",
+            "dialog", "outbox",
         ],
     ),
     (

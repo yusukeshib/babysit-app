@@ -700,6 +700,14 @@ impl Engine {
             }
             Action::AddHost { host } => return self.add_host(&host, reply),
             Action::RenameHost { host, label } => return self.rename_host(host, label, reply),
+            Action::BookmarkSession {
+                host,
+                id,
+                bookmarked,
+            } => {
+                self.bookmark_session(SessionRef::new(host, id), bookmarked);
+                Ok(())
+            }
             Action::HideHost { host } => self.hide_host(host),
             Action::ShowHost { host } => {
                 self.show_host(&host);

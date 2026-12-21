@@ -860,6 +860,7 @@ impl Engine {
         let stop_pending = self.pending_stop.as_ref().map(|p| &p.session);
         let items = sessions::sidebar_items(
             shown,
+            &self.list.bookmarked(),
             &hosts,
             self.list.sections(),
             sessions::HostStates {
@@ -872,6 +873,7 @@ impl Engine {
                 selected: self.shown.as_ref(),
                 stop_pending,
                 attention: &self.attention_rows(),
+                bookmarks: &self.list.bookmarks,
                 this_host: self.list.this_host.as_deref(),
             },
             uses.session_raw,

@@ -104,6 +104,7 @@ action_kinds! {
     SetCollapsible = "set_collapsible",
     AddHost = "add_host",
     RenameHost = "rename_host",
+    BookmarkSession = "bookmark_session",
     HideHost = "hide_host",
     ShowHost = "show_host",
     ShowQuietRecords = "show_quiet_records",
@@ -170,6 +171,7 @@ impl ActionKind {
             | K::SetSortBy
             | K::ToggleGroup
             | K::SetCollapsible
+            | K::BookmarkSession
             | K::HideHost
             | K::ShowHost
             | K::ShowQuietRecords
@@ -519,6 +521,7 @@ impl Engine {
             | K::SetSortBy
             | K::ToggleGroup
             | K::SetCollapsible
+            | K::BookmarkSession
             | K::HideHost
             | K::ShowHost
             | K::ShowQuietRecords

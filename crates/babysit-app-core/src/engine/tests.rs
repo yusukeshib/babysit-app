@@ -2599,6 +2599,137 @@ fn adjacent_sessions_follow_the_sidebar_rows() {
     assert_eq!(open_ref(&deck.data()), before);
 }
 
+/// A bookmarked session is listed again in the Bookmarked section at the
+/// top of the sidebar, however it is grouped and whatever the filter
+/// shows (an ended session too while Running Only leaves it out of its
+/// own section). The section shows only while it has a session, can be
+/// closed, the keyboard visits each session once, and the bookmarks are
+/// saved (Reset Filter keeps them) and loaded at the next start.
+#[test]
+fn bookmarked_sessions_head_the_sidebar() {
+    let path = scratch_state("bookmarks");
+    let fake = Fake::all_kinds();
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    deck.show_all();
+    let keys = |d: &Value| -> Vec<String> {
+        d["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = keys(&deck.data());
+    assert!(!before.iter().any(|k| k.starts_with("group:bookmarked")));
+
+    // An ended process and a running agent.
+    deck.act(json!({"name": "bookmark_session", "host": "local", "id": "d1fd-7701ee", "bookmarked": true}))
+        .unwrap();
+    deck.act(json!({"name": "bookmark_session", "host": "local", "id": "worker-1-1b1802", "bookmarked": true}))
+        .unwrap();
+    // Again: left as it is.
+    deck.act(json!({"name": "bookmark_session", "host": "local", "id": "worker-1-1b1802", "bookmarked": true}))
+        .unwrap();
+    let d = deck.data();
+    let k = keys(&d);
+    assert_eq!(k[0], "group:bookmarked");
+    assert_eq!(d["sessions"][0]["label"], "Bookmarked");
+    assert_eq!(d["sessions"][0]["count"], 2);
+    assert_eq!(d["sessions"][0]["first"], true);
+    assert_eq!(
+        &k[1..3],
+        [
+            "bookmark:local/d1fd-7701ee",
+            "bookmark:local/worker-1-1b1802"
+        ]
+    );
+    // The other sections are as they were: the sessions show there too.
+    assert_eq!(k[3..], before[..]);
+    assert_eq!(d["sessions"][1]["in_bookmarks"], true);
+    assert_eq!(row(&d, "local", "d1fd-7701ee")["bookmarked"], true);
+    let own = sessions(&d)
+        .into_iter()
+        .find(|r| r["key"] == "local/d1fd-7701ee")
+        .unwrap();
+    assert_eq!(own["bookmarked"], true);
+    assert_eq!(own["in_bookmarks"], false);
+
+    // The keyboard visits each session once, the bookmarked first (newest first, as
+    // the other sections).
+    let rows = walk(&deck, "next");
+    assert_eq!(
+        rows[..2],
+        [
+            SessionRef::new("local", "d1fd-7701ee"),
+            SessionRef::new("local", "worker-1-1b1802")
+        ]
+    );
+    let mut unique = rows.clone();
+    unique.sort_by(|a, b| (&a.host, &a.id).cmp(&(&b.host, &b.id)));
+    unique.dedup();
+    assert_eq!(unique.len(), rows.len());
+
+    // Running Only leaves the ended process out of its own section, not
+    // out of the Bookmarked one; nor does any filter.
+    deck.act(json!({"name": "set_filter", "field": "running_only", "value": "true"}))
+        .unwrap();
+    let k = keys(&deck.data());
+    assert!(k.contains(&"bookmark:local/d1fd-7701ee".to_owned()));
+    assert!(!k.contains(&"local/d1fd-7701ee".to_owned()));
+    deck.act(json!({"name": "set_filter", "field": "query", "value": "no such session"}))
+        .unwrap();
+    assert_eq!(sessions(&deck.data()).len(), 2);
+
+    // However the sidebar is grouped.
+    for group_by in ["kind", "parent"] {
+        deck.act(json!({"name": "set_group_by", "value": group_by}))
+            .unwrap();
+        let k = keys(&deck.data());
+        assert_eq!(k[0], "group:bookmarked", "{group_by}");
+        assert_eq!(k[1], "bookmark:local/d1fd-7701ee", "{group_by}");
+    }
+
+    // Closed: the heading stays, its rows are left out.
+    deck.act(json!({"name": "toggle_group", "group": "bookmarked"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(d["sessions"][0]["collapsed"], true);
+    assert!(!keys(&d).iter().any(|k| k.starts_with("bookmark:")));
+    deck.act(json!({"name": "toggle_group", "group": "bookmarked"}))
+        .unwrap();
+
+    // Reset Filter keeps them; they are saved and loaded.
+    deck.act(json!({"name": "reset_filter"})).unwrap();
+    let saved = crate::filter::SavedState::parse(&std::fs::read_to_string(&path).unwrap())
+        .unwrap()
+        .0;
+    let saved: Vec<(&str, &str)> = saved
+        .bookmarks
+        .iter()
+        .map(|b| (b.host.as_str(), b.id.as_str()))
+        .collect();
+    assert_eq!(
+        saved,
+        [("local", "d1fd-7701ee"), ("local", "worker-1-1b1802")]
+    );
+    drop(deck);
+    let deck = Deck::with_state(&fake, Some(path.clone()));
+    assert_eq!(keys(&deck.data())[0], "group:bookmarked");
+
+    // Without a bookmark, no section.
+    for id in ["d1fd-7701ee", "worker-1-1b1802"] {
+        deck.act(
+            json!({"name": "bookmark_session", "host": "local", "id": id, "bookmarked": false}),
+        )
+        .unwrap();
+    }
+    let k = keys(&deck.data());
+    assert!(
+        !k.iter()
+            .any(|k| k.starts_with("group:bookmarked") || k.starts_with("bookmark:"))
+    );
+}
+
 /// Grouped by type, the sidebar has a section per type of session with
 /// the same rows, the keyboard follows its order and skips a closed
 /// type's rows, and the grouping and the closed types are saved apart
