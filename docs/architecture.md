@@ -1304,7 +1304,7 @@ and shell commands go through `babysit_run`).
 ### Claude Code
 
 `claude` (`claude::detect`, `claude::agent`, `claude::reducer`) is the
-second backend (`Claude` in New Session), verified against Claude Code 2.1.352 (recorded output in
+second backend (`Claude` in New Session), verified against Claude Code 2.1.352 and 2.1.353 (recorded output in
 `tests/fixtures/claude-real-*.jsonl`, see `claude-real.README.md`).
 Claude's code imports nothing of pi's (`claude::independence` checks it).
 
@@ -1343,12 +1343,26 @@ Claude's code imports nothing of pi's (`claude::independence` checks it).
   `apiKeySource: "none"` (a subscription login; API-key logins are not
   verified); the context in use from the latest main-conversation
   `assistant` usage, of the window in the result's
-  `modelUsage[<model>].contextWindow`; the model of `init` (and its
-  `effort`, which 2.1.352 does not send). The model settings show them
-  without options: changing them, permission prompts (`can_use_tool`,
-  which the neutral request seam can carry) and raw commands are not
-  implemented, and the engine refuses them; so is a prompt longer than
-  the outbox takes (100 KiB of JSON).
+  `modelUsage[<model>].contextWindow`; the model and the effort in use.
+  Permission prompts (`can_use_tool`, which the neutral request seam can
+  carry) and raw commands are not implemented, and the engine refuses
+  them; so is a prompt longer than the outbox takes (100 KiB of JSON).
+- Model settings: `init` names the model but no effort (2.1.352 and
+  2.1.353 never send one, with or without `--effort`), so the app asks
+  Claude with control requests, each a one-off keyed send as the
+  interrupt is: once the session is live, `initialize` (its `models`:
+  each option's `value`, `displayName`, `resolvedModel` and
+  `supportedEffortLevels`) and `get_settings` (`applied.model` and
+  `applied.effort`, resolved: the model's default effort when none was
+  set). A change is `set_model {model}` or `apply_flag_settings
+  {settings: {effortLevel}}` (for this session only; the user's settings
+  files are not written), to an option on offer; the successful answer to
+  a change this process asked for (its request id says so) makes it ask
+  `get_settings` again. The reducer reads every successful answer by its
+  shape, any client's and on a rebuild. The current option is the first
+  whose `resolvedModel` is the model in use (`default` and `opus` may
+  both stand for one); the effort levels are that option's. An effort
+  changed outside the app shows at the next connection or change.
 - Transcript: `system`/`init` starts a run (it is printed right after a
   prompt is written, at each turn's start). `assistant` text and
   thinking blocks go into an assistant item (the lines of one

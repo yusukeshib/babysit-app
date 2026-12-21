@@ -9517,6 +9517,14 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
         deck.h
             .with(|e| matches!(e.shown_conn().map(|o| &o.body), Some(Body::Replay(_))))
     );
+    // Once live, the model settings and their options are asked for (see
+    // `the_model_and_the_effort_of_a_claude_session`).
+    deck.wait("the model settings asked for", |f| {
+        let mut asked = control_subtypes(f);
+        asked.sort();
+        asked == ["get_settings", "initialize"]
+    });
+    let base = fake.keyed_calls().len();
 
     // A prompt goes through the outbox, as a user message, and leaves it
     // once written.
@@ -9527,9 +9535,9 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
     });
     deck.wait_data("the outbox emptied", |d| outbox(d).is_empty());
     let calls = fake.keyed_calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), base + 1);
     assert_eq!(
-        serde_json::from_str::<Value>(&calls[0].1).unwrap(),
+        serde_json::from_str::<Value>(&calls[base].1).unwrap(),
         claude_prompt("hello")
     );
     // The first prompt names the session.
@@ -9552,12 +9560,12 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
     assert_eq!(r["steering"], json!([]));
     assert_eq!(r["follow_up"], json!([]));
     let calls = fake.keyed_calls();
-    assert_eq!(calls.len(), 2);
-    let interrupt: Value = serde_json::from_str(&calls[1].1).unwrap();
+    assert_eq!(calls.len(), base + 2);
+    let interrupt: Value = serde_json::from_str(&calls[base + 1].1).unwrap();
     assert_eq!(interrupt["type"], "control_request");
     assert_eq!(interrupt["request"], json!({"subtype": "interrupt"}));
     // Keyed by its request id.
-    assert_eq!(calls[1].0, interrupt["request_id"].as_str().unwrap());
+    assert_eq!(calls[base + 1].0, interrupt["request_id"].as_str().unwrap());
     assert!(outbox(&deck.data()).is_empty());
     refused(
         json!({"name": "dequeue"}),
@@ -9567,13 +9575,14 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
         json!({"name": "send_rpc", "rpc": claude_prompt("raw")}),
         "Claude sessions take no raw commands",
     );
+    // Claude has not answered what it offers: no model or effort is.
     refused(
         json!({"name": "set_model", "value": "claude-x"}),
-        "Claude sessions take no model changes",
+        "no model is offered",
     );
     refused(
         json!({"name": "set_thinking", "value": "high"}),
-        "Claude sessions take no thinking level changes",
+        "no other thinking level is offered",
     );
     refused(
         json!({"name": "answer_dialog", "host": "local", "id": "c1",
@@ -9585,11 +9594,147 @@ fn a_controlled_claude_session_takes_prompts_through_the_outbox() {
         json!({"name": "send_prompt", "text": long}),
         "Claude sessions take no prompts longer than",
     );
-    // Only the prompt and the interrupt were ever written.
+    // Only the questions, the prompt and the interrupt were ever written.
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(fake.keyed_calls().len(), 2);
-    assert_eq!(fake.log(|l| l.writes.len()), 2);
+    assert_eq!(fake.keyed_calls().len(), base + 2);
+    assert_eq!(fake.log(|l| l.writes.len()), base + 2);
     assert!(outbox(&deck.data()).is_empty());
+}
+
+/// The subtypes of the control requests written to Claude sessions, in
+/// the order written.
+fn control_subtypes(f: &Fake) -> Vec<String> {
+    writes_of(f, "control_request")
+        .iter()
+        .filter_map(|w| w["request"]["subtype"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A line of Claude's output at `start`, as the read-only driver gives it.
+fn claude_frame(start: &mut u64, v: Value) -> Update {
+    let bytes = v.to_string().into_bytes();
+    let end = *start + bytes.len() as u64 + 1;
+    let u = Update::Frame {
+        start: *start,
+        end,
+        bytes,
+    };
+    *start = end;
+    u
+}
+
+/// The model and the effort of a controlled Claude session: once live the
+/// app asks Claude for them (`get_settings`) and for the options
+/// (`initialize`); their answers fill `$.current.model_settings` and the
+/// status line. A change is a control request (`set_model`,
+/// `apply_flag_settings`) to an option on offer; Claude's answer to it
+/// makes the app ask what is in use again. A read-only session is asked
+/// nothing.
+#[test]
+fn the_model_and_the_effort_of_a_claude_session() {
+    let fake = claude_fake();
+    let deck = Deck::new(&fake);
+    deck.open("local", "c1");
+    deck.wait_data("the transcript", |d| {
+        d["session"]["status"] == "live" && has_text(d, "first answer")
+    });
+    deck.wait("the questions", |f| control_subtypes(f).len() == 2);
+    let mut start = claude_output().len() as u64;
+    let answer = |id: &str, body: Value| {
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": id, "response": body}})
+    };
+    deck.inject(vec![
+        claude_frame(
+            &mut start,
+            answer(
+                "a",
+                json!({"models": [
+                    {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+                     "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high"]},
+                    {"value": "sonnet", "resolvedModel": "claude-sonnet-4-5",
+                     "displayName": "Sonnet 4.5", "supportsEffort": true,
+                     "supportedEffortLevels": ["low", "high"]}]}),
+            ),
+        ),
+        claude_frame(
+            &mut start,
+            answer(
+                "b",
+                json!({"applied": {"model": "claude-sonnet-4-5", "effort": "medium"}}),
+            ),
+        ),
+    ]);
+    let d = deck.wait_data("the model settings", |d| {
+        d["current"]["model_settings"]["thinking"]["value"] == "medium"
+    });
+    let s = &d["current"]["model_settings"];
+    assert_eq!(s["model"]["value"], "sonnet");
+    assert_eq!(s["model"]["label"], "Sonnet 4.5");
+    assert_eq!(s["models"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        s["thinking_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["value"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["low", "high"]
+    );
+    assert_eq!(
+        d["current"]["stats"]["model_text"],
+        "claude-sonnet-4-5 \u{2022} medium"
+    );
+    assert_eq!(d["actions"]["set_model"]["enabled"], true);
+    assert_eq!(d["actions"]["set_thinking"]["enabled"], true);
+    // An effort the model does not take is refused, unsent.
+    let err = deck
+        .act(json!({"name": "set_thinking", "value": "medium"}))
+        .unwrap_err();
+    assert!(err.contains("not offered"), "{err}");
+    assert_eq!(control_subtypes(&fake).len(), 2);
+
+    // A change: one control request; the answer to it asks again.
+    deck.act(json!({"name": "set_thinking", "value": "high"}))
+        .unwrap();
+    deck.wait("the change", |f| control_subtypes(f).len() == 3);
+    let change = writes_of(&fake, "control_request").pop().unwrap();
+    assert_eq!(
+        change["request"],
+        json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}})
+    );
+    let id = change["request_id"].as_str().unwrap().to_owned();
+    deck.inject(vec![claude_frame(&mut start, answer(&id, json!({})))]);
+    deck.wait("asked again", |f| {
+        control_subtypes(f).last().map(String::as_str) == Some("get_settings")
+            && control_subtypes(f).len() == 4
+    });
+    deck.act(json!({"name": "set_model", "value": "opus"}))
+        .unwrap();
+    deck.wait("the model change", |f| control_subtypes(f).len() == 5);
+    let change = writes_of(&fake, "control_request").pop().unwrap();
+    assert_eq!(
+        change["request"],
+        json!({"subtype": "set_model", "model": "opus"})
+    );
+    // Another client's answer asks nothing.
+    deck.inject(vec![claude_frame(
+        &mut start,
+        answer(
+            "babysit-app-0000000000000000-set_model-1",
+            json!({"model": "x"}),
+        ),
+    )]);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(control_subtypes(&fake).len(), 5);
+
+    // A read-only Claude session is asked nothing.
+    deck.open("local", "c2");
+    deck.wait_data("the other transcript", |d| {
+        d["session"]["id"] == "c2" && has_text(d, "first answer")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(fake.log(|l| l.writes.iter().all(|(s, _)| s.id == "c1")));
 }
 
 /// A Claude session run any other way (here by a shell's script) is only
@@ -9663,6 +9808,8 @@ fn without_keyed_sends_claude_prompts_fail() {
     let deck = Deck::new(&fake);
     deck.open("local", "c1");
     deck.wait_data("live", |d| d["session"]["connected"] == true);
+    // (After the model settings questions, which would take the script.)
+    deck.wait("the questions", |f| f.keyed_calls().len() == 2);
     fake.script(&[SendHow::UsageError]);
     deck.act(json!({"name": "send_prompt", "text": "hello"}))
         .unwrap();
@@ -9674,7 +9821,7 @@ fn without_keyed_sends_claude_prompts_fail() {
         e["state_text"].as_str().unwrap().contains("no keyed send"),
         "{e}"
     );
-    assert!(fake.log(|l| l.writes.is_empty()));
+    assert!(writes_of(&fake, "user").is_empty());
 }
 
 /// Outbox entries keep their session's agent in the store: a Claude
@@ -9779,7 +9926,10 @@ fn a_claude_session_comes_back_from_its_replay_mirror() {
         .unwrap();
     std::thread::sleep(Duration::from_millis(100));
     assert!(
-        fake.keyed_calls().is_empty(),
+        !fake
+            .keyed_calls()
+            .iter()
+            .any(|(_, text)| text.contains("on the train")),
         "nothing sent before the list"
     );
     assert_eq!(outbox(&deck.data())[0]["queued"], true);
@@ -9875,6 +10025,9 @@ fn a_failed_claude_interrupt_is_a_warning_not_an_outbox_entry() {
     let deck = Deck::new(&fake);
     deck.open("local", "c1");
     deck.wait_data("the transcript", |d| has_text(d, "first answer"));
+    // (After the model settings questions, which would take the script.)
+    deck.wait("the questions", |f| f.keyed_calls().len() == 2);
+    let base = fake.keyed_calls().len();
     let cases = [
         (SendHow::Unwritten, "input closed"),
         (SendHow::Unsupported, "worker too old"),
@@ -9903,12 +10056,18 @@ fn a_failed_claude_interrupt_is_a_warning_not_an_outbox_entry() {
         });
         assert!(outbox(&d).is_empty(), "{how:?}: never queued");
         let calls = fake.keyed_calls();
-        assert_eq!(calls.len(), n + 1, "{how:?}: one keyed call");
-        let sent: Value = serde_json::from_str(&calls[n].1).unwrap();
+        assert_eq!(calls.len(), base + n + 1, "{how:?}: one keyed call");
+        let sent: Value = serde_json::from_str(&calls[base + n].1).unwrap();
         assert_eq!(sent["request"], json!({"subtype": "interrupt"}));
     }
-    // Only the `Maybe` send wrote anything.
-    assert_eq!(fake.log(|l| l.writes.len()), 1);
+    // Of the interrupts, only the `Maybe` send wrote anything.
+    assert_eq!(
+        control_subtypes(&fake)
+            .iter()
+            .filter(|s| *s == "interrupt")
+            .count(),
+        1
+    );
 }
 
 /// `parent_of`: the row with the session's `parent` id on its own host,

@@ -1,5 +1,5 @@
 //! The Claude reducer on stream-json output recorded from Claude Code
-//! 2.1.352 (`tests/fixtures/claude-real-*.jsonl`, see
+//! 2.1.352 and 2.1.353 (`tests/fixtures/claude-real-*.jsonl`, see
 //! `claude-real.README.md`), on the hand-written fixture
 //! (`tests/fixtures/claude-session.jsonl`, see its README) and on single
 //! lines.
@@ -387,15 +387,19 @@ fn the_sections_have_the_model_and_the_cost() {
     }
 }
 
-/// The model settings have the model and the effort of the last `init`
-/// (null there: the model's default, not known), and no options: changing
-/// them needs Claude's control protocol, which is not read.
+const REAL_MODEL_SETTINGS: &str =
+    include_str!("../../../tests/fixtures/claude-real-model-settings.jsonl");
+
+/// `init` names the model but no effort (it has none, see
+/// `claude-real.README.md`): before any answer the model settings have the
+/// model alone, and no options.
 #[test]
-fn model_settings_have_the_model_and_effort_of_init_only() {
+fn init_names_the_model_and_no_effort() {
     let mut t = transcript(&[]);
     apply(
         &mut t,
-        json!({"type": "system", "subtype": "init", "model": "claude-x", "effort": "high"}),
+        json!({"type": "system", "subtype": "init", "model": "claude-x",
+            "per_turn_effort_active": true}),
     );
     let s = serde_json::to_value(t.model_settings()).unwrap();
     assert_eq!(
@@ -403,25 +407,113 @@ fn model_settings_have_the_model_and_effort_of_init_only() {
         json!({
             "model": {"value": "claude-x", "id": "claude-x", "label": "claude-x",
                 "qualified_id": "claude-x"},
-            "thinking": {"value": "high", "label": "high"},
+            "thinking": null,
             "models": [],
             "thinking_levels": [],
         })
     );
+}
+
+/// The model settings from Claude's real answers (2.1.353): the models of
+/// `initialize`, the model and the effort `get_settings` says are in use,
+/// the model `set_model` switched to; the effort levels are the model's in
+/// use. Each answer is a gray row.
+#[test]
+fn model_settings_from_real_answers() {
+    let lines: Vec<&str> = REAL_MODEL_SETTINGS.lines().collect();
+    // `initialize` and the first `get_settings`: Sonnet 5.5, which is not
+    // among the recorded options, at medium.
+    let t = transcript(&lines[..2]);
+    let s = t.model_settings();
+    let model = s.model.clone().unwrap();
+    assert_eq!(model.id, "claude-sonnet-5-5");
+    assert_eq!(
+        (model.value.as_str(), model.label.as_str()),
+        ("claude-sonnet-5-5", "claude-sonnet-5-5")
+    );
+    assert_eq!(s.thinking.clone().unwrap().value, "medium");
+    let options: Vec<_> = s
+        .models
+        .iter()
+        .map(|m| (m.value.as_str(), m.id.as_str(), m.label.as_str(), m.checked))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            ("default", "claude-opus-5-5", "Default (recommended)", false),
+            ("opus", "claude-opus-5-5", "Opus 5.5", false),
+            ("haiku", "claude-haiku-5-5", "Haiku 5.5", false),
+        ]
+    );
+    assert!(s.thinking_levels.is_empty());
+    assert!(t.items.iter().all(|i| i.quiet()), "gray rows");
+    // `set_model`'s answer: Haiku, still at the effort known.
+    let t = transcript(&lines[..3]);
+    let s = t.model_settings();
+    let model = s.model.unwrap();
+    assert_eq!(
+        (model.value.as_str(), model.label.as_str()),
+        ("haiku", "Haiku 5.5")
+    );
+    assert!(s.models.iter().any(|m| m.value == "haiku" && m.checked));
+    // `apply_flag_settings` answers `{}`; the next `get_settings` has low.
+    let t = transcript(&lines);
+    let s = t.model_settings();
+    assert_eq!(s.thinking.as_ref().unwrap().value, "low");
+    let levels: Vec<_> = s
+        .thinking_levels
+        .iter()
+        .map(|l| (l.value.as_str(), l.checked))
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            ("low", true),
+            ("medium", false),
+            ("high", false),
+            ("xhigh", false),
+            ("max", false)
+        ]
+    );
+    assert!(s.offers_thinking("max"));
+    assert!(s.offers_model("opus"));
+    assert_eq!(
+        t.to_value()["stats"]["model_text"],
+        "claude-haiku-5-5 \u{2022} low"
+    );
+}
+
+/// A failed answer changes nothing; a model without effort has no levels;
+/// a rebuild without the answers keeps those of the transcript before.
+#[test]
+fn model_settings_edge_cases() {
+    let mut t = transcript(&[]);
     apply(
         &mut t,
-        json!({"type": "system", "subtype": "init", "model": "claude-x", "effort": null}),
+        json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": "x", "error": "nope", "response": {"applied": {"effort": "max"}}}}),
     );
     assert_eq!(t.model_settings().thinking, None);
-    // An `init` without the field (an older CLI) leaves it.
     apply(
         &mut t,
-        json!({"type": "system", "subtype": "init", "model": "claude-y"}),
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "i", "response": {"models": [
+                {"value": "plain", "resolvedModel": "claude-plain", "supportsEffort": false,
+                 "supportedEffortLevels": ["low"]}]}}}),
     );
-    let model = t.model_settings().model.unwrap();
-    assert_eq!(model.id, "claude-y");
-    // Claude names no provider: the id alone.
-    assert_eq!(model.qualified_id, "claude-y");
+    apply(
+        &mut t,
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "g", "response": {"applied": {"model": "claude-plain", "effort": null}}}}),
+    );
+    let s = t.model_settings();
+    assert_eq!(s.model.unwrap().label, "plain");
+    assert_eq!(s.thinking, None);
+    assert!(s.thinking_levels.is_empty());
+    let old = t.agent.clone();
+    let mut rebuilt = transcript(&[]);
+    rebuilt.agent.keep_status_of(&old);
+    assert_eq!(rebuilt.model_settings(), t.model_settings());
 }
 
 /// The status line from Claude's real output (Claude Code 2.1.352, the
@@ -473,11 +565,17 @@ fn the_status_line_has_the_context_and_the_subscription() {
         "$0.005 (sub) 3.2%/1.0M  claude-haiku-5-5"
     );
     assert_eq!(v["stats"]["context_warning"], false);
-    // Another login type: no ` (sub)`; an effort follows the model.
+    // Another login type: no ` (sub)`; the effort in use follows the model.
     apply(
         &mut t,
         json!({"type": "system", "subtype": "init", "model": "claude-haiku-5-5",
-            "apiKeySource": "ANTHROPIC_API_KEY", "effort": "high"}),
+            "apiKeySource": "ANTHROPIC_API_KEY"}),
+    );
+    apply(
+        &mut t,
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "g", "response": {"applied": {"model": "claude-haiku-5-5",
+            "effort": "high"}}}}),
     );
     let v = t.to_value();
     assert_eq!(v["stats"]["cost_text"], "$0.005");

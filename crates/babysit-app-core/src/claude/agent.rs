@@ -4,21 +4,37 @@
 
 use serde_json::{Value, json};
 
-use crate::agent::{AgentCommand, Capabilities, Encoded, Keep, LineFacts, RawKind, Unsupported};
+use crate::agent::{
+    AgentCommand, Capabilities, CommandResponse, Encoded, Keep, LineFacts, RawKind, Unsupported,
+};
 use crate::claude::Line;
 
 /// `$.session.kind_label` of Claude sessions.
 pub const LABEL: &str = "Claude";
 
-/// Prompts, steering and interrupts. Claude Code's stream-json input takes
-/// user messages (answering none by an id); one written while a turn runs
-/// is taken into it at the next tool result (steering). An interrupt is a
-/// `control_request` `interrupt` (verified with 2.1.352; the control
-/// protocol is not officially documented). Messages written mid-turn are
-/// not taken back by it: they run after the interrupt (unlike pi's Esc,
-/// which takes them back into the composer), so there is no `dequeue`.
-/// Changing the model or the effort, and permission prompts, are not
-/// implemented: the model and the effort show, read-only.
+/// Prompts, steering, interrupts, and the model and the effort. Claude
+/// Code's stream-json input takes user messages (answering none by an id);
+/// one written while a turn runs is taken into it at the next tool result
+/// (steering). Everything else is a `control_request`, which Claude answers
+/// with a `control_response` of the same `request_id` (verified with
+/// 2.1.352 and 2.1.353; the control protocol is not officially
+/// documented):
+///
+/// - `interrupt`. Messages written mid-turn are not taken back by it: they
+///   run after the interrupt (unlike pi's Esc, which takes them back into
+///   the composer), so there is no `dequeue`.
+/// - `initialize`: the models on offer (`models[]`, each with its
+///   `supportedEffortLevels`). Claude takes it more than once.
+/// - `get_settings`: the model and the effort in use (`applied.model`,
+///   `applied.effort`, resolved: the model's default effort when none was
+///   set). Answered while a turn runs too.
+/// - `set_model {model}`: the model of the next turn (answered with the
+///   resolved id).
+/// - `apply_flag_settings {settings: {effortLevel}}`: the effort of the next
+///   turn, for this session only (as `--effort`; the user's settings files
+///   are not written). Answered with `{}`.
+///
+/// Permission prompts are not implemented.
 pub const CAPABILITIES: Capabilities = Capabilities {
     prompt: true,
     steer: true,
@@ -27,40 +43,67 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     dialogs: false,
     raw_commands: false,
     acks_by_id: false,
-    set_model: false,
-    set_thinking: false,
+    set_model: true,
+    set_thinking: true,
 };
 
 /// `cmd` as a stream-json input line: a prompt as a user message with one
-/// text block (the id is not sent: Claude answers no message by an id); an
-/// interrupt as a `control_request` with request id `id` (a fresh one
-/// when none is given), which Claude answers with a `control_response`.
+/// text block (the id is not sent: Claude answers no message by an id);
+/// anything else as a `control_request` (see [`CAPABILITIES`]) with request
+/// id `id` (a fresh one when none is given).
 pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupported> {
     let refused = |what: &str| Err(Unsupported(format!("{LABEL} sessions take no {what}")));
-    match cmd {
-        AgentCommand::Prompt { text, .. } => Ok(Encoded {
-            value: user_message(text),
-            expects_response: false,
-        }),
-        AgentCommand::Abort => Ok(Encoded {
-            value: json!({"type": "control_request",
-                "request_id": id.map_or_else(interrupt_id, str::to_owned),
-                "request": {"subtype": "interrupt"}}),
-            expects_response: false,
-        }),
-        AgentCommand::ClearQueue => refused("queue commands"),
-        AgentCommand::Answer { .. } => refused("dialog answers"),
-        AgentCommand::Raw(_) => refused("raw commands"),
-        AgentCommand::SetModel { .. } => refused("model changes"),
-        AgentCommand::SetThinking { .. } => refused("effort changes"),
-    }
+    let request = match cmd {
+        AgentCommand::Prompt { text, .. } => {
+            return Ok(Encoded {
+                value: user_message(text),
+                expects_response: false,
+            });
+        }
+        AgentCommand::Abort => json!({"subtype": "interrupt"}),
+        AgentCommand::ClearQueue => return refused("queue commands"),
+        AgentCommand::Answer { .. } => return refused("dialog answers"),
+        AgentCommand::Raw(_) => return refused("raw commands"),
+        AgentCommand::SetModel { value } => json!({"subtype": "set_model", "model": value}),
+        AgentCommand::SetThinking { value } => json!({"subtype": "apply_flag_settings",
+            "settings": {"effortLevel": value}}),
+        AgentCommand::AskModelSettings { options: true } => json!({"subtype": "initialize"}),
+        AgentCommand::AskModelSettings { options: false } => json!({"subtype": "get_settings"}),
+    };
+    let subtype = request["subtype"].as_str().unwrap_or("control_request");
+    Ok(Encoded {
+        value: json!({"type": "control_request",
+            "request_id": id.map_or_else(|| request_id(subtype), str::to_owned),
+            "request": request}),
+        expects_response: false,
+    })
 }
 
-/// A request id for an interrupt no other client's has.
-fn interrupt_id() -> String {
+/// The prefix of this process's request ids: one per process, so that
+/// [`changed_model_settings`] knows its own answers from other clients'.
+fn own_prefix() -> &'static str {
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(crate::agent::client_prefix)
+}
+
+/// A request id no other client's has, naming the request's `subtype`.
+fn request_id(subtype: &str) -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("{}-interrupt-{n}", crate::agent::client_prefix())
+    format!("{}-{subtype}-{n}", own_prefix())
+}
+
+/// `resp` accepts a change of the model or the effort that this process
+/// asked for (see [`request_id`]): what is in use is to be asked again.
+pub fn changed_model_settings(resp: &CommandResponse) -> bool {
+    let Some(rest) = resp
+        .id
+        .as_deref()
+        .and_then(|id| id.strip_prefix(own_prefix())?.strip_prefix('-'))
+    else {
+        return false;
+    };
+    resp.success && (rest.starts_with("set_model-") || rest.starts_with("apply_flag_settings-"))
 }
 
 /// A stream-json user message with `text`.
@@ -108,13 +151,13 @@ pub fn facts(line: &Line) -> LineFacts {
 }
 
 /// A `control_response` as a command response.
-fn response(line: &Line) -> Option<crate::agent::CommandResponse> {
+fn response(line: &Line) -> Option<CommandResponse> {
     let Line::Json(raw) = line else { return None };
     if raw.get("type").and_then(Value::as_str) != Some("control_response") {
         return None;
     }
     let r = &raw["response"];
-    Some(crate::agent::CommandResponse {
+    Some(CommandResponse {
         id: Some(r["request_id"].as_str()?.to_owned()),
         success: r["subtype"] == "success",
         error: r["error"].as_str().map(str::to_owned),
@@ -180,11 +223,71 @@ mod tests {
         for cmd in [
             AgentCommand::ClearQueue,
             AgentCommand::Raw(&json!({"type": "user"})),
-            AgentCommand::SetModel { value: "sonnet" },
-            AgentCommand::SetThinking { value: "high" },
         ] {
             assert!(AgentId::Claude.encode(cmd, None).is_err(), "{cmd:?}");
         }
+    }
+
+    /// The model and the effort are control requests: changed with
+    /// `set_model` and `apply_flag_settings`, asked for with `initialize`
+    /// (the options) and `get_settings` (what is in use).
+    #[test]
+    fn model_settings_encode_as_control_requests() {
+        let request = |cmd| {
+            let e = AgentId::Claude.encode(cmd, Some("r")).unwrap();
+            assert_eq!(e.value["type"], "control_request");
+            assert_eq!(e.value["request_id"], "r");
+            e.value["request"].clone()
+        };
+        assert_eq!(
+            request(AgentCommand::SetModel { value: "opus" }),
+            json!({"subtype": "set_model", "model": "opus"})
+        );
+        assert_eq!(
+            request(AgentCommand::SetThinking { value: "high" }),
+            json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}})
+        );
+        assert_eq!(
+            request(AgentCommand::AskModelSettings { options: true }),
+            json!({"subtype": "initialize"})
+        );
+        assert_eq!(
+            request(AgentCommand::AskModelSettings { options: false }),
+            json!({"subtype": "get_settings"})
+        );
+        let set = AgentId::Claude
+            .encode(AgentCommand::SetThinking { value: "low" }, None)
+            .unwrap();
+        assert_eq!(
+            AgentId::Claude.command_name(&set.value),
+            "apply_flag_settings"
+        );
+    }
+
+    /// Only a successful answer to this process's own change asks again.
+    #[test]
+    fn own_changes_ask_again() {
+        let id_of = |cmd| {
+            AgentId::Claude.encode(cmd, None).unwrap().value["request_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let answer = |id: &str, success| CommandResponse {
+            id: Some(id.to_owned()),
+            success,
+            error: None,
+            data: None,
+        };
+        let model = id_of(AgentCommand::SetModel { value: "opus" });
+        let effort = id_of(AgentCommand::SetThinking { value: "low" });
+        let ask = id_of(AgentCommand::AskModelSettings { options: false });
+        assert!(changed_model_settings(&answer(&model, true)));
+        assert!(changed_model_settings(&answer(&effort, true)));
+        assert!(!changed_model_settings(&answer(&effort, false)));
+        assert!(!changed_model_settings(&answer(&ask, true)));
+        let other = "babysit-app-0000000000000000-set_model-1";
+        assert!(!changed_model_settings(&answer(other, true)));
     }
 
     /// Partial messages and rate limit events are left out of the history;

@@ -2,9 +2,13 @@
 //! ([`crate::transcript`]): `apply(&mut Transcript, &Line)`.
 //!
 //! - `system` / `init` (printed at the start of every turn, right after
-//!   the prompt is written): a run starts; the model, the effort when it
-//!   names one, and the login (`apiKeySource` `none`: a subscription), for
-//!   the status line. It is a gray row ([`NOT_SHOWN_BY_CLAUDE`]).
+//!   the prompt is written): a run starts; the model and the login
+//!   (`apiKeySource` `none`: a subscription), for the status line. It
+//!   names no effort. It is a gray row ([`NOT_SHOWN_BY_CLAUDE`]).
+//! - `control_response`: a successful answer's model settings (the models
+//!   on offer of `initialize`, the model and the effort in use of
+//!   `get_settings`, the model of `set_model`; see
+//!   [`crate::claude::agent`]). A gray row.
 //! - `assistant`: its `text` and `thinking` blocks go into an assistant
 //!   item; the lines of one API message (one block each, sharing
 //!   `message.id`) go into the same item while nothing came after it (a
@@ -31,7 +35,7 @@
 //! - Gray rows, as Claude's own interface does not show them: `system`
 //!   `hook_started`, `hook_response` that succeeded (exit code 0, nothing
 //!   on stderr), `task_started`, `task_notification`, `thinking_tokens`;
-//!   `rate_limit_event` whose status is `allowed`; `control_response`.
+//!   `rate_limit_event` whose status is `allowed`.
 //! - `stream_event` is ignored ([`super::IGNORED`]); anything else (other
 //!   types and `system` subtypes, a failing hook, a rate limit that is not
 //!   `allowed`, `control_request`, …) shows raw, grouped by `type` (a
@@ -44,22 +48,70 @@ use serde_json::{Value, json};
 
 use super::{ClaudeData, Line};
 use crate::agent::status::{Context, FooterData, StatsData, cost_text, stats_spans};
-use crate::agent::{AgentData, AgentState, ModelChoice, ModelSettingsData, ThinkingChoice};
+use crate::agent::{
+    AgentData, AgentState, ModelChoice, ModelOption, ModelSettingsData, ThinkingChoice,
+    ThinkingOption,
+};
 use crate::driver::NoticeLevel;
 use crate::transcript::{Block, ItemBody, RawHead, ToolItem, ToolPhase, Transcript};
 
 /// Why the gray rows of a Claude transcript are gray.
 const NOT_SHOWN_BY_CLAUDE: &str = "not shown by Claude";
 
+/// A model Claude offers (an element of `initialize`'s `models`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaudeModel {
+    /// What `set_model` takes (`opus`, `default`, `claude-opus-5`).
+    pub value: String,
+    /// Its display name (`Opus 5.5`), else its value.
+    pub label: String,
+    /// The model id it stands for now (`claude-opus-5-5`).
+    pub resolved: Option<String>,
+    /// The effort levels it takes (none: it takes no effort).
+    pub effort_levels: Vec<String>,
+}
+
+impl ClaudeModel {
+    /// `initialize`'s description of a model; `None` without a value.
+    fn from_value(m: &Value) -> Option<Self> {
+        let value = m["value"].as_str().filter(|v| !v.is_empty())?.to_owned();
+        let supports_effort = m["supportsEffort"].as_bool().unwrap_or(true);
+        Some(ClaudeModel {
+            label: m["displayName"]
+                .as_str()
+                .filter(|l| !l.is_empty())
+                .map_or_else(|| value.clone(), str::to_owned),
+            resolved: m["resolvedModel"].as_str().map(str::to_owned),
+            effort_levels: if supports_effort {
+                m["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            value,
+        })
+    }
+}
+
 /// What only a Claude transcript keeps besides its items.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClaudeState {
-    /// The model `system` / `init` named last (else the latest assistant
-    /// message's).
+    /// The model in use: the latest of `system` / `init`'s, `get_settings`'
+    /// (`applied.model`) and `set_model`'s answer (else the latest
+    /// assistant message's).
     pub model: Option<String>,
-    /// The effort level `system` / `init` named last (null there: the
-    /// model's default, unknown here).
+    /// The effort in use (`get_settings`' `applied.effort`, resolved by
+    /// Claude: the model's default when none was set); unknown before an
+    /// answer, and null there for a model without effort.
     pub effort: Option<String>,
+    /// The models on offer (`initialize`'s `models`); unknown before an
+    /// answer.
+    pub models: Option<Vec<ClaudeModel>>,
     /// The session's cost so far (`total_cost_usd` of the latest
     /// `result`).
     pub cost_usd: Option<f64>,
@@ -131,22 +183,97 @@ impl ClaudeState {
         }
     }
 
-    /// `$.current.model_settings`: the model and the effort, without
-    /// options (Claude's are not read, see [`crate::claude::agent`]).
+    /// The option of the model in use: the first that stands for it (an
+    /// alias such as `default` and the model's own name may both do).
+    fn current_option(&self) -> Option<&ClaudeModel> {
+        let model = self.model.as_deref()?;
+        self.models
+            .iter()
+            .flatten()
+            .find(|m| m.resolved.as_deref() == Some(model))
+    }
+
+    /// `$.current.model_settings`: the model and the effort in use, and the
+    /// options Claude reported (see [`crate::claude::agent`]): its models,
+    /// and the effort levels of the one in use.
     pub(crate) fn model_settings(&self) -> ModelSettingsData {
+        let current = self.current_option();
+        let models = self
+            .models
+            .iter()
+            .flatten()
+            .map(|m| ModelOption {
+                value: m.value.clone(),
+                id: m.resolved.clone().unwrap_or_else(|| m.value.clone()),
+                label: m.label.clone(),
+                group: String::new(),
+                checked: current.is_some_and(|c| c.value == m.value),
+            })
+            .collect();
+        let thinking_levels = current
+            .map(|c| &c.effort_levels)
+            .into_iter()
+            .flatten()
+            .map(|l| ThinkingOption {
+                value: l.clone(),
+                label: l.clone(),
+                checked: self.effort.as_deref() == Some(l.as_str()),
+            })
+            .collect();
         ModelSettingsData {
             model: self.model.as_ref().map(|m| ModelChoice {
-                value: m.clone(),
+                value: current.map_or_else(|| m.clone(), |c| c.value.clone()),
                 id: m.clone(),
-                label: m.clone(),
+                label: current.map_or_else(|| m.clone(), |c| c.label.clone()),
                 qualified_id: m.clone(),
             }),
             thinking: self.effort.as_ref().map(|e| ThinkingChoice {
                 value: e.clone(),
                 label: e.clone(),
             }),
-            models: Vec::new(),
-            thinking_levels: Vec::new(),
+            models,
+            thinking_levels,
+        }
+    }
+
+    /// The model settings `old` had from answers (`initialize`,
+    /// `get_settings`), when this state read none (see
+    /// [`AgentState::keep_status_of`]).
+    pub(crate) fn keep_status_of(&mut self, old: &ClaudeState) {
+        if self.models.is_none() {
+            self.models.clone_from(&old.models);
+        }
+        if self.model.is_none() {
+            self.model.clone_from(&old.model);
+        }
+        if self.effort.is_none() {
+            self.effort.clone_from(&old.effort);
+        }
+    }
+
+    /// A successful `control_response`'s `response`: the model settings in
+    /// it, by its shape (any client's answer, also on a rebuild): the
+    /// models of `initialize`, what `get_settings` says is in use, the
+    /// model `set_model` switched to.
+    fn answer(&mut self, body: &Value) {
+        if let Some(models) = body["models"].as_array() {
+            self.models = Some(models.iter().filter_map(ClaudeModel::from_value).collect());
+        }
+        let applied = &body["applied"];
+        if applied.is_object() {
+            if let Some(m) = applied["model"].as_str().filter(|m| !m.is_empty()) {
+                self.model = Some(m.to_owned());
+            }
+            if applied.get("effort").is_some() {
+                self.effort = applied["effort"]
+                    .as_str()
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_owned);
+            }
+        } else if let Some(m) = body["model"].as_str().filter(|m| !m.is_empty())
+            && body.as_object().is_some_and(|o| o.len() == 1)
+        {
+            self.model = Some(m.to_owned());
         }
     }
 }
@@ -405,7 +532,6 @@ fn quiet(raw: &Value) -> bool {
             _ => false,
         },
         Some("rate_limit_event") => raw["rate_limit_info"]["status"] == "allowed",
-        Some("control_response") => true,
         _ => false,
     }
 }
@@ -428,9 +554,12 @@ pub fn apply(t: &mut Transcript, line: &Line) {
             if let Some(source) = raw["apiKeySource"].as_str() {
                 t.claude_mut().subscription = source == "none";
             }
-            if raw.get("effort").is_some() {
-                let effort = raw["effort"].as_str().filter(|e| !e.is_empty());
-                t.claude_mut().effort = effort.map(str::to_owned);
+            t.push_quiet((**raw).clone(), raw_head(raw), NOT_SHOWN_BY_CLAUDE);
+        }
+        Some("control_response") => {
+            let r = &raw["response"];
+            if r["subtype"] == "success" {
+                t.claude_mut().answer(&r["response"]);
             }
             t.push_quiet((**raw).clone(), raw_head(raw), NOT_SHOWN_BY_CLAUDE);
         }

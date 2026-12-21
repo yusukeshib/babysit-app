@@ -21,3 +21,13 @@ emptied. Everything else (ids, usage, costs, order) is as Claude printed it.
 - `claude-real-queued-interrupt.jsonl`: with `--replay-user-messages`; a
   message written while a tool ran, then an interrupt: the message was not
   taken back and started the next turn by itself.
+
+`claude-real-model-settings.jsonl` is the `control_response` lines of Claude
+Code 2.1.353, recorded on 2026-12-21 with `--model sonnet
+--replay-user-messages` and these control requests written to stdin:
+`initialize` (`a1`), `get_settings` (`g1`), `set_model {model: "haiku"}`
+(`m1`), `apply_flag_settings {settings: {effortLevel: "low"}}` (`e1`),
+`get_settings` (`g2`), then a prompt and `get_settings` while its turn ran
+(`g3`). Trimmed: `initialize`'s answer keeps only its `models` and of them
+only `default`, `opus` and `haiku`; `get_settings`' keeps only
+`applied.model` and `applied.effort`. The rest is as Claude printed it.

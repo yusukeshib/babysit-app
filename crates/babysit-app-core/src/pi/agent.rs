@@ -75,6 +75,8 @@ pub fn encode(cmd: AgentCommand<'_>, id: Option<&str>) -> Result<Encoded, Unsupp
             command::set_model(provider, model)
         }
         AgentCommand::SetThinking { value } => command::set_thinking_level(value),
+        AgentCommand::AskModelSettings { options: true } => command::get_available_models(),
+        AgentCommand::AskModelSettings { options: false } => command::get_state(),
     };
     if let (Some(id), Some(obj)) = (id, value.as_object_mut()) {
         obj.insert("id".to_owned(), json!(id));
