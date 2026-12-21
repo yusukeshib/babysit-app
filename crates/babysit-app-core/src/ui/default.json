@@ -1275,7 +1275,7 @@
                     "type": "row",
                     "align": "center",
                     "children": [
-                      { "id": "tool-name-text", "type": "text", "text": "{{ item.tool_name }}", "style": "code", "tint": "purple", "visible": "!$.view.narrow" },
+                      { "id": "tool-name-text", "type": "text", "text": "{{ item.tool_display_name }}", "style": "code", "tint": "purple", "visible": "!$.view.narrow" },
                       { "id": "tool-name-icon", "type": "icon", "symbol": "tool", "value": "{{ item.tool_symbol }}", "style": "secondary", "tint": "purple", "visible": "$.view.narrow" }
                     ]
                   },

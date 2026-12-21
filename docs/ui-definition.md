@@ -473,6 +473,12 @@ refused.
   window redraws for it only while it draws one. An `icon` with `"pulse":
   true` fades out and back in for as long as it shows (something under
   way; the default layout's orange connection dots).
+- **Tool names**: a tool item's `tool_name` is the name the agent
+  calls; its `tool_display_name` is the name to show, which the default
+  definition uses: `server › tool` for an MCP tool named
+  `mcp__server__tool` (the convention of Claude Code and pi's MCP
+  adapters, e.g. `executor › execute`), and `tool_name` for any other.
+  Template `type`s match `tool_name`.
 - **Symbols from data**: an `icon`'s `value` (`{{ path }}`
   interpolation) names a symbol the data chooses, drawn instead of its
   `symbol` when the text names one (`symbol` otherwise, e.g. for an
