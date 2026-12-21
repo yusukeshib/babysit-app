@@ -1294,12 +1294,14 @@ no trait objects and no generic parameters on the engine. A transcript
 knows its agent, so a line applied to it (a rebuild, a mirror) is parsed
 in its format; a mirror is read in the format of its session's agent,
 from its row (the mirror format carries no agent; an outbox entry does,
-as it may be sent without its session open). New Session starts pi only.
+as it may be sent without its session open). New Session starts pi (the
+default) or Claude (`claude -p --input-format stream-json --output-format
+stream-json --verbose --replay-user-messages`, controlled).
 
 ### Claude Code
 
 `claude` (`claude::detect`, `claude::agent`, `claude::reducer`) is the
-second backend, verified against Claude Code 2.1.352 (recorded output in
+second backend (`Claude` in New Session), verified against Claude Code 2.1.352 (recorded output in
 `tests/fixtures/claude-real-*.jsonl`, see `claude-real.README.md`).
 Claude's code imports nothing of pi's (`claude::independence` checks it).
 

@@ -1,13 +1,13 @@
-//! Claude Code: an example agent backend ([`crate::agent`]) for sessions
-//! that run `claude -p --output-format stream-json`, to show that the
-//! backend seam takes a second agent. Not full Claude Code support: it is
-//! written from the documented stream-json format (not verified against a
-//! real CLI), and has no interrupt and no permission prompts (their
-//! control protocol is not officially documented).
+//! Claude Code: the second agent backend ([`crate::agent`]), for sessions
+//! that run `claude -p --output-format stream-json`, verified against
+//! Claude Code's real output (`tests/fixtures/claude-real-*.jsonl`).
+//! Prompts, steering and interrupts work; permission prompts, model
+//! settings and raw commands do not (see `docs/architecture.md`, Claude
+//! Code).
 //!
 //! - [`detect`]: how a session is recognised as Claude's, and when the app
 //!   controls it (`claude` run directly with stream-json input).
-//! - [`agent`]: Claude as a backend: capabilities (prompts only), the
+//! - [`agent`]: Claude as a backend: capabilities, the
 //!   prompt as a stream-json user message, what the engine needs to know
 //!   about a line.
 //! - [`reducer`]: the stream-json lines into the common transcript

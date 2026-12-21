@@ -2062,6 +2062,7 @@ mod tests {
             Some(crate::agent::Access::Control)
         );
         assert!(s.command.iter().any(|a| a == "--verbose"));
+        assert!(s.command.iter().any(|a| a == "--replay-user-messages"));
     }
 
     #[test]

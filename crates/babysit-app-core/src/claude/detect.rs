@@ -8,8 +8,10 @@ use crate::agent::detect::{runs_directly, runs_program};
 use crate::transport::SessionInfo;
 
 /// The command New Session runs for Claude Code: stream-json input and
-/// output (`--verbose`, which `-p` needs for stream-json output), run
-/// directly, so [`detect`] gives the app control of it.
+/// output (`--verbose`, which `-p` needs for stream-json output), the
+/// app's prompts replayed so the transcript shows them
+/// (`--replay-user-messages`), run directly, so [`detect`] gives the app
+/// control of it.
 pub fn claude_command() -> Vec<String> {
     [
         "claude",
@@ -19,6 +21,7 @@ pub fn claude_command() -> Vec<String> {
         "--output-format",
         "stream-json",
         "--verbose",
+        "--replay-user-messages",
     ]
     .map(String::from)
     .to_vec()

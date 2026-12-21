@@ -85,7 +85,7 @@ pub enum AgentId {
     /// `pi --mode rpc` ([`crate::pi`]), the default.
     #[default]
     Pi,
-    /// Claude Code in stream-json mode ([`crate::claude`]), an example
+    /// Claude Code in stream-json mode ([`crate::claude`]), the second
     /// backend.
     Claude,
 }
