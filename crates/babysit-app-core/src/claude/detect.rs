@@ -10,8 +10,10 @@ use crate::transport::SessionInfo;
 /// The command New Session runs for Claude Code: stream-json input and
 /// output (`--verbose`, which `-p` needs for stream-json output), the
 /// app's prompts replayed so the transcript shows them
-/// (`--replay-user-messages`), run directly, so [`detect`] gives the app
-/// control of it.
+/// (`--replay-user-messages`), every tool allowed without a prompt
+/// (`--permission-mode bypassPermissions`: the app answers no permission
+/// prompt, and babysit's Claude plugin starts its agents so too), run
+/// directly, so [`detect`] gives the app control of it.
 pub fn claude_command() -> Vec<String> {
     [
         "claude",
@@ -22,6 +24,8 @@ pub fn claude_command() -> Vec<String> {
         "stream-json",
         "--verbose",
         "--replay-user-messages",
+        "--permission-mode",
+        "bypassPermissions",
     ]
     .map(String::from)
     .to_vec()

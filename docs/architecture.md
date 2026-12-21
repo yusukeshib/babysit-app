@@ -1296,7 +1296,9 @@ in its format; a mirror is read in the format of its session's agent,
 from its row (the mirror format carries no agent; an outbox entry does,
 as it may be sent without its session open). New Session starts pi (the
 default) or Claude (`claude -p --input-format stream-json --output-format
-stream-json --verbose --replay-user-messages`, controlled).
+stream-json --verbose --replay-user-messages --permission-mode
+bypassPermissions`, controlled, as babysit's Claude plugin starts its
+agents: the app answers no permission prompt).
 
 ### Claude Code
 

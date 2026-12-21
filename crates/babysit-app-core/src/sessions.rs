@@ -2063,6 +2063,11 @@ mod tests {
         );
         assert!(s.command.iter().any(|a| a == "--verbose"));
         assert!(s.command.iter().any(|a| a == "--replay-user-messages"));
+        assert!(
+            s.command
+                .windows(2)
+                .any(|w| w == ["--permission-mode", "bypassPermissions"])
+        );
     }
 
     #[test]
