@@ -351,7 +351,11 @@ refused.
   internet (`com.apple.quarantine`), as a browser marks what it saves,
   so Gatekeeper checks it when it is opened. The click is the
   file's alone (a collapsible's toggle target under it does not toggle).
-  With `grow` only the text is the file. On iOS it is plain text. A tool item's
+  With `grow` only the text is the file. On iOS it has no context menu
+  and no drag; a tap downloads the file into the app's temporary
+  directory and previews it with Quick Look (any kind; its share button
+  saves it to Files or sends it elsewhere), and the copy is removed when
+  the preview closes. A tool item's
   `item.file` is the `path` or `file_path` argument its summary shows, in
   full (empty when the summary is something else); the default tool
   template gives it to its summary.
@@ -423,7 +427,11 @@ refused.
   one inside any other template or `for_each`). A toast of a stack tells
   the window while the pointer is on it, by its element's `key`. Put
   either in the root, after the content and before any sheets (later
-  siblings draw on top). `ui check` checks `dismiss` like a sheet's.
+  siblings draw on top). The window draws the layout's `toast_stack`
+  once, over the whole window (clear of the status bar and the notch),
+  not inside the pages: on an iPhone its toasts show over the session
+  list too and stay put while a page slides in or out. It is drawn over
+  the image preview and under sheets and menus. `ui check` checks `dismiss` like a sheet's.
   `$.view.toasts` holds, newest first and at most 3 (an older one pushed
   past them is dropped), the engine's notices (`$.deck.notices`: what
   the user's actions did, and commands the app could not send), the

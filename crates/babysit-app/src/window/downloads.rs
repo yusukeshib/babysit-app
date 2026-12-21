@@ -5,6 +5,11 @@
 //! `babysit_app_core::download`); a click on a file a tool names opens
 //! it only when it is a document or media, and shows anything else in
 //! the Finder.
+//!
+//! On iOS (no ~/Downloads, no `open`, no Finder) a click on a file a tool
+//! names downloads it into its own directory under the app's temporary
+//! directory and previews it with Quick Look (`crate::ios_preview`),
+//! which removes the directory when the preview ends.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,6 +80,9 @@ enum Done {
     Opened,
     /// Shown in the Finder: not a kind of file a click opens.
     Revealed,
+    /// To be previewed on the main thread (iOS).
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    Preview,
 }
 
 /// Opens the downloaded file `path` with its default app (`open`, as a
@@ -82,6 +90,9 @@ enum Done {
 /// ([`download::opens_with_default_app`]), else shows it selected in a
 /// Finder window (`open -R`). Waits for `open`: not on the main thread.
 fn open_file(path: &Path) -> anyhow::Result<Done> {
+    if cfg!(target_os = "ios") {
+        return Ok(Done::Preview);
+    }
     if cfg!(not(target_os = "macos")) {
         anyhow::bail!("opening files is not supported here");
     }
@@ -105,7 +116,7 @@ fn done_notice(saved: &str, done: Done) -> Option<ViewNotice> {
         Done::Saved => Some(ViewNotice::success(format!(
             "Downloaded {saved} to Downloads"
         ))),
-        Done::Opened => None,
+        Done::Opened | Done::Preview => None,
         Done::Revealed => Some(ViewNotice {
             detail: "Babysit opens only documents, images, audio and video. \
                      Open it from the Finder if you trust it."
@@ -115,9 +126,77 @@ fn done_notice(saved: &str, done: Done) -> Option<ViewNotice> {
     }
 }
 
+/// How the background part of a download ended: with a notice to show,
+/// or downloaded (as the name given) and to be previewed on the main
+/// thread (iOS).
+enum Ended {
+    Notice(ViewNotice),
+    Preview(String),
+}
+
+/// Previews the downloaded file `path` (named `saved`) over window
+/// `handle` (iOS), removing its directory when it cannot be; the notice
+/// that says so, `None` when the preview shows.
+fn preview_on(
+    handle: AnyWindowHandle,
+    path: &Path,
+    saved: &str,
+    cx: &mut AsyncApp,
+) -> Option<ViewNotice> {
+    #[cfg(target_os = "ios")]
+    let e = {
+        let shown = cx
+            .update_window(handle, |_, window, _| {
+                crate::ios_preview::show(window, path)
+            })
+            .and_then(|r| r);
+        let e = shown.err()?;
+        // The download's own directory (see `open_dir`).
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        e
+    };
+    // Never reached: only iOS previews (`Done::Preview`).
+    #[cfg(not(target_os = "ios"))]
+    let e = {
+        let _ = (handle, path, cx);
+        anyhow::anyhow!("previews are shown on iOS only")
+    };
+    Some(ViewNotice::error_with(
+        format!("Couldn't open {saved}"),
+        format!("{e:#}"),
+    ))
+}
+
 /// ~/Downloads.
 fn downloads_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads"))
+}
+
+/// Where a download that is opened goes: ~/Downloads, except on iOS,
+/// where it goes to a new directory of its own under the app's temporary
+/// directory, removed once its preview ends (`crate::ios_preview`).
+fn open_dir() -> anyhow::Result<PathBuf> {
+    if cfg!(not(target_os = "ios")) {
+        return downloads_dir().ok_or_else(|| anyhow::anyhow!("HOME is not set"));
+    }
+    let base = std::env::temp_dir().join("babysit-open");
+    std::fs::create_dir_all(&base)
+        .map_err(|e| anyhow::anyhow!(e).context(format!("creating {}", base.display())))?;
+    let mut n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    loop {
+        let dir = base.join(n.to_string());
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => {
+                return Err(anyhow::anyhow!(e).context(format!("creating {}", dir.display())));
+            }
+        }
+    }
 }
 
 impl WindowView {
@@ -147,6 +226,8 @@ impl WindowView {
     /// with its default app when it is a document or media, else shows it
     /// in the Finder and says so in a toast (a click on a file a tool
     /// names). The app opening says it worked; only a failure is told.
+    /// On iOS it previews the file with Quick Look instead (see the
+    /// module's documentation).
     pub fn open_download(&mut self, d: Download, cx: &mut Context<Self>) {
         // Tests neither write to ~/Downloads nor open apps.
         #[cfg(test)]
@@ -160,10 +241,12 @@ impl WindowView {
 
     fn save_download(&mut self, d: Download, open: bool, cx: &mut Context<Self>) {
         let name = d.name();
-        let dest = match downloads_dir()
-            .ok_or_else(|| anyhow::anyhow!("HOME is not set"))
-            .and_then(|dir| download::reserve(&dir, &name))
-        {
+        let dir = if open {
+            open_dir()
+        } else {
+            downloads_dir().ok_or_else(|| anyhow::anyhow!("HOME is not set"))
+        };
+        let dest = match dir.and_then(|dir| download::reserve(&dir, &name)) {
             Ok(dest) => dest,
             Err(e) => {
                 let failed =
@@ -189,6 +272,9 @@ impl WindowView {
             Download::File { session, path } => {
                 let Some(engine) = &self.engine else {
                     let _ = std::fs::remove_file(&dest);
+                    if cfg!(target_os = "ios") && open {
+                        let _ = std::fs::remove_dir(dest.parent().expect("a parent"));
+                    }
                     return self.set_local_notice("no engine: nothing downloads here", cx);
                 };
                 let transport = engine.transport().clone();
@@ -205,15 +291,20 @@ impl WindowView {
                 )
             }
         };
+        let handle = self.window_handle;
+        let preview = dest.clone();
         cx.spawn(async move |this, cx| {
             let notice = cx
                 .background_spawn(async move {
                     if let Err(e) = write.await {
                         let _ = std::fs::remove_file(&dest);
-                        return Some(ViewNotice::error_with(
+                        if cfg!(target_os = "ios") && open {
+                            let _ = std::fs::remove_dir(dest.parent().expect("a parent"));
+                        }
+                        return Some(Ended::Notice(ViewNotice::error_with(
                             format!("Couldn't download {name}"),
                             format!("{e:#}"),
-                        ));
+                        )));
                     }
                     let done = if open {
                         open_file(&dest)
@@ -221,14 +312,20 @@ impl WindowView {
                         Ok(Done::Saved)
                     };
                     match done {
-                        Ok(done) => done_notice(&saved, done),
-                        Err(e) => Some(ViewNotice::error_with(
+                        Ok(Done::Preview) => Some(Ended::Preview(saved)),
+                        Ok(done) => done_notice(&saved, done).map(Ended::Notice),
+                        Err(e) => Some(Ended::Notice(ViewNotice::error_with(
                             format!("Couldn't open {saved}"),
                             format!("{e:#}"),
-                        )),
+                        ))),
                     }
                 })
                 .await;
+            let notice = match notice {
+                Some(Ended::Preview(saved)) => preview_on(handle, &preview, &saved, cx),
+                Some(Ended::Notice(notice)) => Some(notice),
+                None => None,
+            };
             let _ = this.update(cx, |v, cx| match (shown, notice) {
                 (Some(shown), Some(notice)) => {
                     v.replace_local_notice(shown, notice, cx);

@@ -1113,6 +1113,7 @@ impl WindowView {
             selectable: true,
             inert: false,
             in_toast_stack: false,
+            in_page: false,
             toggle: None,
             compact: self.compact,
             safe_area: Edges::default(),
@@ -1158,6 +1159,12 @@ impl Render for WindowView {
             bottom,
             left: insets.safe_area.left,
             right: insets.safe_area.right,
+        };
+        // The pages and the list leave the toasts out: drawn once over
+        // them all, they stay put while a page slides.
+        let page_env = Env {
+            in_page: true,
+            ..env.clone()
         };
         let weak = cx.entity().downgrade();
         // On a touch screen the padding above and below takes the color of
@@ -1262,13 +1269,35 @@ impl Render for WindowView {
             .text_color(p.label)
             // In a compact window the list lies under the page while the
             // page slides over it, and over it while it rests shown.
-            .children(self.render_drawer(&env, bottom, window, cx))
+            .children(self.render_drawer(&page_env, bottom, window, cx))
             .child({
-                let page = render_node(&self.definition.layout, &env, cx);
-                let page = self.render_page(page, &env, window, cx);
+                let page = render_node(&self.definition.layout, &page_env, cx);
+                let page = self.render_page(page, &page_env, window, cx);
                 self.render_page_layer(page, band, bottom, window, cx)
             })
             .children(self.render_drawer_shield())
+            // Over the pages and the list (drawn after the resting list,
+            // at its priority), under sheets (priority 1) and menus (2).
+            .children(
+                crate::interpret::find_toast_stack(&self.definition.layout).map(|stack| {
+                    deferred(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .pt(insets.safe_area.top)
+                            .pl(insets.safe_area.left)
+                            .pr(insets.safe_area.right)
+                            .child(
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .child(render_node(stack, &env, cx)),
+                            ),
+                    )
+                }),
+            )
             .children(
                 self.preview
                     .as_ref()

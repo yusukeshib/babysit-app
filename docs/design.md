@@ -228,7 +228,9 @@ the session already. There is no browser-like history and no Forward.
   not send, an action refused. A success that shows by itself has no
   toast: a new session opens, a stopped one dims and its header says it
   ended, a renamed one shows its title, uploaded paths appear in the
-  composer. Toasts stack under each other,
+  composer. Toasts belong to the window, not to a page: they float over
+  whatever it shows (on an iPhone the session list too) and stay put
+  while a page slides. They stack under each other,
   newest on top, three at most (an older one goes); one has an icon by
   level (an `i` for info, a check for success, the orange warning sign
   for warnings and errors, a spinner for progress), its text, the error
@@ -324,7 +326,10 @@ the session already. There is no browser-like history and no Forward.
   document or media; anything else (an app, a script, an archive) is
   shown in the Finder, with a toast that says so. Downloads are marked
   as downloaded from the internet, as Safari marks them, so Gatekeeper
-  checks them when they are opened.
+  checks them when they are opened. On iOS a tap on a file path
+  downloads it into the app's temporary directory and previews it with
+  Quick Look, whose share button saves or sends it; the copy is removed
+  when the preview closes.
 - **Read-only sessions look like the ones the app controls**: a pi
   session behind a wrapper or a shell has the same header (its kind reads
   `pi`), transcript, extension widgets, status line and dialog cards, each
