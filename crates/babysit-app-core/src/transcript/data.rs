@@ -134,6 +134,10 @@ pub struct ToolItemData<'a> {
     kind: ToolKind,
     tool_call_id: &'a str,
     tool_name: &'a str,
+    /// The tool name to show: `server › tool` for an MCP tool named
+    /// `mcp__server__tool` (the convention of Claude Code and pi's MCP
+    /// adapters), else `tool_name` as it is.
+    tool_display_name: Cow<'a, str>,
     /// The arguments (`Null` while they stream). Only when the
     /// definition reads them (see ui-definition.md).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,7 +145,8 @@ pub struct ToolItemData<'a> {
     /// The arguments as pretty JSON, or the streamed argument text.
     args_text: Cow<'a, str>,
     /// One line from the arguments: the `description`, else the
-    /// command, path, ...
+    /// command, path, ..., else the first string, else the first list of
+    /// strings (joined with `, `), else the arguments as JSON.
     summary: String,
     /// The summary is code (a command, a pattern, or arguments without a
     /// field to show), not text to read (a description, path, query or
@@ -618,6 +623,7 @@ impl ToolItem {
             kind: ToolKind,
             tool_call_id: &self.tool_call_id,
             tool_name: &self.tool_name,
+            tool_display_name: tool_display_name(&self.tool_name),
             args: uses.args.then_some(args),
             args_text,
             summary,
@@ -780,8 +786,13 @@ fn tool_summary<'a>(args: &'a Value, stream: &str) -> Summary<'a> {
                 let v = o.get(*k).and_then(Value::as_str)?;
                 Some((v, *code, FILE_KEYS.contains(k).then_some(v)))
             })
-            .or_else(|| o.values().find_map(Value::as_str).map(|v| (v, true, None)))
             .map(|(v, code, file)| (v.to_owned(), code, file))
+            .or_else(|| {
+                o.values()
+                    .find_map(Value::as_str)
+                    .map(|v| (v.to_owned(), true, None))
+            })
+            .or_else(|| o.values().find_map(string_list).map(|v| (v, true, None)))
             .unwrap_or_else(|| (args.to_string(), true, None)),
         Value::Null => (stream.to_owned(), true, None),
         other => (other.to_string(), true, None),
@@ -844,6 +855,26 @@ pub fn tool_kind(name: &str) -> &'static str {
         "bash" => "shell",
         "read" | "edit" | "write" | "grep" | "find" | "ls" => "file",
         _ => "other",
+    }
+}
+
+/// An array of strings joined with `, ` (`None` for anything else, or an
+/// empty array).
+fn string_list(v: &Value) -> Option<String> {
+    let a = v.as_array().filter(|a| !a.is_empty())?;
+    let parts: Option<Vec<&str>> = a.iter().map(Value::as_str).collect();
+    Some(parts?.join(", "))
+}
+
+/// See `ToolItemData::tool_display_name`.
+pub fn tool_display_name(name: &str) -> Cow<'_, str> {
+    let parsed = name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .filter(|(server, tool)| !server.is_empty() && !tool.is_empty());
+    match parsed {
+        Some((server, tool)) => Cow::Owned(format!("{server} › {tool}")),
+        None => Cow::Borrowed(name),
     }
 }
 
@@ -920,4 +951,48 @@ pub fn edit_diff(args: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn mcp_tool_names_show_server_and_tool() {
+        assert_eq!(
+            tool_display_name("mcp__executor__execute"),
+            "executor › execute"
+        );
+        assert_eq!(
+            tool_display_name("mcp__plugin_fml_fml__fml_query_linear"),
+            "plugin_fml_fml › fml_query_linear"
+        );
+        // Other names, and malformed MCP names, are kept as they are.
+        for name in [
+            "bash",
+            "babysit_run",
+            "mcp__",
+            "mcp__server",
+            "mcp____tool",
+            "mcp__server__",
+        ] {
+            assert_eq!(tool_display_name(name), name);
+        }
+    }
+
+    #[test]
+    fn summary_joins_a_list_of_strings() {
+        let a = json!({"paths": ["a", "b"]});
+        let s = tool_summary(&a, "");
+        assert_eq!((s.text.as_str(), s.is_code), ("a, b", true));
+        // A string field still wins over a list.
+        let a = json!({"paths": ["a"], "code": "x"});
+        let s = tool_summary(&a, "");
+        assert_eq!(s.text, "x");
+        // A list of other values stays JSON.
+        let a = json!({"ids": [1, 2]});
+        let s = tool_summary(&a, "");
+        assert_eq!(s.text, r#"{"ids":[1,2]}"#);
+    }
 }
