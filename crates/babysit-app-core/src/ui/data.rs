@@ -681,6 +681,17 @@ pub struct NewSessionData {
     /// The hosts to choose from (`$.hosts`), with their names as the app
     /// shows them (`$.host_items`).
     hosts: Vec<HostChoiceData>,
+    /// The agents to choose from, pi first (the default).
+    agents: Vec<AgentChoiceData>,
+}
+
+/// An item of `$.app.sheets.new_session.agents`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct AgentChoiceData {
+    /// `pi` or `claude`, the `agent` of `new_session`.
+    agent: String,
+    /// `pi`, `Claude Code`.
+    label: String,
 }
 
 /// An item of `$.app.sheets.new_session.hosts`.
@@ -713,6 +724,13 @@ impl NewSessionData {
                 .map(|h| HostChoiceData {
                     host: h.host.clone(),
                     label: h.label.clone(),
+                })
+                .collect(),
+            agents: crate::agent::AgentId::ALL
+                .into_iter()
+                .map(|a| AgentChoiceData {
+                    agent: a.name().to_owned(),
+                    label: a.label().to_owned(),
                 })
                 .collect(),
         }

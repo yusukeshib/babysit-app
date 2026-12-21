@@ -509,7 +509,8 @@ impl Engine {
             && self.platform.starts_given_host_at_once()
         {
             let host = host.clone();
-            return self.action(Action::NewSession { host }, actor, reply);
+            let agent = crate::agent::AgentId::Pi;
+            return self.action(Action::NewSession { host, agent }, actor, reply);
         }
         // The action that confirms a sheet closes it as it is taken (as
         // the window closed it on sending): the outcome is a notice.
@@ -664,7 +665,7 @@ impl Engine {
             Action::RenameSession { host, id, title } => {
                 return self.rename_session(SessionRef::new(host, id), title, reply);
             }
-            Action::NewSession { host } => return self.new_session(host, reply),
+            Action::NewSession { host, agent } => return self.new_session(host, agent, reply),
             Action::StopSession {
                 host,
                 id,

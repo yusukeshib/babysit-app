@@ -7,6 +7,23 @@ use crate::agent::Access;
 use crate::agent::detect::{runs_directly, runs_program};
 use crate::transport::SessionInfo;
 
+/// The command New Session runs for Claude Code: stream-json input and
+/// output (`--verbose`, which `-p` needs for stream-json output), run
+/// directly, so [`detect`] gives the app control of it.
+pub fn claude_command() -> Vec<String> {
+    [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 /// Whether a command line runs `claude` with `--output-format
 /// stream-json`, however it is wrapped (see [`runs_program`]): directly,
 /// as the arguments of a wrapper, or as a command of a shell's `-c`

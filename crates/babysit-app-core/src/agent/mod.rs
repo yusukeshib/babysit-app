@@ -67,10 +67,23 @@ use crate::transport::{SessionRef, Transport};
 use crate::update::Update;
 use crate::wake::Wake;
 
-/// The agents the app knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The agents the app knows (`pi`, `claude` in actions and data).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentId {
-    /// `pi --mode rpc` ([`crate::pi`]).
+    /// `pi --mode rpc` ([`crate::pi`]), the default.
+    #[default]
     Pi,
     /// Claude Code in stream-json mode ([`crate::claude`]), an example
     /// backend.
@@ -755,10 +768,21 @@ pub async fn run_attached<T: Transport>(
     }
 }
 
+impl AgentId {
+    /// Whether it is pi (the default, left out of actions).
+    pub fn is_pi(&self) -> bool {
+        *self == AgentId::Pi
+    }
+}
+
 /// The command a session the app starts runs (`New Session`): pi's
-/// (`pi --mode rpc`), the only agent the app starts.
-pub fn new_session_command() -> Vec<String> {
-    crate::pi::detect::pi_command()
+/// (`pi --mode rpc`) or Claude Code's in stream-json mode, both run
+/// directly so the app controls them.
+pub fn new_session_command(agent: AgentId) -> Vec<String> {
+    match agent {
+        AgentId::Pi => crate::pi::detect::pi_command(),
+        AgentId::Claude => crate::claude::detect::claude_command(),
+    }
 }
 
 /// A prefix for command ids (and outbox keys) that no other client uses:

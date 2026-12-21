@@ -914,7 +914,7 @@
             "children": [
               { "id": "new-touch-leading", "type": "row", "width": 88, "children": [{ "id": "new-touch-cancel", "type": "button", "label": "Cancel", "variant": "plain", "action": "cancel_new_session" }] },
               { "id": "new-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "new-touch-heading", "type": "text", "text": "New Session", "style": "title", "truncate": true }] },
-              { "id": "new-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "new-touch-confirm", "type": "button", "label": "Start", "variant": "default", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}" } }] }
+              { "id": "new-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "new-touch-confirm", "type": "button", "label": "Start", "variant": "default", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}", "agent": "{{ $.input.new-agent }}" } }] }
             ]
           },
           { "id": "new-title", "type": "text", "text": "New Session", "style": "title", "visible": "!$.view.touch" },
@@ -927,7 +927,16 @@
             "default": "{{ $.app.sheets.new_session.host }}",
             "placeholder": "Host"
           },
-          { "id": "new-help", "type": "text", "text": "Starts pi under babysit in the host's home folder.", "style": "secondary" },
+          {
+            "id": "new-agent",
+            "type": "select",
+            "options": "$.app.sheets.new_session.agents",
+            "option_value": "{{ item.agent }}",
+            "option_label": "{{ item.label }}",
+            "default": "pi",
+            "placeholder": "Agent"
+          },
+          { "id": "new-help", "type": "text", "text": "Starts the agent under babysit in the host's home folder.", "style": "secondary" },
           {
             "id": "new-buttons",
             "type": "row",
@@ -936,7 +945,7 @@
             "visible": "!$.view.touch",
             "children": [
               { "id": "new-cancel", "type": "button", "label": "Cancel", "variant": "bordered", "action": "cancel_new_session" },
-              { "id": "new-create", "type": "button", "label": "Create", "variant": "default", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}" } }
+              { "id": "new-create", "type": "button", "label": "Create", "variant": "default", "disabled": "!$.input.new-host", "action": { "name": "new_session", "host": "{{ $.input.new-host }}", "agent": "{{ $.input.new-agent }}" } }
             ]
           }
         ]

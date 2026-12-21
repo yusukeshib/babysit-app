@@ -1260,6 +1260,26 @@ fn new_session_runs_pi_and_opens_it() {
     deck.wait("one attachment", |f| f.open() == 1);
 }
 
+#[test]
+fn new_session_runs_claude_when_chosen() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.act(json!({"name": "new_session", "host": "local", "agent": "claude"}))
+        .unwrap();
+    let runs = fake.log(|l| l.runs.clone());
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].command[..2], ["claude", "-p"]);
+    let d = deck.data();
+    assert_eq!(d["session"]["id"], runs[0].id.clone().unwrap().as_str());
+    // An unknown agent is not an action.
+    assert!(
+        serde_json::from_value::<Action>(
+            json!({"name": "new_session", "host": "local", "agent": "nope"})
+        )
+        .is_err()
+    );
+}
+
 /// A `run` whose answer was lost is repeated with the same id: babysit
 /// refuses the id it started, which counts as started (its row runs pi
 /// without a parent), so one session starts and opens.

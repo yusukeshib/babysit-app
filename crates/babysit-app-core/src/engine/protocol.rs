@@ -148,10 +148,12 @@ pub enum Action {
     /// list shows it. Nothing happens when it is no longer listed or another
     /// session is opened first.
     RestoreSession,
-    /// Start `pi --mode rpc` on `host`, in the home folder there, then
-    /// open it. There is no choice of folder.
+    /// Start `agent` (default pi, `pi --mode rpc`) on `host`, in the
+    /// home folder there, then open it. There is no choice of folder.
     NewSession {
         host: String,
+        #[serde(default, skip_serializing_if = "crate::agent::AgentId::is_pi")]
+        agent: crate::agent::AgentId,
     },
     /// Kill a session. Every session needs a second, confirming call with
     /// no other action than [`Action::LoadEarlier`] (which a list scrolled
@@ -716,6 +718,14 @@ mod tests {
                 json!({"name": "new_session", "host": "local"}),
                 Action::NewSession {
                     host: "local".into(),
+                    agent: crate::agent::AgentId::Pi,
+                },
+            ),
+            (
+                json!({"name": "new_session", "host": "local", "agent": "claude"}),
+                Action::NewSession {
+                    host: "local".into(),
+                    agent: crate::agent::AgentId::Claude,
                 },
             ),
             (

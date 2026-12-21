@@ -229,13 +229,17 @@ pub enum ActionSpec {
     /// session, without waiting for their retry (the iOS app does this
     /// when it comes back to the foreground).
     Reconnect {},
-    /// Start `pi --mode rpc` under babysit on `host` (in the home folder
-    /// there; there is no choice of folder) as a top-level agent (no
-    /// parent session), then open it. Closes the new-session sheet.
+    /// Start `agent` under babysit on `host` (in the home folder there;
+    /// there is no choice of folder) as a top-level agent (no parent
+    /// session), then open it. Closes the new-session sheet.
     NewSession {
         /// babysit host (`local`, `ts://<name>`, ...), e.g.
         /// `{{ $.input.<select id> }}`.
         host: Text,
+        /// `pi` (`pi --mode rpc`, the default, also when empty) or
+        /// `claude` (Claude Code in stream-json mode).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<Text>,
     },
     /// Open the new-session sheet with `host` chosen (default: the open
     /// session's host, else none; given but empty is an error);
@@ -1508,8 +1512,13 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::ShowList {} => Local(LocalAction::ShowList),
         ActionSpec::HideList {} => Local(LocalAction::HideList),
         ActionSpec::Reconnect {} => Engine(Action::Reconnect),
-        ActionSpec::NewSession { host } => Engine(Action::NewSession {
+        ActionSpec::NewSession { host, agent } => Engine(Action::NewSession {
             host: host.text(scope).ok_or("new_session: choose a host")?,
+            agent: match agent.as_ref().and_then(|a| a.text(scope)) {
+                None => crate::agent::AgentId::Pi,
+                Some(a) => crate::agent::AgentId::from_name(&a)
+                    .ok_or_else(|| format!("new_session: unknown agent `{a}`"))?,
+            },
         }),
         // A `host` given but empty is an error, not the open session's.
         ActionSpec::BeginNewSession { host } => Engine(Action::BeginNewSession {
@@ -1857,7 +1866,13 @@ mod tests {
             [("value".into(), true, ArgKind::Plain)]
         );
         assert_eq!(args("send_rpc"), [("rpc".into(), true, ArgKind::Json)]);
-        assert_eq!(args("new_session"), [("host".into(), true, ArgKind::Text)]);
+        assert_eq!(
+            args("new_session"),
+            [
+                ("agent".into(), false, ArgKind::Text),
+                ("host".into(), true, ArgKind::Text)
+            ]
+        );
         assert_eq!(args("show_settings"), []);
         assert_eq!(
             args("set_text_scale"),
@@ -2159,8 +2174,19 @@ mod tests {
             engine(resolve(&new, cx(scope, None))),
             Action::NewSession {
                 host: "ts://h2".into(),
+                agent: crate::agent::AgentId::Pi,
             }
         );
+        let claude = spec(json!({"name": "new_session", "host": "local", "agent": "claude"}));
+        assert_eq!(
+            engine(resolve(&claude, cx(scope, None))),
+            Action::NewSession {
+                host: "local".into(),
+                agent: crate::agent::AgentId::Claude,
+            }
+        );
+        let unknown = spec(json!({"name": "new_session", "host": "local", "agent": "x"}));
+        assert!(resolve(&unknown, cx(scope, None)).is_err());
         let no_host = spec(json!({"name": "new_session", "host": "{{ $.input.empty }}"}));
         assert!(resolve(&no_host, cx(scope, None)).is_err());
 
