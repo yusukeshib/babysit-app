@@ -27,9 +27,12 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
 
       # System libraries GPUI needs on Linux (as in GPUI Kit's
-      # script/install-linux.sh).
+      # script/install-linux.sh). The runner image's third-party apt sources
+      # (such as packages.microsoft.com, which has answered 403) are not
+      # needed and must not fail the job, so they are removed first.
       - name: Linux dependencies
         run: |
+          sudo find /etc/apt/sources.list.d -type f ! -name 'ubuntu*' -delete
           sudo apt-get update
           sudo apt-get install -y \
             gcc g++ clang libfontconfig-dev libwayland-dev \
