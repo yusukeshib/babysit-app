@@ -32,6 +32,55 @@ use serde_json::{Value, json};
 /// here has.
 const CLIENT_KEYS: [&str; 1] = ["$.input"];
 
+/// `$.sessions` grouped by parent, with a bookmarked session that
+/// another nests under (a `bookmarked_parent` item).
+fn bookmarked_parent_sessions() -> Value {
+    use babysit_app_core::sessions::{
+        GroupBy, HostStates, RowMarks, Sections, SessionKind, SortBy, sidebar_items,
+    };
+    use babysit_app_core::transport::SessionInfo;
+    let row = |id: &str, parent: Option<&str>| {
+        SessionInfo::from_value(json!({
+            "id": id, "host": "local", "state": "running", "parent": parent,
+            "cmd": ["pi", "--mode", "rpc"], "started_at": "2026-12-10T10:00:00Z"
+        }))
+        .unwrap()
+    };
+    let (lead, worker) = (row("lead", None), row("worker", Some("lead")));
+    let hosts = ["local".to_owned()];
+    let labels = HostLabels::default();
+    let (errors, connected) = (BTreeMap::new(), BTreeSet::new());
+    let items = sidebar_items(
+        &[&lead, &worker],
+        &[&lead],
+        &hosts,
+        Sections {
+            group_by: GroupBy::Parent,
+            sort_by: SortBy::Recent,
+            collapsed_hosts: &[],
+            collapsed_groups: &[],
+            kinds: &SessionKind::ALL,
+        },
+        HostStates {
+            labels: &labels,
+            errors: &errors,
+            connected: &connected,
+            hidden: &[],
+        },
+        RowMarks::default(),
+        true,
+    );
+    let items = serde_json::to_value(items).unwrap();
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["kind"] == "bookmarked_parent")
+    );
+    items
+}
+
 /// `$.view` in the window's states: nothing; toasts and a failed load;
 /// the iOS app, narrow, on the list page.
 fn view_states() -> Vec<ViewData> {
@@ -289,6 +338,10 @@ fn the_schema_matches_the_data_model() {
         d["app"] = serde_json::to_value(app).unwrap();
         c.value(shape(), &d, "$");
     }
+    // `$.sessions` grouped by parent with a bookmarked parent (the
+    // recorded sessions' parent is not listed).
+    d["sessions"] = bookmarked_parent_sessions();
+    c.value(shape(), &d, "$");
     c.unseen();
     c.errors.sort();
     c.errors.dedup();
@@ -300,7 +353,7 @@ fn the_schema_matches_the_data_model() {
     // Every list of kinds was reached, with each of its kinds.
     let kinds = |at: &str| c.kinds.get(at).map(|(_, seen)| seen.len());
     assert_eq!(kinds("$.current.items[]"), Some(9));
-    assert_eq!(kinds("$.sessions[]"), Some(4));
+    assert_eq!(kinds("$.sessions[]"), Some(5));
     assert_eq!(kinds("$.log.lines[]"), Some(2));
 }
 
