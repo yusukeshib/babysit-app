@@ -1516,7 +1516,10 @@ impl Checker {
                     Some(entries) => self.menu_entries(&format!("{p}/context_menu"), entries, ctx),
                     None => true,
                 };
-                let action_ok = self.action(&format!("{p}/action"), &t.action, ctx, RunBy::Node);
+                let action_ok = match &t.action {
+                    Some(a) => self.action(&format!("{p}/action"), a, ctx, RunBy::Node),
+                    None => true,
+                };
                 if !menu_ok {
                     NodeKind::Unsupported {
                         type_name: ty.clone(),
@@ -1527,7 +1530,10 @@ impl Checker {
                 } else {
                     NodeKind::Unsupported {
                         type_name: ty.clone(),
-                        reason: format!("unknown action `{}`", t.action.name().unwrap_or_default()),
+                        reason: format!(
+                            "unknown action `{}`",
+                            t.action.as_ref().and_then(|a| a.name()).unwrap_or_default()
+                        ),
                     }
                 }
             }

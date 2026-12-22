@@ -2493,7 +2493,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     d = d.bg(pal.inactive_selection);
                 }
             }
-            if let Some(handler) = env.on_action(&p.action) {
+            if let Some(handler) = p.action.as_ref().and_then(|a| env.on_action(a)) {
                 d = d.on_click(move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
                     // The first click runs `action`; the further clicks
                     // of a double (or triple) click run nothing.

@@ -408,6 +408,8 @@ refused.
   contents (the selection still spans the row); `level`, a path to a
   whole number (e.g. `item.depth`), adds `indent` once more for each
   level.
+- **Placeholders**: a `pressable` without an `action` runs nothing on a
+  click (its `context_menu`, if any, still opens).
 - **Double clicks**: a `pressable` runs its `action` on the first click
   of a double click only; the further clicks run nothing (a double click
   on a session row opens it once, and on a host header toggles it once).
@@ -633,7 +635,14 @@ refused.
   `state.json`; `reset_filter` keeps them. While a bookmarked session is
   listed, `$.sessions` starts with a `group` item `bookmarked` and the
   bookmarked sessions, whatever the filter shows and however it is
-  grouped; they are moved there, not shown in their own sections. Their
+  grouped; they are moved there, not shown in their own sections.
+  Grouped by parent, a bookmarked session that shown sessions nest
+  under keeps its place in the tree as a `bookmarked_parent` item, so
+  its children stay under it: `key` (`bookmarked_parent:<host>/<id>`),
+  `depth`, `session_kind` with its flags, `host`, `host_label`, `id`,
+  `label`, `bookmarked` and `mixed_hosts` (both true); it is a
+  placeholder, which `open_adjacent_session` skips, and the default
+  definition draws it dimmed and without an action. Their
   rows have `bookmarked`, and a
   row whose section holds more than one host's sessions has
   `mixed_hosts`),

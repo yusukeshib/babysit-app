@@ -281,7 +281,9 @@ impl Recorder {
                 if env.condition(&p.dimmed) {
                     prop("dimmed", json!(true));
                 }
-                actions.push(self.action("click", &p.action, env, None));
+                if let Some(a) = &p.action {
+                    actions.push(self.action("click", a, env, None));
+                }
                 if let Some(entries) = &p.context_menu {
                     actions.extend(self.menu_actions("context_menu", entries, env));
                 }
