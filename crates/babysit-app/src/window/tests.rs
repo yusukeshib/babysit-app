@@ -3125,6 +3125,67 @@ fn definition_keys(cx: &mut TestAppContext) {
     assert_eq!(fake.log(|l| l.runs[1].host.clone()), "local");
 }
 
+/// [`open_window`] in GPUI Kit's window root, as the app opens it
+/// (`gpui_kit::open_window`): Tab and ⇧Tab move focus.
+fn open_rooted_window<'a>(
+    cx: &'a mut TestAppContext,
+    fake: &Fake,
+) -> (Entity<WindowView>, &'a mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(gpui_kit::init);
+    let (platform, requests) = crate::platform::AppPlatform::new(false);
+    let engine = Engine::spawn_with(
+        SharedTransport::new(fake.clone()),
+        babysit_app_core::engine::Options {
+            platform: Some(platform.clone()),
+            ..Default::default()
+        },
+    );
+    let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = built.clone();
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
+        use gpui_kit::AppContext as _;
+        let view = cx.new(|cx| {
+            let mut v = WindowView::new(crate::definition::builtin(), Some(engine), window, cx);
+            v.serve_platform(requests, cx);
+            v.test_platform = Some(platform);
+            v
+        });
+        *slot.borrow_mut() = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let view = built.borrow_mut().take().expect("the window view");
+    settle(cx, &view, "the first list", |v, _| {
+        v.data()["deck"]["list_loaded"] == true
+    });
+    (view, cx)
+}
+
+/// The New Session sheet from the keyboard alone, as on a Mac dialog:
+/// ⌘N gives its host select focus, ↓ opens it and moves to the next
+/// host, Return chooses it, and Return again presses Create, which starts
+/// the session on the host chosen (not the open session's).
+#[gpui_kit::test]
+fn new_session_starts_on_the_host_chosen_with_the_keyboard(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_rooted_window(cx, &fake);
+    cx.update(|_, cx| super::bind_keys(cx));
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    for key in ["cmd-n", "down", "down", "enter"] {
+        cx.simulate_keystrokes(key);
+        redraw(cx, &view);
+    }
+    assert_eq!(select_value(cx, &view, "new-host"), "ts://h1");
+    assert!(fake.log(|l| l.runs.is_empty()), "nothing started yet");
+    cx.simulate_keystrokes("enter");
+    redraw(cx, &view);
+    settle(cx, &view, "the new session", |v, _| {
+        v.data()["session"]["id"] == "new1"
+    });
+    assert_eq!(fake.log(|l| l.runs[0].host.clone()), "ts://h1");
+}
+
 /// File > New Session shows ⌘N from launch: the app sets the menus
 /// before a window exists, and macOS takes an item's key from the keymap
 /// at that moment (the first binding of the item's action).

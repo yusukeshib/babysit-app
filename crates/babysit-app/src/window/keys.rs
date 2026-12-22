@@ -380,6 +380,8 @@ const INPUT_CONTEXT: &str = "Input";
 pub(super) const TEXT_VIEW_CONTEXT: &str = "TextView";
 /// GPUI Kit's key context of plain selectable text.
 pub(super) const SELECTABLE_TEXT_CONTEXT: &str = "SelectableText";
+/// GPUI Kit's key context of a select (its trigger).
+const SELECT_CONTEXT: &str = "Select";
 
 /// Key bindings of the window itself (keys a definition cannot bind:
 /// see `babysit_app_core::ui::shortcut::RESERVED`). Call after
@@ -399,13 +401,19 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, None),
         // Return on the window itself (no text field or control has
         // focus, as while a sheet without a text field is shown): the
-        // sheet's default button. A focused text field, select or button
-        // takes Return first (deeper key contexts win).
+        // sheet's default button. A focused text field or button takes
+        // Return first (deeper key contexts win).
         KeyBinding::new(
             "enter",
             ConfirmSheet,
             Some("BabysitAppWindow && !ContextMenuOpen"),
         ),
+        // And on a closed select, as on a Mac dialog's popup button (Space
+        // and the arrows open it): bound after GPUI Kit's Return of the
+        // select, which opens it, so it is tried first; passed on to it
+        // outside a sheet with a default button. An open select's list
+        // (a deeper context) takes Return to choose.
+        KeyBinding::new("enter", ConfirmSheet, Some(SELECT_CONTEXT)),
         // While a context menu is open the window holds focus (no text
         // field), so these reach it.
         KeyBinding::new("down", MenuDown, Some("ContextMenuOpen")),
@@ -463,18 +471,31 @@ impl WindowView {
 
     /// Return on the window: presses the default button (`variant:
     /// "default"`, shown and enabled) of the topmost sheet, as a macOS
-    /// dialog does. Passed on while focus is elsewhere (a focused button
-    /// or select takes Return itself), while a menu or the preview is
-    /// open, or when no sheet or default button is shown.
+    /// dialog does, also from a focused closed select. Passed on while
+    /// focus is elsewhere (a focused text field or button takes Return
+    /// itself), while a menu or the preview is open, or when no sheet or
+    /// default button is shown.
     pub(super) fn on_confirm_sheet(
         &mut self,
         _: &ConfirmSheet,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A closed select's trigger: the focused context is the select's
+        // own (an open one's list is a context of its own within).
+        let on_closed_select = || {
+            window
+                .context_stack()
+                .last()
+                .is_some_and(|c| c.contains(SELECT_CONTEXT))
+                && self
+                    .selects
+                    .values()
+                    .any(|s| s.read(cx).focus_handle(cx).is_focused(window))
+        };
         if self.context_menu.is_some()
             || self.preview.is_some()
-            || !self.focus_handle.is_focused(window)
+            || !(self.focus_handle.is_focused(window) || on_closed_select())
         {
             return cx.propagate();
         }
