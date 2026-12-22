@@ -16,7 +16,11 @@ impl WindowView {
     /// A sheet that is shown now and was not at the last check gives its
     /// `focus` textarea (else its first) keyboard focus: its text is set to
     /// its `value` (empty without one) and selected, so typing replaces it
-    /// (as renaming in Finder does).
+    /// (as renaming in Finder does). A sheet without textareas gives its
+    /// first select focus instead, as a Mac dialog its first control: the
+    /// arrow keys open it and Return presses the default button (see
+    /// `on_confirm_sheet`). Otherwise the keys go to the window, where the
+    /// arrows do nothing and Return confirms the sheet as it opened.
     pub(super) fn focus_shown_sheets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
@@ -32,12 +36,15 @@ impl WindowView {
             // `sync_selects`).
             let mut selects = Vec::new();
             collect(sheet, &mut Vec::new(), &mut selects, &mut Vec::new());
-            for (id, _) in selects {
-                if let Some(state) = self.selects.get(&id) {
+            for (id, _) in &selects {
+                if let Some(state) = self.selects.get(id) {
                     state.update(cx, |s, cx| s.set_selected_index(None, window, cx));
                 }
             }
             let Some((id, props)) = sheet_focus(sheet) else {
+                if let Some(state) = selects.first().and_then(|(id, _)| self.selects.get(id)) {
+                    state.update(cx, |s, cx| s.focus(window, cx));
+                }
                 continue;
             };
             let Some(state) = self.inputs.get(&id).cloned() else {
