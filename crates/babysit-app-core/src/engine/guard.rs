@@ -98,7 +98,12 @@ action_kinds! {
     SetCollapsible = "set_collapsible",
     AddHost = "add_host",
     RenameHost = "rename_host",
-    BookmarkSession = "bookmark_session",
+    CreateSection = "create_section",
+    RenameSection = "rename_section",
+    DeleteSection = "delete_section",
+    MoveSection = "move_section",
+    ToggleSection = "toggle_section",
+    MoveToSection = "move_to_section",
     HideHost = "hide_host",
     ShowHost = "show_host",
     ShowQuietRecords = "show_quiet_records",
@@ -114,6 +119,8 @@ action_kinds! {
     CancelNewSession = "cancel_new_session",
     BeginRename = "begin_rename",
     BeginRenameHost = "begin_rename_host",
+    BeginNewSection = "begin_new_section",
+    BeginRenameSection = "begin_rename_section",
     CancelRename = "cancel_rename",
     ShowSettings = "show_settings",
     HideSettings = "hide_settings",
@@ -164,7 +171,12 @@ impl ActionKind {
             | K::SetSortBy
             | K::ToggleGroup
             | K::SetCollapsible
-            | K::BookmarkSession
+            | K::CreateSection
+            | K::RenameSection
+            | K::DeleteSection
+            | K::MoveSection
+            | K::ToggleSection
+            | K::MoveToSection
             | K::HideHost
             | K::ShowHost
             | K::ShowQuietRecords
@@ -185,6 +197,8 @@ impl ActionKind {
             | K::CancelNewSession
             | K::BeginRename
             | K::BeginRenameHost
+            | K::BeginNewSection
+            | K::BeginRenameSection
             | K::CancelRename
             | K::ShowSettings
             | K::HideSettings
@@ -506,7 +520,12 @@ impl Engine {
             | K::SetSortBy
             | K::ToggleGroup
             | K::SetCollapsible
-            | K::BookmarkSession
+            | K::CreateSection
+            | K::RenameSection
+            | K::DeleteSection
+            | K::MoveSection
+            | K::ToggleSection
+            | K::MoveToSection
             | K::HideHost
             | K::ShowHost
             | K::ShowQuietRecords
@@ -519,6 +538,8 @@ impl Engine {
             | K::CancelNewSession
             | K::BeginRename
             | K::BeginRenameHost
+            | K::BeginNewSection
+            | K::BeginRenameSection
             | K::CancelRename
             | K::ShowSettings
             | K::HideSettings

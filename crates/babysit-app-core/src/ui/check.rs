@@ -1528,7 +1528,42 @@ impl Checker {
                     Some(a) => self.action(&format!("{p}/action"), a, ctx, RunBy::Node),
                     None => true,
                 };
-                if !menu_ok {
+                let mut drop_ok = true;
+                for (i, d) in t.drop.iter().enumerate() {
+                    if d.accepts.trim().is_empty() {
+                        self.error(
+                            &format!("{p}/drop/{i}/accepts"),
+                            "`accepts` is empty",
+                            Some("a `drag` type name, e.g. `session`".into()),
+                        );
+                    }
+                    drop_ok &=
+                        self.action(&format!("{p}/drop/{i}/action"), &d.action, ctx, RunBy::Node);
+                }
+                for (k, set) in [("drag", t.drag.is_some()), ("drop", !t.drop.is_empty())] {
+                    if set && !ctx.in_template() {
+                        self.warning(
+                            &format!("{p}/{k}"),
+                            format!("`{k}` applies inside templates only; ignored"),
+                            Some("a pressable of a template".into()),
+                        );
+                    }
+                }
+                if let Some(d) = &t.drag
+                    && d.trim().is_empty()
+                {
+                    self.error(
+                        &format!("{p}/drag"),
+                        "`drag` is empty",
+                        Some("a type name, e.g. `session`".into()),
+                    );
+                }
+                if !drop_ok {
+                    NodeKind::Unsupported {
+                        type_name: ty.clone(),
+                        reason: "unknown action in a drop entry".into(),
+                    }
+                } else if !menu_ok {
                     NodeKind::Unsupported {
                         type_name: ty.clone(),
                         reason: "unknown action in a context menu entry".into(),
@@ -2359,6 +2394,9 @@ mod tests {
         };
         let bare = |name: &str| match name {
             "answer_dialog" => json!({"name": name, "cancelled": true}),
+            "rename_section" => json!({"name": name, "value": "Name"}),
+            "move_section" => json!({"name": name, "to": "s9"}),
+            "move_to_section" => json!({"name": name, "section": "s9"}),
             _ => json!(name),
         };
         let mut checked = Vec::new();
@@ -2393,16 +2431,21 @@ mod tests {
             [
                 "answer_dialog",
                 "begin_rename_host",
+                "begin_rename_section",
                 "cancel_outbox",
+                "delete_section",
                 "dismiss_toast",
                 "hide_host",
+                "move_section",
                 "open_session",
                 "rename_host",
+                "rename_section",
                 "set_model",
                 "set_thinking",
                 "show_host",
                 "toggle_group",
                 "toggle_host",
+                "toggle_section",
             ]
         );
         // Items that have the key: a host row's `host`, a model option's

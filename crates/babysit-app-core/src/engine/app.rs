@@ -9,8 +9,8 @@ use crate::transport::SessionRef;
 use crate::ui::action::FontRole;
 use crate::ui::data::{
     AppData, DEFAULT_TEXT_SCALE, DEFAULT_TEXT_SIZE, NewSessionData, RenameData, RenameHostData,
-    SettingsData, SheetsData, TextUnit, UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage,
-    is_text_scale, next_text_scale, next_text_size, text_size_data,
+    SectionSheetData, SettingsData, SheetsData, TextUnit, UpdateCheckData, UpdateCheckStage,
+    UpdateData, UpdateStage, is_text_scale, next_text_scale, next_text_size, text_size_data,
 };
 
 /// The open sheet.
@@ -30,6 +30,12 @@ pub(super) enum Sheet {
         host: String,
         label: Option<String>,
     },
+    /// The Section sheet: a new user section (`section` none), which
+    /// takes `session` when given, or the rename of one.
+    Section {
+        section: Option<String>,
+        session: Option<SessionRef>,
+    },
     Settings,
 }
 
@@ -40,6 +46,7 @@ impl Sheet {
             Sheet::NewSession { .. } => "new_session",
             Sheet::Rename { .. } => "rename",
             Sheet::RenameHost { .. } => "rename_host",
+            Sheet::Section { .. } => "section",
             Sheet::Settings => "settings",
         }
     }
@@ -152,6 +159,20 @@ impl Engine {
             }
             Some(Sheet::RenameHost { host, label }) => {
                 sheets.rename_host = Some(RenameHostData::new(host, label.clone()))
+            }
+            Some(Sheet::Section { section, session }) => {
+                let name = section.as_deref().and_then(|id| {
+                    self.list
+                        .user_sections
+                        .iter()
+                        .find(|u| u.id == id)
+                        .map(|u| u.name.as_str())
+                });
+                sheets.section = Some(SectionSheetData::new(
+                    section.as_deref(),
+                    name,
+                    session.as_ref(),
+                ))
             }
             Some(Sheet::Settings) => sheets.settings = Some(self.settings_data()),
         }

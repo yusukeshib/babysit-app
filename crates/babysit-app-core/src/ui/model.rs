@@ -427,11 +427,35 @@ pub struct PressableProps {
     /// inside a template they see the template's `item`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_menu: Option<Vec<MenuEntry>>,
+    /// Inside a template: the container can be dragged (with the mouse;
+    /// not on a touch screen, where a press scrolls the list) onto a
+    /// `drop` target that accepts this type name (e.g. `session`). What is
+    /// dragged is the template's `item`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag: Option<String>,
+    /// What dropping a dragged container (see `drag`) on this one does,
+    /// one entry per type it accepts: the entry's action runs with this
+    /// container's `item`, and `$.drag` is the dragged one's item. The
+    /// container is highlighted while one it accepts is dragged over it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop: Vec<DropTarget>,
     /// On a touch screen too, a row as tall as on the desktop, with the
     /// children's own text size (not a 44 pt Body-text list row): for
     /// short secondary lists (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<bool>,
+}
+
+/// What a `pressable` does with a dragged one dropped on it (see
+/// [`PressableProps::drop`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DropTarget {
+    /// The `drag` type name it takes.
+    pub accepts: String,
+    /// Run on a drop: `item` is this container's, `$.drag` the dropped
+    /// container's item.
+    pub action: ActionProp,
 }
 
 /// One line of text made of runs: a list of `{text, url, tint, quiet}`

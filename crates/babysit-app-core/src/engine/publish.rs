@@ -168,8 +168,8 @@ struct SidebarInputs {
     group_by: crate::sessions::GroupBy,
     sort_by: crate::sessions::SortBy,
     collapsed_groups: Vec<String>,
-    /// The bookmarked sessions (the Bookmarked section).
-    bookmarks: Vec<SessionRef>,
+    /// The user sections and their sessions.
+    sections: Vec<crate::sessions::UserSection>,
     selected: Option<SessionRef>,
     /// The session whose Stop waits for its confirmation.
     stop_pending: Option<SessionRef>,
@@ -506,7 +506,7 @@ impl Engine {
             group_by: self.list.group_by,
             sort_by: self.list.sort_by,
             collapsed_groups: self.list.collapsed_groups.clone(),
-            bookmarks: self.list.bookmarks.clone(),
+            sections: self.list.user_sections.clone(),
             selected: self.shown.clone(),
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),

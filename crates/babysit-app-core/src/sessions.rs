@@ -209,10 +209,8 @@ impl SortBy {
     }
 }
 
-/// A section of the sidebar under a `group` heading: grouped by type
-/// ([`GroupBy::Kind`]), the kinds of session it holds; and the
-/// bookmarked sessions ([`SessionGroup::Bookmarked`]), above the others
-/// however the sidebar is grouped.
+/// A section of the sidebar under a `group` heading, grouped by type
+/// ([`GroupBy::Kind`]): the kinds of session it holds.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -224,9 +222,6 @@ pub enum SessionGroup {
     Subagents,
     /// Anything else (process).
     Processes,
-    /// The bookmarked sessions, whatever their kind: the first section
-    /// of every grouping, while it has a session.
-    Bookmarked,
 }
 
 impl SessionGroup {
@@ -242,18 +237,14 @@ impl SessionGroup {
             SessionGroup::Agents => "agents",
             SessionGroup::Subagents => "subagents",
             SessionGroup::Processes => "processes",
-            SessionGroup::Bookmarked => "bookmarked",
         }
     }
 
     /// Every group's name, for messages.
-    pub const NAMES: &str = "agents, subagents, processes, bookmarked";
+    pub const NAMES: &str = "agents, subagents, processes";
 
     pub fn parse(s: &str) -> Option<Self> {
-        Self::KINDS
-            .into_iter()
-            .chain([SessionGroup::Bookmarked])
-            .find(|g| g.as_str() == s)
+        Self::KINDS.into_iter().find(|g| g.as_str() == s)
     }
 
     /// The section's heading.
@@ -262,7 +253,6 @@ impl SessionGroup {
             SessionGroup::Agents => "Agents",
             SessionGroup::Subagents => "Subagents",
             SessionGroup::Processes => "Processes",
-            SessionGroup::Bookmarked => "Bookmarked",
         }
     }
 
@@ -280,7 +270,8 @@ const_str!(HostRowKind = "host");
 const_str!(GroupRowKind = "group");
 const_str!(SessionRowKind = "session");
 const_str!(SpaceRowKind = "space");
-const_str!(BookmarkedParentRowKind = "bookmarked_parent");
+const_str!(SectionRowKind = "section");
+const_str!(SectionParentRowKind = "section_parent");
 
 /// A row of `$.sessions`; `kind` picks the template.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -288,21 +279,97 @@ const_str!(BookmarkedParentRowKind = "bookmarked_parent");
 pub enum SidebarItem<'a> {
     Host(HostRow<'a>),
     Group(GroupRow),
+    Section(SectionRow<'a>),
     Session(SessionRow<'a>),
     Space(SpaceRow),
-    BookmarkedParent(BookmarkedParentRow<'a>),
+    SectionParent(SectionParentRow<'a>),
 }
 
-/// The place of a bookmarked session in the sidebar grouped by parent,
-/// while sessions nest under it: they stay under it, and the session
-/// itself is in the Bookmarked section. Only a placeholder: it runs
+/// A sidebar section of the user's (`create_section`): a heading and the
+/// sessions moved into it (`move_to_section`). A session is in one at
+/// most.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSection {
+    /// Unique among the sections (`s1`, `s2`, ...).
+    pub id: String,
+    /// Its heading.
+    pub name: String,
+    /// The section is closed.
+    pub collapsed: bool,
+    /// Its sessions, also those babysit no longer lists.
+    pub sessions: Vec<SessionRef>,
+}
+
+impl UserSection {
+    /// Whether `s` is in this section.
+    pub fn holds(&self, s: &SessionInfo) -> bool {
+        self.sessions
+            .iter()
+            .any(|r| r.host == s.host && r.id == s.id)
+    }
+}
+
+/// The section of `sections` that holds `s`, if any.
+pub fn section_of<'s>(sections: &'s [UserSection], s: &SessionInfo) -> Option<&'s UserSection> {
+    sections.iter().find(|u| u.holds(s))
+}
+
+/// A user section (in sidebar order) and the rows of its sessions
+/// babysit lists, whatever the filter shows.
+#[derive(Debug, Clone)]
+pub struct SectionRows<'a> {
+    pub section: &'a UserSection,
+    pub rows: Vec<&'a SessionInfo>,
+}
+
+/// The heading of a user section ([`UserSection`]).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SectionRow<'a> {
+    /// `section:<section>`.
+    key: String,
+    kind: SectionRowKind,
+    /// The section's id.
+    section: &'a str,
+    /// Its name.
+    label: &'a str,
+    /// The first section of the list (no section above it).
+    first: bool,
+    /// The section is closed (its sessions are left out).
+    collapsed: bool,
+    /// Its sessions babysit lists, and whether there are none.
+    count: usize,
+    empty: bool,
+    /// The ids of the sections above and below it, null at either end
+    /// (`move_section` to either moves it one up or down).
+    prev: Option<&'a str>,
+    next: Option<&'a str>,
+}
+
+/// One section a session can be moved to (a session row's
+/// `section_choices`): the section and the session, so a menu entry of
+/// each has what `move_to_section` needs.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SectionChoice<'a> {
+    /// The section's id and name.
+    section: &'a str,
+    label: &'a str,
+    /// The session.
+    host: &'a str,
+    id: &'a str,
+    /// The session is in this section.
+    current: bool,
+}
+
+/// The place of a session that is in a user section in the sidebar
+/// grouped by parent, while sessions nest under it: they stay under it,
+/// and the session itself is in its section. Only a placeholder: it runs
 /// nothing, and stepping through the rows skips it.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct BookmarkedParentRow<'a> {
-    /// `bookmarked_parent:<host>/<id>` (the session's own row is
+pub struct SectionParentRow<'a> {
+    /// `section_parent:<host>/<id>` (the session's own row is
     /// `<host>/<id>`).
     key: String,
-    kind: BookmarkedParentRowKind,
+    kind: SectionParentRowKind,
     /// Nesting under parent rows, as a session row's.
     depth: usize,
     /// agent, subagent or process, with one flag per kind.
@@ -316,14 +383,15 @@ pub struct BookmarkedParentRow<'a> {
     id: &'a str,
     /// The title, else the id.
     label: &'a str,
-    /// Always true: the session is bookmarked.
-    bookmarked: bool,
+    /// The section the session is in: its id and name.
+    section: &'a str,
+    section_label: &'a str,
     /// Always true: the section holds sessions of more than one host.
     mixed_hosts: bool,
 }
 
 /// The gap above a section without a heading (grouped by parent, below
-/// the Bookmarked section), where a heading would leave one.
+/// the user sections), where a heading would leave one.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SpaceRow {
     /// `space:<n>`, `n` counting the sidebar's items before it.
@@ -332,16 +400,15 @@ pub struct SpaceRow {
 }
 
 /// The heading of a section of sessions of one type, when the sidebar is
-/// grouped by type ([`GroupBy::Kind`]), or of the bookmarked sessions.
+/// grouped by type ([`GroupBy::Kind`]).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GroupRow {
     /// `group:<group>`.
     key: String,
     kind: GroupRowKind,
-    /// agents (agent), subagents (subagent), processes (process) or
-    /// bookmarked (the bookmarked sessions).
+    /// agents (agent), subagents (subagent) or processes (process).
     group: SessionGroup,
-    /// `Agents`, `Subagents`, `Processes` or `Bookmarked`.
+    /// `Agents`, `Subagents` or `Processes`.
     label: &'static str,
     /// The first section of the list (no section above it).
     first: bool,
@@ -465,13 +532,18 @@ pub struct SessionRow<'a> {
     started: Option<String>,
     /// This is the open session.
     selected: bool,
-    /// The session is bookmarked (`bookmark_session`): in the sidebar it
-    /// is listed in the Bookmarked section instead of its own (grouped by
-    /// parent, a [`BookmarkedParentRow`] holds its place).
-    bookmarked: bool,
+    /// The user section the session is in (`move_to_section`), its id and
+    /// name, null in none: in the sidebar it is listed in that section
+    /// instead of its own (grouped by parent, a [`SectionParentRow`]
+    /// holds its place).
+    section: Option<&'a str>,
+    section_label: Option<&'a str>,
+    /// Every user section in sidebar order, each with this session (for a
+    /// Move to Section menu).
+    section_choices: Vec<SectionChoice<'a>>,
     /// The row's section holds sessions of more than one host (grouped
-    /// by type or by parent, and the Bookmarked section): the row names
-    /// its host (`host_label`).
+    /// by type or by parent, and a user section): the row names its host
+    /// (`host_label`).
     mixed_hosts: bool,
     /// An extension dialog in it waits for the user's answer: in the open
     /// session while it is connected (`$.session.needs_attention`), or in
@@ -519,15 +591,15 @@ fn session_info(s: &SessionInfo, this_host: Option<&str>) -> Option<String> {
 
 /// Which rows are marked: the open session (`selected`), the one whose
 /// Stop waits for its confirmation (`stop_pending`), and those that
-/// `needs_attention`, those that are `bookmarked`; and this machine's
-/// tailnet host (`this_host`, `ts://<name>`), which names `local` in a
-/// row's `info`.
+/// `needs_attention`; the user sections, which say each row's `section`;
+/// and this machine's tailnet host (`this_host`, `ts://<name>`), which
+/// names `local` in a row's `info`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RowMarks<'r> {
     pub selected: Option<&'r SessionRef>,
     pub stop_pending: Option<&'r SessionRef>,
     pub attention: &'r [SessionRef],
-    pub bookmarks: &'r [SessionRef],
+    pub sections: &'r [UserSection],
     pub this_host: Option<&'r str>,
 }
 
@@ -539,7 +611,7 @@ pub struct RowMarks<'r> {
 /// reads it, see [`crate::ui::DataUses`]).
 pub fn session_rows<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
-    marks: RowMarks<'_>,
+    marks: RowMarks<'a>,
     labels: &HostLabels,
     with_raw: bool,
 ) -> Vec<SessionRow<'a>> {
@@ -557,7 +629,7 @@ fn session_row<'a>(
     s: &'a SessionInfo,
     depth: usize,
     mixed_hosts: bool,
-    marks: RowMarks<'_>,
+    marks: RowMarks<'a>,
     labels: &HostLabels,
     with_raw: bool,
 ) -> SessionRow<'a> {
@@ -565,9 +637,10 @@ fn session_row<'a>(
         selected,
         stop_pending,
         attention,
-        bookmarks,
+        sections,
         this_host,
     } = marks;
+    let section = section_of(sections, s);
     let kind = SessionKind::from(class);
     let is = |r: Option<&SessionRef>| r.is_some_and(|r| r.host == s.host && r.id == s.id);
     let is_selected = is(selected);
@@ -601,7 +674,18 @@ fn session_row<'a>(
         started_at: s.started_at.as_deref(),
         started: s.started_at.as_deref().map(short_time),
         selected: is_selected,
-        bookmarked: bookmarks.iter().any(|b| is(Some(b))),
+        section: section.map(|u| u.id.as_str()),
+        section_label: section.map(|u| u.name.as_str()),
+        section_choices: sections
+            .iter()
+            .map(|u| SectionChoice {
+                section: &u.id,
+                label: &u.name,
+                host: &s.host,
+                id: &s.id,
+                current: section.is_some_and(|c| c.id == u.id),
+            })
+            .collect(),
         mixed_hosts,
         needs_attention: s.is_running() && attention.iter().any(|a| is(Some(a))),
         info: session_info(s, this_host),
@@ -609,18 +693,20 @@ fn session_row<'a>(
     }
 }
 
-/// The placeholder of bookmarked `s` (of class `class`) nested `depth`
-/// levels in the sidebar grouped by parent (see [`BookmarkedParentRow`]).
-fn bookmarked_parent_row<'a>(
+/// The placeholder of `s` (of class `class`), which is in user section
+/// `section`, nested `depth` levels in the sidebar grouped by parent (see
+/// [`SectionParentRow`]).
+fn section_parent_row<'a>(
     class: SessionClass,
     s: &'a SessionInfo,
+    section: &'a UserSection,
     depth: usize,
     labels: &HostLabels,
-) -> BookmarkedParentRow<'a> {
+) -> SectionParentRow<'a> {
     let kind = SessionKind::from(class);
-    BookmarkedParentRow {
-        key: format!("bookmarked_parent:{}/{}", s.host, s.id),
-        kind: BookmarkedParentRowKind,
+    SectionParentRow {
+        key: format!("section_parent:{}/{}", s.host, s.id),
+        kind: SectionParentRowKind,
         depth,
         session_kind: kind,
         agent: kind == SessionKind::Agent,
@@ -630,7 +716,8 @@ fn bookmarked_parent_row<'a>(
         host_label: labels.label(&s.host),
         id: &s.id,
         label: s.title.as_deref().unwrap_or(&s.id),
-        bookmarked: true,
+        section: &section.id,
+        section_label: &section.name,
         mixed_hosts: true,
     }
 }
@@ -693,6 +780,12 @@ pub struct Sections<'s> {
 enum Heading<'a> {
     Host(&'a String),
     Group(SessionGroup),
+    /// A user section, with the ids of those above and below it.
+    User {
+        section: &'a UserSection,
+        prev: Option<&'a str>,
+        next: Option<&'a str>,
+    },
 }
 
 /// A section of the sidebar: its heading (none grouped by parent),
@@ -701,51 +794,56 @@ enum Heading<'a> {
 struct Section<'a> {
     heading: Option<Heading<'a>>,
     collapsed: bool,
-    rows: Vec<SectionRow<'a>>,
+    rows: Vec<Entry<'a>>,
 }
 
 /// A row of a [`Section`]: a session of class `class`, nested `depth`
-/// levels. A `placeholder` holds the place of a bookmarked session in
-/// the tree grouped by parent ([`with_placeholders`]): the session's own
-/// row is in the Bookmarked section.
-struct SectionRow<'a> {
+/// levels. A `placeholder` (the user section the session is in) holds
+/// the place of a session in the tree grouped by parent
+/// ([`with_placeholders`]): the session's own row is in that section.
+struct Entry<'a> {
     class: SessionClass,
     session: &'a SessionInfo,
     depth: usize,
-    placeholder: bool,
+    placeholder: Option<&'a UserSection>,
 }
 
-impl<'a> SectionRow<'a> {
+impl<'a> Entry<'a> {
     /// A session's own row at the top level.
     fn top((class, session): (SessionClass, &'a SessionInfo)) -> Self {
-        SectionRow {
+        Entry {
             class,
             session,
             depth: 0,
-            placeholder: false,
+            placeholder: None,
         }
     }
 }
 
-/// `tree` (rows of [`by_parent`]) with the row of each session of
-/// `bookmarked` a placeholder while rows nest under it, so its children
-/// stay under it; without such rows it is left out (the session is in the
-/// Bookmarked section only).
+/// The user section of `user` whose rows hold `s`, if any.
+fn user_section_of<'a>(user: &[SectionRows<'a>], s: &SessionInfo) -> Option<&'a UserSection> {
+    user.iter()
+        .find(|u| u.rows.iter().any(|r| r.host == s.host && r.id == s.id))
+        .map(|u| u.section)
+}
+
+/// `tree` (rows of [`by_parent`]) with the row of each session in a
+/// section of `user` a placeholder while rows nest under it, so its
+/// children stay under it; without such rows it is left out (the session
+/// is in its section only).
 fn with_placeholders<'a>(
     tree: Vec<(SessionClass, &'a SessionInfo, usize)>,
-    bookmarked: &[&SessionInfo],
-) -> Vec<SectionRow<'a>> {
-    let mut out: Vec<SectionRow<'a>> = Vec::with_capacity(tree.len());
+    user: &[SectionRows<'a>],
+) -> Vec<Entry<'a>> {
+    let mut out: Vec<Entry<'a>> = Vec::with_capacity(tree.len());
     // From the end: rows nest under a row when the next row kept is
     // deeper (a placeholder left out has nothing kept under it).
     for (class, session, depth) in tree.into_iter().rev() {
-        let placeholder = bookmarked
-            .iter()
-            .any(|b| b.host == session.host && b.id == session.id);
-        if placeholder && !out.last().is_some_and(|next| next.depth > depth) {
+        let placeholder = user_section_of(user, session);
+        if placeholder.is_some() && !out.last().is_some_and(|next| next.depth > depth) {
             continue;
         }
-        out.push(SectionRow {
+        out.push(Entry {
             class,
             session,
             depth,
@@ -802,38 +900,40 @@ fn by_parent(rows: Vec<(SessionClass, &SessionInfo)>) -> Vec<(SessionClass, &Ses
     out
 }
 
-/// The sidebar's sections, in order: the Bookmarked section with the
-/// sessions of `bookmarked` (whatever the filter shows, flat, in
-/// `sort_by` order) unless it is none; then one per host of `hosts` with
+/// The sidebar's sections, in order: the user sections of `user`, each
+/// with its sessions (whatever the filter shows, flat, in `sort_by`
+/// order), also those with none; then one per host of `hosts` with
 /// its sessions of `shown`, one per type of session
 /// ([`SessionGroup::KINDS`] order) that holds a kind the filter shows,
 /// with its sessions of `shown` on `hosts`, or one without a heading with
 /// the sessions of `shown` on `hosts`, each under its parent's row
-/// ([`by_parent`]). A bookmarked session is only in the Bookmarked
-/// section, not in its own; grouped by parent, a placeholder holds its
-/// place while sessions nest under it ([`with_placeholders`]).
+/// ([`by_parent`]). A session in a user section is only there, not in
+/// its own; grouped by parent, a placeholder holds its place while
+/// sessions nest under it ([`with_placeholders`]).
 fn sections<'a>(
     shown: &[&'a SessionInfo],
-    bookmarked: &[&'a SessionInfo],
+    user: &[SectionRows<'a>],
     hosts: &'a [String],
     sections: Sections<'_>,
 ) -> Vec<Section<'a>> {
-    let bookmarks = (!bookmarked.is_empty()).then(|| Section {
-        heading: Some(Heading::Group(SessionGroup::Bookmarked)),
-        collapsed: sections
-            .collapsed_groups
-            .iter()
-            .any(|c| c == SessionGroup::Bookmarked.as_str()),
-        rows: sorted(bookmarked.iter().copied(), GroupBy::Kind, sections.sort_by)
+    let id = |i: Option<usize>| i.and_then(|i| user.get(i)).map(|u| u.section.id.as_str());
+    let user_sections = user.iter().enumerate().map(|(i, u)| Section {
+        heading: Some(Heading::User {
+            section: u.section,
+            prev: id(i.checked_sub(1)),
+            next: id(Some(i + 1)),
+        }),
+        collapsed: u.section.collapsed,
+        rows: sorted(u.rows.iter().copied(), GroupBy::Kind, sections.sort_by)
             .into_iter()
-            .map(SectionRow::top)
+            .map(Entry::top)
             .collect(),
     });
     let all_shown = shown;
     let shown: Vec<&SessionInfo> = shown
         .iter()
         .copied()
-        .filter(|s| !bookmarked.iter().any(|b| b.host == s.host && b.id == s.id))
+        .filter(|s| user_section_of(user, s).is_none())
         .collect();
     let rest = match sections.group_by {
         GroupBy::Host => hosts
@@ -847,7 +947,7 @@ fn sections<'a>(
                     sections.sort_by,
                 )
                 .into_iter()
-                .map(SectionRow::top)
+                .map(Entry::top)
                 .collect(),
             })
             .collect(),
@@ -869,7 +969,7 @@ fn sections<'a>(
                     rows: on_hosts
                         .iter()
                         .filter(|(class, _)| SessionGroup::of(SessionKind::from(*class)) == group)
-                        .map(|&row| SectionRow::top(row))
+                        .map(|&row| Entry::top(row))
                         .collect(),
                 })
                 .collect()
@@ -886,28 +986,28 @@ fn sections<'a>(
                     GroupBy::Parent,
                     sections.sort_by,
                 )),
-                bookmarked,
+                user,
             ),
         }],
     };
-    bookmarks.into_iter().chain(rest).collect()
+    user_sections.chain(rest).collect()
 }
 
 /// The sessions of the sidebar's rows, in its order (see
 /// [`sidebar_items`]): those of the sections of `shown` on `hosts` and of
-/// `bookmarked` that are not closed, without placeholders (a bookmarked
-/// session is stepped through in the Bookmarked section).
+/// `user` that are not closed, without placeholders (a session in a user
+/// section is stepped through there).
 pub fn sidebar_sessions(
     shown: &[&SessionInfo],
-    bookmarked: &[&SessionInfo],
+    user: &[SectionRows<'_>],
     hosts: &[String],
     layout: Sections<'_>,
 ) -> Vec<SessionRef> {
-    sections(shown, bookmarked, hosts, layout)
+    sections(shown, user, hosts, layout)
         .into_iter()
         .filter(|s| !s.collapsed)
         .flat_map(|s| s.rows)
-        .filter(|r| !r.placeholder)
+        .filter(|r| r.placeholder.is_none())
         .map(|r| SessionRef::new(r.session.host.clone(), r.session.id.clone()))
         .collect()
 }
@@ -1167,36 +1267,36 @@ pub fn host_name(host: &str) -> String {
 /// (`layout.kinds`; it shows also while it has no session), then its
 /// sessions of `shown` on `hosts`, newest first. Grouped by parent, no
 /// heading, and the sessions of `shown` on `hosts`, each under its
-/// parent's row with its `depth` ([`by_parent`]); below the Bookmarked
-/// section, a `space` item first.
+/// parent's row with its `depth` ([`by_parent`]); below the user
+/// sections, a `space` item first.
 ///
-/// Above them all, while `bookmarked` has a session, a `group` item
-/// `bookmarked` followed by those sessions, whatever the filter shows: a
-/// bookmarked session shows there (also when it has ended and the filter
-/// would leave it out) and not in its own section. Grouped by parent, a
-/// `bookmarked_parent` item ([`BookmarkedParentRow`]) holds its place in
-/// the tree while sessions nest under it.
+/// Above them all, a `section` item per user section of `user` (also an
+/// empty one) followed by its sessions, whatever the filter shows: a
+/// session in a user section shows there (also when it has ended and the
+/// filter would leave it out) and not in its own section. Grouped by
+/// parent, a `section_parent` item ([`SectionParentRow`]) holds its place
+/// in the tree while sessions nest under it.
 ///
 /// Session items are the rows of [`session_rows`].
 pub fn sidebar_items<'a>(
     shown: &[&'a SessionInfo],
-    bookmarked: &[&'a SessionInfo],
+    user: &[SectionRows<'a>],
     hosts: &'a [String],
     layout: Sections<'_>,
     states: HostStates<'a>,
-    marks: RowMarks<'_>,
+    marks: RowMarks<'a>,
     with_raw: bool,
 ) -> Vec<SidebarItem<'a>> {
     let mut out = Vec::new();
-    for section in sections(shown, bookmarked, hosts, layout) {
+    for section in sections(shown, user, hosts, layout) {
         let Section {
             heading,
             collapsed,
             rows,
         } = section;
-        let count = rows.iter().filter(|r| !r.placeholder).count();
+        let count = rows.iter().filter(|r| r.placeholder.is_none()).count();
         let first = out.is_empty();
-        let in_bookmarks = matches!(heading, Some(Heading::Group(SessionGroup::Bookmarked)));
+        let in_user = matches!(heading, Some(Heading::User { .. }));
         if heading.is_none() && !first && !rows.is_empty() {
             out.push(SidebarItem::Space(SpaceRow {
                 key: format!("space:{}", out.len()),
@@ -1237,14 +1337,31 @@ pub fn sidebar_items<'a>(
                 count,
                 empty: count == 0,
             }),
+            Heading::User {
+                section,
+                prev,
+                next,
+            } => SidebarItem::Section(SectionRow {
+                key: format!("section:{}", section.id),
+                kind: SectionRowKind,
+                section: &section.id,
+                label: &section.name,
+                first,
+                collapsed,
+                count,
+                empty: count == 0,
+                prev,
+                next,
+            }),
         }));
         if !collapsed {
             out.extend(rows.into_iter().map(|r| {
-                let mixed_hosts = in_bookmarks || layout.group_by != GroupBy::Host;
-                if r.placeholder {
-                    return SidebarItem::BookmarkedParent(bookmarked_parent_row(
+                let mixed_hosts = in_user || layout.group_by != GroupBy::Host;
+                if let Some(section) = r.placeholder {
+                    return SidebarItem::SectionParent(section_parent_row(
                         r.class,
                         r.session,
+                        section,
                         r.depth,
                         states.labels,
                     ));
@@ -1280,6 +1397,19 @@ mod tests {
             collapsed_hosts: collapsed,
             collapsed_groups: &[],
             kinds: &SessionKind::ALL,
+        }
+    }
+
+    /// A user section `id` (named `Name <id>`) holding `rows`.
+    fn user_section(id: &str, rows: &[&SessionInfo]) -> UserSection {
+        UserSection {
+            id: id.to_owned(),
+            name: format!("Name {id}"),
+            collapsed: false,
+            sessions: rows
+                .iter()
+                .map(|s| SessionRef::new(s.host.clone(), s.id.clone()))
+                .collect(),
         }
     }
 
@@ -1479,7 +1609,7 @@ mod tests {
                 selected: Some(&sel),
                 stop_pending: Some(&pending),
                 attention: &[sel.clone(), pending.clone()],
-                bookmarks: &[],
+                sections: &[],
                 this_host: Some("ts://mac"),
             },
             &labels,
@@ -1902,11 +2032,15 @@ mod tests {
             adjacent(&keyboard, Some(&SessionRef::new(t4, "p1")), Direction::Next),
             Some(&SessionRef::new("local", "p2"))
         );
-        // Below the Bookmarked section, a space where a heading would be.
+        // Below the user sections, a space where a heading would be.
         let other = shown.iter().copied().find(|s| s.id == "other").unwrap();
+        let section = user_section("s1", &[other]);
         let marked = sidebar_items(
             &shown,
-            &[other],
+            &[SectionRows {
+                section: &section,
+                rows: vec![other],
+            }],
             &hosts,
             parent_mode(&[]),
             states,
@@ -1918,7 +2052,7 @@ mod tests {
             .take(4)
             .map(|v| v["kind"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(kinds, ["group", "session", "space", "session"]);
+        assert_eq!(kinds, ["section", "session", "space", "session"]);
 
         assert_eq!(
             rows(&shown, by_host(&[])),
@@ -1952,13 +2086,13 @@ mod tests {
         );
     }
 
-    /// Grouped by parent, a bookmarked session's children stay under it: a
-    /// `bookmarked_parent` placeholder holds its place while sessions nest
-    /// under it (also under a bookmarked child of it), and none is left
-    /// without them. The keyboard skips placeholders. Grouped by host or
-    /// type, a bookmarked session has no placeholder.
+    /// Grouped by parent, the children of a session in a user section stay
+    /// under it: a `section_parent` placeholder holds its place while
+    /// sessions nest under it (also under a child of it in a section), and
+    /// none is left without them. The keyboard skips placeholders. Grouped
+    /// by host or type, a session in a section has no placeholder.
     #[test]
-    fn bookmarked_parent_keeps_its_children_under_a_placeholder() {
+    fn section_parent_keeps_its_children_under_a_placeholder() {
         let row = |id: &str, hour: u32, parent: Option<&str>| {
             SessionInfo::from_value(json!({
                 "id": id, "host": "local", "state": "running", "parent": parent,
@@ -1987,10 +2121,14 @@ mod tests {
             group_by: GroupBy::Parent,
             ..by_host(&[])
         };
-        let tree = |bookmarked: &[&SessionInfo], layout: Sections<'_>| {
+        let tree = |held: &[&SessionInfo], layout: Sections<'_>| {
+            let section = user_section("s1", held);
             values(sidebar_items(
                 &shown,
-                bookmarked,
+                &[SectionRows {
+                    section: &section,
+                    rows: held.to_vec(),
+                }],
                 &hosts,
                 layout,
                 states,
@@ -2010,41 +2148,46 @@ mod tests {
         assert_eq!(
             tree(&[find("lead")], parent_mode),
             [
-                k("group:bookmarked", 0),
+                k("section:s1", 0),
                 k("local/lead", 0),
                 k("space:2", 0),
                 k("local/alone", 0),
-                k("bookmarked_parent:local/lead", 0),
+                k("section_parent:local/lead", 0),
                 k("local/sub2", 1),
                 k("local/sub1", 1),
                 k("local/p1", 2),
             ]
         );
-        // A bookmarked child with children of its own is a placeholder
+        // A child in a section with children of its own is a placeholder
         // under its parent's.
         assert_eq!(
             tree(&[find("lead"), find("sub1")], parent_mode)[5..],
             [
-                k("bookmarked_parent:local/lead", 0),
+                k("section_parent:local/lead", 0),
                 k("local/sub2", 1),
-                k("bookmarked_parent:local/sub1", 1),
+                k("section_parent:local/sub1", 1),
                 k("local/p1", 2),
             ]
         );
         // Without sessions under it, none: a leaf, or a parent whose only
-        // nested sessions are bookmarked leaves.
+        // nested sessions are leaves in a section.
         assert!(
             !tree(&[find("alone"), find("p1")], parent_mode)
                 .iter()
-                .any(|(key, _)| key.starts_with("bookmarked_parent:"))
+                .any(|(key, _)| key.starts_with("section_parent:"))
         );
         assert_eq!(
             tree(&[find("sub1"), find("p1")], parent_mode)[4..],
             [k("local/alone", 0), k("local/lead", 0), k("local/sub2", 1)]
         );
-        // The keyboard steps through the sessions once, the bookmarked in
-        // the Bookmarked section.
-        let keyboard = sidebar_sessions(&shown, &[find("lead")], &hosts, parent_mode);
+        // The keyboard steps through the sessions once, those in a section
+        // in it.
+        let lead_section = user_section("s1", &[find("lead")]);
+        let lead_rows = [SectionRows {
+            section: &lead_section,
+            rows: vec![find("lead")],
+        }];
+        let keyboard = sidebar_sessions(&shown, &lead_rows, &hosts, parent_mode);
         let ids: Vec<_> = keyboard.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["lead", "alone", "sub2", "sub1", "p1"]);
         // Grouped by host or type, no placeholder.
@@ -2058,13 +2201,13 @@ mod tests {
             assert!(
                 !tree(&[find("lead")], layout)
                     .iter()
-                    .any(|(key, _)| key.starts_with("bookmarked_parent:"))
+                    .any(|(key, _)| key.starts_with("section_parent:"))
             );
         }
         // The placeholder's fields.
         let items = values(sidebar_items(
             &shown,
-            &[find("lead")],
+            &lead_rows,
             &hosts,
             parent_mode,
             states,
@@ -2072,9 +2215,10 @@ mod tests {
             false,
         ));
         let placeholder = &items[4];
-        assert_eq!(placeholder["kind"], "bookmarked_parent");
+        assert_eq!(placeholder["kind"], "section_parent");
         assert_eq!(placeholder["label"], "lead");
-        assert_eq!(placeholder["bookmarked"], true);
+        assert_eq!(placeholder["section"], "s1");
+        assert_eq!(placeholder["section_label"], "Name s1");
         assert_eq!(placeholder["agent"], true);
     }
 

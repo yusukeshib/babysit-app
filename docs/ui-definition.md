@@ -402,6 +402,17 @@ refused.
   `label` entry with `for_each` can have a `group` (a path, e.g.
   `item.group`): each run of elements of one group gets a header with
   its name.
+- **Drag and drop**: inside a template, a `pressable` with `"drag":
+  "<type>"` can be dragged with the mouse (not on a touch screen, where
+  a press scrolls the list: offer the same in its `context_menu`). A
+  `pressable` with `"drop": [{"accepts": "<type>", "action": ...}]` is
+  highlighted while one of a type it accepts is over it, and a drop runs
+  that entry's action with its own `item`; `$.drag` is the dropped
+  pressable's item. The default definition drags session rows onto a
+  user section (its heading, its empty-section hint, or a session in it)
+  to move them there, and onto a host or type heading or a session in no
+  section to move them out; and section headings onto another to take
+  its place.
 - **Context menus**: a `pressable` can have a `context_menu` (a right
   click or Control-click opens it; on a touch screen, a long press, which
   then does not run the row's `action`), with the entries of a `menu_button`.
@@ -629,23 +640,37 @@ refused.
   `label`; orders each section's rows of `$.sessions` newest first or by
   label (title, else id, case-insensitively A to Z), saved in
   `state.json`; `reset_filter` keeps it), `toggle_group` (`value`: `agents`,
-  `subagents`, `processes` or `bookmarked`, by default the item's
-  `group`: opens or closes a type's section or the Bookmarked section,
-  saved apart from the hosts' sections), `bookmark_session` /
-  `unbookmark_session` (a session by `session`/`host`, the item's, or
-  the open one: bookmarks it or removes its bookmark, saved in
-  `state.json`; `reset_filter` keeps them. While a bookmarked session is
-  listed, `$.sessions` starts with a `group` item `bookmarked` and the
-  bookmarked sessions, whatever the filter shows and however it is
-  grouped; they are moved there, not shown in their own sections.
-  Grouped by parent, a bookmarked session that shown sessions nest
-  under keeps its place in the tree as a `bookmarked_parent` item, so
-  its children stay under it: `key` (`bookmarked_parent:<host>/<id>`),
+  `subagents` or `processes`, by default the item's
+  `group`: opens or closes a type's section, saved apart from the
+  hosts' sections); the user's sidebar sections: `create_section`
+  (`value`: its name; with `session`/`host`, that session moves into
+  it), `rename_section` (`value`), `delete_section` (its sessions go
+  back to their own sections), `move_section` (`to`: the id of the
+  section whose place it takes, e.g. a `section` item's `prev` or
+  `next`), `toggle_section` (opens or closes it), each taking
+  `section`, by default the item's; `move_to_section` (a session by
+  `session`/`host`, the item's, or the open one; `section`: the
+  section's id, empty to move it out of every section; a session is in
+  one section at most), and `begin_new_section` (`session`/`host`
+  optional) / `begin_rename_section` (`section`), which open the Section
+  sheet (`$.app.sheets.section`: `new`, `section`, `name`, `host`, `id`;
+  `cancel_rename` closes it). Sections are saved in `state.json`;
+  `reset_filter` keeps them. `$.sessions` starts with each user section,
+  in order, empty ones too: a `section` item (`key` `section:<id>`,
+  `section`, `label`, `first`, `collapsed`, `count`, `empty`, `prev`
+  and `next`: the neighbours' ids or null), then its sessions babysit
+  lists, whatever the filter shows and however it is grouped; they are
+  moved there, not shown in their own sections. Ended sessions stay.
+  Grouped by parent, a session in a section that shown sessions nest
+  under keeps its place in the tree as a `section_parent` item, so its
+  children stay under it: `key` (`section_parent:<host>/<id>`),
   `depth`, `session_kind` with its flags, `host`, `host_label`, `id`,
-  `label`, `bookmarked` and `mixed_hosts` (both true); it is a
+  `label`, `section`, `section_label` and `mixed_hosts` (true); it is a
   placeholder, which `open_adjacent_session` skips, and the default
-  definition draws it dimmed and without an action. Their
-  rows have `bookmarked`, and a
+  definition draws it dimmed and without an action. Session rows have
+  `section` and `section_label` (null outside a section) and
+  `section_choices` (one per section: `section`, `label`, the row's
+  `host` and `id`, and `current`; for a menu's `for_each`), and a
   row whose section holds more than one host's sessions has
   `mixed_hosts`),
   `add_host` (a host followed besides the transport's own, saved in
@@ -730,10 +755,12 @@ refused.
   `value`, `cancel_outbox` / `dismiss_toast`'s `key`,
   `toggle_host`'s `value` (the item's `host`), `toggle_group`'s `value`
   (the item's `group`), and the `host` of
-  `rename_host`, `begin_rename_host`, `hide_host` and `show_host`; the
+  `rename_host`, `begin_rename_host`, `hide_host` and `show_host`, and the
+  `section` of `rename_section`, `delete_section`, `move_section`,
+  `toggle_section` and `begin_rename_section`; the
   same table, `ActionSpec::item_default`, is what the window reads them
   with. `stop_session`, `begin_rename`, `rename_session`,
-  `bookmark_session` and `unbookmark_session` take the open session
+  and `move_to_section` take the open session
   without an item's `id`),
   and an `input` or `$.input.<id>` naming no textarea or select, in any
   action (menu entries and the strings of `send_rpc`'s `rpc` included).
@@ -805,7 +832,7 @@ refused.
   heading item, the filtered rows of the hosts the sidebar shows by
   kind, each kind in `$.sort_by` order, with children under their
   `parent` if shown on any host (the one on the child's host first);
-  below the Bookmarked section they follow a `space` item (`key`,
+  below the user sections they follow a `space` item (`key`,
   `kind`), the gap a heading would leave. `$.sort_by` is `recent` (newest first, the
   default; `$.sort_by_label` false) or `label` (`$.sort_by_label`
   true). A `group` item has `key` (`group:<group>`), `group`,
@@ -958,7 +985,7 @@ refused.
   one when up to date, the newer one while downloading or verifying) and
   `error`, null without a check or once its toast is closed); and
   `$.view`, the window's own state: `toasts` (see Toasts), `ui` (the definition's load
-  `status` and `errors`), `touch`, `compact`, `narrow` and `hide_list`. The window sets only `$.input` and `$.view`,
+  `status` and `errors`), `touch`, `compact`, `narrow` and `hide_list`. The window sets only `$.input`, `$.view` and, while a `drop` action runs, `$.drag`,
   which the engine never builds; the engine builds the rest. A test
   compares the schema with the `$` the engine builds from the recorded
   sessions, and with `$.view` in the window's states (the window builds

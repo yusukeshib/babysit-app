@@ -20,9 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NewSessionData, RenameData, RenameHostData, SettingsData, Shape,
-    SheetsData, TextSizeData, UiData, UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage,
-    ViewData, ViewNotice, shape,
+    AppData, AppSettings, NewSessionData, RenameData, RenameHostData, SectionSheetData,
+    SettingsData, Shape, SheetsData, TextSizeData, UiData, UpdateCheckData, UpdateCheckStage,
+    UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::{Issue, Severity};
 use common::engine_states;
@@ -30,13 +30,14 @@ use serde_json::{Value, json};
 
 /// The keys of `$` the window sets, not the engine, and that no state
 /// here has.
-const CLIENT_KEYS: [&str; 1] = ["$.input"];
+const CLIENT_KEYS: [&str; 2] = ["$.input", "$.drag"];
 
-/// `$.sessions` grouped by parent, with a bookmarked session that
-/// another nests under (a `bookmarked_parent` item).
-fn bookmarked_parent_sessions() -> Value {
+/// `$.sessions` grouped by parent, with a session in a user section that
+/// another nests under (a `section_parent` item).
+fn section_parent_sessions() -> Value {
     use babysit_app_core::sessions::{
-        GroupBy, HostStates, RowMarks, Sections, SessionKind, SortBy, sidebar_items,
+        GroupBy, HostStates, RowMarks, SectionRows, Sections, SessionKind, SortBy, UserSection,
+        sidebar_items,
     };
     use babysit_app_core::transport::SessionInfo;
     let row = |id: &str, parent: Option<&str>| {
@@ -50,9 +51,18 @@ fn bookmarked_parent_sessions() -> Value {
     let hosts = ["local".to_owned()];
     let labels = HostLabels::default();
     let (errors, connected) = (BTreeMap::new(), BTreeSet::new());
+    let section = UserSection {
+        id: "s1".into(),
+        name: "Work".into(),
+        collapsed: false,
+        sessions: vec![SessionRef::new("local", "lead")],
+    };
     let items = sidebar_items(
         &[&lead, &worker],
-        &[&lead],
+        &[SectionRows {
+            section: &section,
+            rows: vec![&lead],
+        }],
         &hosts,
         Sections {
             group_by: GroupBy::Parent,
@@ -76,7 +86,7 @@ fn bookmarked_parent_sessions() -> Value {
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| i["kind"] == "bookmarked_parent")
+            .any(|i| i["kind"] == "section_parent")
     );
     items
 }
@@ -141,6 +151,7 @@ fn app_states() -> Vec<AppData> {
             )),
             rename: Some(RenameData::new(&session, Some("Title".into()))),
             rename_host: Some(RenameHostData::new("ts://h", Some("Work".into()))),
+            section: Some(SectionSheetData::new(None, None, Some(&session))),
             settings: Some(SettingsData::new(
                 TextSizeData {
                     text: "13 pt".into(),
@@ -338,9 +349,9 @@ fn the_schema_matches_the_data_model() {
         d["app"] = serde_json::to_value(app).unwrap();
         c.value(shape(), &d, "$");
     }
-    // `$.sessions` grouped by parent with a bookmarked parent (the
+    // `$.sessions` grouped by parent with a parent in a user section (the
     // recorded sessions' parent is not listed).
-    d["sessions"] = bookmarked_parent_sessions();
+    d["sessions"] = section_parent_sessions();
     c.value(shape(), &d, "$");
     c.unseen();
     c.errors.sort();
@@ -353,7 +364,7 @@ fn the_schema_matches_the_data_model() {
     // Every list of kinds was reached, with each of its kinds.
     let kinds = |at: &str| c.kinds.get(at).map(|(_, seen)| seen.len());
     assert_eq!(kinds("$.current.items[]"), Some(9));
-    assert_eq!(kinds("$.sessions[]"), Some(5));
+    assert_eq!(kinds("$.sessions[]"), Some(6));
     assert_eq!(kinds("$.log.lines[]"), Some(2));
 }
 

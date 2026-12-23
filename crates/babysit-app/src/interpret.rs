@@ -532,6 +532,37 @@ const RESIZE_HANDLE: f32 = 6.;
 /// The value of an edge drag: the node id of the container.
 struct ResizeDrag(String);
 
+/// The value of a template row's drag (a `pressable` with `drag`): its
+/// type name, its template item (`$.drag` where it is dropped) and the
+/// item's label, shown under the pointer.
+pub struct ItemDrag {
+    pub kind: String,
+    pub item: Rc<Value>,
+    pub label: SharedString,
+}
+
+/// What a row's drag shows under the pointer: its label.
+struct ItemDragPreview {
+    label: SharedString,
+}
+
+impl Render for ItemDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::global(cx);
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(RADIUS))
+            .bg(p.control)
+            .border_1()
+            .border_color(p.control_border)
+            .text_color(p.label)
+            .text_size(px(control_text_size(1.)))
+            .opacity(0.9)
+            .child(self.label.clone())
+    }
+}
+
 /// What an edge drag shows under the pointer: nothing.
 struct NoDragPreview;
 
@@ -2550,6 +2581,69 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     cx.stop_propagation();
                     open(e.position, cx);
                 });
+            }
+            // Dragging a template's row onto another (with the mouse: on a
+            // touch screen a press scrolls the list, and the context menu
+            // offers the same).
+            if !env.touch
+                && let Some(item) = env.item.clone()
+            {
+                if let Some(kind) = p.drag.as_ref().filter(|k| !k.trim().is_empty()) {
+                    let label: SharedString = item
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                        .into();
+                    let drag = ItemDrag {
+                        kind: kind.trim().to_owned(),
+                        item: item.clone(),
+                        label,
+                    };
+                    d = d.on_drag(drag, |drag, _, _, cx| {
+                        let label = drag.label.clone();
+                        cx.new(|_| ItemDragPreview { label })
+                    });
+                }
+                if let (false, Some(view)) = (p.drop.is_empty(), env.view.clone()) {
+                    let targets: Rc<Vec<_>> = Rc::new(
+                        p.drop
+                            .iter()
+                            .map(|t| (t.accepts.trim().to_owned(), t.action.clone()))
+                            .collect(),
+                    );
+                    let highlight = pal.accent.opacity(0.18);
+                    let accepts = targets.clone();
+                    let can = targets.clone();
+                    d = d
+                        .drag_over::<ItemDrag>(move |s, drag, _, _| {
+                            if accepts.iter().any(|(k, _)| *k == drag.kind) {
+                                s.bg(highlight)
+                            } else {
+                                s
+                            }
+                        })
+                        .can_drop(move |drag, _, _| {
+                            drag.downcast_ref::<ItemDrag>()
+                                .is_some_and(|d| can.iter().any(|(k, _)| *k == d.kind))
+                        })
+                        .on_drop(move |drag: &ItemDrag, window, cx| {
+                            let Some((_, action)) = targets.iter().find(|(k, _)| *k == drag.kind)
+                            else {
+                                return;
+                            };
+                            let _ = view.update(cx, |v, cx| {
+                                v.run_action_with_drag(
+                                    action,
+                                    None,
+                                    Some(&item),
+                                    Some(&drag.item),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        });
+                }
             }
             // Observed, so in-process drivers and tests can find it by id.
             keep_mouse_down(d)

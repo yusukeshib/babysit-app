@@ -26,13 +26,15 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     (
         "Session",
         &[
-            "new", "rename", "bookmark", "stop", "prompt", "abort", "dequeue", "model", "thinking",
-            "dialog", "outbox",
+            "new", "rename", "stop", "prompt", "abort", "dequeue", "model", "thinking", "dialog",
+            "outbox",
         ],
     ),
     (
         "Sidebar",
-        &["filter", "group-by", "sort-by", "section", "host"],
+        &[
+            "filter", "group-by", "sort-by", "section", "sections", "host",
+        ],
     ),
     ("Settings", &["settings", "notices"]),
     ("App", &["update", "ui", "help"]),

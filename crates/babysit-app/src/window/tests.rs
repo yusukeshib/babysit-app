@@ -1808,6 +1808,120 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     assert_eq!(host_row(&data(cx, &view))["custom_label"], Value::Null);
 }
 
+/// The default definition's Section sheet makes a section; a session row
+/// dragged onto a section heading moves into it, and a section heading
+/// dragged onto another takes its place.
+#[gpui_kit::test]
+fn sections_are_made_in_the_sheet_and_take_drops(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    let rows = |d: &Value| d["sessions"].as_array().cloned().unwrap_or_default();
+    let key_of = |d: &Value, f: &dyn Fn(&Value) -> bool| {
+        rows(d).into_iter().find(|r| f(r)).unwrap()["key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    settle(cx, &view, "the rows", |v, _| {
+        rows(v.data()).iter().any(|r| r["id"] == "s1")
+    });
+    for name in ["Work", "Later"] {
+        action(cx, &view, json!("begin_new_section"), None);
+        assert_eq!(data(cx, &view)["app"]["sheets"]["section"]["new"], true);
+        set_input(cx, &view, "new-section-name", name);
+        action(
+            cx,
+            &view,
+            json!({"name": "create_section", "value": "{{ $.input.new-section-name }}",
+                   "host": "{{ $.app.sheets.section.host }}", "session": "{{ $.app.sheets.section.id }}"}),
+            None,
+        );
+        assert_eq!(data(cx, &view)["app"]["sheets"]["section"], Value::Null);
+    }
+    let d = data(cx, &view);
+    assert_eq!(rows(&d)[0]["label"], "Work");
+    assert_eq!(rows(&d)[1]["label"], "Later");
+
+    // Drags `from`'s pressable onto `to`'s.
+    let drag = |cx: &mut VisualTestContext, from: &str, to: &str| {
+        redraw(cx, &view);
+        let center = |cx: &mut VisualTestContext, id: &str| {
+            cx.update(|window, _| {
+                find(window, &[], &id.to_owned().into())
+                    .unwrap_or_else(|| panic!("{id} is drawn"))
+                    .bounds()
+                    .center()
+            })
+        };
+        let (a, b) = (center(cx, from), center(cx, to));
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: a,
+            click_count: 1,
+            ..Default::default()
+        });
+        for p in [a + point(px(0.), px(10.)), b] {
+            cx.simulate_event(MouseMoveEvent {
+                position: p,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            });
+        }
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: b,
+            click_count: 1,
+            ..Default::default()
+        });
+        answered(cx, &view);
+    };
+
+    // A session row onto the Later heading.
+    let d = data(cx, &view);
+    let s1 = key_of(&d, &|r| r["id"] == "s1");
+    drag(
+        cx,
+        &format!("sessions-{s1}-session-row"),
+        "sessions-section:s2-section-row",
+    );
+    settle(cx, &view, "s1 in Later", |v, _| {
+        rows(v.data())
+            .iter()
+            .any(|r| r["id"] == "s1" && r["section"] == "s2")
+    });
+    // A drag is not a click: the row was not opened.
+    assert_ne!(data(cx, &view)["session"]["id"], "s1");
+
+    // The Later heading onto the Work one: it moves up.
+    drag(
+        cx,
+        "sessions-section:s2-section-row",
+        "sessions-section:s1-section-row",
+    );
+    settle(cx, &view, "Later first", |v, _| {
+        rows(v.data())[0]["section"] == "s2"
+    });
+    // Nor was the dragged section closed.
+    assert_eq!(rows(&data(cx, &view))[0]["collapsed"], false);
+
+    // A session row onto a host heading: out of its section.
+    let d = data(cx, &view);
+    let s1 = key_of(&d, &|r| r["id"] == "s1");
+    let host = key_of(&d, &|r| r["kind"] == "host");
+    drag(
+        cx,
+        &format!("sessions-{s1}-session-row"),
+        &format!("sessions-{host}-host-row"),
+    );
+    settle(cx, &view, "s1 out of Later", |v, _| {
+        rows(v.data())
+            .iter()
+            .any(|r| r["id"] == "s1" && r["section"].is_null())
+    });
+}
+
 /// ⌘. is the Stop Run button's `shortcut` in the default definition: it
 /// aborts only while the button is shown (`$.actions.abort` while `$.current.streaming`), and the
 /// abort names the open session (the engine refuses one for another
