@@ -1077,6 +1077,41 @@ fn a_local_link_in_a_remote_transcript_opens_on_that_host(cx: &mut TestAppContex
     assert_eq!(cx.opened_url(), None, "not handed to the system");
 }
 
+/// A click on a running child's row opens the child on its own host, as
+/// the list keys it: a child on this machine (`local`) of a session on
+/// another host opens here, not on the parent's host.
+#[gpui_kit::test]
+fn a_child_row_opens_the_child_on_its_own_host(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    {
+        let mut rows = fake.rows.lock().unwrap();
+        rows.push(pi_row("ts://h2", "lead", None));
+        rows.push(pi_row("local", "sub", Some("lead")));
+    }
+    let (view, cx) = open_window(cx, &fake, None);
+    action(
+        cx,
+        &view,
+        json!({"name": "open_session", "host": "ts://h2", "session": "lead"}),
+        None,
+    );
+    settle(cx, &view, "lead and its child", |v, _| {
+        v.data()["session"]["id"] == "lead" && v.data()["children"][0]["key"] == "local/sub"
+    });
+    redraw(cx, &view);
+    let row = cx.update(|window, _| {
+        find(window, &[], &"child-0-child-row".into())
+            .expect("the child's row is drawn")
+            .bounds()
+    });
+    cx.simulate_click(row.center(), gpui_kit::Modifiers::none());
+    settle(cx, &view, "sub on local", |v, _| {
+        v.data()["session"]["host"] == "local" && v.data()["session"]["id"] == "sub"
+    });
+    assert_eq!(data(cx, &view)["deck"]["notices"][0], Value::Null);
+}
+
 /// A tool result with exactly one link shows it after the summary, as it
 /// shows two or more; the summary stays plain text. A click on the link
 /// opens it and does not toggle the block.

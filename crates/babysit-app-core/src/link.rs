@@ -141,15 +141,6 @@ pub fn check_host(host: &str) -> Result<(), LinkError> {
     Ok(())
 }
 
-/// The `babysit://open` URL naming `session` (the inverse of [`parse`]).
-pub fn open_url(session: &SessionRef) -> String {
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("host", &session.host)
-        .append_pair("session", &session.id)
-        .finish();
-    format!("{SCHEME}://open?{query}")
-}
-
 /// The host of the session a link names, as the app's sessions are keyed:
 /// `local` (the host's default) is the host of the session whose view shows
 /// the link (`from`; `None` for a link from outside a session's view, such
@@ -202,22 +193,6 @@ mod tests {
         );
         // Form encoding: `+` is a space.
         assert_eq!(parse("babysit://open?session=a+b"), open("local", "a b"));
-    }
-
-    #[test]
-    fn open_url_round_trips() {
-        for (host, id) in [
-            ("local", "job-0"),
-            ("ts://box", "a/b c+d&e"),
-            ("me@x", "あ"),
-        ] {
-            let s = SessionRef::new(host, id);
-            assert_eq!(parse(&open_url(&s)), Ok(Link::Open(s)));
-        }
-        assert_eq!(
-            open_url(&SessionRef::new("local", "ab12")),
-            "babysit://open?host=local&session=ab12"
-        );
     }
 
     #[test]

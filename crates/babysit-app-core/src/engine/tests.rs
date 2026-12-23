@@ -6794,10 +6794,14 @@ fn children_are_the_running_sessions_started_from_the_open_one() {
     let keys: Vec<&str> = rows.iter().map(|r| r["key"].as_str().unwrap()).collect();
     assert_eq!(keys, ["local/p1", "ts://h1/a1"]);
     assert_eq!(d["children_summary"], "1 agent, 1 process running");
-    assert_eq!(rows[0]["url"], "babysit://open?host=local&session=p1");
+    // The host and id as the list keys them: what `open_session` takes.
     assert_eq!(
-        rows[1]["url"],
-        "babysit://open?host=ts%3A%2F%2Fh1&session=a1"
+        (&rows[0]["host"], &rows[0]["id"]),
+        (&json!("local"), &json!("p1"))
+    );
+    assert_eq!(
+        (&rows[1]["host"], &rows[1]["id"]),
+        (&json!("ts://h1"), &json!("a1"))
     );
     assert_eq!(rows[0]["label"], "Wait a bit");
     assert_eq!(rows[0]["process"], true);
