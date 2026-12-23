@@ -356,10 +356,9 @@ the session already. There is no browser-like history and no Forward.
   composer, all of them, oldest first, under a collapsible header
   counting them by kind ("4 agents, 1 process running") (open by default; the user's toggle is kept per session in
   `state.json`, after restarts too, the same on the Mac and iOS): kind icon, title (else the command) in the
-  normal label color, the session id as a link (accent; without the `-xxxxxx` suffix pi-babysit adds to a name, as its tool links show it), the host when
-  it is not the open session's, and how long it has run. Only the id is a
-  link: clicking it opens the child (Back returns); the rest of the row
-  is plain text. Ended ones leave the list.
+  normal label color, the session id (accent; without the `-xxxxxx` suffix pi-babysit adds to a name, as its tool links show it), the host when
+  it is not the open session's, and how long it has run. Clicking the row opens the child on its own
+  host, as the list keys it (Back returns). Ended ones leave the list.
 - **Extension dialogs** sit in the transcript as pi's terminal interface
   shows them, without a card, in SF Pro (they are UI, not transcript
   text): an orange warning symbol while pi waits, the title and message,

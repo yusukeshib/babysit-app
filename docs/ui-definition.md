@@ -883,14 +883,16 @@ refused.
   when earlier output is loaded, and `$.current.prepended` is how far the
   items moved), `$.children` (the running sessions started from the open
   one: babysit 0.25.0 `parent` is its id, on any host; oldest first, with
-  `label`, `host_label` when another host, `url` (the session's
-  `babysit://open` link) and a `duration` that ticks every second;
+  `host` and `id` as the list keys them (what `open_session` takes; a
+  `babysit://open` link would not do: in a session's view its `local`
+  means that session's host), `label`, `host_label` when another host
+  and a `duration` that ticks every second;
   `$.children_summary` counts them by kind, e.g. `4 agents, 1 process
   running` (agents are deck, pi RPC and Claude sessions; a kind with
   none is left out; empty without children). The default definition puts them in
   a collapsible headed by it, open by default (`remember`: the user's
-  toggle is saved per session), with each
-  child's id as a link to it), `$.log` (a process's Log view: `lines`,
+  toggle is saved per session), each child's row a `pressable` that
+  opens it), `$.log` (a process's Log view: `lines`,
   first a `log_earlier` row while they do not start at the output's start
   (`loading`, `more`, `kept_all`; the default log list loads it with
   `on_reach_start`), then lines keyed by where they start; `count`;

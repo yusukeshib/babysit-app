@@ -950,8 +950,6 @@ pub struct ChildRow<'a> {
     /// The id as pi-babysit names the session in its tool links: without
     /// the `-xxxxxx` suffix it adds to a name (see [`short_id`]).
     short_id: &'a str,
-    /// The `babysit://open` link to the session (a link node opens it).
-    url: String,
     /// agent, subagent or process.
     session_kind: SessionKind,
     /// One flag per kind.
@@ -1065,7 +1063,6 @@ pub fn child_rows<'a>(
                 host: &s.host,
                 id: &s.id,
                 short_id: short_id(&s.id),
-                url: crate::link::open_url(&SessionRef::new(s.host.as_str(), s.id.as_str())),
                 session_kind: kind,
                 agent: kind == SessionKind::Agent,
                 subagent: kind == SessionKind::Subagent,
