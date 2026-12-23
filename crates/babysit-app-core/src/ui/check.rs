@@ -1230,7 +1230,15 @@ impl Checker {
                 if let Some(l) = &t.language {
                     self.template_string(&format!("{p}/language"), l, ctx);
                 }
-                NodeKind::Text(t)
+                match &t.action {
+                    Some(a) if !self.action(&format!("{p}/action"), a, ctx, RunBy::Node) => {
+                        NodeKind::Unsupported {
+                            type_name: ty.clone(),
+                            reason: format!("unknown action `{}`", a.name().unwrap_or_default()),
+                        }
+                    }
+                    _ => NodeKind::Text(t),
+                }
             }
             "icon" => {
                 let t: IconProps = self.props(p, &ty, &props)?;

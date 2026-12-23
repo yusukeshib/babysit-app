@@ -1237,7 +1237,7 @@ fn text_with(
     italic: bool,
     truncate: bool,
     grow: bool,
-    url: Option<String>,
+    link: Option<TextLink>,
     file: Option<String>,
     language: Option<String>,
     env: &Env,
@@ -1327,8 +1327,8 @@ fn text_with(
     } else {
         text
     };
-    if let Some(url) = url {
-        return link_text(id, text, url, d, grow, env, cx);
+    if let Some(link) = link {
+        return link_text(id, text, link, d, grow, env, cx);
     }
     if let (Some(file), Some(view), true) = (file, &env.view, cfg!(target_os = "macos")) {
         return file_text(id, text, file, d, grow, view.clone());
@@ -1366,16 +1366,45 @@ fn text_with(
     d.child(text_run(id, text, env)).into_any_element()
 }
 
-/// A `text` node with a `url`: `d` (the text's styled box) as a link in
-/// the accent color with the URL as its tooltip. A click opens it and
-/// does nothing else. With `grow`, an outer box takes the remaining room
+type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
+
+/// What a click on a `text` node's link does.
+enum TextLink {
+    /// Opens the URL (see [`open_link`]); it is the tooltip.
+    Url(String),
+    /// Runs the node's `action`.
+    Action(Rc<ClickHandler>),
+}
+
+impl TextLink {
+    /// The link of text node `p` here: its `url` when it is not empty, else
+    /// its `action`.
+    fn of(p: &babysit_app_core::ui::TextProps, env: &Env) -> Option<Self> {
+        let url = p
+            .url
+            .as_deref()
+            .map(|u| env.text(u))
+            .filter(|u| !u.is_empty());
+        match url {
+            Some(u) => Some(Self::Url(u)),
+            None => {
+                let handler = env.on_action(p.action.as_ref()?)?;
+                Some(Self::Action(Rc::new(handler)))
+            }
+        }
+    }
+}
+
+/// A `text` node with a `url` or an `action`: `d` (the text's styled box)
+/// as a link in the accent color, with a URL as its tooltip. A click opens
+/// the URL or runs the action and does nothing else. With `grow`, an outer box takes the remaining room
 /// and the link is only as wide as its text (cut when the room is too
 /// narrow), so a click beside it still reaches what is under it (a
 /// collapsible's toggle target toggles).
 fn link_text(
     id: SharedString,
     text: String,
-    url: String,
+    target: TextLink,
     d: Div,
     grow: bool,
     env: &Env,
@@ -1387,18 +1416,20 @@ fn link_text(
         Palette::global(cx).accent
     };
     let view = env.view.clone();
-    let tip = url.clone();
-    let link = d
-        .id(id)
-        .min_w_0()
-        .text_color(accent)
-        .cursor_pointer()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .on_click(move |_, _, cx| {
+    let mut link = d.id(id).min_w_0().text_color(accent).cursor_pointer();
+    if let TextLink::Url(url) = &target {
+        let tip = url.clone();
+        link = link.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+    }
+    let link = link
+        .on_click(move |e, window, cx| {
             // The click is the link's alone (a collapsible's toggle target
             // under it does not toggle).
             cx.stop_propagation();
-            open_link(&url, view.as_ref(), cx);
+            match &target {
+                TextLink::Url(url) => open_link(url, view.as_ref(), cx),
+                TextLink::Action(run) => run(e, window, cx),
+            }
         })
         .child(text)
         .test_support();
@@ -2535,10 +2566,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             p.italic,
             p.truncate,
             p.grow,
-            p.url
-                .as_deref()
-                .map(|u| env.text(u))
-                .filter(|u| !u.is_empty()),
+            TextLink::of(p, env),
             p.file
                 .as_deref()
                 .map(|f| env.text(f))

@@ -317,7 +317,9 @@ refused.
   toggle). It still truncates like plain text; with `grow` it takes the
   remaining room, but only the text is the link, so a click beside it
   reaches what is under it (a toggle target toggles). An empty `url`
-  leaves it plain text.
+  leaves it plain text. A `text` node with an `action` (and no
+  non-empty `url`) is the same kind of link, without a tooltip: a click
+  runs the action (with the template's `item`) and does nothing else.
 - **Code text**: a `text` node with a `language` (`{{ path }}`
   interpolation, a file's name, e.g. `"language": "{{ item.file }}"`)
   highlights its code in Xcode's colors when syntect knows the file's
@@ -891,8 +893,8 @@ refused.
   running` (agents are deck, pi RPC and Claude sessions; a kind with
   none is left out; empty without children). The default definition puts them in
   a collapsible headed by it, open by default (`remember`: the user's
-  toggle is saved per session), each child's row a `pressable` that
-  opens it), `$.log` (a process's Log view: `lines`,
+  toggle is saved per session), each
+  child's id a link (an `open_session` `action`) to it), `$.log` (a process's Log view: `lines`,
   first a `log_earlier` row while they do not start at the output's start
   (`loading`, `more`, `kept_all`; the default log list loads it with
   `on_reach_start`), then lines keyed by where they start; `count`;

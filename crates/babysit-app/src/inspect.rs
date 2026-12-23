@@ -299,6 +299,9 @@ impl Recorder {
                 {
                     prop("url", json!(u));
                 }
+                if let Some(a) = &p.action {
+                    actions.push(self.action("click", a, env, None));
+                }
                 if let Some(f) = p
                     .file
                     .as_deref()
