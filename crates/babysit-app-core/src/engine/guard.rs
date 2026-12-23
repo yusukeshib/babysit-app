@@ -33,13 +33,8 @@ use serde::{Serialize, Serializer};
 use super::open::{Body, OpenSession};
 use super::{Action, Engine};
 use crate::agent::{AgentCommand, Answer, Capabilities};
-use crate::driver::{NoticeLevel, exit_text};
+use crate::driver::NoticeLevel;
 use crate::transport::SessionRef;
-
-/// How refusals name a session: `<id> on <host>`.
-fn session_name(session: &SessionRef) -> String {
-    format!("{} on {}", session.id, session.host)
-}
 
 /// Declares [`ActionKind`] with one variant per [`Action`] (an exhaustive
 /// [`Action::kind`]) and their names, which a test checks against the
@@ -93,7 +88,6 @@ action_kinds! {
     SetThinking = "set_thinking",
     AnswerDialog = "answer_dialog",
     CancelOutbox = "cancel_outbox",
-    RetryOutbox = "retry_outbox",
     SetFilter = "set_filter",
     ToggleFilter = "toggle_filter",
     ResetFilter = "reset_filter",
@@ -151,7 +145,6 @@ impl ActionKind {
             | K::SetModel
             | K::SetThinking
             | K::AnswerDialog
-            | K::RetryOutbox
             // Writes the host's label (`babysit host-label`).
             | K::RenameHost => true,
             // Reading sessions, and the app's own state (the filter,
@@ -485,16 +478,8 @@ impl Engine {
             }),
             K::CancelOutbox => no_session(open).or_else(|| {
                 let open = open?;
-                (!self.outbox.has_entries(&open.session, false))
+                (!self.outbox.has_entries(&open.session))
                     .then(|| Refusal::quiet("cancel_outbox: the outbox is empty"))
-            }),
-            K::RetryOutbox => no_session(open).or_else(|| {
-                let open = open?;
-                if !self.outbox.has_entries(&open.session, true) {
-                    return Some(Refusal::quiet("retry_outbox: no message failed"));
-                }
-                (!self.outbox_takes(open, gate))
-                    .then(|| Refusal::quiet("retry_outbox: the session takes no messages"))
             }),
             K::SetView | K::LoadEarlier => self.not_shown(target).or_else(|| no_session(open)),
             K::GoBack => self
@@ -544,51 +529,6 @@ impl Engine {
             | K::SetFont
             | K::CopyText => None,
         }
-    }
-
-    /// Why `session`, which is not connected, takes no outbox entries now, by
-    /// its list row (the one `$.sessions` is made from): the engine has no
-    /// transport or only observes, the session is not listed, its row's
-    /// agent is not one the app controls (read-only: a process, an agent
-    /// run behind a wrapper), its row says it ended, its host is no longer
-    /// followed, or its babysit has no keyed send (`babysit send --key`;
-    /// the attachment it falls back on is the open session's only).
-    pub(super) fn row_refusal(&self, session: &SessionRef) -> Option<String> {
-        let s = session_name(session);
-        if self.observe_only {
-            return Some("this engine only observes sessions".to_owned());
-        }
-        if self.transport.is_none() {
-            return Some("no transport".to_owned());
-        }
-        if self.list.host_untracked(&session.host) {
-            return Some(format!(
-                "{} is no longer among the hosts",
-                crate::sessions::host_name(&session.host)
-            ));
-        }
-        let Some(row) = self.list.row(session) else {
-            return Some(format!("{s} is not in the session list"));
-        };
-        let class = crate::agent::detect(row);
-        if !class.controlled() {
-            return Some(format!(
-                "{s} is read-only ({}): the app does not write to it",
-                class.label()
-            ));
-        }
-        if !class.capabilities().prompt {
-            return Some(format!("{} sessions take no prompts", class.label()));
-        }
-        if let Some(status) = row.ended_status() {
-            return Some(format!("{s} ended ({})", exit_text(&status)));
-        }
-        if self.outbox.is_unkeyed(session) {
-            return Some(format!(
-                "{s}: its babysit has no keyed send (`babysit send --key`): open it first"
-            ));
-        }
-        None
     }
 
     /// Refused without a transport (`ui render`): an error notice saying

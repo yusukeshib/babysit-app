@@ -1436,8 +1436,8 @@ fn actions_say_what_can_run_now() {
         "no dialog waits for an answer: answer not sent"
     );
     assert_eq!(
-        d["actions"]["retry_outbox"]["reason"],
-        "retry_outbox: no message failed"
+        d["actions"]["cancel_outbox"]["reason"],
+        "cancel_outbox: the outbox is empty"
     );
     // Live: the live commands can run.
     deck.inject(vec![Update::Synced]);
@@ -5092,7 +5092,7 @@ fn session_actions_must_name_the_open_session() {
 
 /// A session whose worker predates `send --key` has its outbox entries
 /// written over the attachment: a failed write fails the entry (never
-/// written again on its own; it can be retried), and the driver attaches
+/// written again on its own; it can be cancelled), and the driver attaches
 /// again, sending the status commands again while no attachment has
 /// worked.
 #[test]
@@ -5113,7 +5113,7 @@ fn failed_writes_are_reported_and_the_driver_attaches_again() {
         item["state_text"].as_str().unwrap().starts_with("not sent"),
         "{item}"
     );
-    assert_eq!(item["can_retry"], true);
+    assert_eq!(item["can_cancel"], true);
     assert!(writes_of(&fake, "prompt").is_empty());
     // No title from a prompt that was not written.
     assert!(fake.log(|l| l.titles.is_empty()));
@@ -7159,7 +7159,7 @@ fn prompt_texts(fake: &Fake) -> Vec<String> {
 }
 
 impl Deck {
-    /// Runs `name` (`cancel_outbox`, `retry_outbox`) on entry `key` of the
+    /// Runs `name` (`cancel_outbox`) on entry `key` of the
     /// open session.
     fn act_on_entry(&self, name: &str, key: &Value) -> Result<Value, String> {
         let d = self.data();
@@ -7338,14 +7338,25 @@ fn outbox_entries_are_cancelled() {
     assert!(e.contains("can no longer be cancelled"), "{e}");
 }
 
-/// A cancel never takes back an entry that may have been written: a try
-/// whose answer was lost, a try without an answer, a partial write, and a
-/// queued entry whose earlier try had no answer. The entry is not sent
-/// again; it stays, failed, saying it may have been sent, with its text,
-/// which the composer does not get back. Cancelled again, it is
-/// dismissed (its text with it).
+/// The warning notices saying that a cancelled entry may have been sent.
+fn maybe_sent_warnings(d: &Value) -> usize {
+    d["deck"]["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["level"] == "warning" && n["text"].as_str().unwrap().contains("may have been sent")
+        })
+        .count()
+}
+
+/// A cancel takes back an entry that may have been written too (a try
+/// whose answer was lost, a try without an answer, a partial write, a
+/// queued entry whose earlier try had no answer): it leaves, is not sent
+/// again, and its text comes back for the composer, with a warning notice
+/// that it may have been sent.
 #[test]
-fn a_cancel_never_takes_back_what_may_have_been_sent() {
+fn a_cancel_of_what_may_have_been_sent_warns() {
     for how in [SendHow::LoseAnswer, SendHow::NoAnswer, SendHow::Maybe] {
         let fake = Fake::new();
         let deck = Deck::new(&fake);
@@ -7369,30 +7380,14 @@ fn a_cancel_never_takes_back_what_may_have_been_sent() {
             outbox(d).first().is_some_and(|e| e["can_cancel"] == false)
         });
         fake.hold_sends(false);
-        let e = futures::executor::block_on(reply).unwrap_err();
-        assert!(
-            e.starts_with("not cancelled: it may have been sent"),
-            "{how:?}: {e}"
-        );
+        let r = futures::executor::block_on(reply).unwrap();
+        assert_eq!(r["text"], "maybe", "{how:?}");
         let d = deck.data();
-        let entry = &outbox(&d)[0];
-        assert_eq!(entry["failed"], true, "{how:?}: {entry}");
-        assert_eq!(entry["text"], "maybe");
-        assert!(
-            entry["state_text"]
-                .as_str()
-                .unwrap()
-                .starts_with("may have been"),
-            "{how:?}: {entry}"
-        );
-        assert_eq!(entry["can_cancel"], true);
+        assert_eq!(outbox(&d), Vec::<Value>::new(), "{how:?}");
+        assert_eq!(maybe_sent_warnings(&d), 1, "{how:?}");
         // Not sent again.
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(fake.keyed_calls().len(), 1, "{how:?}");
-        // Cancelled again: dismissed, without its text for the composer.
-        let r = deck.act_on_entry("cancel_outbox", &key).unwrap();
-        assert_eq!(r["text"], Value::Null, "{how:?}");
-        assert_eq!(outbox(&deck.data()), Vec::<Value>::new());
     }
 
     // Queued after a try without an answer.
@@ -7410,18 +7405,15 @@ fn a_cancel_never_takes_back_what_may_have_been_sent() {
             .is_some_and(|e| e["queued"] == true && fake.keyed_calls().len() >= 2)
     });
     let key = outbox(&d)[0]["key"].clone();
-    let e = deck.act_on_entry("cancel_outbox", &key).unwrap_err();
-    assert!(e.starts_with("not cancelled"), "{e}");
+    let r = deck.act_on_entry("cancel_outbox", &key).unwrap();
+    assert_eq!(r["text"], "queued");
     let d = deck.data();
-    assert_eq!(outbox(&d)[0]["failed"], true);
-    assert_eq!(outbox(&d)[0]["text"], "queued");
+    assert_eq!(outbox(&d), Vec::<Value>::new());
+    assert_eq!(maybe_sent_warnings(&d), 1);
     fake.keyed.lock().unwrap().script.clear();
     let calls = fake.keyed_calls().len();
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(fake.keyed_calls().len(), calls, "sent after its cancel");
-    // Retried, it goes with a new key.
-    deck.act_on_entry("retry_outbox", &key).unwrap();
-    deck.wait("the retry", |f| prompt_texts(f) == ["queued"]);
 }
 
 /// What the engine keeps of a session to send to it (its input may be
@@ -7478,7 +7470,6 @@ fn entries_of_a_session_the_list_no_longer_has_fail() {
     let e = &outbox(&d)[0];
     assert_eq!(e["state_text"], "not sent: session not found");
     assert_eq!(e["text"], "nobody there");
-    assert_eq!(e["can_retry"], false);
     let calls = fake.keyed_calls().len();
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(fake.keyed_calls().len(), calls, "not tried again");
@@ -7488,11 +7479,12 @@ fn entries_of_a_session_the_list_no_longer_has_fail() {
 }
 
 /// A send that may have been partly written fails and holds the entries
-/// after it; retried, a lone newline ends the line first (a key of its
-/// own), then it goes with a new key and command id. pi's response to the
-/// old id would still have accepted it.
+/// after it until it is cancelled (its text back, a warning that it may
+/// have been sent); the next send there ends the line first with a lone
+/// newline (a key of its own). pi's response to its id would still have
+/// accepted it.
 #[test]
-fn a_partly_written_entry_is_retried_after_a_newline() {
+fn a_partly_written_entry_holds_the_queue_until_cancelled() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
@@ -7512,27 +7504,23 @@ fn a_partly_written_entry_is_retried_after_a_newline() {
             .starts_with("may have been partly sent"),
         "{failed}"
     );
-    assert_eq!(failed["can_retry"], true);
+    assert_eq!(failed["can_cancel"], true);
     assert_eq!(outbox(&d)[1]["queued"], true);
     std::thread::sleep(Duration::from_millis(100));
     // Held behind it.
     assert_eq!(fake.keyed_calls().len(), 1);
-    let old_key = failed["key"].clone();
-    deck.act_on_entry("retry_outbox", &old_key).unwrap();
-    let d = deck.wait_data("both written", |d| {
-        outbox(d).len() == 2 && outbox(d).iter().all(|e| e["sent"] == true)
+    let r = deck.act_on_entry("cancel_outbox", &failed["key"]).unwrap();
+    assert_eq!(r["text"], "torn");
+    assert_eq!(maybe_sent_warnings(&deck.data()), 1);
+    deck.wait_data("the next written", |d| {
+        outbox(d).len() == 1 && outbox(d)[0]["sent"] == true
     });
     let calls = fake.keyed_calls();
-    assert_eq!(calls.len(), 4, "{calls:?}");
-    // The newline (babysit adds it to the empty text), then the retry.
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    // The newline (babysit adds it to the empty text), then the next.
     assert_eq!(calls[1].1, "");
-    assert_ne!(calls[1].0, old_key.as_str().unwrap());
-    let new_key = outbox(&d)[0]["key"].as_str().unwrap().to_owned();
-    assert_eq!(calls[2].0, new_key);
-    assert_ne!(new_key, old_key.as_str().unwrap());
-    let retried: Value = serde_json::from_str(&calls[2].1).unwrap();
-    assert_eq!(retried["id"], new_key.as_str());
-    assert_eq!(prompt_texts(&fake), ["torn", "torn", "after"]);
+    assert_ne!(calls[1].0, failed["key"].as_str().unwrap());
+    assert_eq!(prompt_texts(&fake), ["torn", "after"]);
 
     // pi's response to a partly written entry accepts it.
     fake.script(&[SendHow::Maybe]);
@@ -7548,13 +7536,14 @@ fn a_partly_written_entry_is_retried_after_a_newline() {
     assert!(outbox(&deck.data()).iter().all(|e| e["key"] != key));
 }
 
-/// pi refusing a written prompt fails it with pi's error, its text kept.
+/// pi refusing a written prompt for good fails it with pi's error, its
+/// text kept.
 #[test]
 fn a_prompt_pi_refuses_fails() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
-    deck.act(json!({"name": "send_prompt", "text": "compact?"}))
+    deck.act(json!({"name": "send_prompt", "text": "no model?"}))
         .unwrap();
     let d = deck.wait_data("sent", |d| {
         outbox(d).first().is_some_and(|e| e["sent"] == true)
@@ -7562,12 +7551,75 @@ fn a_prompt_pi_refuses_fails() {
     let key = outbox(&d)[0]["key"].clone();
     deck.inject(vec![line(
         json!({"type": "response", "id": key, "command": "prompt",
-        "success": false, "error": "compaction in progress"}),
+        "success": false, "error": "No model selected"}),
     )]);
     let e = outbox(&deck.data())[0].clone();
     assert_eq!(e["failed"], true);
-    assert_eq!(e["state_text"], "pi refused it: compaction in progress");
-    assert_eq!(e["text"], "compact?");
+    assert_eq!(e["state_text"], "pi refused it: No model selected");
+    assert_eq!(e["text"], "no model?");
+}
+
+/// A prompt pi refuses while it compacts waits, holding the entries after
+/// it, and is sent again with a new key and command id once pi says the
+/// compaction ended, even in the same batch as the refusal.
+#[test]
+fn a_prompt_pi_refuses_while_it_compacts_is_sent_again() {
+    const BUSY: &str = "Cannot submit a prompt while compaction is in progress. Wait for \
+                        compaction to finish and retry.";
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    deck.act(json!({"name": "send_prompt", "text": "later"}))
+        .unwrap();
+    let d = deck.wait_data("sent", |d| {
+        outbox(d).first().is_some_and(|e| e["sent"] == true)
+    });
+    let old = outbox(&d)[0]["key"].as_str().unwrap().to_owned();
+    deck.inject(vec![line(
+        json!({"type": "response", "id": old, "command": "prompt",
+        "success": false, "error": BUSY}),
+    )]);
+    let d = deck.data();
+    let e = &outbox(&d)[0];
+    assert_eq!(e["queued"], true, "{e}");
+    assert_eq!(e["can_cancel"], true);
+    assert_eq!(
+        e["state_text"],
+        format!("waiting to send again (pi refused it: {BUSY})")
+    );
+    let new = e["key"].as_str().unwrap().to_owned();
+    assert_ne!(new, old);
+    deck.act(json!({"name": "send_prompt", "text": "behind"}))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    // Neither goes while pi compacts.
+    assert_eq!(prompt_texts(&fake), ["later"]);
+    deck.inject(vec![line(
+        json!({"type": "compaction_end", "reason": "manual", "aborted": false}),
+    )]);
+    deck.wait("both sent", |f| {
+        prompt_texts(f) == ["later", "later", "behind"]
+    });
+    let calls = fake.keyed_calls();
+    let again: Value = serde_json::from_str(&calls[1].1).unwrap();
+    assert_eq!(calls[1].0, new);
+    assert_eq!(again["id"], new.as_str());
+
+    // Refused and the compaction's end in one batch: sent again.
+    let d = deck.wait_data("sent", |d| {
+        outbox(d)
+            .iter()
+            .any(|e| e["text"] == "behind" && e["sent"] == true)
+    });
+    let key = outbox(&d).iter().find(|e| e["text"] == "behind").unwrap()["key"].clone();
+    deck.inject(vec![
+        line(json!({"type": "response", "id": key, "command": "prompt",
+            "success": false, "error": BUSY})),
+        line(json!({"type": "compaction_end", "reason": "manual", "aborted": true})),
+    ]);
+    deck.wait("sent again", |f| {
+        prompt_texts(f) == ["later", "later", "behind", "behind"]
+    });
 }
 
 /// A host whose babysit has no keyed send (the worker, or the CLI): the
@@ -7622,7 +7674,6 @@ fn entries_of_a_session_that_ended_fail() {
             .starts_with("not sent: the session ended"),
         "{e}"
     );
-    assert_eq!(e["can_retry"], false);
     assert_eq!(e["text"], "too late");
     assert!(prompt_texts(&fake).is_empty());
 }
@@ -10291,10 +10342,10 @@ fn a_prompt_to_a_session_that_is_not_open_is_refused_by_its_row() {
     assert!(fake.keyed_calls().is_empty());
 }
 
-/// The entries of a session that is not open are cancelled and retried
-/// as the open session's are.
+/// The entries of a session that is not open are cancelled as the open
+/// session's are.
 #[test]
-fn outbox_entries_of_a_session_that_is_not_open_cancel_and_retry() {
+fn outbox_entries_of_a_session_that_is_not_open_cancel() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.open("local", "s1");
@@ -10305,19 +10356,16 @@ fn outbox_entries_of_a_session_that_is_not_open_cancel_and_retry() {
             .extend(extra.as_object().unwrap().clone());
         deck.act(a)
     };
-    // Nothing to cancel or retry yet.
-    // (The guards of the outbox's actions, against s2's connection.)
+    // Nothing to cancel yet.
+    // (The guard of the outbox's action, against s2's connection.)
     let e = on_s2("cancel_outbox", json!({"key": "k"})).unwrap_err();
     assert!(e.starts_with("cancel_outbox"), "{e}");
-    let e = on_s2("retry_outbox", json!({"key": "k"})).unwrap_err();
-    assert!(e.starts_with("retry_outbox"), "{e}");
     // The first send may have been partly written: it fails, holding the
     // second.
     fake.script(&[SendHow::Maybe]);
     on_s2("send_prompt", json!({"text": "first"})).unwrap();
     let d = deck.wait_data("the failed entry", |d| d["outbox"][0]["failed"] == true);
     let failed = d["outbox"][0]["key"].as_str().unwrap().to_owned();
-    assert_eq!(d["outbox"][0]["can_retry"], true);
     on_s2("send_prompt", json!({"text": "second"})).unwrap();
     let d = deck.wait_data("the held entry", |d| d["outbox"][1]["queued"] == true);
     let held = d["outbox"][1]["key"].as_str().unwrap().to_owned();
@@ -10329,15 +10377,10 @@ fn outbox_entries_of_a_session_that_is_not_open_cancel_and_retry() {
         .act(json!({"name": "cancel_outbox", "host": "local", "id": "s1", "key": failed}))
         .unwrap_err();
     assert!(e.starts_with("cancel_outbox"), "{e}");
-    // Retried: sent again with a new key, then it leaves.
-    on_s2("retry_outbox", json!({"key": failed})).unwrap();
-    deck.wait_data("the retried entry left", |d| d["outbox"] == json!([]));
-    let calls = fake.keyed_calls();
-    let last = &calls.last().unwrap().1;
-    assert_eq!(
-        serde_json::from_str::<Value>(last).unwrap()["message"],
-        "first"
-    );
+    // The failed one too, with its text.
+    let r = on_s2("cancel_outbox", json!({"key": failed})).unwrap();
+    assert_eq!(r["text"], "first");
+    deck.wait_data("the outbox empty", |d| d["outbox"] == json!([]));
     assert_eq!(deck.data()["session"]["id"], "s1");
 }
 

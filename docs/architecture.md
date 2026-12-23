@@ -630,7 +630,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   followed was last followed with it. An entry is `queued`,
   `sending`, `sent` (written to pi's stdin) or `failed`, shown in
   `$.session.outbox` (the default definition lists them above the
-  composer, with Cancel and Retry), and every session's in `$.outbox`
+  composer, with Cancel), and every session's in `$.outbox`
   (for the clients that read it). `send_prompt` naming a session that is
   not shown goes through that session's connection, made in the
   background (see Connections), as the shown session's does. It leaves when pi's response to its
@@ -639,32 +639,37 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   does not answer one), and a prompt of a session switched away from or
   starting over from a window (`Connecting`, which may start after the
   response). pi
-  refusing it (`success: false`) fails it with pi's error. The open
+  refusing it (`success: false`) fails it with pi's error, except a
+  refusal only for now (`CommandResponse::busy`: pi refuses a prompt
+  while it compacts): then the entry takes a new key and command id
+  (babysit wrote the old key, and writes a key at most once), waits,
+  holding the session's later entries, and is sent again when pi says
+  the compaction ended (`LineFacts::idle_again`: any `compaction_end`;
+  pi clears its compaction state before it says so), when the
+  session's connection starts over, or after a minute without either
+  (a branch summary says nothing when it ends). The open
   session's driver takes the responses to the outbox's ids as its own
   (`SyncState::expect_response`). A send that may have been partly
   written (`written: "maybe"`) may also have been written whole: it
   fails (a response to its id still accepts it) and holds the session's
-  later entries. Retrying it (`retry_outbox`, which gives any failed
-  entry a new key) first sends a lone newline with a key of its own, so
-  pi reads a torn line as one bad line, then the entry with a new key and
-  command id; babysit is not asked to close lines, since it knows nothing
-  of pi's JSONL. `cancel_outbox` takes a queued or failed entry that was
-  certainly not written out at once, offline too, and the window puts a
-  prompt's text back in the composer (editing is cancelling and writing
-  again). An entry being sent cannot be called back: the cancel waits
+  later entries until it is cancelled. The next send to that session
+  first sends a lone newline with a key of its own, so pi reads a torn
+  line as one bad line; babysit is not asked to close lines, since it
+  knows nothing of pi's JSONL. Cancel is the only action on an entry:
+  nothing is retried by hand (what can go again goes on its own, and
+  sending a cancelled text again is Return in the composer).
+  `cancel_outbox` takes a queued or failed entry out at once, offline
+  too, and the window puts a prompt's text back in the composer
+  (editing is cancelling and writing again). An entry being sent cannot be called back: the cancel waits
   for that call and is honoured only when it wrote nothing (it is not
   sent again); written, the cancel fails with that, and the entry says
   it could not be cancelled. An entry that may have been written (a try
   whose answer was lost or that had none, before or during the cancel,
-  or a partial write) is never shown as cancelled: babysit has no way to
-  ask whether a key was written without sending it (a send with the same
-  key would write it if it was not), so the cancel stops it from being
-  sent again and leaves it failed, saying that it may have been sent,
-  with its text: the composer does not get it back, the cancel fails
-  saying so (a toast), and the default definition's Copy and Retry (a
-  new key) take the text from the entry. Cancelled again, such an entry
-  is dismissed (it leaves, its text with it). pi refusing an entry
-  settles that question: a cancel then takes it back. A host whose babysit rejects `--key` (a
+  or a partial write) is cancelled the same way, its text back in the
+  composer, and a warning notice (a toast) says that it may have been
+  sent: babysit has no way to ask whether a key was written without
+  sending it (a send with the same key would write it if it was not).
+  pi refusing an entry settles that question: no warning then. A host whose babysit rejects `--key` (a
   usage error) or a session whose worker predates it (`unsupported:
   "key"`) falls back, for that session, to the live path: its entries
   are written to the attachment only while the session is open and
@@ -1125,7 +1130,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (or, for a `ts://` host, this machine's tailnet name) is known, the
   link waits for its row as any open does and is refused then.
 - **Actions on the open session** (`send_prompt`, `abort`, `dequeue`,
-  `send_rpc`, `answer_dialog`, `cancel_outbox`, `retry_outbox`,
+  `send_rpc`, `answer_dialog`, `cancel_outbox`,
   `set_view`, `load_earlier`) name the session the window
   shows; the engine refuses them when another session is open by then.
   That refusal is only the action's error, without a notice: it belongs
@@ -1184,8 +1189,8 @@ background connections.
   backlog replays, `$.current` and its scrolling (`load_earlier`), the
   session opened last.
 - An action on a session (`send_prompt`, `abort`, `dequeue`, `send_rpc`,
-  `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`,
-  `retry_outbox`; `Action::session_target`) and a read naming one
+  `set_model`, `set_thinking`, `answer_dialog`,
+  `cancel_outbox`; `Action::session_target`) and a read naming one
   (`Method::State`'s and a subscription's `session`) run against that
   session's connection: it is connected in the background if need be
   (without a row it waits as an open does, then is looked up in its

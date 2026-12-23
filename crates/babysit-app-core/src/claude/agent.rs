@@ -147,6 +147,7 @@ pub fn facts(line: &Line) -> LineFacts {
         keep: keep(line),
         response: response(line),
         run_settled: line.type_name() == Some("result"),
+        idle_again: false,
     }
 }
 
@@ -162,6 +163,7 @@ fn response(line: &Line) -> Option<CommandResponse> {
         success: r["subtype"] == "success",
         error: r["error"].as_str().map(str::to_owned),
         data: r.get("response").cloned(),
+        busy: false,
     })
 }
 
@@ -278,6 +280,7 @@ mod tests {
             success,
             error: None,
             data: None,
+            busy: false,
         };
         let model = id_of(AgentCommand::SetModel { value: "opus" });
         let effort = id_of(AgentCommand::SetThinking { value: "low" });

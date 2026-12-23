@@ -32,9 +32,8 @@
 //! [`super::conns`]): the same guard, the same path, its response read
 //! as the shown session's is. Entries kept for a session that is not
 //! connected (from an earlier run, or whose connection went) are sent
-//! with `babysit send --key` as before; whether such a session takes
-//! them is told by its row ([`Engine::row_refusal`]). `$.outbox` shows
-//! every session's entries.
+//! with `babysit send --key` as before. `$.outbox` shows every
+//! session's entries.
 //!
 //! Every prompt says `streamingBehavior: "steer"`: pi 1.9.0 uses it only
 //! while a run streams (its `AgentSession.prompt` queues a steer then, and
@@ -54,24 +53,29 @@
 //!   Entries never expire and are sent however old they are.
 //! - **Partly written** (`written: "maybe"`): it may also have been written
 //!   whole. It fails (pi's response, if it comes, still accepts it) and
-//!   holds the entries after it. Retrying it first ends the line that may
-//!   be torn with a lone newline (sent with a key of its own; pi takes an
-//!   empty line for a bad command), then sends it with a new key and a new
-//!   command id. babysit is not asked to close lines: it knows nothing of
+//!   holds the entries after it until it is cancelled. The next send to
+//!   that session first ends the line that may be torn with a lone
+//!   newline (sent with a key of its own; pi takes an empty line for a bad
+//!   command). babysit is not asked to close lines: it knows nothing of
 //!   pi's JSONL.
-//! - **Cancel**: a queued or failed entry that was certainly not written
-//!   is cancelled at once (offline too) and its text goes back to the
-//!   composer. A `sending` one cannot be called back: the cancel waits
-//!   for that call, and is honoured only when it wrote nothing (it is not
-//!   tried again); written, the cancel says it could not be. An entry that
-//!   may have been written (a try had no answer, or babysit says part of
-//!   it may have been written) is never shown as cancelled: babysit has
-//!   no way to ask whether a key was written without sending it, so the
-//!   cancel stops it from being sent again and leaves it `failed`, saying
-//!   that it may have been sent, with its text (to copy, or to retry with
-//!   a new key); the composer does not get it back, and the cancel's
-//!   answer says so. Cancelled again, such a failed entry is dismissed:
-//!   it leaves, its text with it.
+//! - **Busy** ([`CommandResponse::busy`]): a prompt the agent refused only
+//!   for now (pi while it compacts) is not failed. It waits, holding the
+//!   entries after it, with a new key and command id (babysit wrote the
+//!   old key, and writes a key at most once), and is sent again when the
+//!   agent says it is done ([`LineFacts::idle_again`](crate::agent::LineFacts::idle_again)),
+//!   when its session's connection starts over (that may have been
+//!   missed), or after [`BUSY_MAX`] without either (a branch summary
+//!   says nothing when it ends).
+//! - **Cancel**: the only thing a failed entry offers. A queued or failed
+//!   entry leaves at once (offline too), and a prompt's text goes back
+//!   to the composer. A `sending` one cannot be called back: the cancel
+//!   waits for that call, and is honoured only when it wrote nothing (it
+//!   is not tried again); written, the cancel says it could not be. An
+//!   entry that may have been written (a try had no answer, or babysit
+//!   says part of it may have been written) is cancelled the same way, its
+//!   text back in the composer, with a warning notice that it may have
+//!   been sent: babysit has no way to ask whether a key was written
+//!   without sending it.
 //! - **Older babysit**: a host whose CLI rejects `--key` (a usage error) or
 //!   a session whose worker predates it (`unsupported: "key"`) falls back,
 //!   for that session, to the attachment: an entry is written with the
@@ -137,10 +141,20 @@ const RETRY_MAX: Duration = if cfg!(test) {
     Duration::from_secs(60)
 };
 
-/// What a cancel of an entry that may have been written answers (see the
-/// [module](self), Cancel).
-const MAYBE_SENT: &str = "not cancelled: it may have been sent already (it stays in the list, \
-                          failed, with its text)";
+/// What a session's batch of output tells the outbox, in its order (see
+/// [`Engine::outbox_response`] and [`Engine::outbox_idle_again`]).
+pub(super) enum OutboxNews {
+    Response(CommandResponse),
+    IdleAgain,
+}
+
+/// How long an entry refused as busy waits for its agent to say it is
+/// done before it is sent again anyway (see the [module](self), Busy).
+const BUSY_MAX: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(60)
+};
 
 /// The engine's outbox (see the [module](self)).
 pub(super) struct Outbox {
@@ -196,17 +210,9 @@ impl Outbox {
             .any(|e| e.session == *session && e.started_at.is_some())
     }
 
-    /// `session` has entries (`failed`: failed ones).
-    pub(super) fn has_entries(&self, session: &SessionRef, failed: bool) -> bool {
-        self.entries.iter().any(|e| {
-            e.session == *session && (!failed || matches!(e.state, EntryState::Failed { .. }))
-        })
-    }
-
-    /// `session`'s babysit does not take `send --key`: its entries are
-    /// written over the open session's attachment only.
-    pub(super) fn is_unkeyed(&self, session: &SessionRef) -> bool {
-        self.unkeyed.contains(session)
+    /// `session` has entries.
+    pub(super) fn has_entries(&self, session: &SessionRef) -> bool {
+        self.entries.iter().any(|e| e.session == *session)
     }
 
     /// `session` has entries that will still be sent (queued or sending).
@@ -369,6 +375,7 @@ fn restore_entry(v: &Value) -> Option<Entry> {
         state,
         uncertain,
         retrying: None,
+        waiting: false,
         cancel: None,
         uncancelled: false,
     })
@@ -377,7 +384,7 @@ fn restore_entry(v: &Value) -> Option<Entry> {
 /// A prompt or dialog answer in the outbox.
 pub(super) struct Entry {
     /// The `babysit send --key` key; a prompt's command id too. A new one
-    /// only when a failed entry is retried.
+    /// only when the agent refused it as busy.
     pub(super) key: String,
     pub(super) session: SessionRef,
     /// The agent the session runs (what its command is in, and whether an
@@ -395,8 +402,12 @@ pub(super) struct Entry {
     /// A try had no answer: it may have been written (the same key keeps
     /// it from being written twice).
     uncertain: bool,
-    /// Why the last try wrote nothing, while it is tried again.
+    /// Why the last try wrote nothing (or was refused as busy), while it is
+    /// tried again.
     retrying: Option<String>,
+    /// Queued, refused as busy: sent again once the agent is done (see
+    /// the [module](self), Busy). Not kept by the store.
+    waiting: bool,
     /// A cancel waiting for the call that is out (`sending`).
     cancel: Option<Reply>,
     /// It was sent although cancelled.
@@ -461,7 +472,7 @@ pub struct OutboxEntryData {
 /// An entry of `$.session.outbox`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct OutboxItemData {
-    /// Its key, for `cancel_outbox` and `retry_outbox`.
+    /// Its key, for `cancel_outbox`.
     key: String,
     /// prompt or answer (to a dialog).
     kind: &'static str,
@@ -480,9 +491,6 @@ pub struct OutboxItemData {
     /// `cancel_outbox` applies (queued, sending without a cancel pending,
     /// failed).
     can_cancel: bool,
-    /// `retry_outbox` applies (failed, and the session still takes
-    /// entries).
-    can_retry: bool,
 }
 
 /// The JSON line of `rpc` as `babysit send` takes it (babysit adds the
@@ -690,6 +698,7 @@ impl Engine {
             state: EntryState::Queued,
             uncertain: false,
             retrying: None,
+            waiting: false,
             cancel: None,
             uncancelled: false,
         });
@@ -749,6 +758,8 @@ impl Engine {
     pub(super) fn outbox_resync(&mut self, session: &SessionRef) {
         self.outbox_left(session);
         self.expect_prompt_responses(session);
+        // The agent may have said meanwhile that it is no longer busy.
+        self.stop_waiting(session);
     }
 
     /// The rows changed (or `session`'s driver says it exited): entries of
@@ -913,7 +924,7 @@ impl Engine {
     }
 
     /// Entry `i` failed: a cancel waiting for it is answered (see
-    /// [`Self::cancel_settled`]), and a dialog it answered can be answered
+    /// [`Self::cancelled`]), and a dialog it answered can be answered
     /// again.
     fn set_failed(&mut self, i: usize, error: String, maybe: bool) {
         let e = &mut self.outbox.entries[i];
@@ -924,7 +935,7 @@ impl Engine {
             self.answering.remove(&id);
         }
         if let Some(reply) = self.outbox.entries[i].cancel.take() {
-            self.cancel_settled(i, reply);
+            self.cancelled(i, reply);
         }
     }
 
@@ -999,7 +1010,7 @@ impl Engine {
                     )
             })?;
             let e = &self.outbox.entries[i];
-            if e.state != EntryState::Queued {
+            if e.state != EntryState::Queued || e.waiting {
                 return None;
             }
             if let Some(why) = self.answer_refused(e) {
@@ -1063,7 +1074,7 @@ impl Engine {
                 // Nothing was written.
                 self.outbox.entries[i].state = EntryState::Queued;
                 if let Some(reply) = self.outbox.entries[i].cancel.take() {
-                    self.cancel_settled(i, reply);
+                    self.cancelled(i, reply);
                 }
             }
             self.pump_live(session);
@@ -1105,7 +1116,7 @@ impl Engine {
 
     /// Entry `i`'s try wrote nothing (or, `uncertain`, had no answer): it
     /// is tried again with the same key, unless a cancel waits for it (see
-    /// [`Self::cancel_settled`]) or its session is gone. True when it is
+    /// [`Self::cancelled`]) or its session is gone. True when it is
     /// tried again.
     fn unwritten(&mut self, i: usize, error: String, uncertain: bool) -> bool {
         let e = &mut self.outbox.entries[i];
@@ -1113,7 +1124,7 @@ impl Engine {
         e.state = EntryState::Queued;
         e.retrying = Some(error);
         if let Some(reply) = e.cancel.take() {
-            self.cancel_settled(i, reply);
+            self.cancelled(i, reply);
             return false;
         }
         true
@@ -1159,33 +1170,25 @@ impl Engine {
         self.mark();
     }
 
-    /// A cancel waited for the call that was out for entry `i`, which did
-    /// not write it (or failed): honoured when the entry was certainly not
-    /// written, else (it may have been, see [`Entry::may_be_sent`]) it is
-    /// kept, failed (see [`Self::keep_maybe_sent`]).
-    fn cancel_settled(&mut self, i: usize, reply: Reply) {
-        if self.outbox.entries[i].may_be_sent() {
-            self.keep_maybe_sent(i, reply);
-        } else {
-            self.cancelled(i, reply);
-        }
-    }
-
-    /// Cancels entry `i`, which was certainly not written: it leaves the
-    /// outbox and `reply` gets its text for the composer (a prompt's; none
-    /// for a dialog answer, whose dialog can be answered again).
+    /// Cancels entry `i`, which is not written: it leaves the outbox and
+    /// `reply` gets its text for the composer (a prompt's; none for a
+    /// dialog answer, whose dialog can be answered again). One that may
+    /// have been written anyway (see [`Entry::may_be_sent`]) says so in a
+    /// warning notice: the agent may still take it.
     fn cancelled(&mut self, i: usize, reply: Reply) {
         let e = self.remove_entry(i);
+        if e.may_be_sent() {
+            let what = match e.kind {
+                EntryKind::Prompt => "The cancelled message",
+                EntryKind::Answer { .. } => "The cancelled dialog answer",
+            };
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{what} may have been sent already: a try had no clear answer"),
+            );
+        }
         let text = (e.kind == EntryKind::Prompt).then_some(e.text);
         self.done(reply, Ok(json!({ "text": text })));
-    }
-
-    /// Dismisses failed entry `i`, which may have been written: it leaves
-    /// the outbox, its text with it (the composer does not get it back:
-    /// it may have been sent).
-    fn dismissed(&mut self, i: usize, reply: Reply) {
-        self.remove_entry(i);
-        self.done(reply, Ok(json!({ "text": null })));
     }
 
     /// Takes entry `i` out of the outbox (a dialog it answered can be
@@ -1200,26 +1203,9 @@ impl Engine {
         e
     }
 
-    /// A cancel of entry `i`, which may have been written: it is not sent
-    /// again, but is not shown as cancelled either. It stays, failed (as
-    /// it failed already, or saying that it may have been sent), with its
-    /// text, and `reply` says that it was not cancelled. Cancelled again,
-    /// it is dismissed (see [`Self::cancel_outbox`]).
-    fn keep_maybe_sent(&mut self, i: usize, reply: Reply) {
-        if !matches!(self.outbox.entries[i].state, EntryState::Failed { .. }) {
-            let why = "may have been sent: cancelled after a try that had no answer";
-            self.set_failed(i, why.into(), false);
-        }
-        let session = self.outbox.entries[i].session.clone();
-        self.mark();
-        self.pump_outbox(&session);
-        self.done(reply, Err(MAYBE_SENT.into()));
-    }
-
     /// `cancel_outbox`: cancels entry `key` of `session`, open or not (see
-    /// the [module](self), Cancel): one certainly not written at once; one
-    /// that may have been is kept, failed ([`Self::keep_maybe_sent`]), and
-    /// dismissed once failed; one being sent once its call answers.
+    /// the [module](self), Cancel): a queued or failed one at once, one
+    /// being sent once its call answers.
     pub(super) fn cancel_outbox(&mut self, session: &SessionRef, key: &str, reply: Reply) {
         let Some(i) = self
             .outbox
@@ -1230,8 +1216,6 @@ impl Engine {
         };
         let e = &self.outbox.entries[i];
         match e.state {
-            EntryState::Queued if e.may_be_sent() => self.keep_maybe_sent(i, reply),
-            EntryState::Failed { .. } if e.may_be_sent() => self.dismissed(i, reply),
             EntryState::Queued | EntryState::Failed { .. } => self.cancelled(i, reply),
             EntryState::Sending if e.cancel.is_some() => {
                 self.done(reply, Err("cancel_outbox: a cancel waits already".into()))
@@ -1247,86 +1231,84 @@ impl Engine {
         }
     }
 
-    /// Why entry `e` can no longer be sent: its session ended or started
-    /// again (this run's row says so), its host is no longer followed, or
-    /// its host's complete list does not have its session.
-    fn entry_gone(&self, e: &Entry) -> Option<String> {
-        if let Some(why) = self
-            .list
-            .live_row(&e.session)
-            .and_then(|row| row_gone(row, &e.started_at))
-        {
-            return Some(why);
-        }
-        if self.list.host_untracked(&e.session.host) {
-            return Some(untracked(&e.session.host));
-        }
-        self.absent_from_list(&e.session, e.started_at.is_some())
-            .then(|| NOT_FOUND.to_owned())
-    }
-
-    /// `retry_outbox`: sends failed entry `key` of `session`, open or not,
-    /// again, with a new key (and a prompt with a new command id); after a
-    /// partial send, a newline first ends the line it may have torn.
-    pub(super) fn retry_outbox(&mut self, session: &SessionRef, key: &str, reply: Reply) {
-        let Some(i) = self
-            .outbox
-            .find(key)
-            .filter(|&i| self.outbox.entries[i].session == *session)
-        else {
-            return self.done(reply, Err(format!("retry_outbox: no message {key}")));
-        };
-        if !matches!(self.outbox.entries[i].state, EntryState::Failed { .. }) {
-            return self.done(
-                reply,
-                Err("retry_outbox: only a failed message is sent again".into()),
-            );
-        }
-        // (Its guard needs a failed entry, and a session taking entries.)
-        if let Some(why) = self.entry_gone(&self.outbox.entries[i]) {
-            return self.done(reply, Err(format!("retry_outbox: {why}")));
+    /// Entry `i`, a prompt the agent refused as busy, waits to be sent
+    /// again (see the [module](self), Busy): with a new key and command id,
+    /// until the agent says it is done, its connection starts over, or
+    /// [`BUSY_MAX`] passed.
+    fn wait_until_idle(&mut self, i: usize, why: String) {
+        // Refused before babysit answered the cancelled send: nothing of
+        // it stays.
+        if let Some(reply) = self.outbox.entries[i].cancel.take() {
+            return self.cancelled(i, reply);
         }
         let new = self.outbox.new_key();
-        // A prompt is encoded again, with its new command id, in the
-        // format of the entry's agent (the open session's, when it is
-        // open).
-        let prompt = match &self.outbox.entries[i].kind {
-            EntryKind::Prompt => {
-                let e = &self.outbox.entries[i];
-                let cmd = AgentCommand::Prompt {
-                    text: &e.text,
-                    steer: e.agent.capabilities().steer,
-                };
-                match e.agent.encode(cmd, Some(&new)) {
-                    Ok(e) => Some(e.value),
-                    Err(crate::agent::Unsupported(why)) => {
-                        return self.done(reply, Err(format!("retry_outbox: {why}: not sent")));
-                    }
-                }
+        let e = &self.outbox.entries[i];
+        let cmd = AgentCommand::Prompt {
+            text: &e.text,
+            steer: e.agent.capabilities().steer,
+        };
+        let rpc = match e.agent.encode(cmd, Some(&new)) {
+            Ok(encoded) => encoded.value,
+            Err(crate::agent::Unsupported(err)) => {
+                return self.set_failed(i, format!("{why} (not sent again: {err})"), false);
             }
-            EntryKind::Answer { .. } => None,
         };
         let e = &mut self.outbox.entries[i];
         e.key = new.clone();
+        e.rpc = rpc;
         e.state = EntryState::Queued;
         e.uncertain = false;
-        e.retrying = None;
-        e.uncancelled = false;
+        e.retrying = Some(why);
+        e.waiting = true;
         let session = e.session.clone();
-        match e.kind.clone() {
-            EntryKind::Prompt => {
-                if let Some(rpc) = prompt {
-                    e.rpc = rpc;
-                }
-                self.expect_responses(&session, std::slice::from_ref(&new));
+        self.expect_responses(&session, std::slice::from_ref(&new));
+        // A busy state that ends without a word (a branch summary).
+        self.spawn_task(|weak| async move {
+            let wake = match weak.upgrade() {
+                Some(e) => e.borrow().wake.clone(),
+                None => return,
+            };
+            let mut left = BUSY_MAX;
+            // The wake cuts a pause short; the rest is waited out.
+            while !left.is_zero() {
+                let start = std::time::Instant::now();
+                wake.sleep(left).await;
+                left = left.saturating_sub(start.elapsed());
             }
-            EntryKind::Answer { request_id } => {
-                self.answering.insert(request_id);
+            let Some(e) = weak.upgrade() else { return };
+            let mut e = e.borrow_mut();
+            if let Some(i) = e.outbox.find(&new)
+                && e.outbox.entries[i].waiting
+            {
+                e.outbox.entries[i].waiting = false;
+                e.pump_outbox(&session);
+                e.mark();
+            }
+        })
+        .detach();
+        self.store_touched();
+    }
+
+    /// The agent of `session` says it is no longer busy: its entries that
+    /// wait for that are sent.
+    pub(super) fn outbox_idle_again(&mut self, session: &SessionRef) {
+        self.stop_waiting(session);
+    }
+
+    /// `session`'s entries that wait for their agent to be done (see the
+    /// [module](self), Busy) are sent.
+    fn stop_waiting(&mut self, session: &SessionRef) {
+        let mut any = false;
+        for e in &mut self.outbox.entries {
+            if e.session == *session && e.waiting {
+                e.waiting = false;
+                any = true;
             }
         }
-        self.pump_outbox(&session);
-        self.mark();
-        self.done(reply, Ok(json!({})));
+        if any {
+            self.pump_outbox(session);
+            self.mark();
+        }
     }
 
     /// An answer the open session's driver read: one to an entry's prompt
@@ -1365,10 +1347,15 @@ impl Engine {
             let why = resp.error.clone().unwrap_or_else(|| "failed".into());
             let agent = self.conn(&session).map(|o| o.conn.class.label());
             let agent = agent.unwrap_or("the agent");
+            let why = format!("{agent} refused it: {why}");
             // The agent read it and took nothing: whatever a try without
             // an answer did, a cancel takes it back now.
             self.outbox.entries[i].uncertain = false;
-            self.set_failed(i, format!("{agent} refused it: {why}"), false);
+            if resp.busy && self.outbox.entries[i].kind == EntryKind::Prompt {
+                self.wait_until_idle(i, why);
+            } else {
+                self.set_failed(i, why, false);
+            }
         }
         self.pump_outbox(&session);
         self.mark();
@@ -1405,7 +1392,8 @@ impl Engine {
             else {
                 return;
             };
-            if self.outbox.entries[i].state != EntryState::Queued {
+            if self.outbox.entries[i].state != EntryState::Queued || self.outbox.entries[i].waiting
+            {
                 return;
             }
             if let Some(why) = self.answer_refused(&self.outbox.entries[i]) {
@@ -1478,12 +1466,6 @@ impl Engine {
         let open = conn.is_some();
         let unkeyed = self.outbox.unkeyed.contains(&e.session);
         let live = conn.is_some_and(|o| o.conn.is_live());
-        // It can be sent again: its connection takes entries, or the row
-        // of a session that is not connected says it does.
-        let usable = match conn {
-            Some(o) => self.takes_outbox(o, false),
-            None => self.row_refusal(&e.session).is_none(),
-        };
         let (state, state_text) = match &e.state {
             EntryState::Queued if unkeyed && !open => (
                 "queued",
@@ -1493,6 +1475,7 @@ impl Engine {
                 ("queued", "waiting for the connection".to_owned())
             }
             EntryState::Queued => match &e.retrying {
+                Some(why) if e.waiting => ("queued", format!("waiting to send again ({why})")),
                 Some(why) => ("queued", format!("waiting to send (last try: {why})")),
                 None => ("queued", "waiting to send".to_owned()),
             },
@@ -1524,9 +1507,6 @@ impl Engine {
                 EntryState::Sending => e.cancel.is_none(),
                 EntryState::Written => false,
             },
-            can_retry: usable
-                && matches!(e.state, EntryState::Failed { .. })
-                && self.entry_gone(e).is_none(),
         }
     }
 }

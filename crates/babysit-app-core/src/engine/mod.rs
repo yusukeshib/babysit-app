@@ -643,9 +643,6 @@ impl Engine {
             Action::CancelOutbox { host, id, key } => {
                 return self.cancel_outbox(&SessionRef::new(host, id), &key, reply);
             }
-            Action::RetryOutbox { host, id, key } => {
-                return self.retry_outbox(&SessionRef::new(host, id), &key, reply);
-            }
             Action::OpenSession { host, id } => {
                 self.open_session(SessionRef::new(host, id));
                 Ok(())

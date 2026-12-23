@@ -2390,7 +2390,6 @@ mod tests {
                 "hide_host",
                 "open_session",
                 "rename_host",
-                "retry_outbox",
                 "set_model",
                 "set_thinking",
                 "show_host",
@@ -2406,7 +2405,7 @@ mod tests {
                 {"label": "{{ item.label }}", "for_each": "$.filter.host_items", "action": "set_thinking"}
             ]},
             {"id": "o", "type": "for_each", "items": "$.session.outbox", "children": [
-                {"id": "ob", "type": "button", "label": "x", "action": "retry_outbox"}
+                {"id": "ob", "type": "button", "label": "x", "action": "cancel_outbox"}
             ]}
         ]}, "templates": [
             {"name": "host", "match": {"kind": "host"}, "layout": {"id": "b", "type": "button", "label": "b", "action": "hide_host"}},
