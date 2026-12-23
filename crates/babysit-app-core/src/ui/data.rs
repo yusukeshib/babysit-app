@@ -147,7 +147,7 @@ pub struct DataModel {
     /// decides it from its state alone: an action it allows may still be
     /// refused for its arguments (a model not offered, another session
     /// than the open one). Window-only actions (sheets, text size, ...)
-    /// are not here. `send_prompt`, `cancel_outbox` and `retry_outbox`
+    /// are not here. `send_prompt` and `cancel_outbox`
     /// say it of the open session only: named another session, they are
     /// decided by that session's list row instead, whatever these say.
     actions: crate::engine::ActionsData,

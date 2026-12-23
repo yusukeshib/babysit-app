@@ -138,7 +138,7 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
 
 Every action on a session (`send_prompt`, `abort`, `dequeue`,
 `set_model`, `set_thinking`, `send_rpc`, `answer_dialog`,
-`cancel_outbox`, `retry_outbox`; `rename_session` and `stop_session`
+`cancel_outbox`; `rename_session` and `stop_session`
 always did) and every read (`state` and `subscribe` with `session`)
 takes any session, shown or not. Agents should always name the session:
 then a call's result does not depend on what the human has open.
@@ -174,8 +174,8 @@ then a call's result does not depend on what the human has open.
   display's).
 - `$.outbox` lists every session's outbox entries, in the order they
   were queued, each with `host` and `id` besides the fields of
-  `$.session.outbox` (`key`, `kind`, `state`, `text`, `can_cancel`,
-  `can_retry`, ...). It is built only for clients that read it: the
+  `$.session.outbox` (`key`, `kind`, `state`, `text`,
+  `can_cancel`, ...). It is built only for clients that read it: the
   socket's clients get it (as every field) unless their `uses` leave it
   out (`{"outbox": false}`); the window's definition does not read it.
 

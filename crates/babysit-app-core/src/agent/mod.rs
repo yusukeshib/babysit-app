@@ -278,6 +278,10 @@ pub struct CommandResponse {
     pub success: bool,
     pub error: Option<String>,
     pub data: Option<Value>,
+    /// Refused only for now: the agent is busy with something that ends
+    /// on its own and says so ([`LineFacts::idle_again`]); pi's refusal of
+    /// a prompt while it compacts. The outbox sends such a prompt again.
+    pub busy: bool,
 }
 
 /// What a raw command in the agent's format is (see [`AgentId::describe`]),
@@ -327,6 +331,10 @@ pub struct LineFacts {
     pub response: Option<CommandResponse>,
     /// A run settled: what was asked in it no longer waits.
     pub run_settled: bool,
+    /// What made the agent refuse commands as busy
+    /// ([`CommandResponse::busy`]) ended: pi's `compaction_end` (also of
+    /// a compaction that failed or was aborted).
+    pub idle_again: bool,
 }
 
 /// A line parsed in its agent's format, once ([`AgentId::parse`]).

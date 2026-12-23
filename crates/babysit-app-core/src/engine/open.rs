@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use super::cache::Cached;
 use super::mirror::{self, Mirrored, Recorder, Source};
+use super::outbox::OutboxNews;
 use super::stale::Seen;
 use super::{Engine, Reply, now_secs};
 use crate::agent::{
@@ -1391,8 +1392,9 @@ impl Engine {
             ..
         } = open;
         let mut waiting_changed = false;
-        // Responses to the outbox's prompts are looked for after the batch.
-        let mut responses = Vec::new();
+        // Responses to the outbox's prompts, and the agent saying it is
+        // no longer busy, in their order: looked at after the batch.
+        let mut outbox_news = Vec::new();
         // The model settings to ask for after the batch (see
         // `Self::ask_model_settings`): `Some(true)` with the options.
         let mut ask_settings: Option<bool> = None;
@@ -1521,7 +1523,17 @@ impl Engine {
                 if let Some(tx) = resp.id.as_ref().and_then(|id| awaiting.remove(id)) {
                     let _ = tx.send(resp.clone());
                 }
-                responses.push(resp.clone());
+                outbox_news.push(OutboxNews::Response(resp.clone()));
+            }
+            if let Some((
+                _,
+                LineFacts {
+                    idle_again: true, ..
+                },
+            )) = &line
+                && conn.control
+            {
+                outbox_news.push(OutboxNews::IdleAgain);
             }
             // This process changed the model or the effort: what is in use
             // now is asked for (the answer to the change does not say).
@@ -1717,8 +1729,11 @@ impl Engine {
         // The outbox: responses to its prompts, the session's end, a start
         // over from a window (which may start after the responses to what
         // it wrote), and a live attachment for a session it writes over it.
-        for resp in &responses {
-            self.outbox_response(target, resp);
+        for news in &outbox_news {
+            match news {
+                OutboxNews::Response(resp) => self.outbox_response(target, resp),
+                OutboxNews::IdleAgain => self.outbox_idle_again(target),
+            }
         }
         for u in updates {
             match u {

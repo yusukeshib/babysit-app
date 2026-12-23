@@ -139,6 +139,7 @@ pub fn facts(line: &Line, controlled: bool) -> LineFacts {
             keep,
             response: None,
             run_settled: false,
+            idle_again: false,
         };
     };
     let response = match &r.kind {
@@ -149,6 +150,9 @@ pub fn facts(line: &Line, controlled: bool) -> LineFacts {
         keep,
         response,
         run_settled: matches!(r.kind, Kind::AgentSettled { .. }),
+        // pi clears its compaction state before it says this, also after
+        // a compaction that failed or was aborted: a prompt is taken now.
+        idle_again: r.raw.get("type").and_then(Value::as_str) == Some("compaction_end"),
     }
 }
 
@@ -183,7 +187,16 @@ fn response(r: &Response) -> CommandResponse {
         success: r.success,
         error: r.error.clone(),
         data: r.data.clone(),
+        busy: !r.success && r.error.as_deref().is_some_and(is_busy_error),
     }
+}
+
+/// Whether pi refused a prompt only because a compaction (or a branch
+/// summary) is in progress: `Cannot submit a prompt while compaction is in
+/// progress. Wait for compaction to finish and retry.` (pi 1.10). Its
+/// text is the only sign; a wording pi changes fails the prompt instead.
+fn is_busy_error(error: &str) -> bool {
+    error.contains("while compaction is in progress")
 }
 
 /// The steering and follow-up texts a `clear_queue` took, from its
@@ -332,6 +345,30 @@ mod tests {
         );
         assert_eq!(facts(resp, false).response, None);
         assert!(facts(json!({"type": "agent_settled"}), false).run_settled);
+        // A refusal while pi compacts is busy, others are not; any
+        // compaction_end says it is over.
+        let refused = |error: &str| {
+            facts(
+                json!({"type": "response", "id": "p", "command": "prompt",
+                    "success": false, "error": error}),
+                true,
+            )
+            .response
+            .expect("a response")
+            .busy
+        };
+        assert!(refused(
+            "Cannot submit a prompt while compaction is in progress. Wait for \
+             compaction to finish and retry."
+        ));
+        assert!(!refused("No model selected"));
+        for end in [
+            json!({"type": "compaction_end", "reason": "manual", "aborted": false}),
+            json!({"type": "compaction_end", "reason": "manual", "aborted": true}),
+        ] {
+            assert!(facts(end, false).idle_again);
+        }
+        assert!(!facts(json!({"type": "compaction_start"}), false).idle_again);
         // The omitted records go; every other is kept.
         assert_eq!(facts(json!({"type": "turn_end"}), false).keep, Keep::Skip);
         assert_eq!(facts(json!({"type": "agent_end"}), false).keep, Keep::Skip);

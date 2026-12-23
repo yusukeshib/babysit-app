@@ -247,12 +247,6 @@ pub enum OutboxCommand {
         #[command(flatten)]
         session: SessionArg,
     },
-    /// Send failed entry KEY again.
-    Retry {
-        key: String,
-        #[command(flatten)]
-        session: SessionArg,
-    },
 }
 
 #[derive(Args, Debug)]
@@ -608,10 +602,6 @@ fn plan(
             OutboxCommand::Cancel { key, session } => {
                 let (host, id) = target(state, &session)?;
                 action("cancel_outbox", json!({"host": host, "id": id, "key": key}))
-            }
-            OutboxCommand::Retry { key, session } => {
-                let (host, id) = target(state, &session)?;
-                action("retry_outbox", json!({"host": host, "id": id, "key": key}))
             }
         },
         Shortcut::Filter { command } => match command {
@@ -1398,8 +1388,8 @@ mod tests {
                 json!({"name": "cancel_outbox", "host": "local", "id": "s1", "key": "k1"}),
             ),
             (
-                &["outbox", "retry", "k1", "--session", "local/s2"],
-                json!({"name": "retry_outbox", "host": "local", "id": "s2", "key": "k1"}),
+                &["outbox", "cancel", "k1", "--session", "local/s2"],
+                json!({"name": "cancel_outbox", "host": "local", "id": "s2", "key": "k1"}),
             ),
             (
                 &["filter", "set", "kinds", "agent,process"],

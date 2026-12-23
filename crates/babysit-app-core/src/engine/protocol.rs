@@ -93,8 +93,7 @@ pub enum Method {
 /// ones).
 ///
 /// Actions on a session (`send_prompt`, `abort`, `dequeue`, `send_rpc`,
-/// `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`,
-/// `retry_outbox`) name it with `host` and `id`, shown or not: the engine
+/// `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`) name it with `host` and `id`, shown or not: the engine
 /// runs them against that session's connection, made in the background
 /// when it is not shown, with the same guard and handler (see
 /// [`Action::session_target`]). Nothing is shown, and what the human sees
@@ -256,19 +255,11 @@ pub enum Action {
     /// (`$.session.outbox`, `$.outbox`):
     /// a queued or failed one at once, offline too; the reply holds the
     /// prompt's `text` for the client's composer (`null` for a dialog
-    /// answer). One being sent is cancelled only if that send wrote
+    /// answer), and a warning notice says when it may have been sent
+    /// already. One being sent is cancelled only if that send wrote
     /// nothing; otherwise it was sent and the reply is an error saying it
     /// could not be cancelled. Written to pi already: an error.
     CancelOutbox {
-        host: String,
-        id: String,
-        key: String,
-    },
-    /// Send failed outbox entry `key` of session `host`/`id`, open or not,
-    /// again, with a new key (after a partial send, a newline first ends
-    /// the line it may have torn). For a session that is not open, as
-    /// [`Action::SendPrompt`] checks its row.
-    RetryOutbox {
         host: String,
         id: String,
         key: String,
@@ -510,8 +501,7 @@ impl Action {
             | Action::SetThinking { host, id, .. }
             | Action::AnswerDialog { host, id, .. }
             | Action::SendPrompt { host, id, .. }
-            | Action::CancelOutbox { host, id, .. }
-            | Action::RetryOutbox { host, id, .. } => Some((host, id)),
+            | Action::CancelOutbox { host, id, .. } => Some((host, id)),
             _ => None,
         }
     }
@@ -818,14 +808,6 @@ mod tests {
             (
                 json!({"name": "cancel_outbox", "host": "local", "id": "x", "key": "k"}),
                 Action::CancelOutbox {
-                    host: "local".into(),
-                    id: "x".into(),
-                    key: "k".into(),
-                },
-            ),
-            (
-                json!({"name": "retry_outbox", "host": "local", "id": "x", "key": "k"}),
-                Action::RetryOutbox {
                     host: "local".into(),
                     id: "x".into(),
                     key: "k".into(),

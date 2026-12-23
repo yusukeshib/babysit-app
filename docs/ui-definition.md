@@ -616,7 +616,7 @@ refused.
   `send_prompt`, `abort`, `dequeue`, `send_rpc`, `set_model` and
   `set_thinking` (an option of `$.current.model_settings`: its `value`,
   by default the item's), `answer_dialog`,
-  `cancel_outbox` and `retry_outbox` (an entry of `$.session.outbox`,
+  `cancel_outbox` (an entry of `$.session.outbox`,
   by its `key`, by default the item's), `open_session`,
   `open_adjacent_session`, `new_session`,
   `stop_session`, `cancel_stop`, `rename_session`, `set_filter`, `toggle_filter`,
@@ -725,7 +725,7 @@ refused.
   of the template item, in `layout` or in a template whose items have
   no such key: `open_session`'s `session` (the item's `id`),
   `answer_dialog`'s `request_id`, `set_model` / `set_thinking`'s
-  `value`, `cancel_outbox` / `retry_outbox` / `dismiss_toast`'s `key`,
+  `value`, `cancel_outbox` / `dismiss_toast`'s `key`,
   `toggle_host`'s `value` (the item's `host`), `toggle_group`'s `value`
   (the item's `group`), and the `host` of
   `rename_host`, `begin_rename_host`, `hide_host` and `show_host`; the
@@ -747,7 +747,7 @@ refused.
   `set_model`'s `value`, ...) that is given but interpolates to nothing
   is such a rejection: the action never falls back to the default then
   (a confirmed Stop whose pending session is gone stops nothing). `send_prompt`, `abort`, `dequeue`,
-  `send_rpc`, `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`, `retry_outbox`,
+  `send_rpc`, `set_model`, `set_thinking`, `answer_dialog`, `cancel_outbox`,
   `set_view` and `load_earlier` act on the session the window
   shows open (from the engine's session header): the window adds it, and
   the engine refuses the action when another session is open by then,
@@ -776,12 +776,10 @@ refused.
   after it stays, and text edited otherwise is left as it is; a refused
   prompt's text stays. `cancel_outbox` puts a cancelled prompt's text
   back in the composer, before its text (an answer has none); one that
-  came too late (the entry was sent) is shown in a toast, and so is one
-  of an entry that may have been sent already (a try had no answer, or
-  part of it may have been written): such an entry is not cancelled but
-  stays, failed, saying that it may have been sent, and is not sent
-  again; its text does not go back to the composer (Copy and Retry take
-  it from the entry), and `cancel_outbox` on it then removes it. `abort` interrupts
+  came too late (the entry was sent) is shown in a toast. An entry that
+  may have been sent already (a try had no answer, or part of it may
+  have been written) is cancelled the same way, its text back in the
+  composer, and a warning toast says that it may have been sent. `abort` interrupts
   as pi's Esc does (`clear_queue`, then `abort`) and `dequeue` only
   takes the queue (`clear_queue`); the texts taken go back to the textarea that ran the action (one of whose `keys`
   it is), else to the composer (the first `autofocus` textarea), before
@@ -844,12 +842,13 @@ refused.
   answers on their way to it, in order, each with `key`, `kind`
   (`prompt`, `answer`), `text`, `state` (`queued`, `sending`, `sent`:
   written to pi and not accepted yet, `failed`) with a boolean per
-  state, `state_text` (e.g. `waiting to send`, `sending…`, or why it
-  failed), `can_cancel` and `can_retry`; one leaves when pi accepts it,
+  state, `state_text` (e.g. `waiting to send`, `sending…`, `waiting to
+  send again (pi refused it: …)` for a prompt pi refused while it
+  compacts, which goes again on its own, or why it failed) and
+  `can_cancel`; one leaves when pi accepts it,
   and pi's own user message replaces it (a Claude session's once it is
   written: Claude answers no message by an id). The default definition lists
-  them above the composer, with Retry, Copy (a failed entry's text,
-  `copy_text`) and Cancel;
+  them above the composer, with Cancel;
   `$.session.stale_text` says how old its transcript is while
   its connection does not work after it worked, e.g. `updated 3 min ago`,
   empty otherwise and under a minute old; `$.session.status_text` says how the connection is

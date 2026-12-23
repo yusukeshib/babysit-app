@@ -33,8 +33,7 @@ pub(super) enum Then {
         dequeue: bool,
     },
     /// Put the text of a cancelled outbox entry (`cancel_outbox`'s `text`,
-    /// none for a dialog answer or a dismissed entry that may have been
-    /// sent) back in the composer.
+    /// none for a dialog answer) back in the composer.
     RestoreCancelled {
         composer: Option<Entity<TextareaState>>,
     },

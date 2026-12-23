@@ -401,19 +401,12 @@ pub enum ActionSpec {
     /// a prompt's text goes back to the composer (before its text). One
     /// being sent is cancelled only if that send wrote nothing; otherwise
     /// a notice says it could not be. One that may have been sent already
-    /// (a try had no answer, or part of it may have been written) is not
-    /// cancelled: it stays, failed, saying so, its text not given back (a
-    /// notice says it), and cancelling it then removes it.
+    /// (a try had no answer, or part of it may have been written) is
+    /// cancelled the same way, and a warning notice says it may have been
+    /// sent. It is the only action on a failed entry.
     CancelOutbox {
         /// The entry's key. Default: the template item's `key` (an entry of
         /// `$.session.outbox`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        key: Option<Text>,
-    },
-    /// Send a failed entry of the open session's outbox again (its
-    /// `can_retry`).
-    RetryOutbox {
-        /// The entry's key. Default: the template item's `key`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Text>,
     },
@@ -1006,7 +999,6 @@ impl ActionSpec {
             ActionSpec::SetThinking { .. } => "set_thinking",
             ActionSpec::AnswerDialog { .. } => "answer_dialog",
             ActionSpec::CancelOutbox { .. } => "cancel_outbox",
-            ActionSpec::RetryOutbox { .. } => "retry_outbox",
             ActionSpec::SetFilter { .. } => "set_filter",
             ActionSpec::ToggleFilter { .. } => "toggle_filter",
             ActionSpec::ResetFilter { .. } => "reset_filter",
@@ -1071,9 +1063,7 @@ impl ActionSpec {
             | A::UnbookmarkSession { session, .. } => ("session", "id", session, true),
             A::AnswerDialog { request_id, .. } => ("request_id", "request_id", request_id, false),
             A::SetModel { value } | A::SetThinking { value } => ("value", "value", value, false),
-            A::CancelOutbox { key } | A::RetryOutbox { key } | A::DismissToast { key } => {
-                ("key", "key", key, false)
-            }
+            A::CancelOutbox { key } | A::DismissToast { key } => ("key", "key", key, false),
             A::ToggleHost { value } => ("value", "host", value, false),
             A::ToggleGroup { value } => ("value", "group", value, false),
             A::HideHost { host }
@@ -1266,7 +1256,6 @@ impl ActionSpec {
             A::SetThinking { .. } => K::SetThinking,
             A::AnswerDialog { .. } => K::AnswerDialog,
             A::CancelOutbox { .. } => K::CancelOutbox,
-            A::RetryOutbox { .. } => K::RetryOutbox,
             A::SetFilter { .. } => K::SetFilter,
             A::ToggleFilter { .. } => K::ToggleFilter,
             A::ResetFilter {} => K::ResetFilter,
@@ -1501,22 +1490,14 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                 answer,
             })
         }
-        ActionSpec::CancelOutbox { .. } | ActionSpec::RetryOutbox { .. } => {
+        ActionSpec::CancelOutbox { .. } => {
             let key = from_item("no `key` (needs one or an outbox item)")?;
             let s = open()?;
-            if matches!(spec, ActionSpec::CancelOutbox { .. }) {
-                Engine(Action::CancelOutbox {
-                    host: s.host,
-                    id: s.id,
-                    key,
-                })
-            } else {
-                Engine(Action::RetryOutbox {
-                    host: s.host,
-                    id: s.id,
-                    key,
-                })
-            }
+            Engine(Action::CancelOutbox {
+                host: s.host,
+                id: s.id,
+                key,
+            })
         }
         ActionSpec::OpenSession { host, .. } => {
             let s = target(spec, host, scope)?
@@ -1815,7 +1796,6 @@ mod tests {
                 "set_thinking",
                 "answer_dialog",
                 "cancel_outbox",
-                "retry_outbox",
                 "set_filter",
                 "toggle_filter",
                 "reset_filter",
@@ -2633,7 +2613,7 @@ mod tests {
             let err = resolve(&given, cx(scope.with_item(&item), Some(&current))).expect_err(name);
             assert_eq!(err, format!("{name}: `{}` is empty", d.arg));
         }
-        assert_eq!(seen, 18);
+        assert_eq!(seen, 17);
         // Not an item default, but no fallback when given empty either.
         let begin = with("begin_new_session", json!({"host": "{{ $.missing }}"})).unwrap();
         assert_eq!(
