@@ -1077,7 +1077,7 @@ fn a_local_link_in_a_remote_transcript_opens_on_that_host(cx: &mut TestAppContex
     assert_eq!(cx.opened_url(), None, "not handed to the system");
 }
 
-/// A click on a running child's row opens the child on its own host, as
+/// A click on a running child's id opens the child on its own host, as
 /// the list keys it: a child on this machine (`local`) of a session on
 /// another host opens here, not on the parent's host.
 #[gpui_kit::test]
@@ -1101,10 +1101,15 @@ fn a_child_row_opens_the_child_on_its_own_host(cx: &mut TestAppContext) {
     });
     redraw(cx, &view);
     let row = cx.update(|window, _| {
-        find(window, &[], &"child-0-child-row".into())
-            .expect("the child's row is drawn")
+        find(window, &[], &"child-0-child-id-text".into())
+            .expect("the child's id is drawn")
             .bounds()
     });
+    // Only the id is a link: the row beside it (its label) opens nothing.
+    let beside = gpui::point(row.left() - gpui::px(40.), row.center().y);
+    cx.simulate_click(beside, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(data(cx, &view)["session"]["id"], "lead");
     cx.simulate_click(row.center(), gpui_kit::Modifiers::none());
     settle(cx, &view, "sub on local", |v, _| {
         v.data()["session"]["host"] == "local" && v.data()["session"]["id"] == "sub"

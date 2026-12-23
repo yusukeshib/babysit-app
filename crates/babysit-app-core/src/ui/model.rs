@@ -521,6 +521,14 @@ pub struct TextProps {
     /// Empty: plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Run on a click, as a link (without a `url`, or with an empty one):
+    /// the text is in the accent color and a click runs the action and
+    /// does nothing else, as a `url` link's does. Inside a template the
+    /// action sees the template's `item` (e.g. `open_session` opens the
+    /// item's `host`/`id` as the list keys them, where a `babysit://open`
+    /// URL's `local` would mean the open session's host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionProp>,
     /// The path of a file on the open session's host, with `{{ path }}`
     /// interpolation (e.g. `{{ item.file }}`). When it is not empty, the Mac
     /// app downloads the file when the text is dragged out of the window
