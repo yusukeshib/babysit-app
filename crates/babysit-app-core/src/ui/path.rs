@@ -40,6 +40,8 @@ pub struct Scope<'a> {
     /// Overrides `$.input` (the live input values), so callers need not
     /// copy the whole data model to add them.
     pub input: Option<&'a Value>,
+    /// `$.drag`: the item dropped, while a `drop` action runs.
+    pub drag: Option<&'a Value>,
 }
 
 impl<'a> Scope<'a> {
@@ -48,6 +50,13 @@ impl<'a> Scope<'a> {
             data,
             item: None,
             input: None,
+            drag: None,
+        }
+    }
+    pub fn with_drag(self, drag: &'a Value) -> Self {
+        Self {
+            drag: Some(drag),
+            ..self
         }
     }
     pub fn with_input(self, input: &'a Value) -> Self {
@@ -113,10 +122,14 @@ impl Path {
     pub fn eval<'a>(&self, scope: Scope<'a>) -> &'a Value {
         let mut segments = self.segments.as_slice();
         let mut v = match self.root {
-            Root::Data => match (scope.input, segments.first()) {
-                (Some(input), Some(Segment::Key(k))) if k == "input" => {
+            Root::Data => match (scope.input, scope.drag, segments.first()) {
+                (Some(input), _, Some(Segment::Key(k))) if k == "input" => {
                     segments = &segments[1..];
                     input
+                }
+                (_, Some(drag), Some(Segment::Key(k))) if k == "drag" => {
+                    segments = &segments[1..];
+                    drag
                 }
                 _ => scope.data,
             },

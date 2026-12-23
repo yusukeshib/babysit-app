@@ -296,9 +296,8 @@ pub enum Action {
         value: SortBy,
     },
     /// Open or close the sidebar section of the type `group` (when
-    /// grouped by type), or the Bookmarked section (`bookmarked`). Saved
-    /// in the state file (`collapsed_groups`), apart from the hosts'
-    /// sections.
+    /// grouped by type). Saved in the state file (`collapsed_groups`),
+    /// apart from the hosts' sections.
     ToggleGroup {
         group: SessionGroup,
     },
@@ -330,15 +329,49 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
-    /// Bookmark session `host`/`id` (`bookmarked: true`) or remove its
-    /// bookmark: a bookmarked session is listed in the Bookmarked section
-    /// at the top of the sidebar instead of its own section, whatever the
-    /// filter shows, as long as babysit lists it. Saved in the state file (`bookmarks`); a session
-    /// already (not) bookmarked is left as it is.
-    BookmarkSession {
+    /// Add a user section named `label` (trimmed; an empty one is an
+    /// error) below the others at the top of the sidebar, and move
+    /// session `host`/`id` into it when given. Saved in the state file
+    /// (`sections`). Closes the Section sheet.
+    CreateSection {
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Rename user section `section` to `label` (trimmed; an empty one is
+    /// an error). Saved. Closes the Section sheet.
+    RenameSection {
+        section: String,
+        label: String,
+    },
+    /// Remove user section `section`: its sessions go back to their own
+    /// sections. Saved.
+    DeleteSection {
+        section: String,
+    },
+    /// Move user section `section` to the place of section `to` (the
+    /// sections between shift one toward where it came from: onto the
+    /// one above or below, it moves one up or down). Saved.
+    MoveSection {
+        section: String,
+        to: String,
+    },
+    /// Open or close user section `section`. Saved.
+    ToggleSection {
+        section: String,
+    },
+    /// Move session `host`/`id` into user section `section` (out of the
+    /// one it was in: a session is in one at most), or, with none, out of
+    /// every section. A session in a section is listed there at the top of
+    /// the sidebar instead of its own section, whatever the filter shows,
+    /// as long as babysit lists it. Saved in the state file (`sections`).
+    MoveToSection {
         host: String,
         id: String,
-        bookmarked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<String>,
     },
     /// Hide `host` while its list is not followed (Hide While Offline):
     /// its section, its rows, its entries in `$.filter.host_items` and
@@ -430,7 +463,20 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
-    /// Close the Rename sheet (a session's or a host's).
+    /// Open the Section sheet for a new user section
+    /// (`$.app.sheets.section`), which then takes session `host`/`id`
+    /// when given.
+    BeginNewSection {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Open the Section sheet to rename user section `section`.
+    BeginRenameSection {
+        section: String,
+    },
+    /// Close the Rename sheet (a session's, a host's or a section's).
     CancelRename,
     /// Open the Settings sheet (`$.app.sheets.settings`).
     ShowSettings,
@@ -941,7 +987,14 @@ mod tests {
             json!({"name": "check_for_updates"}),
             json!({"name": "apply_update"}),
             json!({"name": "dismiss_update"}),
-            json!({"name": "bookmark_session", "host": "local", "id": "x", "bookmarked": true}),
+            json!({"name": "create_section", "label": "Work"}),
+            json!({"name": "rename_section", "section": "s1", "label": "Work"}),
+            json!({"name": "delete_section", "section": "s1"}),
+            json!({"name": "move_section", "section": "s1", "to": "s2"}),
+            json!({"name": "toggle_section", "section": "s1"}),
+            json!({"name": "move_to_section", "host": "local", "id": "x", "section": "s1"}),
+            json!({"name": "begin_new_section"}),
+            json!({"name": "begin_rename_section", "section": "s1"}),
             json!({"name": "copy_text", "text": "x"}),
         ] {
             let a = action(json.clone());
@@ -1026,7 +1079,9 @@ mod tests {
             action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
             action(json!({"name": "hide_host", "host": "ts://h"})),
             action(json!({"name": "show_host", "host": "ts://h"})),
-            with("bookmark_session", json!({"bookmarked": true})),
+            action(json!({"name": "create_section", "label": "Work", "host": "local", "id": "x"})),
+            with("move_to_section", json!({"section": "s1"})),
+            action(json!({"name": "move_section", "section": "s1", "to": "s2"})),
             with("set_view", json!({"view": "log"})),
             with("load_earlier", json!({})),
         ];

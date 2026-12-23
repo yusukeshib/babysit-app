@@ -44,8 +44,8 @@ pub use uses::DataUses;
 /// The built-in default definition.
 pub const DEFAULT_DEFINITION: &str = include_str!("default.json");
 
-/// Top-level names under `$`. The engine builds all but `input` and
-/// `view`, which are the window's.
+/// Top-level names under `$`. The engine builds all but `input`,
+/// `view` and `drag`, which are the window's.
 pub const DATA_ROOTS: &[&str] = &[
     "actions",
     "session",
@@ -67,13 +67,14 @@ pub const DATA_ROOTS: &[&str] = &[
     "outbox",
     "app",
     "view",
+    "drag",
     "filter",
     "log",
     "screen",
 ];
 
 /// The keys of `$` only the window sets; the engine never builds them.
-pub const WINDOW_ROOTS: &[&str] = &["input", "view"];
+pub const WINDOW_ROOTS: &[&str] = &["input", "view", "drag"];
 
 /// Primitive types known to this build.
 pub const PRIMITIVES: &[&str] = &[

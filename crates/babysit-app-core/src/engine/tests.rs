@@ -2599,14 +2599,16 @@ fn adjacent_sessions_follow_the_sidebar_rows() {
     assert_eq!(open_ref(&deck.data()), before);
 }
 
-/// A bookmarked session is moved to the Bookmarked section at the top of
-/// the sidebar, however it is grouped and whatever the filter shows (an
-/// ended session too while Running Only would leave it out). The section shows only while it has a session, can be
-/// closed, the keyboard visits each session once, and the bookmarks are
-/// saved (Reset Filter keeps them) and loaded at the next start.
+/// User sections head the sidebar, in their order, however it is grouped
+/// and whatever the filter shows (an ended session too while Running Only
+/// would leave it out). An empty one shows too. A session is in one at
+/// most; the keyboard visits each session once; a section can be closed,
+/// renamed, moved and deleted (its sessions go back to their own
+/// sections); they are saved (Reset Filter keeps them) and loaded at the
+/// next start.
 #[test]
-fn bookmarked_sessions_head_the_sidebar() {
-    let path = scratch_state("bookmarks");
+fn user_sections_head_the_sidebar() {
+    let path = scratch_state("sections");
     let fake = Fake::all_kinds();
     let deck = Deck::with_state(&fake, Some(path.clone()));
     deck.show_all();
@@ -2619,31 +2621,60 @@ fn bookmarked_sessions_head_the_sidebar() {
             .collect()
     };
     let before = keys(&deck.data());
-    assert!(!before.iter().any(|k| k.starts_with("group:bookmarked")));
+    assert!(!before.iter().any(|k| k.starts_with("section:")));
 
-    // An ended process and a running agent.
-    deck.act(json!({"name": "bookmark_session", "host": "local", "id": "d1fd-7701ee", "bookmarked": true}))
-        .unwrap();
-    deck.act(json!({"name": "bookmark_session", "host": "local", "id": "worker-1-1b1802", "bookmarked": true}))
-        .unwrap();
-    // Again: left as it is.
-    deck.act(json!({"name": "bookmark_session", "host": "local", "id": "worker-1-1b1802", "bookmarked": true}))
+    // An empty name is refused.
+    assert!(
+        deck.act(json!({"name": "create_section", "label": "  "}))
+            .is_err()
+    );
+    // A section created with a session, an ended process; then an empty one.
+    deck.act(
+        json!({"name": "create_section", "label": " Work ", "host": "local", "id": "d1fd-7701ee"}),
+    )
+    .unwrap();
+    deck.act(json!({"name": "create_section", "label": "Later"}))
         .unwrap();
     let d = deck.data();
     let k = keys(&d);
-    assert_eq!(k[0], "group:bookmarked");
-    assert_eq!(d["sessions"][0]["label"], "Bookmarked");
-    assert_eq!(d["sessions"][0]["count"], 2);
+    assert_eq!(k[..3], ["section:s1", "local/d1fd-7701ee", "section:s2"]);
+    assert_eq!(d["sessions"][0]["label"], "Work");
+    assert_eq!(d["sessions"][0]["count"], 1);
     assert_eq!(d["sessions"][0]["first"], true);
-    assert_eq!(&k[1..3], ["local/d1fd-7701ee", "local/worker-1-1b1802"]);
-    // Moved: the other sections are as they were without them.
-    let rest: Vec<&String> = before.iter().filter(|b| !k[1..3].contains(b)).collect();
-    assert_eq!(k[3..].iter().collect::<Vec<_>>(), rest);
-    assert_eq!(k.iter().filter(|x| *x == "local/d1fd-7701ee").count(), 1);
-    assert_eq!(row(&d, "local", "d1fd-7701ee")["bookmarked"], true);
+    assert_eq!(d["sessions"][0]["next"], "s2");
+    assert_eq!(d["sessions"][2]["prev"], "s1");
+    assert_eq!(d["sessions"][2]["empty"], true);
+    let r = row(&d, "local", "d1fd-7701ee");
+    assert_eq!(r["section"], "s1");
+    assert_eq!(r["section_label"], "Work");
+    assert_eq!(r["section_choices"][0]["current"], true);
+    assert_eq!(r["section_choices"][1]["section"], "s2");
 
-    // The keyboard visits each session once, the bookmarked first (newest first, as
-    // the other sections).
+    // Moved into another section: out of the first (one at most).
+    deck.act(json!({"name": "move_to_section", "host": "local", "id": "worker-1-1b1802", "section": "s2"}))
+        .unwrap();
+    deck.act(
+        json!({"name": "move_to_section", "host": "local", "id": "d1fd-7701ee", "section": "s2"}),
+    )
+    .unwrap();
+    let d = deck.data();
+    let k = keys(&d);
+    assert_eq!(
+        k[..4],
+        [
+            "section:s1",
+            "section:s2",
+            "local/d1fd-7701ee",
+            "local/worker-1-1b1802"
+        ]
+    );
+    assert_eq!(d["sessions"][0]["empty"], true);
+    // Moved: the other sections are as they were without them.
+    let rest: Vec<&String> = before.iter().filter(|b| !k[2..4].contains(b)).collect();
+    assert_eq!(k[4..].iter().collect::<Vec<_>>(), rest);
+    assert_eq!(k.iter().filter(|x| *x == "local/d1fd-7701ee").count(), 1);
+
+    // The keyboard visits each session once, the sections' first.
     let rows = walk(&deck, "next");
     assert_eq!(
         rows[..2],
@@ -2658,11 +2689,10 @@ fn bookmarked_sessions_head_the_sidebar() {
     assert_eq!(unique.len(), rows.len());
 
     // Running Only leaves the ended process out of its own section, not
-    // out of the Bookmarked one; nor does any filter.
+    // out of a user one; nor does any filter.
     deck.act(json!({"name": "set_filter", "field": "running_only", "value": "true"}))
         .unwrap();
-    let k = keys(&deck.data());
-    assert_eq!(k[1], "local/d1fd-7701ee");
+    assert_eq!(keys(&deck.data())[2], "local/d1fd-7701ee");
     deck.act(json!({"name": "set_filter", "field": "query", "value": "no such session"}))
         .unwrap();
     assert_eq!(sessions(&deck.data()).len(), 2);
@@ -2672,50 +2702,137 @@ fn bookmarked_sessions_head_the_sidebar() {
         deck.act(json!({"name": "set_group_by", "value": group_by}))
             .unwrap();
         let k = keys(&deck.data());
-        assert_eq!(k[0], "group:bookmarked", "{group_by}");
-        assert_eq!(k[1], "local/d1fd-7701ee", "{group_by}");
+        assert_eq!(
+            k[..3],
+            ["section:s1", "section:s2", "local/d1fd-7701ee"],
+            "{group_by}"
+        );
         assert_eq!(k.iter().filter(|x| *x == "local/d1fd-7701ee").count(), 1);
     }
 
     // Closed: the heading stays, its rows are left out.
-    deck.act(json!({"name": "toggle_group", "group": "bookmarked"}))
+    deck.act(json!({"name": "toggle_section", "section": "s2"}))
         .unwrap();
     let d = deck.data();
-    assert_eq!(d["sessions"][0]["collapsed"], true);
+    assert_eq!(d["sessions"][1]["collapsed"], true);
     assert!(!keys(&d).contains(&"local/d1fd-7701ee".to_owned()));
-    deck.act(json!({"name": "toggle_group", "group": "bookmarked"}))
+    deck.act(json!({"name": "toggle_section", "section": "s2"}))
         .unwrap();
+
+    // Renamed and moved up.
+    deck.act(json!({"name": "rename_section", "section": "s2", "label": "Now"}))
+        .unwrap();
+    deck.act(json!({"name": "move_section", "section": "s2", "to": "s1"}))
+        .unwrap();
+    let d = deck.data();
+    assert_eq!(keys(&d)[0], "section:s2");
+    assert_eq!(d["sessions"][0]["label"], "Now");
+    assert!(
+        deck.act(json!({"name": "move_section", "section": "s2", "to": "s9"}))
+            .is_err()
+    );
+    // Moved down, and back up.
+    deck.act(json!({"name": "move_section", "section": "s2", "to": "s1"}))
+        .unwrap();
+    assert_eq!(keys(&deck.data())[0], "section:s1");
+    deck.act(json!({"name": "move_section", "section": "s2", "to": "s1"}))
+        .unwrap();
+    // Into an unknown section: refused, nothing moves.
+    assert!(
+        deck.act(json!({"name": "move_to_section", "host": "local", "id": "d1fd-7701ee", "section": "s9"}))
+            .is_err()
+    );
+    assert_eq!(row(&deck.data(), "local", "d1fd-7701ee")["section"], "s2");
 
     // Reset Filter keeps them; they are saved and loaded.
     deck.act(json!({"name": "reset_filter"})).unwrap();
     let saved = crate::filter::SavedState::parse(&std::fs::read_to_string(&path).unwrap())
         .unwrap()
         .0;
-    let saved: Vec<(&str, &str)> = saved
-        .bookmarks
+    let saved: Vec<(&str, &str, usize)> = saved
+        .sections
         .iter()
-        .map(|b| (b.host.as_str(), b.id.as_str()))
+        .map(|s| (s.id.as_str(), s.name.as_str(), s.sessions.len()))
         .collect();
-    assert_eq!(
-        saved,
-        [("local", "d1fd-7701ee"), ("local", "worker-1-1b1802")]
-    );
+    assert_eq!(saved, [("s2", "Now", 2), ("s1", "Work", 0)]);
     drop(deck);
     let deck = Deck::with_state(&fake, Some(path.clone()));
-    assert_eq!(keys(&deck.data())[0], "group:bookmarked");
-
-    // Without a bookmark, no section.
-    for id in ["d1fd-7701ee", "worker-1-1b1802"] {
-        deck.act(
-            json!({"name": "bookmark_session", "host": "local", "id": id, "bookmarked": false}),
-        )
-        .unwrap();
-    }
-    let k = keys(&deck.data());
-    assert!(
-        !k.iter()
-            .any(|k| k.starts_with("group:bookmarked") || k.starts_with("bookmark:"))
+    deck.show_all();
+    assert_eq!(
+        keys(&deck.data())[..4],
+        [
+            "section:s2",
+            "local/d1fd-7701ee",
+            "local/worker-1-1b1802",
+            "section:s1"
+        ]
     );
+
+    // Out of its section; then the section deleted: its sessions go back.
+    deck.act(json!({"name": "move_to_section", "host": "local", "id": "d1fd-7701ee"}))
+        .unwrap();
+    assert_eq!(
+        row(&deck.data(), "local", "d1fd-7701ee")["section"],
+        Value::Null
+    );
+    for s in ["s1", "s2"] {
+        deck.act(json!({"name": "delete_section", "section": s}))
+            .unwrap();
+    }
+    assert!(!keys(&deck.data()).iter().any(|k| k.starts_with("section")));
+}
+
+/// The Section sheet opens for a new section (with the session it will
+/// take) or to rename one, and creating or renaming closes it.
+#[test]
+fn the_section_sheet_creates_and_renames() {
+    let fake = Fake::all_kinds();
+    let deck = Deck::new(&fake);
+    deck.act(json!({"name": "begin_new_section", "host": "local", "id": "d1fd-7701ee"}))
+        .unwrap();
+    let sheet = deck.data()["app"]["sheets"]["section"].clone();
+    assert_eq!(sheet["new"], true);
+    assert_eq!(sheet["id"], "d1fd-7701ee");
+    deck.act(
+        json!({"name": "create_section", "label": "Work", "host": "local", "id": "d1fd-7701ee"}),
+    )
+    .unwrap();
+    assert!(deck.data()["app"]["sheets"]["section"].is_null());
+    assert!(
+        deck.act(json!({"name": "begin_rename_section", "section": "s9"}))
+            .is_err()
+    );
+    deck.act(json!({"name": "begin_rename_section", "section": "s1"}))
+        .unwrap();
+    let sheet = deck.data()["app"]["sheets"]["section"].clone();
+    assert_eq!(sheet["section"], "s1");
+    assert_eq!(sheet["name"], "Work");
+    deck.act(json!({"name": "cancel_rename"})).unwrap();
+    assert!(deck.data()["app"]["sheets"]["section"].is_null());
+    // Deleting the section it renames closes it.
+    deck.act(json!({"name": "begin_rename_section", "section": "s1"}))
+        .unwrap();
+    deck.act(json!({"name": "delete_section", "section": "s1"}))
+        .unwrap();
+    assert!(deck.data()["app"]["sheets"]["section"].is_null());
+    // A new section's id is past every other's: a deleted one's below
+    // the last is not reused.
+    for name in ["A", "B"] {
+        deck.act(json!({"name": "create_section", "label": name}))
+            .unwrap();
+    }
+    deck.act(json!({"name": "delete_section", "section": "s1"}))
+        .unwrap();
+    deck.act(json!({"name": "create_section", "label": "C"}))
+        .unwrap();
+    let ids: Vec<Value> = deck.data()["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "section")
+        .map(|i| i["section"].clone())
+        .collect();
+    assert_eq!(ids, [json!("s2"), json!("s3")]);
 }
 
 /// Grouped by type, the sidebar has a section per type of session with

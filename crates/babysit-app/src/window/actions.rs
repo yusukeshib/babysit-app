@@ -283,6 +283,20 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_action_with_drag(prop, default_input, item, None, window, cx)
+    }
+
+    /// [`Self::run_action`] for a `drop` entry: `drag` (`$.drag`) is the
+    /// item of the container dropped on the one of `item`.
+    pub fn run_action_with_drag(
+        &mut self,
+        prop: &ActionProp,
+        default_input: Option<&str>,
+        item: Option<&Value>,
+        drag: Option<&Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(spec) = prop.spec() else {
             let reason = prop.invalid_reason().unwrap_or_default();
             return self.set_local_notice(reason, cx);
@@ -301,6 +315,9 @@ impl WindowView {
         let mut scope = Scope::new(&self.data).with_input(&input);
         if let Some(item) = item {
             scope = scope.with_item(item);
+        }
+        if let Some(drag) = drag {
+            scope = scope.with_drag(drag);
         }
         let resolved = ui_action::resolve(
             spec,
@@ -321,7 +338,9 @@ impl WindowView {
             // even if it was open.
             Action::BeginNewSession { .. }
             | Action::BeginRename { .. }
-            | Action::BeginRenameHost { .. } => Then::SheetOpened,
+            | Action::BeginRenameHost { .. }
+            | Action::BeginNewSection { .. }
+            | Action::BeginRenameSection { .. } => Then::SheetOpened,
             // The Settings sheet lists the installed fonts again, so a
             // font installed since is there (and a chosen one that was
             // missing is used now).

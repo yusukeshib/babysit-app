@@ -21,9 +21,11 @@ use serde_json::json;
 use super::stale::Seen;
 use super::{Engine, Reply, StateFile, now_secs};
 use crate::driver::NoticeLevel;
-use crate::filter::{Filter, HostState, SavedSession, SavedState};
+use crate::filter::{Filter, HostState, SavedSection, SavedSession, SavedState};
 use crate::host_labels::HostLabels;
-use crate::sessions::{self, Direction, GroupBy, POLL_INTERVAL, SessionGroup, SortBy};
+use crate::sessions::{
+    self, Direction, GroupBy, POLL_INTERVAL, SectionRows, SessionGroup, SortBy, UserSection,
+};
 use crate::transport::{
     LabelChange, RemoteHost, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
@@ -168,9 +170,9 @@ pub(super) struct SessionList {
     /// Types of session whose sidebar section is closed, by
     /// [`SessionGroup::as_str`] (persisted).
     pub(super) collapsed_groups: Vec<String>,
-    /// The bookmarked sessions, in the order they were bookmarked
-    /// (persisted).
-    pub(super) bookmarks: Vec<SessionRef>,
+    /// The user's sidebar sections in sidebar order, each with its
+    /// sessions (persisted).
+    pub(super) user_sections: Vec<UserSection>,
     /// Collapsibles toggled on sessions' pages, the latest last
     /// (persisted).
     pub(super) collapsibles: Vec<crate::filter::SavedCollapsible>,
@@ -259,11 +261,7 @@ impl SessionList {
             group_by: state.group_by,
             sort_by: state.sort_by,
             collapsed_groups: state.collapsed_groups,
-            bookmarks: state
-                .bookmarks
-                .into_iter()
-                .map(|s| SessionRef::new(s.host, s.id))
-                .collect(),
+            user_sections: loaded_sections(state.sections),
             collapsibles: state.collapsibles,
             process_view: state.process_view,
             last_session: state.last_session.map(|s| SessionRef::new(s.host, s.id)),
@@ -528,17 +526,20 @@ impl SessionList {
         }
     }
 
-    /// The rows of the bookmarked sessions babysit lists, whatever the
-    /// filter shows (the sidebar's Bookmarked section).
-    pub(super) fn bookmarked(&self) -> Vec<&SessionInfo> {
-        self.sessions
+    /// The user sections in sidebar order, each with the rows of its
+    /// sessions babysit lists, whatever the filter shows.
+    pub(super) fn section_rows(&self) -> Vec<SectionRows<'_>> {
+        self.user_sections
             .iter()
-            .filter(|s| {
-                self.bookmarks
+            .map(|section| SectionRows {
+                section,
+                rows: self
+                    .sessions
                     .iter()
-                    .any(|b| b.host == s.host && b.id == s.id)
+                    .filter(|s| section.holds(s))
+                    .map(|s| &**s)
+                    .collect(),
             })
-            .map(|s| &**s)
             .collect()
     }
 
@@ -565,12 +566,21 @@ impl SessionList {
             group_by: self.group_by,
             sort_by: self.sort_by,
             collapsed_groups: self.collapsed_groups.clone(),
-            bookmarks: self
-                .bookmarks
+            sections: self
+                .user_sections
                 .iter()
-                .map(|s| SavedSession {
-                    host: s.host.clone(),
-                    id: s.id.clone(),
+                .map(|u| SavedSection {
+                    id: u.id.clone(),
+                    name: u.name.clone(),
+                    collapsed: u.collapsed,
+                    sessions: u
+                        .sessions
+                        .iter()
+                        .map(|s| SavedSession {
+                            host: s.host.clone(),
+                            id: s.id.clone(),
+                        })
+                        .collect(),
                 })
                 .collect(),
             last_session: self.last_session.as_ref().map(|s| SavedSession {
@@ -988,7 +998,7 @@ impl Engine {
         let shown = list.shown();
         let rows = sessions::sidebar_sessions(
             &shown,
-            &list.bookmarked(),
+            &list.section_rows(),
             &list.sidebar_hosts(),
             list.sections(),
         );
@@ -1039,21 +1049,150 @@ impl Engine {
         self.save_state();
     }
 
-    /// Bookmarks `session` (`bookmarked`) or removes its bookmark (see
-    /// [`Action::BookmarkSession`]). Saved when it changes.
+    /// The index of user section `section`, or an error naming `action`.
+    fn section_index(&self, action: &str, section: &str) -> Result<usize, String> {
+        self.list
+            .user_sections
+            .iter()
+            .position(|u| u.id == section)
+            .ok_or_else(|| format!("{action}: no section `{section}`"))
+    }
+
+    /// Adds a user section named `name` below the others, with `session`
+    /// moved into it when given (see [`Action::CreateSection`]). Saved.
     ///
-    /// [`Action::BookmarkSession`]: super::Action::BookmarkSession
-    pub(super) fn bookmark_session(&mut self, session: SessionRef, bookmarked: bool) {
-        let marks = &mut self.list.bookmarks;
-        let at = marks.iter().position(|b| *b == session);
-        match (at, bookmarked) {
-            (None, true) => marks.push(session),
-            (Some(i), false) => {
-                marks.remove(i);
+    /// [`Action::CreateSection`]: super::Action::CreateSection
+    pub(super) fn create_section(
+        &mut self,
+        name: &str,
+        session: Option<SessionRef>,
+    ) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return self.fail("create_section: the name is empty");
+        }
+        let sections = &mut self.list.user_sections;
+        // One past the highest: a section deleted does not hand its id to
+        // the next one while something may still name it.
+        let next = sections
+            .iter()
+            .filter_map(|u| u.id.strip_prefix('s')?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let id = format!("s{next}");
+        sections.push(UserSection {
+            id: id.clone(),
+            name: name.to_owned(),
+            collapsed: false,
+            sessions: Vec::new(),
+        });
+        match session {
+            Some(s) => self.move_to_section(s, Some(&id)),
+            None => {
+                self.save_state();
+                Ok(())
             }
-            _ => return,
+        }
+    }
+
+    /// Renames user section `section` to `name` (see
+    /// [`Action::RenameSection`]). Saved.
+    ///
+    /// [`Action::RenameSection`]: super::Action::RenameSection
+    pub(super) fn rename_section(&mut self, section: &str, name: &str) -> Result<(), String> {
+        let i = match self.section_index("rename_section", section) {
+            Ok(i) => i,
+            Err(e) => return self.fail(e),
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            return self.fail("rename_section: the name is empty");
+        }
+        self.list.user_sections[i].name = name.to_owned();
+        self.save_state();
+        Ok(())
+    }
+
+    /// Removes user section `section`; its sessions go back to their own
+    /// sections. Saved.
+    pub(super) fn delete_section(&mut self, section: &str) -> Result<(), String> {
+        let i = match self.section_index("delete_section", section) {
+            Ok(i) => i,
+            Err(e) => return self.fail(e),
+        };
+        self.list.user_sections.remove(i);
+        // Its Rename sheet would rename nothing.
+        if matches!(
+            &self.app.sheet,
+            Some(super::app::Sheet::Section { section: Some(s), .. }) if s == section
+        ) {
+            self.close_sheet(&["section"]);
         }
         self.save_state();
+        Ok(())
+    }
+
+    /// Moves user section `section` to the place of section `to` (see
+    /// [`Action::MoveSection`]). Saved when it moves.
+    ///
+    /// [`Action::MoveSection`]: super::Action::MoveSection
+    pub(super) fn move_section(&mut self, section: &str, to: &str) -> Result<(), String> {
+        let found = self
+            .section_index("move_section", section)
+            .and_then(|from| Ok((from, self.section_index("move_section", to)?)));
+        let (from, to) = match found {
+            Ok(f) => f,
+            Err(e) => return self.fail(e),
+        };
+        if from != to {
+            let moved = self.list.user_sections.remove(from);
+            self.list.user_sections.insert(to, moved);
+            self.save_state();
+        }
+        Ok(())
+    }
+
+    /// Opens or closes user section `section`. Saved.
+    pub(super) fn toggle_section(&mut self, section: &str) -> Result<(), String> {
+        let i = match self.section_index("toggle_section", section) {
+            Ok(i) => i,
+            Err(e) => return self.fail(e),
+        };
+        let u = &mut self.list.user_sections[i];
+        u.collapsed = !u.collapsed;
+        self.save_state();
+        Ok(())
+    }
+
+    /// Moves `session` into user section `section`, out of the one it was
+    /// in, or with none out of every section (see
+    /// [`Action::MoveToSection`]). Saved when it changes.
+    ///
+    /// [`Action::MoveToSection`]: super::Action::MoveToSection
+    pub(super) fn move_to_section(
+        &mut self,
+        session: SessionRef,
+        section: Option<&str>,
+    ) -> Result<(), String> {
+        let to = match section.map(|s| self.section_index("move_to_section", s)) {
+            None => None,
+            Some(Ok(i)) => Some(i),
+            Some(Err(e)) => return self.fail(e),
+        };
+        let sections = &mut self.list.user_sections;
+        let from = sections.iter().position(|u| u.sessions.contains(&session));
+        if from == to {
+            return Ok(());
+        }
+        if let Some(i) = from {
+            sections[i].sessions.retain(|s| *s != session);
+        }
+        if let Some(i) = to {
+            sections[i].sessions.push(session);
+        }
+        self.save_state();
+        Ok(())
     }
 
     /// Keeps collapsible `key` of `session`'s page open or closed (see
@@ -1790,5 +1929,65 @@ fn publish(w: &mut Watch, e: &mut Engine, loaded: &mut bool) {
         e.list.ended_hosts = ended;
         e.ended_rows_arrived(&arrived);
         e.mark();
+    }
+}
+
+/// The user sections of a saved state, made sound whatever the file
+/// says: one per id, each with a name, and a session in the first that
+/// lists it only (a session is in one section at most).
+fn loaded_sections(saved: Vec<crate::filter::SavedSection>) -> Vec<UserSection> {
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_sessions = BTreeSet::new();
+    saved
+        .into_iter()
+        .filter(|s| !s.name.trim().is_empty() && seen_ids.insert(s.id.clone()))
+        .map(|s| UserSection {
+            id: s.id,
+            name: s.name.trim().to_owned(),
+            collapsed: s.collapsed,
+            sessions: s
+                .sessions
+                .into_iter()
+                .map(|s| SessionRef::new(s.host, s.id))
+                .filter(|r| seen_sessions.insert((r.host.clone(), r.id.clone())))
+                .collect(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod loaded_sections_tests {
+    use super::*;
+    use crate::filter::{SavedSection, SavedSession};
+
+    #[test]
+    fn saved_sections_are_made_sound() {
+        let session = |id: &str| SavedSession {
+            host: "local".into(),
+            id: id.into(),
+        };
+        let section = |id: &str, name: &str, sessions: Vec<SavedSession>| SavedSection {
+            id: id.into(),
+            name: name.into(),
+            collapsed: false,
+            sessions,
+        };
+        let loaded = loaded_sections(vec![
+            section("s1", "A", vec![session("x"), session("x"), session("y")]),
+            section("s1", "Again", vec![session("z")]),
+            section("s2", " ", vec![session("z")]),
+            section("s3", "B", vec![session("y"), session("z")]),
+        ]);
+        let got: Vec<(&str, &str, Vec<&str>)> = loaded
+            .iter()
+            .map(|u| {
+                (
+                    u.id.as_str(),
+                    u.name.as_str(),
+                    u.sessions.iter().map(|s| s.id.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(got, [("s1", "A", vec!["x", "y"]), ("s3", "B", vec!["z"])]);
     }
 }

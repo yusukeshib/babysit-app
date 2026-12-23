@@ -21,6 +21,8 @@ pub(super) fn changes_what_the_human_sees(action: &Action) -> bool {
             | Action::BeginNewSession { .. }
             | Action::BeginRename { .. }
             | Action::BeginRenameHost { .. }
+            | Action::BeginNewSection { .. }
+            | Action::BeginRenameSection { .. }
             | Action::ShowSettings
             | Action::NewSession { .. }
             | Action::StopSession { .. }
@@ -62,6 +64,10 @@ impl Engine {
                 format!("opened Rename for {}", session(host, id))
             }
             Action::BeginRenameHost { host, .. } => format!("opened Rename for host {host}"),
+            Action::BeginNewSection { .. } => "opened New Section".to_owned(),
+            Action::BeginRenameSection { section } => {
+                format!("opened Rename for section {section}")
+            }
             Action::ShowSettings => "opened Settings".to_owned(),
             Action::NewSession { host, .. } => match result["session"]["id"].as_str() {
                 Some(id) => format!("started {}", session(host, id)),

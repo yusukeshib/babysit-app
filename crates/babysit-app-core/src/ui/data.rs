@@ -157,6 +157,9 @@ pub struct DataModel {
     /// The window's own state: its toasts, the definition's load status and
     /// its size (set by the window; the engine never sees it).
     view: ViewData,
+    /// While a `drop` action of a `pressable` runs: the template item of
+    /// the `pressable` dropped on it (see its `drag`). Null otherwise.
+    drag: Option<Value>,
 }
 
 /// `$.app`: what the engine keeps of the app besides sessions: the sheets
@@ -186,6 +189,10 @@ pub struct SheetsData {
     pub rename: Option<RenameData>,
     /// The Rename sheet of a host is open (`begin_rename_host`).
     pub rename_host: Option<RenameHostData>,
+    /// The Section sheet is open: a new sidebar section
+    /// (`begin_new_section`) or the rename of one
+    /// (`begin_rename_section`).
+    pub section: Option<SectionSheetData>,
     /// The Settings sheet is open (`show_settings`; babysit > Settings… on
     /// the Mac).
     pub settings: Option<SettingsData>,
@@ -733,6 +740,39 @@ impl NewSessionData {
                     label: a.label().to_owned(),
                 })
                 .collect(),
+        }
+    }
+}
+
+/// `$.app.sheets.section`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct SectionSheetData {
+    /// The section being renamed, null for a new one.
+    section: Option<String>,
+    /// A new section, not a rename (`section` is null).
+    new: bool,
+    /// The section's name now (empty for a new one).
+    name: String,
+    /// The session a new section takes (`begin_new_section` from a
+    /// session), null without one.
+    host: Option<String>,
+    id: Option<String>,
+}
+
+impl SectionSheetData {
+    /// The sheet renaming `section`, named `name` now, or making a new
+    /// one (no `section`) that takes `session`.
+    pub fn new(
+        section: Option<&str>,
+        name: Option<&str>,
+        session: Option<&crate::transport::SessionRef>,
+    ) -> Self {
+        SectionSheetData {
+            section: section.map(str::to_owned),
+            new: section.is_none(),
+            name: name.unwrap_or_default().to_owned(),
+            host: session.map(|s| s.host.clone()),
+            id: session.map(|s| s.id.clone()),
         }
     }
 }

@@ -34,6 +34,7 @@
             "drag": true,
             "visible": "!$.view.touch",
             "children": [
+              { "id": "sidebar-titlebar-section", "type": "button", "icon": "folder", "variant": "borderless", "tooltip": "New Section", "action": "begin_new_section" },
               { "id": "sidebar-titlebar-add", "type": "button", "icon": "plus", "variant": "borderless", "tooltip": "New Session (⌘N)", "action": "begin_new_session" }
             ]
           },
@@ -51,6 +52,7 @@
                 "children": [
                   { "id": "sidebar-settings", "type": "button", "icon": "settings", "variant": "tinted", "tooltip": "Settings", "action": "show_settings" },
                   { "id": "sidebar-touch-spacer", "type": "row", "grow": true },
+                  { "id": "sidebar-new-section", "type": "button", "icon": "folder", "variant": "tinted", "tooltip": "New Section", "action": "begin_new_section" },
                   { "id": "sidebar-add", "type": "button", "icon": "plus", "variant": "tinted", "tooltip": "New Session", "action": "begin_new_session" }
                 ]
               }
@@ -877,6 +879,88 @@
         ]
       },
       {
+        "id": "new-section-sheet",
+        "type": "sheet",
+        "visible": "$.app.sheets.section.new",
+        "dismiss": "cancel_rename",
+        "focus": "new-section-name",
+        "children": [
+          {
+            "id": "new-section-touch-bar",
+            "type": "row",
+            "height": 44,
+            "align": "center",
+            "visible": "$.view.touch",
+            "children": [
+              { "id": "new-section-touch-leading", "type": "row", "width": 88, "children": [{ "id": "new-section-touch-cancel", "type": "button", "label": "Cancel", "variant": "plain", "action": "cancel_rename" }] },
+              { "id": "new-section-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "new-section-touch-heading", "type": "text", "text": "New Section", "style": "title", "truncate": true }] },
+              { "id": "new-section-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "new-section-touch-confirm", "type": "button", "label": "Create", "variant": "default", "action": { "name": "create_section", "value": "{{ $.input.new-section-name }}", "host": "{{ $.app.sheets.section.host }}", "session": "{{ $.app.sheets.section.id }}" } }] }
+            ]
+          },
+          { "id": "new-section-heading", "type": "text", "text": "New Section", "style": "title", "visible": "!$.view.touch" },
+          { "id": "new-section-help", "type": "text", "text": "Sections are listed at the top of the sidebar. Drag a session onto a section, or choose Move to Section from its menu.", "style": "secondary" },
+          {
+            "id": "new-section-name",
+            "type": "textarea",
+            "placeholder": "Name",
+            "max_rows": 1,
+            "submit": { "name": "create_section", "value": "{{ $.input.new-section-name }}", "host": "{{ $.app.sheets.section.host }}", "session": "{{ $.app.sheets.section.id }}" }
+          },
+          {
+            "id": "new-section-buttons",
+            "type": "row",
+            "gap": 8,
+            "justify": "end",
+            "visible": "!$.view.touch",
+            "children": [
+              { "id": "new-section-cancel", "type": "button", "label": "Cancel", "variant": "bordered", "action": "cancel_rename" },
+              { "id": "new-section-create", "type": "button", "label": "Create", "variant": "default", "action": { "name": "create_section", "value": "{{ $.input.new-section-name }}", "host": "{{ $.app.sheets.section.host }}", "session": "{{ $.app.sheets.section.id }}" } }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "rename-section-sheet",
+        "type": "sheet",
+        "visible": "$.app.sheets.section.section",
+        "dismiss": "cancel_rename",
+        "focus": "rename-section-name",
+        "children": [
+          {
+            "id": "rename-section-touch-bar",
+            "type": "row",
+            "height": 44,
+            "align": "center",
+            "visible": "$.view.touch",
+            "children": [
+              { "id": "rename-section-touch-leading", "type": "row", "width": 88, "children": [{ "id": "rename-section-touch-cancel", "type": "button", "label": "Cancel", "variant": "plain", "action": "cancel_rename" }] },
+              { "id": "rename-section-touch-title", "type": "row", "grow": true, "justify": "center", "children": [{ "id": "rename-section-touch-heading", "type": "text", "text": "Rename", "style": "title", "truncate": true }] },
+              { "id": "rename-section-touch-trailing", "type": "row", "width": 88, "justify": "end", "children": [{ "id": "rename-section-touch-confirm", "type": "button", "label": "Save", "variant": "default", "action": { "name": "rename_section", "section": "{{ $.app.sheets.section.section }}", "value": "{{ $.input.rename-section-name }}" } }] }
+            ]
+          },
+          { "id": "rename-section-heading", "type": "text", "text": "Rename {{ $.app.sheets.section.name }}", "style": "title", "visible": "!$.view.touch" },
+          {
+            "id": "rename-section-name",
+            "type": "textarea",
+            "placeholder": "Name",
+            "max_rows": 1,
+            "value": "{{ $.app.sheets.section.name }}",
+            "submit": { "name": "rename_section", "section": "{{ $.app.sheets.section.section }}", "value": "{{ $.input.rename-section-name }}" }
+          },
+          {
+            "id": "rename-section-buttons",
+            "type": "row",
+            "gap": 8,
+            "justify": "end",
+            "visible": "!$.view.touch",
+            "children": [
+              { "id": "rename-section-cancel", "type": "button", "label": "Cancel", "variant": "bordered", "action": "cancel_rename" },
+              { "id": "rename-section-save", "type": "button", "label": "Rename", "variant": "default", "action": { "name": "rename_section", "section": "{{ $.app.sheets.section.section }}", "value": "{{ $.input.rename-section-name }}" } }
+            ]
+          }
+        ]
+      },
+      {
         "id": "stop-sheet",
         "type": "sheet",
         "visible": "$.deck.confirm_stop",
@@ -1106,8 +1190,12 @@
             "action": "toggle_host",
             "padding_x": 4,
             "gap": 6,
+            "drop": [
+              { "accepts": "session", "action": { "name": "move_to_section", "host": "{{ $.drag.host }}", "session": "{{ $.drag.id }}", "section": "" } }
+            ],
             "context_menu": [
               { "label": "Rename…", "action": "begin_rename_host" },
+              { "label": "New Section…", "action": { "name": "begin_new_section" } },
               { "label": "Hide While Offline", "action": "hide_host", "visible": "item.can_hide" },
               { "label": "Show While Offline", "action": "show_host", "visible": "item.hidden" }
             ],
@@ -1150,12 +1238,80 @@
             "action": "toggle_group",
             "padding_x": 4,
             "gap": 6,
+            "drop": [
+              { "accepts": "session", "action": { "name": "move_to_section", "host": "{{ $.drag.host }}", "session": "{{ $.drag.id }}", "section": "" } }
+            ],
+            "context_menu": [
+              { "label": "New Section…", "action": { "name": "begin_new_section" } }
+            ],
             "children": [
               { "id": "group-open", "type": "icon", "symbol": "chevron_down", "style": "tertiary", "visible": "!item.collapsed" },
               { "id": "group-closed", "type": "icon", "symbol": "chevron_right", "style": "tertiary", "visible": "item.collapsed" },
               { "id": "group-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
               { "id": "group-gap", "type": "row", "grow": true },
               { "id": "group-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "section",
+      "match": { "kind": "section" },
+      "layout": {
+        "id": "section",
+        "type": "column",
+        "padding_y": 2,
+        "children": [
+          { "id": "section-space", "type": "row", "padding_y": 5, "visible": "!item.first" },
+          {
+            "id": "section-row",
+            "type": "pressable",
+            "style": "plain",
+            "action": "toggle_section",
+            "padding_x": 4,
+            "gap": 6,
+            "drag": "section",
+            "drop": [
+              { "accepts": "session", "action": { "name": "move_to_section", "host": "{{ $.drag.host }}", "session": "{{ $.drag.id }}", "section": "{{ item.section }}" } },
+              { "accepts": "section", "action": { "name": "move_section", "section": "{{ $.drag.section }}", "to": "{{ item.section }}" } }
+            ],
+            "context_menu": [
+              { "label": "Rename…", "action": "begin_rename_section" },
+              { "label": "Move Up", "action": { "name": "move_section", "to": "{{ item.prev }}" }, "visible": "item.prev" },
+              { "label": "Move Down", "action": { "name": "move_section", "to": "{{ item.next }}" }, "visible": "item.next" },
+              { "separator": true },
+              { "label": "New Section…", "action": { "name": "begin_new_section" } },
+              { "label": "Delete Section", "action": "delete_section" }
+            ],
+            "children": [
+              { "id": "section-open", "type": "icon", "symbol": "chevron_down", "style": "tertiary", "visible": "!item.collapsed" },
+              { "id": "section-closed", "type": "icon", "symbol": "chevron_right", "style": "tertiary", "visible": "item.collapsed" },
+              { "id": "section-label", "type": "text", "text": "{{ item.label }}", "truncate": true },
+              { "id": "section-gap", "type": "row", "grow": true },
+              { "id": "section-count", "type": "text", "text": "{{ item.count }}", "style": "tertiary" }
+            ]
+          },
+          {
+            "id": "section-empty",
+            "type": "pressable",
+            "style": "plain",
+            "direction": "column",
+            "padding_x": 23,
+            "visible": "item.empty",
+            "drop": [
+              { "accepts": "session", "action": { "name": "move_to_section", "host": "{{ $.drag.host }}", "session": "{{ $.drag.id }}", "section": "{{ item.section }}" } }
+            ],
+            "children": [
+              {
+                "id": "section-empty-open",
+                "type": "column",
+                "visible": "!item.collapsed",
+                "children": [
+                  { "id": "section-empty-mouse", "type": "text", "text": "Drag sessions here", "style": "tertiary", "visible": "!$.view.touch" },
+                  { "id": "section-empty-touch", "type": "text", "text": "Use Move to Section in a session's menu", "style": "tertiary", "visible": "$.view.touch" }
+                ]
+              }
             ]
           }
         ]
@@ -1179,10 +1335,17 @@
         "indent": 19,
         "level": "item.depth",
         "gap": 6,
+        "drag": "session",
+        "drop": [
+          { "accepts": "session", "action": { "name": "move_to_section", "host": "{{ $.drag.host }}", "session": "{{ $.drag.id }}", "section": "{{ item.section }}" } }
+        ],
         "context_menu": [
           { "label": "Rename…", "action": "begin_rename" },
-          { "label": "Bookmark", "action": "bookmark_session", "visible": "!item.bookmarked" },
-          { "label": "Remove Bookmark", "action": "unbookmark_session", "visible": "item.bookmarked" },
+          { "header": "Move to Section", "visible": "item.section_choices" },
+          { "label": "{{ item.label }}", "for_each": "item.section_choices", "checked": "item.current", "action": { "name": "move_to_section", "host": "{{ item.host }}", "session": "{{ item.id }}", "section": "{{ item.section }}" } },
+          { "label": "Remove from Section", "action": { "name": "move_to_section", "section": "" }, "visible": "item.section" },
+          { "label": "New Section…", "action": { "name": "begin_new_section", "host": "{{ item.host }}", "session": "{{ item.id }}" } },
+          { "separator": true },
           { "label": "Copy Session Info", "action": { "name": "copy_text", "text": "{{ item.info }}" }, "visible": "item.info" },
           { "label": "Stop", "action": "stop_session", "visible": "item.can_stop" }
         ],
@@ -1206,29 +1369,29 @@
       }
     },
     {
-      "name": "bookmarked_parent",
-      "match": { "kind": "bookmarked_parent" },
+      "name": "section_parent",
+      "match": { "kind": "section_parent" },
       "layout": {
-        "id": "bookmarked-parent-row",
+        "id": "section-parent-row",
         "type": "pressable",
-        "dimmed": "item.bookmarked",
+        "dimmed": "item.section",
         "padding_x": 4,
         "indent": 19,
         "level": "item.depth",
         "gap": 6,
         "children": [
           {
-            "id": "bookmarked-parent-icon",
+            "id": "section-parent-icon",
             "type": "row",
             "align": "center",
             "children": [
-              { "id": "bookmarked-parent-agent", "type": "icon", "symbol": "agent", "style": "tertiary", "visible": "item.agent" },
-              { "id": "bookmarked-parent-subagent", "type": "icon", "symbol": "subagent", "style": "tertiary", "visible": "item.subagent" },
-              { "id": "bookmarked-parent-process", "type": "icon", "symbol": "terminal", "style": "tertiary", "visible": "item.process" }
+              { "id": "section-parent-agent", "type": "icon", "symbol": "agent", "style": "tertiary", "visible": "item.agent" },
+              { "id": "section-parent-subagent", "type": "icon", "symbol": "subagent", "style": "tertiary", "visible": "item.subagent" },
+              { "id": "section-parent-process", "type": "icon", "symbol": "terminal", "style": "tertiary", "visible": "item.process" }
             ]
           },
-          { "id": "bookmarked-parent-label", "type": "text", "text": "{{ item.label }}", "style": "tertiary", "truncate": true, "grow": true },
-          { "id": "bookmarked-parent-note", "type": "text", "text": "Bookmarked", "style": "tertiary" }
+          { "id": "section-parent-label", "type": "text", "text": "{{ item.label }}", "style": "tertiary", "truncate": true, "grow": true },
+          { "id": "section-parent-note", "type": "text", "text": "In {{ item.section_label }}", "style": "tertiary", "truncate": true }
         ]
       }
     },

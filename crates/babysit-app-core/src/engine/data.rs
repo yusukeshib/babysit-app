@@ -858,9 +858,11 @@ impl Engine {
     pub(super) fn sessions_value(&self, shown: &[&SessionInfo], uses: DataUses) -> Value {
         let hosts = self.list.sidebar_hosts();
         let stop_pending = self.pending_stop.as_ref().map(|p| &p.session);
+        let user = self.list.section_rows();
+        let attention = self.attention_rows();
         let items = sessions::sidebar_items(
             shown,
-            &self.list.bookmarked(),
+            &user,
             &hosts,
             self.list.sections(),
             sessions::HostStates {
@@ -872,8 +874,8 @@ impl Engine {
             sessions::RowMarks {
                 selected: self.shown.as_ref(),
                 stop_pending,
-                attention: &self.attention_rows(),
-                bookmarks: &self.list.bookmarks,
+                attention: &attention,
+                sections: &self.list.user_sections,
                 this_host: self.list.this_host.as_deref(),
             },
             uses.session_raw,
