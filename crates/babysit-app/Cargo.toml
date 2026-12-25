@@ -69,7 +69,11 @@ gpui_platform_ios = "=0.3.0"
 objc2-ui-kit = { version = "0.3.2", features = ["block2", "UIDocumentInteractionController", "UIDocumentPickerViewController", "UIFont", "UIFontDescriptor", "UIGestureRecognizer", "UIPanGestureRecognizer", "UIPinchGestureRecognizer", "UIGeometry", "UITraitCollection", "UIResponder", "UIView", "UIViewController", "UIWindow", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
 # The document picker's content type (`UTTypeItem`).
 objc2-uniform-type-identifiers = { version = "0.3.2", features = ["UTCoreTypes", "UTType"] }
-# The network path monitor's handler, a block (see src/ios_network.rs).
+# The photo picker that attaches photos and videos (see src/ios_photos.rs):
+# its configuration, filter and result types and the PhotosUI link.
+objc2-photos-ui = { version = "0.3.2", default-features = false, features = ["std", "PHPicker"] }
+# The network path monitor's handler, a block (see src/ios_network.rs);
+# the photo picker's item provider handler.
 block2 = "0.6"
 # Pinch to zoom: a UIKit recognizer on GPUI's view (see src/ios_pinch.rs).
 objc2 = "0.6"

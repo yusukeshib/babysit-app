@@ -28,6 +28,9 @@ mod ios_files;
 mod ios_list_swipe;
 #[cfg(target_os = "ios")]
 mod ios_network;
+// The naming of the copies is tested on every target.
+#[cfg(any(target_os = "ios", test))]
+mod ios_photos;
 #[cfg(target_os = "ios")]
 mod ios_pinch;
 #[cfg(target_os = "ios")]

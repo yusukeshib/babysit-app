@@ -137,11 +137,11 @@ impl WindowView {
 
     /// Asks for files to attach with a file picker (`attach_files`) and
     /// puts the files chosen into the textarea `input` as
-    /// [`Self::drop_paths`] puts dropped ones. On iOS the picker is UIKit's
-    /// document picker ([`crate::ios_files`]), whose copies of the files
-    /// are removed once uploaded; elsewhere GPUI's prompt (an Open panel on
-    /// the Mac). Nothing happens while the textarea is hidden or disabled,
-    /// when the picker opens or when it answers.
+    /// [`Self::drop_paths`] puts dropped ones. On iOS a menu asks where
+    /// from first, "Photo Library" or "Files" ([`Self::attach_from`]);
+    /// elsewhere GPUI's prompt opens (an Open panel on the Mac). Nothing
+    /// happens while the textarea is hidden or disabled, when the picker
+    /// opens or when it answers.
     pub(super) fn attach_files(
         &mut self,
         input: &str,
@@ -154,20 +154,28 @@ impl WindowView {
         let input = input.to_owned();
         #[cfg(target_os = "ios")]
         {
-            let Some(chosen) = crate::ios_files::pick(window) else {
-                return self.set_local_notice("attach_files: the file picker cannot open", cx);
+            use crate::menu::{AttachFrom, MenuCommand};
+            // The app's menu, as an iOS pull-down menu from the button
+            // just tapped (where the touch was).
+            let at = window.mouse_position();
+            let (at, corner) = crate::interpret::menu_placement(
+                Bounds::new(at, Size::default()),
+                window.viewport_size(),
+                false,
+                true,
+            );
+            let command = |from| MenuCommand::Attach {
+                input: input.clone(),
+                from,
             };
-            cx.spawn_in(window, async move |this, cx| {
-                // Cancelled: nothing chosen (or the sender dropped).
-                let paths = chosen.await.unwrap_or_default();
-                let put = this.update_in(cx, |v, window, cx| {
-                    v.put_files(&input, &paths, Files::Copies, window, cx)
-                });
-                if put.is_err() {
-                    Files::Copies.remove(&paths);
-                }
-            })
-            .detach();
+            let commands = vec![
+                ("Photo Library".to_owned(), command(AttachFrom::Photos)),
+                ("Files".to_owned(), command(AttachFrom::Files)),
+            ];
+            self.open_command_menu(at, commands, cx);
+            if let Some(m) = &mut self.context_menu {
+                m.corner = corner;
+            }
         }
         #[cfg(not(target_os = "ios"))]
         {
@@ -193,6 +201,74 @@ impl WindowView {
                     this.update_in(cx, |v, window, cx| v.drop_paths(&input, &paths, window, cx));
             })
             .detach();
+        }
+    }
+
+    /// Attaches files chosen `from` the photo library or the Files app
+    /// (the attach menu's choice on iOS) to the textarea `input`, as
+    /// [`Self::drop_paths`] puts dropped ones. Both pickers hand over
+    /// copies in the temporary directory, removed once uploaded: the
+    /// document picker's ([`crate::ios_files`]) and the photo picker's
+    /// ([`crate::ios_photos`]). A photo or video that could not be copied
+    /// gives an error notice; the others still go in. Nothing happens
+    /// while the textarea is hidden or disabled, when the picker opens or
+    /// when it is cancelled.
+    #[cfg(target_os = "ios")]
+    pub(super) fn attach_from(
+        &mut self,
+        input: &str,
+        from: crate::menu::AttachFrom,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::menu::AttachFrom;
+        if self.droppable_input(input, cx).is_none() {
+            return;
+        }
+        let input = input.to_owned();
+        match from {
+            AttachFrom::Files => {
+                let Some(chosen) = crate::ios_files::pick(window) else {
+                    return self.set_local_notice("attach_files: the file picker cannot open", cx);
+                };
+                cx.spawn_in(window, async move |this, cx| {
+                    // Cancelled: nothing chosen (or the sender dropped).
+                    let paths = chosen.await.unwrap_or_default();
+                    let put = this.update_in(cx, |v, window, cx| {
+                        v.put_files(&input, &paths, Files::Copies, window, cx)
+                    });
+                    if put.is_err() {
+                        Files::Copies.remove(&paths);
+                    }
+                })
+                .detach();
+            }
+            AttachFrom::Photos => {
+                let Some(chosen) = crate::ios_photos::pick(window) else {
+                    return self.set_local_notice("attach_files: the photo picker cannot open", cx);
+                };
+                cx.spawn_in(window, async move |this, cx| {
+                    // Cancelled: nothing chosen (or the sender dropped).
+                    let items = chosen.await.unwrap_or_default();
+                    let mut paths = Vec::new();
+                    let mut errors = Vec::new();
+                    for item in futures::future::join_all(items).await {
+                        match item {
+                            Ok(Ok(path)) => paths.push(path),
+                            Ok(Err(e)) => errors.push(format!("attach_files: {e}")),
+                            Err(_) => errors.push("attach_files: a photo did not load".into()),
+                        }
+                    }
+                    let put = this.update_in(cx, |v, window, cx| {
+                        v.show_upload_errors(&errors, cx);
+                        v.put_files(&input, &paths, Files::Copies, window, cx)
+                    });
+                    if put.is_err() {
+                        Files::Copies.remove(&paths);
+                    }
+                })
+                .detach();
+            }
         }
     }
 
@@ -369,7 +445,7 @@ pub(super) enum Files {
     /// The user's files (dropped, or chosen in an Open panel): kept.
     Originals,
     /// Copies made for this in the temporary directory (the iOS document
-    /// picker's): removed once uploaded.
+    /// and photo pickers'): removed once uploaded.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     Copies,
 }

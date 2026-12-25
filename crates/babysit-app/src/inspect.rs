@@ -586,6 +586,14 @@ fn rows_actions(rec: &Recorder, on: &str, rows: &[Row], env: &Env) -> Vec<Value>
             Some(MenuCommand::Select { id, value, .. }) => {
                 json!({"on": on, "kind": "local", "action": {"name": "select", "id": id, "value": value}})
             }
+            #[cfg(target_os = "ios")]
+            Some(MenuCommand::Attach { input, from }) => {
+                let from = match from {
+                    menu::AttachFrom::Photos => "photos",
+                    menu::AttachFrom::Files => "files",
+                };
+                json!({"on": on, "kind": "local", "action": {"name": "attach", "input": input, "from": from}})
+            }
             None => json!({"on": on, "kind": "none"}),
         };
         a["label"] = json!(label);

@@ -164,10 +164,11 @@ refused.
 - **Attaching files**: the window-only action `attach_files` (`{"name":
   "attach_files", "value": "<textarea id>"}`) opens a file picker and puts
   the files chosen into that textarea as dropped files go (uploaded first
-  to a session on another host, with the same toasts). On iOS the picker
-  is UIKit's document picker (what the Files app shows, any file, several
-  at once; not the photo library): it hands the app copies in its
-  temporary directory, and each copy is removed once its upload ended,
+  to a session on another host, with the same toasts). On iOS a menu
+  asks first: "Photo Library" (PhotosUI's picker: images as JPEG, videos
+  as movie files, several at once) or "Files" (UIKit's document picker:
+  what the Files app shows, any file, several at once). Either hands the
+  app copies in its temporary directory, and each copy is removed once its upload ended,
   whether it worked or not (at once when it does not go in: a folder, or
   the textarea hidden or disabled). On the Mac it is an Open panel (files
   only, several at once). Cancelling puts nothing in; nothing goes in

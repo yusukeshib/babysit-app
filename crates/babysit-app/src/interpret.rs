@@ -1904,7 +1904,7 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
 /// iOS pull-down menu, aligned with the button: below it (above it when
 /// `upward` or in the lower half of the window), its trailing edge at the
 /// button's in the right half.
-fn menu_placement(
+pub(crate) fn menu_placement(
     button: Bounds<Pixels>,
     window: Size<Pixels>,
     upward: bool,
