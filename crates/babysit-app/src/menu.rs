@@ -549,22 +549,20 @@ pub fn step(rows: &[Row], from: Option<usize>, down: bool) -> Option<usize> {
     None
 }
 
-/// The items' text size: Body of Dynamic Type on iOS (17 pt at the
-/// default setting), 13 pt on the Mac.
 /// A section title's size: Footnote of Dynamic Type on iOS (13 pt at the
-/// default setting), 11 pt on the Mac.
+/// default setting, as the native iOS menu's), 11 pt on the Mac: the
+/// Caption step of the type scale.
 fn header_text(m: &Metrics) -> f32 {
-    #[cfg(target_os = "ios")]
-    {
-        let _ = m;
-        crate::style::dynamic_type::sizes().footnote
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
+    if cfg!(target_os = "ios") {
+        crate::style::type_size(crate::style::type_scale::CAPTION)
+    } else {
         m.header_text
     }
 }
 
+/// The items' text size: the controls' (the Body step: Body of Dynamic
+/// Type on iOS, 17 pt at the default setting, as the native menu's
+/// items), 13 pt on the Mac.
 fn menu_text(m: &Metrics) -> f32 {
     if cfg!(target_os = "ios") {
         crate::style::control_text_size(1.)

@@ -238,8 +238,52 @@ fn load_sf_mono(cx: &App) {
 /// Height of a source-list row at the default text size.
 pub const ROW_HEIGHT: f32 = 28.;
 
+/// The type scale: the steps every text size is one of, in the Mac's
+/// points (at the default text size). A text role is a step
+/// ([`text_metrics`]); [`type_size`] turns a step into this platform's
+/// size. Nothing else picks a text size of its own.
+pub mod type_scale {
+    /// A large title.
+    pub const LARGE_TITLE: f32 = 26.;
+    /// Body text: the transcript, controls, list rows.
+    pub const BODY: f32 = 13.;
+    /// Monospaced code.
+    pub const CODE: f32 = 12.;
+    /// Secondary lines: subtitles, the status line, captions.
+    pub const CAPTION: f32 = 11.;
+}
+
+/// A step of the [`type_scale`] at this platform's size: the points
+/// themselves on the Mac (the caller scales them by [`TextSize`]); on iOS
+/// the Dynamic Type style of the step ([`dynamic_type::sizes`], scaled by
+/// [`TextScale`]): Large Title, Body (17 pt at the default setting),
+/// Subheadline (15) and Footnote (13), Slack's iOS steps (messages and
+/// sidebar 17, code blocks 15, timestamps and secondary lines 13). A
+/// value that is not a step is set in proportion to Body.
+pub fn type_size(points: f32) -> f32 {
+    #[cfg(target_os = "ios")]
+    {
+        let t = dynamic_type::sizes();
+        if points == type_scale::LARGE_TITLE {
+            t.large_title
+        } else if points == type_scale::BODY {
+            t.body
+        } else if points == type_scale::CODE {
+            t.subheadline
+        } else if points == type_scale::CAPTION {
+            t.footnote
+        } else {
+            t.body * points / type_scale::BODY
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        points
+    }
+}
+
 /// The body text size by default, in points.
-pub const DEFAULT_TEXT_SIZE: f32 = 13.;
+pub const DEFAULT_TEXT_SIZE: f32 = type_scale::BODY;
 /// The window's text size: the body size every role is scaled from. Text
 /// fields and menus (GPUI Kit's rem-sized controls) follow through the
 /// theme's font size.
@@ -320,18 +364,12 @@ pub fn set_text_scale(scale: TextScale, cx: &mut App) {
 }
 
 /// GPUI Kit's controls (selects, their lists, fields) take the theme's
-/// sizes: the window's text size on the Mac, Subheadline (and Footnote
-/// for monospaced text) of Dynamic Type on iOS (scaled by [`TextScale`]),
-/// the transcript's.
+/// sizes: the Body and Code steps of the [`type_scale`], the
+/// transcript's, at the window's text size on the Mac.
 fn apply_theme_text_size(size: TextSize, cx: &mut App) {
-    #[cfg(target_os = "ios")]
-    let (text, mono) = {
-        let _ = size;
-        let t = dynamic_type::sizes();
-        (t.subheadline, t.footnote)
-    };
-    #[cfg(not(target_os = "ios"))]
-    let (text, mono) = (13. * size.scale(), 12. * size.scale());
+    let k = mac_scale(size.scale());
+    let text = type_size(type_scale::BODY) * k;
+    let mono = type_size(type_scale::CODE) * k;
     Theme::update(cx, |t| {
         t.font_size = px(text);
         t.mono_font_size = px(mono);
@@ -611,49 +649,42 @@ impl Palette {
     }
 }
 
-/// Font metrics of a text role: size, weight, monospaced.
+/// Font metrics of a text role: size ([`type_size`] of its step, in the
+/// Mac's points before the window's text size), weight, monospaced.
 pub fn text_metrics(s: TextStyle) -> (f32, FontWeight, bool) {
-    #[cfg(target_os = "ios")]
-    {
-        let t = dynamic_type::sizes();
-        return match s {
-            TextStyle::LargeTitle => (t.large_title, FontWeight::BOLD, false),
-            TextStyle::Title => (t.headline, FontWeight::SEMIBOLD, false),
-            TextStyle::Headline => (t.subheadline, FontWeight::SEMIBOLD, false),
-            // Content (the transcript, details) one step under Body, as
-            // the Mac's is under its controls; Body is the controls'.
-            TextStyle::Body | TextStyle::Secondary | TextStyle::Error => {
-                (t.subheadline, FontWeight::NORMAL, false)
-            }
-            TextStyle::Caption | TextStyle::Tertiary | TextStyle::Numeric => {
-                (t.footnote, FontWeight::NORMAL, false)
-            }
-            TextStyle::Code
-            | TextStyle::CodeSecondary
-            | TextStyle::CodeTertiary
-            | TextStyle::CodeError
-            | TextStyle::Diff => (t.footnote, FontWeight::NORMAL, true),
-            // The embedded Noto Sans Mono has Regular and Bold only.
-            TextStyle::CodeStrong => (t.footnote, FontWeight::BOLD, true),
-        };
-    }
-    #[allow(unreachable_code)]
+    let (step, weight, mono) = text_step(s);
+    (type_size(step), weight, mono)
+}
+
+/// A text role's step of the [`type_scale`], weight and whether it is
+/// monospaced: one table for every platform.
+fn text_step(s: TextStyle) -> (f32, FontWeight, bool) {
+    use type_scale::{BODY, CAPTION, CODE, LARGE_TITLE};
     match s {
-        TextStyle::LargeTitle => (26., FontWeight::BOLD, false),
-        TextStyle::Title => (13., FontWeight::SEMIBOLD, false),
-        TextStyle::Headline => (11., FontWeight::SEMIBOLD, false),
+        TextStyle::LargeTitle => (LARGE_TITLE, FontWeight::BOLD, false),
+        TextStyle::Title => (BODY, FontWeight::SEMIBOLD, false),
+        TextStyle::Headline => (CAPTION, FontWeight::SEMIBOLD, false),
         TextStyle::Body | TextStyle::Secondary | TextStyle::Error => {
-            (13., FontWeight::NORMAL, false)
+            (BODY, FontWeight::NORMAL, false)
         }
         TextStyle::Caption | TextStyle::Tertiary | TextStyle::Numeric => {
-            (11., FontWeight::NORMAL, false)
+            (CAPTION, FontWeight::NORMAL, false)
         }
         TextStyle::Code
         | TextStyle::CodeSecondary
         | TextStyle::CodeTertiary
         | TextStyle::CodeError
-        | TextStyle::Diff => (12., FontWeight::NORMAL, true),
-        TextStyle::CodeStrong => (12., FontWeight::SEMIBOLD, true),
+        | TextStyle::Diff => (CODE, FontWeight::NORMAL, true),
+        // The embedded Noto Sans Mono (iOS) has Regular and Bold only.
+        TextStyle::CodeStrong => (
+            CODE,
+            if cfg!(target_os = "ios") {
+                FontWeight::BOLD
+            } else {
+                FontWeight::SEMIBOLD
+            },
+            true,
+        ),
     }
 }
 
@@ -667,16 +698,15 @@ pub mod dynamic_type {
 
     use objc2_ui_kit::{
         UIFont, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
-        UIFontTextStyleHeadline, UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
+        UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
     };
 
-    /// The point sizes of the text styles the app uses.
+    /// The point sizes of the text styles the app uses: the steps of the
+    /// type scale ([`super::type_size`]).
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Sizes {
         /// Large Title (34 pt at the default setting).
         pub large_title: f32,
-        /// Headline (17 pt, semibold).
-        pub headline: f32,
         /// Body (17 pt).
         pub body: f32,
         /// Subheadline (15 pt).
@@ -705,7 +735,6 @@ pub mod dynamic_type {
         let k = SCALE.get();
         Sizes {
             large_title: s.large_title * k,
-            headline: s.headline * k,
             body: s.body * k,
             subheadline: s.subheadline * k,
             footnote: s.footnote * k,
@@ -725,7 +754,6 @@ pub mod dynamic_type {
         let s = unsafe {
             Sizes {
                 large_title: size(UIFontTextStyleLargeTitle),
-                headline: size(UIFontTextStyleHeadline),
                 body: size(UIFontTextStyleBody),
                 subheadline: size(UIFontTextStyleSubheadline),
                 footnote: size(UIFontTextStyleFootnote),
@@ -758,33 +786,22 @@ pub mod touch {
     pub const ROW_HEIGHT: f32 = 44.;
 }
 
-/// The size of controls' text (buttons, list rows, fields): 13 pt scaled
-/// (⌘+ / ⌘-) on the Mac, Body of Dynamic Type (scaled by [`TextScale`])
-/// on iOS.
-pub fn control_text_size(scale: f32) -> f32 {
-    #[cfg(target_os = "ios")]
-    {
-        let _ = scale;
-        dynamic_type::sizes().body
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        13. * scale
-    }
+/// `scale` (the window's text size, ⌘+ / ⌘-) on the Mac; 1 on iOS, whose
+/// sizes follow Dynamic Type and [`TextScale`] instead.
+fn mac_scale(scale: f32) -> f32 {
+    if cfg!(target_os = "ios") { 1. } else { scale }
 }
 
-/// The window's base text size: 13 pt scaled (⌘+ / ⌘-) on the Mac, the
-/// Body size of Dynamic Type (scaled by [`TextScale`]) on iOS.
+/// The size of controls' text (buttons, list rows, fields): the Body step
+/// ([`type_size`]), scaled by `scale` on the Mac.
+pub fn control_text_size(scale: f32) -> f32 {
+    type_size(type_scale::BODY) * mac_scale(scale)
+}
+
+/// The window's base text size: the Body step ([`type_size`]), scaled by
+/// `scale` on the Mac.
 pub fn base_text_size(scale: f32) -> f32 {
-    #[cfg(target_os = "ios")]
-    {
-        let _ = scale;
-        dynamic_type::sizes().body
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        13. * scale
-    }
+    type_size(type_scale::BODY) * mac_scale(scale)
 }
 
 /// The user's accent color (System Settings > Appearance).
@@ -919,6 +936,38 @@ mod tests {
         assert_eq!(TextScale::valid(Some(0)), TextScale(100));
         assert_eq!(TextScale::valid(None), TextScale(100));
         assert!((TextScale(150).factor() - 1.5).abs() < 1e-6);
+    }
+
+    /// The Mac's sizes are the type scale's points.
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn mac_sizes_are_the_points() {
+        use super::{base_text_size, control_text_size, text_metrics, type_size};
+        use babysit_app_core::ui::TextStyle;
+        use gpui::FontWeight as W;
+        let roles = [
+            (TextStyle::LargeTitle, 26., W::BOLD, false),
+            (TextStyle::Title, 13., W::SEMIBOLD, false),
+            (TextStyle::Headline, 11., W::SEMIBOLD, false),
+            (TextStyle::Body, 13., W::NORMAL, false),
+            (TextStyle::Secondary, 13., W::NORMAL, false),
+            (TextStyle::Error, 13., W::NORMAL, false),
+            (TextStyle::Caption, 11., W::NORMAL, false),
+            (TextStyle::Tertiary, 11., W::NORMAL, false),
+            (TextStyle::Numeric, 11., W::NORMAL, false),
+            (TextStyle::Code, 12., W::NORMAL, true),
+            (TextStyle::CodeSecondary, 12., W::NORMAL, true),
+            (TextStyle::CodeTertiary, 12., W::NORMAL, true),
+            (TextStyle::CodeError, 12., W::NORMAL, true),
+            (TextStyle::Diff, 12., W::NORMAL, true),
+            (TextStyle::CodeStrong, 12., W::SEMIBOLD, true),
+        ];
+        for (role, size, weight, mono) in roles {
+            assert_eq!(text_metrics(role), (size, weight, mono), "{role:?}");
+        }
+        assert!((control_text_size(1.5) - 19.5).abs() < 1e-6);
+        assert!((base_text_size(2.) - 26.).abs() < 1e-6);
+        assert!((type_size(14.) - 14.).abs() < 1e-6);
     }
 
     #[test]
