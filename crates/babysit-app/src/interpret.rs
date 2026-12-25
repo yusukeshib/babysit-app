@@ -1650,7 +1650,11 @@ const CHEVRONS_UP_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" 
 /// A `select` on a touch screen: an iOS pop-up button in a grouped row
 /// (Calendar's Repeat): its `placeholder` as the label, the chosen
 /// option's label and the up/down mark on the trailing side; a tap opens
-/// the app's own menu of the options, the chosen one checked.
+/// the app's own menu of the options, the chosen one checked. Without a
+/// `placeholder` the select's label is a node beside it (the Settings
+/// sheet's fonts), so the row is the field alone: the chosen option's
+/// label starts at its leading edge, as a field's text and the Mac's
+/// pop-up do, with the mark still trailing.
 fn popup_row(
     node: &Node,
     p: &SelectProps,
@@ -1680,6 +1684,25 @@ fn popup_row(
         })
         .unwrap_or_default();
     let size = control_text_size(1.);
+    // Labeled: the label takes the room and the value sits at the
+    // trailing side in the secondary color. Unlabeled: the value is the
+    // row's content and takes the room itself; an empty label there would
+    // push it to the trailing edge.
+    let (label, value) = match p.placeholder.clone() {
+        Some(label) => (
+            Some(div().flex_1().min_w_0().text_color(pal.label).child(label)),
+            div().text_color(pal.secondary).truncate().child(value),
+        ),
+        None => (
+            None,
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(pal.label)
+                .truncate()
+                .child(value),
+        ),
+    };
     let mut row = div()
         .id(env.element_id(&node.id))
         .relative()
@@ -1693,14 +1716,8 @@ fn popup_row(
         .bg(pal.sheet_row)
         .font_family(ui_font())
         .text_size(px(size))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(pal.label)
-                .child(p.placeholder.clone().unwrap_or_default()),
-        )
-        .child(div().text_color(pal.secondary).truncate().child(value))
+        .children(label)
+        .child(value)
         .child(
             Icon::default()
                 .data(CHEVRONS_UP_DOWN_SVG)

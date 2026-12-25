@@ -655,6 +655,14 @@ the same on both. The UI definition names the differing ones by role
 - **Sheets** (Hosts, New Session): a card on the grouped background
   over a dimmed page, with its own bar: Cancel or Done (tint) leading,
   the title centered (Headline), the action (Add, Start; tint) trailing.
+  A select is an iOS pop-up button in a grouped row (48 high, rounded)
+  with the up/down mark at its trailing edge. With a placeholder (New
+  Session's Host and Agent) the placeholder is the row's label and the
+  chosen option follows on the trailing side in secondary, as Calendar's
+  Repeat; next to a label of its own (Settings' Font and Monospaced
+  Font) the row is the field alone and the chosen option starts at its
+  leading edge, as a field's text does. A tap opens the options as a
+  menu, the chosen one checked.
 - **Safe area**: content stays inside it; the bars' and the list's
   backgrounds extend under the status bar and the home indicator.
 
