@@ -642,6 +642,19 @@ the same on both. The UI definition names the differing ones by role
   field, and the send button stays last. Queued messages show above
   the field as on the Mac. The keyboard opens only when the field is
   tapped, not when a session opens.
+- **Attaching**: the paperclip button before the field opens the app's
+  menu (as an iOS pull-down menu, from where it was tapped) with two
+  choices. "Photo Library" opens PhotosUI's picker (images and videos,
+  several at once; no permission prompt, since the picker runs outside
+  the app): an image goes as JPEG (the system converts HEIC), a video as
+  its movie file, unconverted, each copied into the app's temporary
+  directory, named after the photo's suggested name (`IMG_0001.jpg`;
+  `photo-1.jpg` / `video-1.mov` without one, `name 2.jpg` on a
+  collision). "Files" opens UIKit's document picker (what the Files app
+  shows). Both copies are uploaded as dropped files and removed once
+  their upload ended. A cancelled picker attaches nothing; a photo that
+  fails to load shows an error and the others still go. There is no
+  camera capture (it would need a permission prompt).
 - **Status line**: one line under the composer. The context usage comes
   first and is always shown, the most important number of a session:
   the percentage (`46%`, Subheadline, as the rest of the line) and "context", gray, orange

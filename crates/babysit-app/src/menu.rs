@@ -57,6 +57,20 @@ pub enum MenuCommand {
         value: String,
         current: bool,
     },
+    /// Attach files to textarea `input` from `from` (the attach button's
+    /// menu on iOS).
+    #[cfg(target_os = "ios")]
+    Attach { input: String, from: AttachFrom },
+}
+
+/// Where the attach button's menu on iOS attaches files from.
+#[cfg(target_os = "ios")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachFrom {
+    /// The photo library (PhotosUI's picker, [`crate::ios_photos`]).
+    Photos,
+    /// The Files app (the document picker, [`crate::ios_files`]).
+    Files,
 }
 
 /// A row of the menu, its entries resolved.

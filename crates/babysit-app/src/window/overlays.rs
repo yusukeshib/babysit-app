@@ -215,6 +215,8 @@ impl WindowView {
                     cx.notify();
                 }
             }
+            #[cfg(target_os = "ios")]
+            MenuCommand::Attach { input, from } => self.attach_from(input, *from, window, cx),
         }
     }
 
