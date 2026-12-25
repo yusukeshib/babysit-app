@@ -240,8 +240,7 @@ fn path_text(root: &Root, segments: &[Segment]) -> String {
 }
 
 impl Checker {
-    /// Checks the entries of a `menu_button`, a `context_menu` or a
-    /// `long_press_menu` at `ptr`.
+    /// Checks the entries of a `menu_button` or a `context_menu` at `ptr`.
     /// Returns false when an action is unknown.
     fn menu_entries(&mut self, ptr: &str, items: &[MenuEntry], ctx: Ctx<'_>) -> bool {
         let mut ok = true;
@@ -1128,17 +1127,7 @@ impl Checker {
                         Some("a row".into()),
                     );
                 }
-                let menu_ok = match &c.long_press_menu {
-                    Some(entries) => {
-                        self.menu_entries(&format!("{p}/long_press_menu"), entries, ctx)
-                    }
-                    None => true,
-                };
-                for (key, set) in [
-                    ("hidden", c.hidden.is_some()),
-                    ("overlay", c.overlay),
-                    ("long_press_menu", c.long_press_menu.is_some()),
-                ] {
+                for (key, set) in [("hidden", c.hidden.is_some()), ("overlay", c.overlay)] {
                     if set && ty == "scroll" {
                         self.error(
                             &format!("{p}/{key}"),
@@ -1148,10 +1137,6 @@ impl Checker {
                     }
                 }
                 match ty.as_str() {
-                    _ if !menu_ok => NodeKind::Unsupported {
-                        type_name: ty.clone(),
-                        reason: "unknown action in a long press menu entry".into(),
-                    },
                     "row" => NodeKind::Row(c),
                     "column" => NodeKind::Column(c),
                     _ => NodeKind::Scroll(c),
@@ -2448,7 +2433,6 @@ mod tests {
                 "begin_rename_host",
                 "begin_rename_section",
                 "cancel_outbox",
-                "copy_item",
                 "delete_section",
                 "dismiss_toast",
                 "hide_host",
@@ -2456,10 +2440,8 @@ mod tests {
                 "open_session",
                 "rename_host",
                 "rename_section",
-                "select_item_text",
                 "set_model",
                 "set_thinking",
-                "share_item",
                 "show_host",
                 "toggle_group",
                 "toggle_host",
@@ -2874,55 +2856,6 @@ mod tests {
         let default = crate::ui::DEFAULT_DEFINITION;
         assert!(check(default).ok());
         assert!(default.contains(r#""drop_files": "input""#));
-    }
-
-    /// A `long_press_menu` is checked as other menus are: its bindings
-    /// against the template's items, its actions, and where it goes.
-    #[test]
-    fn long_press_menus_are_checked() {
-        let text = r#"{"version": 1, "layout": {"id": "root", "type": "column", "children": [
-            {"id": "l", "type": "virtual_list", "items": "$.current.items"},
-            {"id": "s", "type": "scroll", "long_press_menu": []},
-            {"id": "c", "type": "row", "long_press_menu": [{"label": "x", "action": "copy_item"}]}
-        ]}, "templates": [
-            {"name": "tool", "match": {"kind": "tool"}, "layout": {"id": "t", "type": "column", "long_press_menu": [
-                {"label": "Copy Command", "visible": "item.has_command", "action": {"name": "copy_item", "part": "command"}},
-                {"label": "y", "visible": "item.has_comand", "action": "copy_item"},
-                {"label": "z", "action": {"name": "copy_item", "part": "nope"}}
-            ]}},
-            {"name": "any", "match": {"kind": "*"}, "layout": {"id": "a", "type": "column", "long_press_menu": [
-                {"label": "x", "action": "bogus"}
-            ]}}
-        ]}"#;
-        let c = check(text);
-        let at: Vec<(Severity, &str)> = c
-            .issues
-            .iter()
-            .map(|i| (i.severity, i.pointer.as_str()))
-            .collect();
-        let menu = "/templates/0/layout/long_press_menu";
-        for (severity, pointer) in [
-            (
-                Severity::Error,
-                "/layout/children/1/long_press_menu".to_owned(),
-            ),
-            (
-                Severity::Error,
-                "/layout/children/2/long_press_menu/0/action".into(),
-            ),
-            (Severity::Warning, format!("{menu}/1/visible")),
-            (Severity::Error, format!("{menu}/2/action/part")),
-            (
-                Severity::Warning,
-                "/templates/1/layout/long_press_menu/0/action".into(),
-            ),
-        ] {
-            assert!(at.contains(&(severity, &pointer)), "{pointer}: {at:#?}");
-        }
-        assert!(
-            !at.iter().any(|(_, p)| p.starts_with(&format!("{menu}/0"))),
-            "{at:#?}"
-        );
     }
 
     #[test]

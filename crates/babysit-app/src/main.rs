@@ -25,8 +25,6 @@ mod ios;
 #[cfg(target_os = "ios")]
 mod ios_files;
 #[cfg(target_os = "ios")]
-mod ios_item_text;
-#[cfg(target_os = "ios")]
 mod ios_list_swipe;
 #[cfg(target_os = "ios")]
 mod ios_network;
@@ -37,6 +35,8 @@ mod ios_photos;
 mod ios_pinch;
 #[cfg(target_os = "ios")]
 mod ios_preview;
+#[cfg(target_os = "ios")]
+mod ios_text_selection;
 mod menu;
 mod platform;
 // Read and written by the iOS app (and tests) only.
@@ -45,6 +45,9 @@ mod settings;
 mod sigterm;
 mod style;
 mod syntax;
+#[cfg(any(target_os = "ios", test))]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod text_document;
 mod update;
 mod window;
 mod window_state;

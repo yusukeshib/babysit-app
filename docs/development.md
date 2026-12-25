@@ -186,6 +186,14 @@ tests (`update::`). Releases: see below.
   - `gpui-kit` 0004: an input's `selection_bounds_for_range` gives a rect
     per visual row, so iOS places its handles and takes touches on every
     row of a multi-line input.
+  - `gpui-kit` 0005 to 0008: `TextSelection::painted_texts`, the
+    selectable texts of the frame with their layouts, and
+    `set_native_touch_selection`, which leaves touches on them to the
+    platform: `ios_text_selection.rs` puts a transparent `UITextInput` view
+    with a read-only `UITextInteraction` on each.
+  - `gpui` 0001: a list scrolls from the position set since its last paint.
+  - `gpui` 0002: `pause_following_tail` also freezes a bottom-aligned list
+    at its end, so a selection stays while a reply is written.
   - `gpui_platform_ios` 0001: the text input view answers UIKit's standard
     edit actions (cut, copy, paste, delete, select all).
   - `gpui_platform_ios` 0002: a focused input gets a `UITextInteraction`:

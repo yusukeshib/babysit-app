@@ -56,6 +56,9 @@ pub fn run() {
         // UIKit's (the patched gpui_platform_ios adds a UITextInteraction),
         // so GPUI Kit does not draw its own over them.
         gpui_kit::component::input::set_native_touch_selection(true, cx);
+        // The transcript's texts have UIKit's selection too
+        // (see `ios_text_selection`).
+        gpui_kit::base::TextSelection::set_native_touch_selection(true, cx);
         window::bind_keys(cx);
         // The hosts' addresses learned in earlier runs are dialed at once.
         let tailnet = TailnetTransport::with_address_file(

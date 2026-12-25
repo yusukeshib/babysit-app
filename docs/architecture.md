@@ -1131,7 +1131,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   link waits for its row as any open does and is refused then.
 - **Actions on the open session** (`send_prompt`, `abort`, `dequeue`,
   `send_rpc`, `answer_dialog`, `cancel_outbox`,
-  `set_view`, `load_earlier`, `item_text`) name the session the window
+  `set_view`, `load_earlier`) name the session the window
   shows; the engine refuses them when another session is open by then.
   That refusal is only the action's error, without a notice: it belongs
   to a session the window no longer shows (e.g. the old transcript's
@@ -1200,7 +1200,7 @@ background connections.
   read builds `$.session`, `$.current`, `$.actions`, `$.log` and
   `$.screen` for it; the rest of `$` is the shown session's. A
   subscription naming a session stays bound to it, shown or not.
-- The display's actions (`set_view`, `load_earlier`, `item_text`, `go_back`,
+- The display's actions (`set_view`, `load_earlier`, `go_back`,
   `open_adjacent_session`, the sheets) stay the shown session's.
 - Lifetime: a background connection goes after `BACKGROUND_IDLE` (60 s)
   without an action, read or subscription naming it (a subscription

@@ -335,13 +335,6 @@ pub struct ContainerProps {
     /// outside the parent's flow (it takes no room and no gap of its own).
     #[serde(default)]
     pub overlay: bool,
-    /// `row` and `column`, on a touch screen only (the Mac selects text in
-    /// place): the menu a long press on the container opens, on iOS the
-    /// system's edit menu at the finger. Entries as a `menu_button`'s;
-    /// inside a template they see the template's `item`. The innermost
-    /// container with one under the finger opens its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub long_press_menu: Option<Vec<MenuEntry>>,
 }
 
 /// Width limits of a `resizable` container, in logical pixels.

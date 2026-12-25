@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusuke@yusukeshib.dev>
+Date: Fri, 25 Dec 2026 14:18:04 -0500
+Subject: [PATCH 7/8] TextSelectionRun: paragraph_bounds, the paragraph a run
+ is one piece of
+
+
+diff --git a/crates/base/src/text/inline.rs b/crates/base/src/text/inline.rs
+index 65b010c9f21fd555d53ff81c05a9b005563833a2..219ca0ec62093e65857d40afb0769c0fae14193e 100644
+--- a/crates/base/src/text/inline.rs
++++ b/crates/base/src/text/inline.rs
+@@ -1579,7 +1579,8 @@ impl Element for Inline {
+                         text_layout.clone(),
+                         hitbox.bounds,
+                     )
+-                    .with_paragraph(self.selection_bounds),
++                    .with_paragraph(self.selection_bounds)
++                    .with_paragraph_bounds(self.paragraph_rows.map(|rows| rows.bounds)),
+                 );
+             }
+             let (source, range) = self
+diff --git a/crates/base/src/text_selection.rs b/crates/base/src/text_selection.rs
+index e6f4c87b242af1120799d97e94cd87d55f2ca67a..a7b34ba082d2b318451c987eedc7f45ee25f47db 100644
+--- a/crates/base/src/text_selection.rs
++++ b/crates/base/src/text_selection.rs
+@@ -385,6 +385,8 @@ pub struct TextSelectionRun {
+     bounds: Bounds<Pixels>,
+     /// The boundary a triple-click drag snaps to in this run.
+     triple_click: TripleClickSelection,
++    /// The paragraph this run is one piece of; see [`Self::paragraph_bounds`].
++    paragraph: Option<Bounds<Pixels>>,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -403,9 +405,23 @@ impl TextSelectionRun {
+             layout,
+             bounds,
+             triple_click: TripleClickSelection::LogicalLine,
++            paragraph: None,
+         }
+     }
+ 
++    /// Sets the bounds of the paragraph this run is one piece of.
++    pub(crate) const fn with_paragraph_bounds(mut self, bounds: Option<Bounds<Pixels>>) -> Self {
++        self.paragraph = bounds;
++        self
++    }
++
++    /// The window bounds of the whole paragraph when this run is one piece of
++    /// it (text beside inline code or an image): the pieces of one paragraph
++    /// share them, and no line break of the text lies between them.
++    pub const fn paragraph_bounds(&self) -> Option<Bounds<Pixels>> {
++        self.paragraph
++    }
++
+     /// Sets the run's logical order within the participant.
+     pub const fn with_document_order(mut self, document_order: u64) -> Self {
+         self.document_order = document_order;

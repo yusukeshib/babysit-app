@@ -164,8 +164,7 @@ then a call's result does not depend on what the human has open.
   shown session always did.
 - A session no row has is refused: `nope on local is not in the session
   list`.
-- The display's actions (`set_view`, `load_earlier`, `item_text` (the
-  complete text of a transcript item or its `part`), `go_back`,
+- The display's actions (`set_view`, `load_earlier`, `go_back`,
   `open_adjacent_session`, the sheets) stay the shown session's: naming
   another one is refused by their guard, so `$.actions` read for another
   session says they cannot run, with that reason.

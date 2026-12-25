@@ -78,9 +78,11 @@ pub struct Env {
     /// ([`crate::style::touch`]) and `hover_only` buttons always show.
     pub touch: bool,
     /// Text here can be selected in place and copied (not inside
-    /// pressables, which stay rows to click, and not on a touch screen: see
-    /// `long_press_menu`).
+    /// pressables, which stay rows to click, and not on a touch screen
+    /// while something covers it: UIKit's selection lies over the window).
     pub selectable: bool,
+    /// [`Self::selectable`] inside a sheet, which covers the rest.
+    pub sheet_selectable: bool,
     /// A page drawn only while it slides away (a compact window's stack
     /// navigation; then `view` is `None`, so nothing in it reacts): its
     /// text fields and selects are stand-ins, as their live states belong
@@ -263,13 +265,12 @@ fn keyboard_control(d: Stateful<Div>, touch: bool, cx: &App) -> Stateful<Div> {
 }
 
 /// Opens a row's context menu at a point in the window.
-type OpenMenu = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+type OpenMenu = Rc<dyn Fn(Point<Pixels>, &mut App)>;
 
-/// Covers a row (or a container with a `long_press_menu`) on a touch
-/// screen: a long press that starts on it runs `open` where it started (a
-/// row's context menu, as a right click on the Mac). Claiming the press
-/// keeps its release from being a tap, so the row's `action` does not run
-/// too.
+/// Covers a row on a touch screen: a long press that starts on it runs
+/// `open` where it started (the row's context menu, as a right click on the
+/// Mac). Claiming the press keeps its release from being a tap, so the row's
+/// `action` does not run too.
 fn long_press_target(open: OpenMenu) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -285,7 +286,7 @@ fn long_press_target(open: OpenMenu) -> impl IntoElement {
                 }
                 window.prevent_default();
                 cx.stop_propagation();
-                open(e.start_position, window, cx);
+                open(e.start_position, cx);
             });
         },
     )
@@ -611,28 +612,8 @@ fn container_node(
             .left_0()
             .size_full()
         });
-    // On a touch screen a long press opens its menu. Before the children:
-    // listeners run last painted first, so the innermost menu opens.
-    let long_press = match (&props.long_press_menu, env.view.clone()) {
-        (Some(entries), Some(view)) if env.touch => {
-            let entries = entries.clone();
-            let item = env.item.clone();
-            Some(long_press_target(Rc::new(move |at, window, cx| {
-                let (entries, item) = (entries.clone(), item.clone());
-                let _ = view.update(cx, |v, cx| {
-                    v.open_long_press_menu(at, entries, item, window, cx)
-                });
-            })))
-        }
-        _ => None,
-    };
-    let d = if measure.is_some() || long_press.is_some() {
-        d.relative()
-    } else {
-        d
-    };
+    let d = if measure.is_some() { d.relative() } else { d };
     let d = d
-        .children(long_press)
         .children(children(node, env, cx))
         .children(handle)
         .children(measure);
@@ -2185,6 +2166,10 @@ pub(crate) fn sheet_scroll() -> ScrollHandle {
 /// A sheet's children, one under the other, scrolling when they are
 /// taller than the room the sheet has.
 fn sheet_content(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
+    let env = Env {
+        selectable: env.sheet_selectable,
+        ..env.clone()
+    };
     let d = div()
         .id(env.element_id(&format!("{}-content", node.id)))
         .flex()
@@ -2194,7 +2179,7 @@ fn sheet_content(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement
         .gap(px(p.gap.unwrap_or(12.)))
         .overflow_y_scroll()
         .track_scroll(&sheet_scroll())
-        .children(children(node, env, cx));
+        .children(children(node, &env, cx));
     // Window tests find it to check that it fits the window.
     #[cfg(test)]
     let d = d.test_support();
@@ -2601,16 +2586,16 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             if let (Some(entries), Some(view)) = (&p.context_menu, env.view.clone()) {
                 let entries = entries.clone();
                 let item = env.item.clone();
-                let open: OpenMenu = Rc::new(move |at, _, cx| {
+                let open: OpenMenu = Rc::new(move |at, cx| {
                     let (entries, item) = (entries.clone(), item.clone());
                     let _ = view.update(cx, |v, cx| v.open_context_menu(at, entries, item, cx));
                 });
                 if env.touch {
                     long_press = Some(long_press_target(open.clone()));
                 }
-                d = d.on_mouse_down(MouseButton::Right, move |e, window, cx| {
+                d = d.on_mouse_down(MouseButton::Right, move |e, _, cx| {
                     cx.stop_propagation();
-                    open(e.position, window, cx);
+                    open(e.position, cx);
                 });
             }
             // Dragging a template's row onto another (with the mouse: on a

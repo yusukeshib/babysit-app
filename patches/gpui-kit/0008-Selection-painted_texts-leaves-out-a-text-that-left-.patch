@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusuke@yusukeshib.dev>
+Date: Fri, 25 Dec 2026 14:51:52 -0500
+Subject: [PATCH 8/8] Selection: painted_texts leaves out a text that left the
+ window
+
+
+diff --git a/crates/base/src/text_selection.rs b/crates/base/src/text_selection.rs
+index a7b34ba082d2b318451c987eedc7f45ee25f47db..3c093948ddc80ccb04446faf556f6faaa54cc2c9 100644
+--- a/crates/base/src/text_selection.rs
++++ b/crates/base/src/text_selection.rs
+@@ -3611,8 +3611,10 @@ impl TextSelection {
+         cx.set_global(NativeTouchSelection(enabled));
+     }
+ 
+-    /// The selectable texts of the active scope, as last painted, for a
+-    /// platform that draws the selection itself.
++    /// The selectable texts of the active scope painted so far in this
++    /// frame, for a platform that draws the selection itself: called while
++    /// the frame is painted, after them. A text replayed from a cached view
++    /// is not among them.
+     pub fn painted_texts(window: &Window, cx: &App) -> Vec<PaintedSelectableText> {
+         let Some(state) = WindowSelectionState::existing(window, cx) else {
+             return Vec::new();
+@@ -3622,6 +3624,8 @@ impl TextSelection {
+         participants
+             .iter()
+             .filter(|(_, p)| p.registration.scope == state.active_scope)
++            // One that just left the window is swept only after the frame.
++            .filter(|(_, p)| p.generation == state.frame_generation.get())
+             .filter_map(|(id, p)| {
+                 let participant = p.participant.upgrade()?;
+                 let runs = participant.read(cx).runs.borrow().clone();

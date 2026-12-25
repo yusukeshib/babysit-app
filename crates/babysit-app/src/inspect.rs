@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use babysit_app_core::control::protocol::WindowQuery;
 use babysit_app_core::engine::SessionHeader;
-use babysit_app_core::ui::action::{self as ui_action, ItemTextUse, LocalAction, Resolved};
+use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
 use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::{ActionProp, MenuEntry, Node, NodeKind};
 use gpui_kit::*;
@@ -253,9 +253,6 @@ impl Recorder {
             NodeKind::Row(p) | NodeKind::Column(p) => {
                 if env.condition(&p.hidden) {
                     prop("hidden", json!(true));
-                }
-                if let (Some(entries), true) = (&p.long_press_menu, env.touch) {
-                    actions.extend(self.menu_actions("long_press_menu", entries, env));
                 }
                 if matches!(node.kind, NodeKind::Row(_)) {
                     "row"
@@ -614,19 +611,6 @@ fn local_json(local: &LocalAction) -> Value {
         LocalAction::SendPrompt { input } => json!({"name": "send_prompt", "input": input}),
         LocalAction::DismissToast { key } => json!({"name": "dismiss_toast", "key": key}),
         LocalAction::AttachFiles { input } => json!({"name": "attach_files", "input": input}),
-        LocalAction::ItemText {
-            session,
-            key,
-            part,
-            to,
-        } => {
-            let name = match to {
-                ItemTextUse::Copy => "copy_item",
-                ItemTextUse::Select => "select_item_text",
-                ItemTextUse::Share => "share_item",
-            };
-            json!({"name": name, "host": session.host, "id": session.id, "key": key, "part": part.name()})
-        }
         LocalAction::ShowList => json!({"name": "show_list"}),
         LocalAction::HideList => json!({"name": "hide_list"}),
     }
