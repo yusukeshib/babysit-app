@@ -85,6 +85,76 @@ impl WindowView {
         self.open_menu_at(at, gpui::Anchor::TopLeft, entries, item, cx);
     }
 
+    /// Opens the `long_press_menu` a long press at `at` asked for: on iOS
+    /// the system's edit menu; the window's own where there is none (a
+    /// test's touch screen, or when UIKit cannot show it).
+    pub fn open_long_press_menu(
+        &mut self,
+        at: Point<Pixels>,
+        entries: Vec<babysit_app_core::ui::MenuEntry>,
+        item: Option<Rc<Value>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_os = "ios")]
+        {
+            let shown = self.system_menu_entries(&entries, item.clone(), window, cx);
+            // No entry is shown for this item: no menu.
+            if shown.is_empty() {
+                return;
+            }
+            match crate::ios_item_text::open_menu(window, at, shown) {
+                Ok(()) => return,
+                Err(e) => eprintln!("babysit-app: edit menu: {e:#}"),
+            }
+        }
+        #[cfg(not(target_os = "ios"))]
+        let _ = window;
+        self.open_context_menu(at, entries, item, cx);
+    }
+
+    /// The items of a menu of `entries` for `item` as the system's edit
+    /// menu takes them, each running its action in this window.
+    #[cfg(target_os = "ios")]
+    fn system_menu_entries(
+        &self,
+        entries: &[babysit_app_core::ui::MenuEntry],
+        item: Option<Rc<Value>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<crate::ios_item_text::Entry> {
+        let env = self.env(cx);
+        let handle = window.window_handle();
+        menu::entry_rows(entries, item, &env)
+            .into_iter()
+            .filter_map(|row| {
+                let menu::Row::Item {
+                    label,
+                    action: Some(command),
+                    item,
+                    disabled,
+                    ..
+                } = row
+                else {
+                    return None;
+                };
+                let (view, cx) = (cx.entity().downgrade(), cx.to_async());
+                let run = Box::new(move || {
+                    let _ = cx.clone().update_window(handle, |_, window, cx| {
+                        let _ = view.update(cx, |v, cx| {
+                            v.run_menu_command(&command, item.as_deref(), window, cx)
+                        });
+                    });
+                });
+                Some(crate::ios_item_text::Entry {
+                    label,
+                    disabled,
+                    run,
+                })
+            })
+            .collect()
+    }
+
     /// Opens a menu with its `corner` at `at` (a button's menu on a touch
     /// screen, aligned with the button).
     pub fn open_menu_at(

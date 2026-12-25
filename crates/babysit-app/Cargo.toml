@@ -65,8 +65,9 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 gpui_platform_ios = "=0.3.0"
 # Dynamic Type text sizes (`UIFont.preferredFont(forTextStyle:)`); the
 # document picker that attaches files (see src/ios_files.rs); the preview
-# of a downloaded file (see src/ios_preview.rs).
-objc2-ui-kit = { version = "0.3.2", features = ["block2", "UIDocumentInteractionController", "UIDocumentPickerViewController", "UIFont", "UIFontDescriptor", "UIGestureRecognizer", "UIPanGestureRecognizer", "UIPinchGestureRecognizer", "UIGeometry", "UITraitCollection", "UIResponder", "UIView", "UIViewController", "UIWindow", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
+# of a downloaded file (see src/ios_preview.rs); the edit menu, text view
+# and share sheet of a transcript item (see src/ios_item_text.rs).
+objc2-ui-kit = { version = "0.3.2", features = ["block2", "UIAction", "UIActivity", "UIActivityViewController", "UIBarButtonItem", "UIBarItem", "UIColor", "UIDocumentInteractionController", "UIDocumentPickerViewController", "UIEditMenuInteraction", "UIFont", "UIFontDescriptor", "UIGestureRecognizer", "UIPanGestureRecognizer", "UIPinchGestureRecognizer", "UIGeometry", "UIImage", "UIInteraction", "UIMenu", "UIMenuElement", "UINavigationController", "UINavigationItem", "UIPopoverPresentationController", "UIPresentationController", "UIScrollView", "UITextView", "UITraitCollection", "UIResponder", "UIView", "UIViewController", "UIWindow", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
 # The document picker's content type (`UTTypeItem`).
 objc2-uniform-type-identifiers = { version = "0.3.2", features = ["UTCoreTypes", "UTType"] }
 # The photo picker that attaches photos and videos (see src/ios_photos.rs):
@@ -77,5 +78,6 @@ objc2-photos-ui = { version = "0.3.2", default-features = false, features = ["st
 block2 = "0.6"
 # Pinch to zoom: a UIKit recognizer on GPUI's view (see src/ios_pinch.rs).
 objc2 = "0.6"
+objc2-core-foundation = "0.3.2"
 objc2-foundation = "0.3.2"
 raw-window-handle = "0.6"

@@ -253,7 +253,8 @@ refused.
   Session runs the key bound to `begin_new_session` and shows it (the
   definition's keys are bound before the menus are set, from launch on).
 - **Selectable text**: `text`, `markdown` and `raw_json` can be selected
-  and copied (⌘C), except inside a `pressable`. A collapsible's toggle
+  and copied (⌘C), except inside a `pressable` and on a touch screen
+  (see Long press menus). A collapsible's toggle
   target toggles on a click, not on a drag that selects its text.
 - **Toggle targets**: a `collapsible` opens and closes only on a click (a
   tap on iOS) on its chevron or on its toggle target, both with the
@@ -418,6 +419,14 @@ refused.
   click or Control-click opens it; on a touch screen, a long press, which
   then does not run the row's `action`), with the entries of a `menu_button`.
   Menu entries can have a `visible` condition.
+- **Long press menus**: a `row` or `column` can have a `long_press_menu`,
+  with the entries of a `menu_button`. On a touch screen a long press on
+  the container opens it, on iOS as the system's edit menu at the
+  finger; the innermost container with one wins. In a template the
+  entries see its `item`. The Mac ignores it. The default definition has
+  one on every transcript item, with `copy_item`, `select_item_text` and
+  `share_item`: `{"label": "Copy Command", "visible": "item.has_command",
+  "action": {"name": "copy_item", "part": "command"}}`.
 - **Nested rows**: a `pressable`'s `indent` is extra room before its
   contents (the selection still spans the row); `level`, a path to a
   whole number (e.g. `item.depth`), adds `indent` once more for each
@@ -691,7 +700,14 @@ refused.
   (the app carries out the clipboard and the install for it):
   `copy_text` (puts `text` on the clipboard; a session
   row's `info` is the session as another host names it), `attach_files`
-  (window-only, see Attaching files), `go_back` (see Back), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
+  (window-only, see Attaching files), `copy_item`, `select_item_text` and
+  `share_item` (window-only: the complete text of the transcript item
+  `key`, by default the template's `item`, on the clipboard, in a sheet
+  with the system's text selection, or in the share sheet; the last two
+  only on iOS, elsewhere they say so. `part` is `all` (the default),
+  `reply`, `thinking` or `error` of an assistant message, `command`,
+  `result` or `diff` of a tool call. The window reads the text with the
+  engine's `item_text`, since `$` cuts long texts), `go_back` (see Back), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
   Session sheet, where the host and the agent are chosen; `$.app.sheets.new_session.host` is the `host` given, else the
   open session's, else `""`, `$.app.sheets.new_session.hosts` the hosts to
   choose from, `{host, label}`, and `$.app.sheets.new_session.agents` the

@@ -439,7 +439,7 @@ the session already. There is no browser-like history and no Forward.
   fields and controls (the transcript, its text, empty space). The Filter field, a
   sheet's field and a dialog's text field keep focus while the user is in them. A printable key
   typed while no text field has focus goes into the composer.
-- **Text is selectable** as in a document: dragging over the transcript
+- **Text is selectable** on the Mac (on iOS, see Copying text) as in a document: dragging over the transcript
   (messages, replies, thinking, tool headers, arguments, results, diffs,
   notices), the header's title and subtitle or a log selects it, a double
   click selects a word, and ⌘C copies it (the composer keeps focus). A
@@ -674,6 +674,17 @@ the same on both. The UI definition names the differing ones by role
 - **Transcript**: as on the Mac, with the iOS text roles and the side
   margin. Every tool block starts closed, showing only its header (an
   edit's diff and the previews of results included); a tap opens it.
+- **Copying text**: text is not selected in place on a touch screen. A
+  long press on a transcript item (a message, a reply, thinking, a
+  notice, a tool block, a dialog's question, any record) opens the
+  system's edit menu at the finger: Copy, Select Text and Share…, and on
+  a tool block also Copy Command, Copy Result and Copy Diff, each when
+  the block has one. They take the complete text, never the shortened or
+  collapsed one shown; a reply's is its Markdown source. Select Text
+  opens a sheet with that text in the system's read-only text view
+  (its selection, handles, loupe and edit menu) and Done: the system
+  font at the transcript's size, monospaced for code, output and JSON.
+  Share… opens the share sheet. The Mac has no such menu.
 - **Sheets** (Hosts, New Session): a card on the grouped background
   over a dimmed page, with its own bar: Cancel or Done (tint) leading,
   the title centered (Headline), the action (Add, Start; tint) trailing.
@@ -692,8 +703,8 @@ the same on both. The UI definition names the differing ones by role
 
 The iOS app is a limited edition: it watches sessions and talks to
 them. Not on iOS: interrupting a run, a session's actions (Rename,
-Stop), hover, right click, long press menus,
-tooltips, ⌘ keys, resizing the sidebar, the app menu and the updater.
+Stop), hover, right click, selecting
+text in place in the transcript (see Copying text), tooltips, ⌘ keys, resizing the sidebar, the app menu and the updater.
 
 ## UI definition vocabulary
 

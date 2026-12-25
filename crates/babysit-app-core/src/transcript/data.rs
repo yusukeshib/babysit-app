@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::content::ContentBlock;
+use super::item_text::blocks_text;
 use super::preview::tool_preview;
 use super::{
     Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, one_line, tool_description,
@@ -152,6 +153,9 @@ pub struct ToolItemData<'a> {
     /// field to show), not text to read (a description, path, query or
     /// URL): the default definition shows it monospaced.
     summary_is_code: bool,
+    /// The call runs a command (a `command` argument): the `command` part
+    /// of `copy_item`.
+    has_command: bool,
     /// The path of the file the summary names (a `path` or `file_path`
     /// argument, in full; empty when the summary is something else). A
     /// `text` node's `file` makes it downloadable (see ui-definition.md).
@@ -425,21 +429,8 @@ impl Item {
                 stop_reason,
                 error,
             } => {
-                let joined = |thinking: bool| {
-                    blocks
-                        .iter()
-                        .filter_map(|b| match b {
-                            Block::Text(t) if !thinking => Some(t.as_str()),
-                            Block::Thinking(t) if thinking => Some(t.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n")
-                        .trim_end()
-                        .to_owned()
-                };
-                let text = joined(false);
-                let thinking = joined(true);
+                let text = blocks_text(blocks, false);
+                let thinking = blocks_text(blocks, true);
                 ItemData::Assistant(AssistantItem {
                     key,
                     kind: AssistantKind,
@@ -583,18 +574,6 @@ impl ToolItem {
             .map(result_content_text)
             .unwrap_or_default();
         let duration = self.duration_ms.map(format_duration);
-        let status_text = match self.phase {
-            ToolPhase::Streaming => "preparing…".to_owned(),
-            ToolPhase::Pending => "waiting…".to_owned(),
-            ToolPhase::Running => "running…".to_owned(),
-            ToolPhase::Interrupted => "interrupted".to_owned(),
-            ToolPhase::Done => match (&duration, self.is_error) {
-                (Some(d), true) => format!("error · {d}"),
-                (Some(d), false) => d.clone(),
-                (None, true) => "error".to_owned(),
-                (None, false) => "done".to_owned(),
-            },
-        };
         let images: Vec<&Value> = self
             .result
             .as_ref()
@@ -628,6 +607,7 @@ impl ToolItem {
             args_text,
             summary,
             summary_is_code,
+            has_command: tool_command(args).is_some(),
             file,
             description: tool_description(args).unwrap_or(""),
             links: &self.links,
@@ -641,7 +621,7 @@ impl ToolItem {
                 all => all,
             },
             status: self.status(),
-            status_text,
+            status_text: self.status_text(),
             running: !self.phase.is_finished(),
             done: self.phase.is_finished(),
             interrupted: self.phase == ToolPhase::Interrupted,
@@ -816,8 +796,15 @@ pub(crate) fn format_duration(ms: u64) -> String {
     }
 }
 
+/// The command a tool call runs: its `command` argument, unless blank.
+pub(super) fn tool_command(args: &Value) -> Option<&str> {
+    args.get("command")
+        .and_then(Value::as_str)
+        .filter(|c| !c.trim().is_empty())
+}
+
 /// Text of a tool result's `content` blocks.
-fn result_content_text(r: &Value) -> String {
+pub(super) fn result_content_text(r: &Value) -> String {
     let Some(c) = r.get("content") else {
         return String::new();
     };
@@ -839,6 +826,23 @@ fn result_content_text(r: &Value) -> String {
 }
 
 impl ToolItem {
+    /// See `ToolItemData::status_text`.
+    pub(super) fn status_text(&self) -> String {
+        let duration = self.duration_ms.map(format_duration);
+        match self.phase {
+            ToolPhase::Streaming => "preparing…".to_owned(),
+            ToolPhase::Pending => "waiting…".to_owned(),
+            ToolPhase::Running => "running…".to_owned(),
+            ToolPhase::Interrupted => "interrupted".to_owned(),
+            ToolPhase::Done => match (duration, self.is_error) {
+                (Some(d), true) => format!("error · {d}"),
+                (Some(d), false) => d,
+                (None, true) => "error".to_owned(),
+                (None, false) => "done".to_owned(),
+            },
+        }
+    }
+
     fn status(&self) -> &'static str {
         match self.phase {
             ToolPhase::Streaming => "streaming",

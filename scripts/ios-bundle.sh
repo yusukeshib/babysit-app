@@ -63,7 +63,7 @@ app=target/ios/$kind/Babysit.app
 if [ -z "${DEVELOPER_DIR:-}" ] && ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
-export IPHONEOS_DEPLOYMENT_TARGET=15.0
+export IPHONEOS_DEPLOYMENT_TARGET=16.0
 
 if $build_app; then
   build_profile=${PROFILE:-debug}

@@ -15,12 +15,13 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Engine, Reply};
 use crate::agent::{Access, AgentId, SessionClass};
 use crate::driver::NoticeLevel;
 use crate::sessions;
+use crate::transcript::item_text::ItemPart;
 use crate::transport::{
     ProcessFailed, RunSpec, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
@@ -160,6 +161,25 @@ impl Engine {
         let text = text.into();
         self.notify(NoticeLevel::Error, text.clone());
         Err(text)
+    }
+
+    /// `item_text`: the complete text of `part` of item `key` of
+    /// `session`'s transcript. An error without a notice: the one who
+    /// asked says it.
+    pub(super) fn item_text(
+        &self,
+        session: &SessionRef,
+        key: u64,
+        part: ItemPart,
+    ) -> Result<Value, String> {
+        let item = self
+            .conn(session)
+            .and_then(|open| open.transcript.items.iter().find(|i| i.key == key))
+            .ok_or("item_text: the item is no longer in the transcript")?;
+        let text = item
+            .text_of(part)
+            .ok_or_else(|| format!("item_text: the item has no text ({})", part.name()))?;
+        Ok(json!({"text": text.text, "code": text.code}))
     }
 
     /// Answers `reply` with a failure (see [`Self::fail`]).
