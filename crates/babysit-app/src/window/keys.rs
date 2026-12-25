@@ -596,12 +596,16 @@ impl WindowView {
         }
     }
 
+    /// Whether a menu or the image preview is open: over the sheets too.
+    pub(super) fn menu_or_preview_shown(&self) -> bool {
+        self.context_menu.is_some() || self.preview.is_some()
+    }
+
     /// Whether a sheet, a menu or the image preview is open: the window
     /// behind takes no keys or menu commands.
     pub(super) fn modal_shown(&self, cx: &App) -> bool {
         let input = self.input_values(cx);
-        self.context_menu.is_some()
-            || self.preview.is_some()
+        self.menu_or_preview_shown()
             || sheet_shown(
                 &self.definition.layout,
                 Scope::new(&self.data).with_input(&input),

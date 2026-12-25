@@ -23,7 +23,6 @@ use crate::agent::Answer;
 use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
 use crate::sessions::{Direction, GroupBy, SessionGroup, SortBy};
-use crate::transcript::item_text::ItemPart;
 use crate::transport::SessionRef;
 use crate::ui::DataUses;
 
@@ -100,8 +99,7 @@ pub enum Method {
 /// [`Action::session_target`]). Nothing is shown, and what the human sees
 /// does not change.
 ///
-/// Actions of the display (`set_view`, `load_earlier`, `go_back`,
-/// `item_text`) name
+/// Actions of the display (`set_view`, `load_earlier`, `go_back`) name
 /// the shown session; the engine refuses them for any other (the
 /// client's view of the open session can lag behind the engine's). That
 /// refusal is the action's error only, without a notice: it belongs to a
@@ -514,18 +512,6 @@ pub enum Action {
     CopyText {
         text: String,
     },
-    /// The complete text of item `key` of the shown session's transcript
-    /// (`$.current.items`), or of one `part` of it, which `$` cuts for
-    /// drawing. Changes nothing; the reply holds `text` and `code` (code or
-    /// output, to show monospaced). An error when the item is gone or has
-    /// no such part.
-    ItemText {
-        host: String,
-        id: String,
-        key: u64,
-        #[serde(default)]
-        part: ItemPart,
-    },
 }
 
 impl Action {
@@ -537,13 +523,12 @@ impl Action {
     }
 
     /// The session an action of the display names (the view, loading
-    /// earlier output, Back, an item's text): it works on the shown session only, and the
+    /// earlier output, Back): it works on the shown session only, and the
     /// engine refuses it for any other.
     pub fn shown_session_target(&self) -> Option<(&str, &str)> {
         match self {
             Action::SetView { host, id, .. }
             | Action::LoadEarlier { host, id }
-            | Action::ItemText { host, id, .. }
             | Action::GoBack { host, id } => Some((host, id)),
             _ => None,
         }
@@ -1011,7 +996,6 @@ mod tests {
             json!({"name": "begin_new_section"}),
             json!({"name": "begin_rename_section", "section": "s1"}),
             json!({"name": "copy_text", "text": "x"}),
-            json!({"name": "item_text", "host": "local", "id": "x", "key": 1, "part": "all"}),
         ] {
             let a = action(json.clone());
             assert_eq!(a.kind().name(), json["name"], "{json}");

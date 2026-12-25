@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusuke@yusukeshib.dev>
+Date: Fri, 25 Dec 2026 14:04:10 -0500
+Subject: [PATCH 6/8] TextView: a finger's taps select nothing while the
+ platform selects
+
+
+diff --git a/crates/base/src/text/inline.rs b/crates/base/src/text/inline.rs
+index be4fe1756356fdbdfb4b8a01298c5db9c8d59514..65b010c9f21fd555d53ff81c05a9b005563833a2 100644
+--- a/crates/base/src/text/inline.rs
++++ b/crates/base/src/text/inline.rs
+@@ -38,7 +38,9 @@ use crate::{
+     text::selection::word_range_at,
+     text::state::LineSpan,
+     text::text_view::{LinkClickHandlerFn, handle_link_click},
+-    text_selection::{SelectionLayout, project_selection_lines, rows_extent_for_lines},
++    text_selection::{
++        SelectionLayout, is_native_touch_selection, project_selection_lines, rows_extent_for_lines,
++    },
+ };
+ 
+ /// The style applied to one range of inline text.
+@@ -1616,6 +1618,15 @@ impl Element for Inline {
+                         return;
+                     }
+ 
++                    // The platform selects on a finger's taps.
++                    if event.click_count >= 2
++                        && is_native_touch_selection(cx)
++                        && GlobalState::is_touch_press(cx)
++                    {
++                        GlobalState::suppress_text_selection(cx);
++                        return;
++                    }
++
+                     if event.click_count == 3
+                         && let Some(rows) = paragraph_rows
+                     {
+diff --git a/crates/base/src/text_selection.rs b/crates/base/src/text_selection.rs
+index 047bfd1bb5af3c9c572d70b1e8fc364c08e20c8a..e6f4c87b242af1120799d97e94cd87d55f2ca67a 100644
+--- a/crates/base/src/text_selection.rs
++++ b/crates/base/src/text_selection.rs
+@@ -3584,7 +3584,7 @@ struct NativeTouchSelection(bool);
+ 
+ impl Global for NativeTouchSelection {}
+ 
+-fn is_native_touch_selection(cx: &App) -> bool {
++pub(crate) fn is_native_touch_selection(cx: &App) -> bool {
+     cx.try_global::<NativeTouchSelection>().is_some_and(|on| on.0)
+ }
+ 

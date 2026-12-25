@@ -85,74 +85,71 @@ impl WindowView {
         self.open_menu_at(at, gpui::Anchor::TopLeft, entries, item, cx);
     }
 
-    /// Opens the `long_press_menu` a long press at `at` asked for: on iOS
-    /// the system's edit menu; the window's own where there is none (a
-    /// test's touch screen, or when UIKit cannot show it).
-    pub fn open_long_press_menu(
-        &mut self,
-        at: Point<Pixels>,
-        entries: Vec<babysit_app_core::ui::MenuEntry>,
-        item: Option<Rc<Value>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        #[cfg(target_os = "ios")]
-        {
-            let shown = self.system_menu_entries(&entries, item.clone(), window, cx);
-            // No entry is shown for this item: no menu.
-            if shown.is_empty() {
-                return;
-            }
-            match crate::ios_item_text::open_menu(window, at, shown) {
-                Ok(()) => return,
-                Err(e) => eprintln!("babysit-app: edit menu: {e:#}"),
+    /// While text is selected, the lists that follow their end stay where
+    /// they are: the selected text would scroll away under the handles as a
+    /// reply is written. A list still at its end follows again once the
+    /// selection is gone.
+    #[cfg(target_os = "ios")]
+    pub(super) fn hold_lists(&self) {
+        if crate::ios_text_selection::has_selection() {
+            for entry in self.lists.values() {
+                entry.state.pause_following_tail();
             }
         }
-        #[cfg(not(target_os = "ios"))]
-        let _ = window;
-        self.open_context_menu(at, entries, item, cx);
     }
 
-    /// The items of a menu of `entries` for `item` as the system's edit
-    /// menu takes them, each running its action in this window.
-    #[cfg(target_os = "ios")]
-    fn system_menu_entries(
-        &self,
-        entries: &[babysit_app_core::ui::MenuEntry],
-        item: Option<Rc<Value>>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<crate::ios_item_text::Entry> {
-        let env = self.env(cx);
-        let handle = window.window_handle();
-        menu::entry_rows(entries, item, &env)
-            .into_iter()
-            .filter_map(|row| {
-                let menu::Row::Item {
-                    label,
-                    action: Some(command),
-                    item,
-                    disabled,
-                    ..
-                } = row
-                else {
-                    return None;
-                };
-                let (view, cx) = (cx.entity().downgrade(), cx.to_async());
-                let run = Box::new(move || {
-                    let _ = cx.clone().update_window(handle, |_, window, cx| {
-                        let _ = view.update(cx, |v, cx| {
-                            v.run_menu_command(&command, item.as_deref(), window, cx)
-                        });
+    /// Painted after everything else: puts UIKit's text selection on the
+    /// selectable texts of the frame (iOS).
+    pub(super) fn native_text_selection(&self, cx: &App) -> Option<AnyElement> {
+        #[cfg(target_os = "ios")]
+        {
+            // Behind a sheet nothing scrolls.
+            let lists: Vec<_> = match self.modal_shown(cx) {
+                true => Vec::new(),
+                false => self.lists.values().map(|e| e.state.clone()).collect(),
+            };
+            let layer = canvas(
+                |_, _, _| (),
+                move |_, _, window, cx| {
+                    crate::ios_text_selection::sync(
+                        window,
+                        crate::text_document::painted(window, cx),
+                    );
+                    let async_window = window.to_async(cx);
+                    crate::ios_text_selection::on_scroll(Rc::new(move |at, by| {
+                        for list in lists.iter().filter(|l| l.viewport_bounds().contains(&at)) {
+                            list.scroll_by(by);
+                        }
+                        // The window may be closing.
+                        let _ = async_window.clone().update(|window, _| window.refresh());
+                    }));
+                    window.on_mouse_event(|e: &MouseDownEvent, phase, _, _| {
+                        if phase.capture() {
+                            crate::ios_text_selection::tapped(e.position);
+                        }
                     });
-                });
-                Some(crate::ios_item_text::Entry {
-                    label,
-                    disabled,
-                    run,
-                })
-            })
-            .collect()
+                },
+            )
+            .absolute();
+            Some(deferred(layer).with_priority(9).into_any_element())
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            let layer = canvas(
+                |_, _, _| (),
+                |_, _, window, cx| {
+                    crate::text_document::PAINTED.set(crate::text_document::painted(window, cx));
+                },
+            )
+            .absolute();
+            Some(deferred(layer).with_priority(9).into_any_element())
+        }
+        #[cfg(not(any(target_os = "ios", test)))]
+        {
+            let _ = cx;
+            None
+        }
     }
 
     /// Opens a menu with its `corner` at `at` (a button's menu on a touch

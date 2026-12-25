@@ -420,6 +420,7 @@ impl WindowView {
         env.view = None;
         env.hovered = None;
         env.selectable = false;
+        env.sheet_selectable = false;
         env.inert = true;
         // Not what the window shows now.
         env.record = None;

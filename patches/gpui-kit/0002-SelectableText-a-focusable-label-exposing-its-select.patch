@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yusuke Shibata <yusukeshib@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 08:05:24 -0500
-Subject: [PATCH 2/4] SelectableText: a focusable label exposing its selection
+Subject: [PATCH 2/8] SelectableText: a focusable label exposing its selection
 
 A run that owns its selection lays its text out in a focusable box whose
 accessibility node is a label with text runs and the painted selection;

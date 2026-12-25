@@ -47,6 +47,7 @@ clap = { version = "4", features = ["derive"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
+objc2-core-foundation = "0.3.2"
 objc2-app-kit = { version = "0.3.2", features = ["block2", "objc2-uniform-type-identifiers", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSFilePromiseProvider", "NSGraphics", "NSImage", "NSPasteboard", "NSResponder", "NSView", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", features = ["block2", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSOperation", "NSString", "NSURL"] }
 objc2-uniform-type-identifiers = { version = "0.3.2", features = ["UTType"] }
@@ -65,9 +66,9 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 gpui_platform_ios = "=0.3.0"
 # Dynamic Type text sizes (`UIFont.preferredFont(forTextStyle:)`); the
 # document picker that attaches files (see src/ios_files.rs); the preview
-# of a downloaded file (see src/ios_preview.rs); the edit menu, text view
-# and share sheet of a transcript item (see src/ios_item_text.rs).
-objc2-ui-kit = { version = "0.3.2", features = ["block2", "UIAction", "UIActivity", "UIActivityViewController", "UIBarButtonItem", "UIBarItem", "UIColor", "UIDocumentInteractionController", "UIDocumentPickerViewController", "UIEditMenuInteraction", "UIFont", "UIFontDescriptor", "UIGestureRecognizer", "UIPanGestureRecognizer", "UIPinchGestureRecognizer", "UIGeometry", "UIImage", "UIInteraction", "UIMenu", "UIMenuElement", "UINavigationController", "UINavigationItem", "UIPopoverPresentationController", "UIPresentationController", "UIScrollView", "UITextView", "UITraitCollection", "UIResponder", "UIView", "UIViewController", "UIWindow", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
+# of a downloaded file (see src/ios_preview.rs); UIKit's own
+# text selection (see src/ios_text_selection.rs).
+objc2-ui-kit = { version = "0.3.2", features = ["block2", "UIColor", "UIDocumentInteractionController", "UIDocumentPickerViewController", "UIEditMenuInteraction", "UIFont", "UIFontDescriptor", "UIGestureRecognizer", "UIPanGestureRecognizer", "UIPinchGestureRecognizer", "UITapGestureRecognizer", "UIGeometry", "UIInteraction", "UIMenu", "UIMenuElement", "UITextInput", "UITextInputTraits", "UITextInteraction", "UITextSelectionDisplayInteraction", "UITouch", "UIEvent", "UIPasteboard", "NSText", "UITraitCollection", "UIResponder", "UIView", "UIViewController", "UIWindow", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
 # The document picker's content type (`UTTypeItem`).
 objc2-uniform-type-identifiers = { version = "0.3.2", features = ["UTCoreTypes", "UTType"] }
 # The photo picker that attaches photos and videos (see src/ios_photos.rs):

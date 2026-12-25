@@ -8604,53 +8604,6 @@ fn a_deck_mirror_shows_its_transcript_after_a_restart_and_resumes_at_its_offset(
     clean(&dir);
 }
 
-/// `item_text` gives an item's complete text, which `$` cuts, for the
-/// shown session only; an item or a part that is not there is an error.
-#[test]
-fn item_text_gives_the_complete_text() {
-    let fake = Fake::new();
-    let deck = Deck::new(&fake);
-    deck.open("local", "s1");
-    let output = (0..500)
-        .map(|n| format!("line {n}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    deck.inject(vec![
-        line(
-            json!({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash",
-            "args": {"command": "make"}}),
-        ),
-        line(
-            json!({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash",
-            "result": {"content": [{"type": "text", "text": output}]}, "isError": false}),
-        ),
-    ]);
-    let d = deck.data();
-    let item = d["current"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["kind"] == "tool")
-        .unwrap();
-    assert!(item["result_text"].as_str().unwrap().len() < output.len());
-    let get = |id: &str, key: &Value, part: &str| {
-        deck.act(
-            json!({"name": "item_text", "host": "local", "id": id, "key": key,
-            "part": part}),
-        )
-    };
-    let key = &item["key"];
-    let r = get("s1", key, "result").unwrap();
-    assert_eq!(r["text"], output);
-    assert_eq!(r["code"], true);
-    assert_eq!(get("s1", key, "command").unwrap()["text"], "make");
-    let e = get("s1", key, "diff").unwrap_err();
-    assert!(e.contains("no text (diff)"), "{e}");
-    let e = get("s1", &json!(u64::MAX), "all").unwrap_err();
-    assert!(e.contains("no longer in the transcript"), "{e}");
-    assert!(get("s2", key, "all").is_err(), "not the shown session");
-}
-
 /// A deck transcript's mirror records only the lines its history keeps:
 /// not the records a transcript omits (`turn_end`, `agent_end`, the
 /// `toolResult` messages: they repeat what it shows), but every other

@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusuke@yusukeshib.dev>
+Date: Fri, 25 Dec 2026 13:53:09 -0500
+Subject: [PATCH 5/8] TextSelection: painted_texts and
+ set_native_touch_selection, for a platform that selects window text itself
+
+
+diff --git a/crates/base/src/lib.rs b/crates/base/src/lib.rs
+index 5d0e28759fbd6c3ef0404800f25bcdb58478557a..837ff37bc953c5685544a51c1a33530f42135879 100644
+--- a/crates/base/src/lib.rs
++++ b/crates/base/src/lib.rs
+@@ -214,7 +214,7 @@ pub use text::{
+     markdown, markdown_ast,
+ };
+ pub use text_selection::{
+-    TextSelection, TextSelectionContentKey, TextSelectionCoverage, TextSelectionEndpoint,
++    PaintedSelectableText, TextSelection, TextSelectionContentKey, TextSelectionCoverage, TextSelectionEndpoint,
+     TextSelectionEvent, TextSelectionHandle, TextSelectionLayer, TextSelectionProjection,
+     TextSelectionRegistration, TextSelectionRun, TextSelectionScopeId, TextSelectionSnapshot,
+     TextSelectionWindowPoints, TouchHandleLayout,
+diff --git a/crates/base/src/text_selection.rs b/crates/base/src/text_selection.rs
+index 202eadaaadbc0c53e418e44a9d482e17064a07c6..047bfd1bb5af3c9c572d70b1e8fc364c08e20c8a 100644
+--- a/crates/base/src/text_selection.rs
++++ b/crates/base/src/text_selection.rs
+@@ -3568,7 +3568,57 @@ fn with_text_selection_mark<T>(
+ /// Window-level operations for text selection.
+ pub struct TextSelection;
+ 
++/// A selectable text as last painted; see [`TextSelection::painted_texts`].
++pub struct PaintedSelectableText {
++    /// The participant's identity, the same from frame to frame.
++    pub id: EntityId,
++    /// Its bounds in the window.
++    pub bounds: Bounds<Pixels>,
++    /// The part of the window its ancestors let it show in.
++    pub clip: Bounds<Pixels>,
++    /// Its laid-out runs in document order.
++    pub runs: Vec<TextSelectionRun>,
++}
++
++struct NativeTouchSelection(bool);
++
++impl Global for NativeTouchSelection {}
++
++fn is_native_touch_selection(cx: &App) -> bool {
++    cx.try_global::<NativeTouchSelection>().is_some_and(|on| on.0)
++}
++
+ impl TextSelection {
++    /// Leaves touch selection of window text to the platform: touches no
++    /// longer select here. Mouse selection is unchanged.
++    pub fn set_native_touch_selection(enabled: bool, cx: &mut App) {
++        cx.set_global(NativeTouchSelection(enabled));
++    }
++
++    /// The selectable texts of the active scope, as last painted, for a
++    /// platform that draws the selection itself.
++    pub fn painted_texts(window: &Window, cx: &App) -> Vec<PaintedSelectableText> {
++        let Some(state) = WindowSelectionState::existing(window, cx) else {
++            return Vec::new();
++        };
++        let state = state.read(cx);
++        let participants = state.participants.borrow();
++        participants
++            .iter()
++            .filter(|(_, p)| p.registration.scope == state.active_scope)
++            .filter_map(|(id, p)| {
++                let participant = p.participant.upgrade()?;
++                let runs = participant.read(cx).runs.borrow().clone();
++                Some(PaintedSelectableText {
++                    id: *id,
++                    bounds: p.registration.bounds,
++                    clip: p.registration.hitbox.content_mask.bounds,
++                    runs,
++                })
++            })
++            .collect()
++    }
++
+     /// Returns whether `position` hits selectable text in the active scope.
+     ///
+     /// Uses the current frame's registered text geometry and hitboxes without
+@@ -4182,6 +4232,10 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
+         if !press_is_in_viewport(event.position, window) {
+             return;
+         }
++        // A tap's press: the platform selects, and ends its selection.
++        if is_native_touch_selection(cx) && GlobalState::is_touch_press(cx) {
++            return;
++        }
+         let Some(state) = mouse_down_state.upgrade() else {
+             return;
+         };
+@@ -4259,7 +4313,8 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
+             return;
+         };
+         if event.phase == TouchPhase::Started {
+-            if window.default_prevented()
++            if is_native_touch_selection(cx)
++                || window.default_prevented()
+                 || state
+                     .read(cx)
+                     .keeps_selection_at(event.start_position, window)

@@ -1110,10 +1110,8 @@ impl WindowView {
             widths: self.widths.clone(),
             scale: TextSize::global(cx).scale(),
             touch: self.touch,
-            // A touch screen has the items' `long_press_menu` instead
-            // (Copy, and Select Text in the system's own text view): GPUI's
-            // selection has no way to copy there.
-            selectable: !self.touch,
+            selectable: true,
+            sheet_selectable: true,
             inert: false,
             in_toast_stack: false,
             in_page: false,
@@ -1135,6 +1133,8 @@ impl Render for WindowView {
         self.sync_selects(window, cx);
         self.focus_shown_sheets(window, cx);
         self.keep_composer_focus(window, cx);
+        #[cfg(target_os = "ios")]
+        self.hold_lists();
         let title = match self.current_session() {
             Some(s) => format!("Babysit — {} on {}", s.id, s.host),
             None => "Babysit".to_owned(),
@@ -1151,12 +1151,18 @@ impl Render for WindowView {
         let mut env = self.env(cx);
         env.view = Some(cx.entity().downgrade());
         env.window_active = window.is_window_active();
+        if self.touch {
+            env.sheet_selectable = !self.menu_or_preview_shown();
+            env.selectable = !self.modal_shown(cx) && !self.drawer_shown();
+        }
         env.window_width = f32::from(window.viewport_size().width);
         let p = Palette::global(cx);
         // Clear of the status bar, the notch, the home indicator and the
         // keyboard (none on the Mac).
         let insets = window.insets();
         let bottom = insets.safe_area.bottom.max(insets.ime.bottom);
+        #[cfg(target_os = "ios")]
+        let bottom = crate::ios_text_selection::steady_bottom(bottom, window);
         env.safe_area = Edges {
             top: insets.safe_area.top,
             bottom,
@@ -1311,6 +1317,7 @@ impl Render for WindowView {
                     .as_ref()
                     .map(|m| menu::render(m, &env, window.viewport_size(), cx)),
             )
+            .children(self.native_text_selection(cx))
             // The resize cursor stays while an edge is dragged, wherever the
             // pointer is.
             .children(self.resizing.is_some().then(|| {

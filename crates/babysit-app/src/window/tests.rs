@@ -5315,134 +5315,6 @@ fn a_long_press_on_a_row_opens_its_context_menu_on_touch(cx: &mut TestAppContext
     );
 }
 
-/// On a touch screen a long press on a transcript item opens its
-/// `long_press_menu`, whose Copy takes the complete text of what is under
-/// the finger, and text is not selected in place. On the Mac it is, and
-/// the items have no menu.
-#[gpui_kit::test]
-fn a_long_press_on_a_transcript_item_opens_its_copy_menu(cx: &mut TestAppContext) {
-    use gpui_kit::base::test_support::find;
-    let fake = Fake::new();
-    let (view, cx) = open_window(cx, &fake, None);
-    live_s1(cx, &view, &fake);
-    let output = (0..500)
-        .map(|n| format!("line {n}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    fake.output(
-        &json!({"type": "message_end", "message": {"role": "assistant",
-        "timestamp": 9, "content": [{"type": "text", "text": "the **reply**"}]}}),
-    );
-    fake.output(&json!({"type": "tool_execution_start", "toolCallId": "c1",
-        "toolName": "bash", "args": {"command": "make all"}}));
-    fake.output(&json!({"type": "tool_execution_end", "toolCallId": "c1",
-        "toolName": "bash", "isError": false, "result": {"content":
-        [{"type": "text", "text": output}]}}));
-    settle(cx, &view, "the tool", |v, _| {
-        v.data()["current"]["items"].as_array().is_some_and(|i| {
-            i.iter()
-                .any(|i| i["kind"] == "tool" && i["result_text"] != Value::Null)
-        })
-    });
-    view.read_with(cx, |v, cx| assert!(v.env(cx).selectable, "the Mac selects"));
-    view.update(cx, |v, _| v.touch = true);
-    view.read_with(cx, |v, cx| assert!(!v.env(cx).selectable, "touch does not"));
-    redraw(cx, &view);
-    let items = data(cx, &view)["current"]["items"].clone();
-    let key = |kind: &str| {
-        items
-            .as_array()
-            .unwrap()
-            .iter()
-            .rfind(|i| i["kind"] == kind)
-            .unwrap()["key"]
-            .clone()
-    };
-    // The labels of the menu a long press at `at` opens; none: no menu.
-    let press = |cx: &mut VisualTestContext, at| -> Vec<String> {
-        view.update(cx, |v, _| v.context_menu = None);
-        redraw(cx, &view);
-        for phase in [TouchPhase::Started, TouchPhase::Ended] {
-            cx.simulate_event(TouchEvent {
-                id: TouchId(1),
-                phase,
-                position: at,
-                predicted_position: None,
-                force: None,
-            });
-            cx.executor().advance_clock(Duration::from_millis(600));
-            cx.run_until_parked();
-            redraw(cx, &view);
-        }
-        view.read_with(cx, |v, cx| {
-            let Some(menu) = v.context_menu.as_ref() else {
-                return Vec::new();
-            };
-            crate::menu::entry_rows(&menu.entries, menu.item.clone(), &v.env(cx))
-                .into_iter()
-                .filter_map(|r| match r {
-                    crate::menu::Row::Item { label, .. } => Some(label),
-                    _ => None,
-                })
-                .collect()
-        })
-    };
-    // Runs an entry of the open menu and waits for the clipboard.
-    let copy = |cx: &mut VisualTestContext, label: &str, want: &str| {
-        view.update_in(cx, |v, window, cx| {
-            let menu = v.context_menu.as_ref().unwrap();
-            let (command, item) =
-                crate::menu::entry_rows(&menu.entries, menu.item.clone(), &v.env(cx))
-                    .into_iter()
-                    .find_map(|r| match r {
-                        crate::menu::Row::Item {
-                            label: l,
-                            action: Some(a),
-                            item,
-                            ..
-                        } if l == label => Some((a, item)),
-                        _ => None,
-                    })
-                    .unwrap();
-            v.run_menu_command(&command, item.as_deref(), window, cx);
-        });
-        settle(cx, &view, label, |_, cx| {
-            cx.read_from_clipboard()
-                .and_then(|c| c.text())
-                .is_some_and(|t| t == want)
-        });
-    };
-    let id = format!("transcript-{}-tool-block-head", key("tool"));
-    let head = cx.update(|window, _| {
-        find(window, &[], &id.clone().into())
-            .unwrap_or_else(|| panic!("{id} is drawn"))
-            .bounds()
-    });
-    assert_eq!(
-        press(cx, head.center()),
-        [
-            "Copy",
-            "Copy Command",
-            "Copy Result",
-            "Select Text",
-            "Share…"
-        ]
-    );
-    copy(cx, "Copy Command", "make all");
-    copy(cx, "Copy Result", &output);
-    // The reply is just above the block (past the gap between them).
-    let mut at = head.origin + gpui_kit::point(gpui_kit::px(30.), gpui_kit::px(0.));
-    let labels = (0..10)
-        .find_map(|_| {
-            at.y -= gpui_kit::px(6.);
-            let labels = press(cx, at);
-            (!labels.is_empty()).then_some(labels)
-        })
-        .expect("a menu above the tool block");
-    assert_eq!(labels, ["Copy", "Select Text", "Share…"]);
-    copy(cx, "Copy", "the **reply**");
-}
-
 /// On a phone the list's Filter field takes a tap: it focuses (which
 /// opens the keyboard) and what is typed filters the list.
 #[gpui_kit::test]
@@ -6113,4 +5985,163 @@ fn screenshot_hash_follows_what_is_shown() {
 /// a run streams, as the default definition's Stop and keys read it.
 fn can_abort(d: &Value) -> bool {
     d["actions"]["abort"]["enabled"] == true && d["current"]["streaming"] == true
+}
+
+/// While text is selected (iOS) the list holds still (`hold_lists`): what
+/// comes in at its end moves nothing, also in a list that was at its end.
+#[gpui_kit::test]
+fn a_held_list_stays_while_output_comes_in(cx: &mut TestAppContext) {
+    let definition = babysit_app_core::ui::check(
+        r#"{"version": 1, "layout": {"id": "root", "type": "column", "grow": true, "children": [
+            {"id": "list", "type": "virtual_list", "items": "$.sessions"}
+        ]}, "templates": [
+            {"name": "row", "match": {"kind": "raw"}, "layout": {"id": "row", "type": "column",
+             "children": [{"id": "t", "type": "text", "text": "{{ item.text }}"}]}}
+        ]}"#,
+    )
+    .definition
+    .unwrap();
+    let (view, cx) = bare_window(cx, Some(definition));
+    let show = |cx: &mut VisualTestContext, count: u64| {
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let data = json!({"sessions": rows(0..count, "r")});
+                v.show_data(data, Default::default(), window, cx)
+            })
+        });
+        redraw(cx, &view);
+    };
+    let hold = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.lists["list"].state.pause_following_tail())
+    };
+    show(cx, 200);
+    let end = scroll_top(cx, &view, "list");
+    assert_eq!(end.0, 200, "at its end");
+    hold(cx);
+    let held = scroll_top(cx, &view, "list");
+    assert!(held.0 < 200, "the first item shown: {held:?}");
+    for count in [203, 206] {
+        show(cx, count);
+        hold(cx);
+        assert_eq!(scroll_top(cx, &view, "list"), held);
+    }
+}
+
+/// [`bare_window`] inside GPUI Kit's root, which keeps the texts that can
+/// be selected (the app's own window has it).
+fn rooted_window(
+    cx: &mut TestAppContext,
+    definition: babysit_app_core::ui::Definition,
+) -> (Entity<WindowView>, &mut VisualTestContext) {
+    use gpui_kit::AppContext as _;
+    cx.update(gpui_kit::init);
+    let mut shown = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| WindowView::new(definition, None, window, cx));
+        shown = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    (shown.unwrap(), cx)
+}
+
+/// The texts UIKit may select in the window's last frame.
+fn painted_texts() -> Vec<crate::text_document::Doc> {
+    crate::text_document::PAINTED.with_borrow(|texts| {
+        texts
+            .iter()
+            .map(|t| crate::text_document::Doc::new(t.bounds.origin, t.runs.clone()))
+            .collect()
+    })
+}
+
+/// UIKit's selection lies over the whole window: on a touch screen only the
+/// texts nothing covers can be selected.
+#[gpui_kit::test]
+fn a_sheet_leaves_only_its_own_text_selectable(cx: &mut TestAppContext) {
+    let definition = babysit_app_core::ui::check(
+        r#"{"version": 1, "layout": {"id": "root", "type": "column", "grow": true, "children": [
+            {"id": "page", "type": "text", "text": "page"},
+            {"id": "sheet", "type": "sheet", "visible": "$.app.sheets.rename", "children": [
+                {"id": "in-sheet", "type": "text", "text": "sheet"}
+            ]}
+        ]}, "templates": [
+            {"name": "row", "match": {"kind": "*"}, "layout": {"id": "row", "type": "column"}}
+        ]}"#,
+    )
+    .definition
+    .unwrap();
+    let (view, cx) = rooted_window(cx, definition);
+    let mut texts = |touch: bool, sheet: bool| {
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.touch = touch;
+                v.show_data(
+                    json!({"app": {"sheets": {"rename": sheet}}}),
+                    Default::default(),
+                    window,
+                    cx,
+                );
+            })
+        });
+        redraw(cx, &view);
+        painted_texts()
+            .into_iter()
+            .map(|d| d.text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(true, false), ["page"]);
+    assert_eq!(texts(true, true), ["sheet"]);
+    // The text of a closed sheet is gone with it.
+    assert_eq!(texts(true, false), ["page"]);
+    let mut both = texts(false, true);
+    both.sort();
+    assert_eq!(both, ["page", "sheet"], "the Mac selects as before");
+}
+
+/// A Markdown reply as UIKit reads it: a paragraph's pieces join, a table's
+/// cells are apart, and each character is found where it is painted, also
+/// the first one of a wrapped row.
+#[gpui_kit::test]
+fn a_painted_text_reads_as_one_document(cx: &mut TestAppContext) {
+    let paragraph = "one two `three` four 日本語 five six seven eight nine ten eleven twelve";
+    let plain = "A plain paragraph is one run of text that wraps at the width of the page.";
+    let markdown = format!("{paragraph}\n\n{plain}\n\n| a | b |\n|---|---|\n| c | d |\n");
+    let definition = babysit_app_core::ui::check(
+        &json!({"version": 1, "layout": {"id": "root", "type": "column", "width": 220, "children": [
+            {"id": "md", "type": "markdown", "text": markdown}
+        ]}, "templates": [
+            {"name": "row", "match": {"kind": "*"}, "layout": {"id": "row", "type": "column"}}
+        ]})
+        .to_string(),
+    )
+    .definition
+    .unwrap();
+    let (view, cx) = rooted_window(cx, definition);
+    redraw(cx, &view);
+    // The Markdown is parsed aside.
+    redraw(cx, &view);
+    let docs = painted_texts();
+    let doc = docs.first().expect("the reply is selectable");
+    let read = paragraph.replace('`', "");
+    assert_eq!(doc.text, format!("{read}\n{plain}\na\tb\nc\td"));
+    let units = read.encode_utf16().count();
+    assert_eq!(doc.paragraph(3), 0..units);
+    assert_eq!(doc.slice(doc.paragraph(units + 1)), plain);
+    let table = units + 1 + plain.len() + 1;
+    assert_eq!(doc.slice(doc.paragraph(table)), "a\tb");
+
+    let left = doc.rects(0..1)[0].left();
+    let mut row_starts = 0;
+    for ix in (0..units).chain(units + 1..table - 1) {
+        let rects = doc.rects(ix..ix + 1);
+        let [rect] = rects[..] else {
+            panic!("one rect for the character {ix}: {rects:?}");
+        };
+        assert_eq!(doc.character_at(rect.center()), ix);
+        assert_eq!(doc.caret(ix).unwrap().origin, rect.origin);
+        if rect.left() == left && ix > units + 1 {
+            row_starts += 1;
+        }
+    }
+    assert!(row_starts > 0, "the plain paragraph wraps");
 }

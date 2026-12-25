@@ -15,7 +15,6 @@
 
 pub mod content;
 pub mod data;
-pub mod item_text;
 pub mod preview;
 pub mod request;
 
