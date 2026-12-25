@@ -20,7 +20,7 @@
 //! kind, whichever session the action is for. `$.actions` is built for
 //! the shown session, and a read naming a session builds it for that
 //! one. The actions of the display (`set_view`, `load_earlier`,
-//! `go_back`, see [`Action::shown_session_target`]) run on the shown
+//! `go_back`, `item_text`, see [`Action::shown_session_target`]) run on the shown
 //! session only: their guard refuses any other target, so `$.actions`
 //! built for another session says so too.
 
@@ -133,6 +133,7 @@ action_kinds! {
     ApplyUpdate = "apply_update",
     DismissUpdate = "dismiss_update",
     CopyText = "copy_text",
+    ItemText = "item_text",
 }
 
 impl ActionKind {
@@ -210,7 +211,9 @@ impl ActionKind {
             | K::CheckForUpdates
             | K::ApplyUpdate
             | K::DismissUpdate
-            | K::CopyText => false,
+            | K::CopyText
+            // Reads the shown transcript.
+            | K::ItemText => false,
         }
     }
 }
@@ -495,7 +498,9 @@ impl Engine {
                 (!self.outbox.has_entries(&open.session))
                     .then(|| Refusal::quiet("cancel_outbox: the outbox is empty"))
             }),
-            K::SetView | K::LoadEarlier => self.not_shown(target).or_else(|| no_session(open)),
+            K::SetView | K::LoadEarlier | K::ItemText => {
+                self.not_shown(target).or_else(|| no_session(open))
+            }
             K::GoBack => self
                 .not_shown(target)
                 .or_else(|| no_session(open))

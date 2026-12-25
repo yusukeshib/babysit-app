@@ -1110,7 +1110,10 @@ impl WindowView {
             widths: self.widths.clone(),
             scale: TextSize::global(cx).scale(),
             touch: self.touch,
-            selectable: true,
+            // A touch screen has the items' `long_press_menu` instead
+            // (Copy, and Select Text in the system's own text view): GPUI's
+            // selection has no way to copy there.
+            selectable: !self.touch,
             inert: false,
             in_toast_stack: false,
             in_page: false,

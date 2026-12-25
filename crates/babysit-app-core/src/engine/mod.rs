@@ -558,6 +558,7 @@ impl Engine {
                 | Action::ApplyUpdate
                 | Action::DismissUpdate
                 | Action::CopyText { .. }
+                | Action::ItemText { .. }
         ) {
             self.cancel_pending_stop();
         }
@@ -843,6 +844,10 @@ impl Engine {
             Action::CopyText { text } => {
                 self.platform.copy_text(text);
                 Ok(())
+            }
+            Action::ItemText { key, part, .. } => {
+                let text = self.item_text(&on(target), key, part);
+                return self.done(reply, text);
             }
         };
         self.done(reply, result.map(|()| json!({})));

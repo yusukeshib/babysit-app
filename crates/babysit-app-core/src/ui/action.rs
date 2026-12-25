@@ -23,6 +23,7 @@ use crate::agent::Answer;
 use crate::engine::{Action, ActionKind, SessionHeader, View};
 use crate::filter::{FilterField, parse_kind};
 use crate::sessions::{Direction, GroupBy, SessionGroup, SessionKind, SortBy};
+use crate::transcript::item_text::ItemPart;
 use crate::transport::SessionRef;
 
 /// Text with `{{ path }}` interpolation, evaluated when the action runs.
@@ -631,6 +632,41 @@ pub enum ActionSpec {
         /// The text, trimmed (nothing to copy is an error).
         text: Text,
     },
+    /// Copy the complete text of an item of the open transcript, or of one
+    /// `part` of it, to the clipboard: never the shortened text the window
+    /// shows.
+    CopyItem {
+        /// The item's key. Default: the template item's `key` (an item of
+        /// `$.current.items`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Text>,
+        /// Which part of the item (default `all`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ItemPart>,
+    },
+    /// Show the complete text of a transcript item, or of one `part` of
+    /// it, in a sheet where the system's own text selection works (iOS; on
+    /// the Mac text is selected in place, and this says so).
+    SelectItemText {
+        /// The item's key. Default: the template item's `key` (an item of
+        /// `$.current.items`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Text>,
+        /// Which part of the item (default `all`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ItemPart>,
+    },
+    /// Offer the complete text of a transcript item, or of one `part` of
+    /// it, in the system's share sheet (iOS only).
+    ShareItem {
+        /// The item's key. Default: the template item's `key` (an item of
+        /// `$.current.items`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Text>,
+        /// Which part of the item (default `all`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<ItemPart>,
+    },
     /// Choose files to attach to the prompt being written: a file picker
     /// (the Files app's on iOS, an Open panel on the Mac) whose files go
     /// into the textarea `value` as files dropped on a `drop_files`
@@ -1088,6 +1124,9 @@ impl ActionSpec {
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
             ActionSpec::DismissToast { .. } => "dismiss_toast",
             ActionSpec::CopyText { .. } => "copy_text",
+            ActionSpec::CopyItem { .. } => "copy_item",
+            ActionSpec::SelectItemText { .. } => "select_item_text",
+            ActionSpec::ShareItem { .. } => "share_item",
             ActionSpec::AttachFiles { .. } => "attach_files",
             ActionSpec::LoadEarlier { .. } => "load_earlier",
         }
@@ -1135,7 +1174,11 @@ impl ActionSpec {
             | A::BeginRenameSection { section } => ("section", "section", section, false),
             A::AnswerDialog { request_id, .. } => ("request_id", "request_id", request_id, false),
             A::SetModel { value } | A::SetThinking { value } => ("value", "value", value, false),
-            A::CancelOutbox { key } | A::DismissToast { key } => ("key", "key", key, false),
+            A::CancelOutbox { key }
+            | A::DismissToast { key }
+            | A::CopyItem { key, .. }
+            | A::SelectItemText { key, .. }
+            | A::ShareItem { key, .. } => ("key", "key", key, false),
             A::ToggleHost { value } => ("value", "host", value, false),
             A::ToggleGroup { value } => ("value", "group", value, false),
             A::HideHost { host }
@@ -1282,10 +1325,29 @@ pub enum LocalAction {
     /// Choose files with a file picker and put them into the textarea
     /// `input` as dropped files.
     AttachFiles { input: String },
+    /// Ask the engine for the complete text of `part` of item `key` of the
+    /// open `session` ([`Action::ItemText`]), and do `to` with it.
+    ItemText {
+        session: SessionRef,
+        key: u64,
+        part: ItemPart,
+        to: ItemTextUse,
+    },
     /// Open the session list drawer (compact windows).
     ShowList,
     /// Close the session list drawer.
     HideList,
+}
+
+/// What the window does with an item's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemTextUse {
+    /// `copy_item`: put it on the clipboard.
+    Copy,
+    /// `select_item_text`: show it in the system's selectable text view.
+    Select,
+    /// `share_item`: offer it in the system's share sheet.
+    Share,
 }
 
 impl ActionSpec {
@@ -1354,6 +1416,7 @@ impl ActionSpec {
             A::ApplyUpdate {} => K::ApplyUpdate,
             A::DismissUpdate {} => K::DismissUpdate,
             A::CopyText { .. } => K::CopyText,
+            A::CopyItem { .. } | A::SelectItemText { .. } | A::ShareItem { .. } => K::ItemText,
             A::LoadEarlier {} => K::LoadEarlier,
         })
     }
@@ -1435,11 +1498,12 @@ fn item_arg(spec: &ActionSpec, scope: Scope<'_>) -> Result<Option<String>, Strin
             .text(scope)
             .map(Some)
             .ok_or_else(|| format!("{}: `{}` is empty", spec.name(), d.arg)),
-        None => Ok(scope
-            .item
-            .and_then(|i| i.get(d.key))
-            .and_then(Value::as_str)
-            .map(str::to_owned)),
+        None => Ok(scope.item.and_then(|i| i.get(d.key)).and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            // A transcript item's key.
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })),
     }
 }
 
@@ -1721,6 +1785,24 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::CopyText { text } => Engine(Action::CopyText {
             text: text.text(scope).ok_or("copy_text: `text` is empty")?,
         }),
+        ActionSpec::CopyItem { part, .. }
+        | ActionSpec::SelectItemText { part, .. }
+        | ActionSpec::ShareItem { part, .. } => {
+            let key = from_item("no `key` (needs one or a transcript item)")?;
+            Local(LocalAction::ItemText {
+                session: open()?,
+                key: key
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("{}: `{key}` is not an item's key", spec.name()))?,
+                part: part.unwrap_or_default(),
+                to: match spec {
+                    ActionSpec::CopyItem { .. } => ItemTextUse::Copy,
+                    ActionSpec::SelectItemText { .. } => ItemTextUse::Select,
+                    _ => ItemTextUse::Share,
+                },
+            })
+        }
         ActionSpec::AttachFiles { value } => Local(LocalAction::AttachFiles {
             input: value.clone(),
         }),
@@ -1950,6 +2032,9 @@ mod tests {
                 "dismiss_update",
                 "dismiss_toast",
                 "copy_text",
+                "copy_item",
+                "select_item_text",
+                "share_item",
                 "attach_files",
                 "load_earlier",
             ]
@@ -2428,6 +2513,53 @@ mod tests {
         assert!(err.contains("`host` is empty"), "{err}");
     }
 
+    /// An item's text: the item's key (a number), the part and what to do
+    /// with it.
+    #[test]
+    fn item_text_actions_name_the_item_and_part() {
+        let item = json!({"key": 1_u64 << 60 | 3});
+        let current = SessionRef::new("local", "cur");
+        for (name, part, want, to) in [
+            (
+                "copy_item",
+                Some("command"),
+                ItemPart::Command,
+                ItemTextUse::Copy,
+            ),
+            ("select_item_text", None, ItemPart::All, ItemTextUse::Select),
+            (
+                "share_item",
+                Some("reply"),
+                ItemPart::Reply,
+                ItemTextUse::Share,
+            ),
+        ] {
+            let mut v = json!({"name": name});
+            if let Some(p) = part {
+                v["part"] = json!(p);
+            }
+            let s = spec(v);
+            assert_eq!(s.engine_kind(), Some(ActionKind::ItemText));
+            assert_eq!(
+                resolve(
+                    &s,
+                    cx(Scope::new(&json!({})).with_item(&item), Some(&current))
+                ),
+                Ok(Resolved::Local(LocalAction::ItemText {
+                    session: current.clone(),
+                    key: 1 << 60 | 3,
+                    part: want,
+                    to,
+                }))
+            );
+        }
+        assert!(
+            ActionProp::parse(json!({"name": "copy_item", "part": "x"}))
+                .spec()
+                .is_none()
+        );
+    }
+
     #[test]
     fn sheet_actions_go_to_the_engine() {
         let data = json!({});
@@ -2724,6 +2856,7 @@ mod tests {
             // read as its type).
             let (value, read) = match name {
                 "toggle_group" => ("subagents", "Subagents"),
+                "copy_item" | "select_item_text" | "share_item" => ("77", "key: 77"),
                 _ => ("from-item", "\"from-item\""),
             };
             let mut item = json!({});
@@ -2747,7 +2880,7 @@ mod tests {
             let err = resolve(&given, cx(scope.with_item(&item), Some(&current))).expect_err(name);
             assert_eq!(err, format!("{name}: `{}` is empty", d.arg));
         }
-        assert_eq!(seen, 21);
+        assert_eq!(seen, 24);
         // Not an item default, but no fallback when given empty either.
         let begin = with("begin_new_session", json!({"host": "{{ $.missing }}"})).unwrap();
         assert_eq!(

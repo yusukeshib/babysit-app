@@ -5,7 +5,7 @@
 use babysit_app_core::engine::Action;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::ActionProp;
-use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
+use babysit_app_core::ui::action::{self as ui_action, ItemTextUse, LocalAction, Resolved};
 use babysit_app_core::ui::data::ViewNotice;
 use babysit_app_core::ui::path::Scope;
 use gpui_kit::component::input::{Position, TextareaState};
@@ -43,6 +43,8 @@ pub(super) enum Then {
     ReachedStart(String),
     /// A sheet was asked to open (again).
     SheetOpened,
+    /// Copy, select from or share the item's text the engine gave.
+    ItemText(ItemTextUse),
 }
 
 impl WindowView {
@@ -266,6 +268,11 @@ impl WindowView {
                 let rev = r["rev"].as_u64().unwrap_or(0);
                 self.sheet_answered(rev, window, cx);
             }
+            (Then::ItemText(to), Ok(r)) => {
+                let text = r["text"].as_str().unwrap_or_default().to_owned();
+                self.use_item_text(to, text, r["code"] == true, window, cx)
+            }
+            (Then::ItemText(_), Err(e)) => self.set_local_notice(e, cx),
             _ => {}
         }
     }
@@ -388,8 +395,57 @@ impl WindowView {
             LocalAction::SendPrompt { input } => self.send_prompt(&input, cx),
             LocalAction::DismissToast { key } => self.close_toast(&key, cx),
             LocalAction::AttachFiles { input } => self.attach_files(&input, window, cx),
+            LocalAction::ItemText {
+                session,
+                key,
+                part,
+                to,
+            } => self.send_action(
+                Action::ItemText {
+                    host: session.host,
+                    id: session.id,
+                    key,
+                    part,
+                },
+                Then::ItemText(to),
+                cx,
+            ),
             LocalAction::ShowList => self.open_drawer(cx),
             LocalAction::HideList => self.close_drawer(cx),
+        }
+    }
+
+    /// Copies an item's complete `text`, or shows it in the system's text
+    /// view or share sheet (iOS). `code`: monospaced.
+    fn use_item_text(
+        &mut self,
+        to: ItemTextUse,
+        text: String,
+        code: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = match to {
+            ItemTextUse::Copy => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                return;
+            }
+            #[cfg(target_os = "ios")]
+            ItemTextUse::Select => crate::ios_item_text::select(window, &text, code),
+            #[cfg(target_os = "ios")]
+            ItemTextUse::Share => crate::ios_item_text::share(window, &text),
+            #[cfg(not(target_os = "ios"))]
+            ItemTextUse::Select | ItemTextUse::Share => {
+                let _ = (code, window);
+                Err::<(), _>(anyhow::anyhow!("only in the iOS app"))
+            }
+        };
+        if let Err(e) = shown {
+            let what = match to {
+                ItemTextUse::Share => "share the text",
+                _ => "show the text",
+            };
+            self.set_local_notice(format!("Couldn't {what}: {e:#}"), cx);
         }
     }
 

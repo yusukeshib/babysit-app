@@ -44,7 +44,8 @@ shell (`$SHELL -l -i`), as a terminal would have it.
 
 The same window runs on iPhone and iPad. It reaches only babysit hosts on
 your tailnet (`ts://<name>`, `babysit serve`), through the Tailscale app;
-there is no `local` host and nothing is started on the device. It needs
+there is no `local` host and nothing is started on the device. It runs on
+iOS 16 and later. Building it needs
 Xcode (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when
 `xcode-select` points at the Command Line Tools) and the iOS targets of the
 pinned toolchain (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`).

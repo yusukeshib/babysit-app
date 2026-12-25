@@ -5315,6 +5315,134 @@ fn a_long_press_on_a_row_opens_its_context_menu_on_touch(cx: &mut TestAppContext
     );
 }
 
+/// On a touch screen a long press on a transcript item opens its
+/// `long_press_menu`, whose Copy takes the complete text of what is under
+/// the finger, and text is not selected in place. On the Mac it is, and
+/// the items have no menu.
+#[gpui_kit::test]
+fn a_long_press_on_a_transcript_item_opens_its_copy_menu(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    let output = (0..500)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fake.output(
+        &json!({"type": "message_end", "message": {"role": "assistant",
+        "timestamp": 9, "content": [{"type": "text", "text": "the **reply**"}]}}),
+    );
+    fake.output(&json!({"type": "tool_execution_start", "toolCallId": "c1",
+        "toolName": "bash", "args": {"command": "make all"}}));
+    fake.output(&json!({"type": "tool_execution_end", "toolCallId": "c1",
+        "toolName": "bash", "isError": false, "result": {"content":
+        [{"type": "text", "text": output}]}}));
+    settle(cx, &view, "the tool", |v, _| {
+        v.data()["current"]["items"].as_array().is_some_and(|i| {
+            i.iter()
+                .any(|i| i["kind"] == "tool" && i["result_text"] != Value::Null)
+        })
+    });
+    view.read_with(cx, |v, cx| assert!(v.env(cx).selectable, "the Mac selects"));
+    view.update(cx, |v, _| v.touch = true);
+    view.read_with(cx, |v, cx| assert!(!v.env(cx).selectable, "touch does not"));
+    redraw(cx, &view);
+    let items = data(cx, &view)["current"]["items"].clone();
+    let key = |kind: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|i| i["kind"] == kind)
+            .unwrap()["key"]
+            .clone()
+    };
+    // The labels of the menu a long press at `at` opens; none: no menu.
+    let press = |cx: &mut VisualTestContext, at| -> Vec<String> {
+        view.update(cx, |v, _| v.context_menu = None);
+        redraw(cx, &view);
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            cx.simulate_event(TouchEvent {
+                id: TouchId(1),
+                phase,
+                position: at,
+                predicted_position: None,
+                force: None,
+            });
+            cx.executor().advance_clock(Duration::from_millis(600));
+            cx.run_until_parked();
+            redraw(cx, &view);
+        }
+        view.read_with(cx, |v, cx| {
+            let Some(menu) = v.context_menu.as_ref() else {
+                return Vec::new();
+            };
+            crate::menu::entry_rows(&menu.entries, menu.item.clone(), &v.env(cx))
+                .into_iter()
+                .filter_map(|r| match r {
+                    crate::menu::Row::Item { label, .. } => Some(label),
+                    _ => None,
+                })
+                .collect()
+        })
+    };
+    // Runs an entry of the open menu and waits for the clipboard.
+    let copy = |cx: &mut VisualTestContext, label: &str, want: &str| {
+        view.update_in(cx, |v, window, cx| {
+            let menu = v.context_menu.as_ref().unwrap();
+            let (command, item) =
+                crate::menu::entry_rows(&menu.entries, menu.item.clone(), &v.env(cx))
+                    .into_iter()
+                    .find_map(|r| match r {
+                        crate::menu::Row::Item {
+                            label: l,
+                            action: Some(a),
+                            item,
+                            ..
+                        } if l == label => Some((a, item)),
+                        _ => None,
+                    })
+                    .unwrap();
+            v.run_menu_command(&command, item.as_deref(), window, cx);
+        });
+        settle(cx, &view, label, |_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|c| c.text())
+                .is_some_and(|t| t == want)
+        });
+    };
+    let id = format!("transcript-{}-tool-block-head", key("tool"));
+    let head = cx.update(|window, _| {
+        find(window, &[], &id.clone().into())
+            .unwrap_or_else(|| panic!("{id} is drawn"))
+            .bounds()
+    });
+    assert_eq!(
+        press(cx, head.center()),
+        [
+            "Copy",
+            "Copy Command",
+            "Copy Result",
+            "Select Text",
+            "Share…"
+        ]
+    );
+    copy(cx, "Copy Command", "make all");
+    copy(cx, "Copy Result", &output);
+    // The reply is just above the block (past the gap between them).
+    let mut at = head.origin + gpui_kit::point(gpui_kit::px(30.), gpui_kit::px(0.));
+    let labels = (0..10)
+        .find_map(|_| {
+            at.y -= gpui_kit::px(6.);
+            let labels = press(cx, at);
+            (!labels.is_empty()).then_some(labels)
+        })
+        .expect("a menu above the tool block");
+    assert_eq!(labels, ["Copy", "Select Text", "Share…"]);
+    copy(cx, "Copy", "the **reply**");
+}
+
 /// On a phone the list's Filter field takes a tap: it focuses (which
 /// opens the keyboard) and what is typed filters the list.
 #[gpui_kit::test]
