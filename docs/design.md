@@ -239,7 +239,7 @@ the session already. There is no browser-like history and no Forward.
   stay until closed. They show the same in a compact window and on iOS,
   except that a toast narrower than its text wraps it inside the window
   (16 pt from each edge) and becomes a rounded rectangle, and on iOS its
-  text is Subheadline at the regular weight (as an iOS banner's body),
+  text is `body` (Body) at the regular weight (as an iOS banner's body),
   not Headline semibold: a long error reads as text, not a bold block.
   At the bottom, a Filter
   field and a menu that opens upward (kinds, Running Only, hosts, Group
@@ -512,23 +512,31 @@ Noto Sans and Noto Sans Mono.
 
 | Role | Used for | Mac | iOS text style (default size) |
 |---|---|---|---|
-| large title | (unused by the default definition) | (none) | Large Title, bold (34) |
-| `title` | the header's title, a sheet's heading | 13 semibold | Headline (17 semibold) |
-| list row | a session's title and a host's section header in the list | 13 (`body`) | Subheadline (15) |
-| `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Subheadline (15) |
-| `headline` | (unused by the default definition) | 11 semibold, secondary | Subheadline, semibold (15), secondary |
+| large title | (unused by the default definition) | 26 bold | Large Title, bold (34) |
+| `title` | the header's title, a sheet's heading | 13 semibold | Body, semibold (17) |
+| list row | a session's title and a host's section header in the list | 13 (`body`) | Body (17) |
+| `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Body (17) |
+| `headline` | (unused by the default definition) | 11 semibold, secondary | Footnote, semibold (13), secondary |
 | `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Footnote (13) |
-| `code`, `diff` | commands, results, diffs | 12 mono | Footnote, mono (13) |
-| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Footnote, mono, bold (13) |
+| `code`, `diff` | commands, results, diffs | 12 mono | Subheadline, mono (15) |
+| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Subheadline, mono, bold (15) |
+| raw record | a record shown as raw JSON | 11 mono | Footnote, mono (13) |
 
-The iOS sizes start from the system's text styles. Controls are Body
-(17), as the system's are; list rows are Subheadline (15), Body read
-too large for a dense list. The content of a session (the
-user's messages, replies, thinking, notices) is one step below, at
-Subheadline (15), and its secondary lines (subtitles, the status line,
-timestamps) and code one more, at Footnote (13): the same steps the Mac
-takes under its 13 pt controls. Body for the transcript read too large on
-an iPhone, a chat app's dense text set like a settings list. A host's
+One type scale sets every text size, in the Mac's points: 26 (large
+title), 13 (body), 12 (code) and 11 (caption). Each role is one of these
+steps, the same on both platforms; nothing picks a size of its own. The
+Mac takes the points (times its text size, ⌘+ / ⌘-); iOS takes the
+Dynamic Type style of each step: Large Title, Body (17), Subheadline
+(15) and Footnote (13), the steps Slack's iOS app uses (messages and
+sidebar 17, code blocks 15, timestamps 13). So the content of a session (the user's messages,
+replies, thinking, notices), the controls around it (buttons, the
+composer, a tool call's row) and the list rows are all Body, as a chat
+app such as Slack sets its messages and sidebar; secondary lines
+(subtitles, the status line, timestamps) are a step below, and code
+between the two. `code_strong` is bold on iOS, not semibold: the
+embedded Noto Sans Mono has no semibold. The pop-up menus fall on the
+same steps as the native iOS menu: items Body (17), section titles
+Footnote (13). A host's
 section header is set as the rows it heads (as Slack sets its sidebar
 sections): the same size, weight and color, set apart by the collapse
 chevron before its name, the connection dot after it, and the rows'
@@ -605,7 +613,7 @@ the same on both. The UI definition names the differing ones by role
   Size, see Text). While there is no host, a short explanation and a
   one-line field (`ts://name`) with an Add button take the first one; the
   others are found through it. One section per host: its name as a section
-  header (as the rows: Subheadline) after the collapse chevron and
+  header (as the rows: Body) after the collapse chevron and
   before the connection dot; no
   button on the header. Rows: the kind icon (20, secondary), the title
   (Body) and at the trailing edge the busy dots while the session is
@@ -619,8 +627,9 @@ the same on both. The UI definition names the differing ones by role
   Back too, the same on every device; in a regular width, where the list
   is beside the session, Back without a parent is disabled and the swipe
   does nothing. Nothing trailing. Center, on the middle of the bar (the sides are as
-  wide), cut where it meets them: the title (Headline, one line) over
-  the subtitle (host · status; Subheadline, secondary). iPad in a
+  wide), cut where it meets them: the title (`title`: Body, semibold,
+  one line) over the subtitle (host · status; `caption`: Footnote,
+  secondary). iPad in a
   regular width keeps the Back button at the leading side. A process's views (Log, Screen) are a
   row of buttons under the bar. The view chosen last is the one every
   process opens with (one setting for all, in `state.json`), on the Mac
@@ -657,10 +666,10 @@ the same on both. The UI definition names the differing ones by role
   camera capture (it would need a permission prompt).
 - **Status line**: one line under the composer. The context usage comes
   first and is always shown, the most important number of a session:
-  the percentage (`46%`, Subheadline, as the rest of the line) and "context", gray, orange
+  the percentage (`46%`, `numeric`: Footnote, as the rest of the line) and "context", gray, orange
   over 70 % and red over 90 % (pi's thresholds); the context in tokens
   while the window is not known yet. The model and thinking
-  level follow on the trailing side in secondary Subheadline. The cost
+  level follow on the trailing side in secondary Footnote. The cost
   (`$0.332`) follows the context usage; the token counts are left out.
 - **Transcript**: as on the Mac, with the iOS text roles and the side
   margin. Every tool block starts closed, showing only its header (an

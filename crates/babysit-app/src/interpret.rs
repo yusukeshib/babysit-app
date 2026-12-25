@@ -397,16 +397,10 @@ fn symbol_icon(s: Symbol) -> Icon {
     }
 }
 
-/// The text size of a list row on a touch screen: Subheadline.
+/// The text size of a list row on a touch screen: the Body step (17 pt
+/// on iOS at the default setting, as Slack's sidebar rows).
 fn list_text_size() -> f32 {
-    #[cfg(target_os = "ios")]
-    {
-        crate::style::dynamic_type::sizes().subheadline
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        15.
-    }
+    crate::style::type_size(crate::style::type_scale::BODY)
 }
 
 fn icon_el(s: Symbol, color: Hsla, size: f32) -> Icon {
@@ -802,10 +796,9 @@ fn raw_json(
     cx: &App,
 ) -> AnyElement {
     let p = Palette::global(cx);
-    // The Mac sets the raw record a point under code; iOS's code is
-    // already Footnote, its smallest text size.
-    let (size, _, _) = text_metrics(TextStyle::CodeSecondary);
-    let size = if env.touch { size } else { size - 1. };
+    // The raw record is set a step under code, at the Caption step
+    // (monospaced), on every platform.
+    let size = crate::style::type_size(crate::style::type_scale::CAPTION);
     let text = pretty_json(v, max_lines);
     let d = div()
         .font_family(mono_font())
@@ -2548,9 +2541,8 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 d = d.h(px(height));
             }
             if env.touch {
-                // An iOS list row: Subheadline text (the transcript's
-                // size: Body read too large for a dense list), gray while
-                // pressed.
+                // An iOS list row: Body text (the transcript's size),
+                // gray while pressed.
                 let pressed = pal.hover;
                 if !compact {
                     d = d.text_size(px(list_text_size()));
