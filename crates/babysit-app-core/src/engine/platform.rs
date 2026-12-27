@@ -37,6 +37,11 @@ pub trait Platform: Send + Sync + fmt::Debug {
     /// shows the sheet).
     fn starts_given_host_at_once(&self) -> bool;
 
+    /// Back and Forward go through the sessions shown, as in a browser
+    /// (the Mac). Elsewhere (a touch screen, a stack of pages) Back goes
+    /// to the parent session and there is no Forward.
+    fn navigates_by_history(&self) -> bool;
+
     /// Puts `text` on the clipboard.
     fn copy_text(&self, text: String);
 
@@ -56,7 +61,7 @@ pub trait Platform: Send + Sync + fmt::Debug {
 }
 
 /// A platform that does nothing (tests, `ui render`): the Mac's text
-/// size, sheets for every new session, no clipboard, no updates.
+/// size and history, no clipboard, no updates.
 #[derive(Debug, Default)]
 pub struct NoPlatform;
 
@@ -65,6 +70,9 @@ impl Platform for NoPlatform {
         TextUnit::Points
     }
     fn starts_given_host_at_once(&self) -> bool {
+        true
+    }
+    fn navigates_by_history(&self) -> bool {
         true
     }
     fn copy_text(&self, _: String) {}

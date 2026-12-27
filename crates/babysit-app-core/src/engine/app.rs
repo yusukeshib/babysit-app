@@ -4,6 +4,7 @@
 //! clipboard, installing an update) goes through the [`super::Platform`].
 
 use super::Engine;
+use super::history::Step;
 use super::platform::{AppVersion, Report};
 use crate::transport::SessionRef;
 use crate::ui::action::FontRole;
@@ -237,9 +238,42 @@ impl Engine {
         })
     }
 
-    /// Where Back goes: the open session's listed parent session.
-    pub(super) fn go_back_target(&self) -> Option<SessionRef> {
-        self.list.parent_of(self.shown.as_ref()?)
+    /// Where Back or Forward goes: through the sessions shown where the
+    /// platform navigates so (the Mac), else Back to the open session's
+    /// listed parent session and Forward nowhere.
+    pub(super) fn go_target(&self, step: Step) -> Option<SessionRef> {
+        let shown = self.shown.as_ref()?;
+        if self.platform.navigates_by_history() {
+            return self
+                .history
+                .target(step, |s| self.list.is_listed(s))
+                .cloned();
+        }
+        match step {
+            Step::Back => self.list.parent_of(shown),
+            Step::Forward => None,
+        }
+    }
+
+    /// Shows the session of [`Self::go_target`], if any.
+    pub(super) fn go(&mut self, step: Step) {
+        if !self.platform.navigates_by_history() {
+            if let Some(session) = self.go_target(step) {
+                self.open_session(session);
+            }
+            return;
+        }
+        let before = self.history.clone();
+        let list = &self.list;
+        let Some(session) = self.history.go(step, |s| list.is_listed(s)) else {
+            return;
+        };
+        // A listed session shows at once; if it could not, the history
+        // stays at the one shown.
+        self.open_session(session.clone());
+        if !self.is_shown(&session) {
+            self.history = before;
+        }
     }
 
     // -- Sheets --------------------------------------------------------------

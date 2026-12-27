@@ -103,7 +103,8 @@ them; see [docs/ui-definition.md](docs/ui-definition.md)):
 |---|---|
 | ⌘N | New Session… |
 | ⌘F | Focus the sidebar's Filter |
-| ⌘[ or ⌘← | Back: the parent session (the one it was started from) |
+| ⌘[ or ⌘← | Back: the session shown before, as in a browser |
+| ⌘] or ⌘→ | Forward |
 | ⌘↑ / ⌘↓ | The session above / below in the sidebar |
 | ⌘. or Esc | Interrupt the run (Esc in the composer) |
 | ⌥↑ | Put queued messages back in the composer |
@@ -119,18 +120,19 @@ them; see [docs/ui-definition.md](docs/ui-definition.md)):
 
 The menus list these keys, so the app shows no key hints of its own (in
 Settings or elsewhere): each of the definition's keys is the item that
-runs it (File > New Session, Session > Interrupt, Go > Back,
+runs it (File > New Session, Session > Interrupt, Go > Back, Forward,
 Previous Session and Next Session, View > Show Gray Rows, checked while
 they show), next to the standard Edit items (Undo, Redo, Cut, Copy,
 Paste, Select All), Services, Hide, and Window > Minimize and Zoom.
 
 In a text field that has text, ⌘←, ⌘→, ⌘↑ and ⌘↓ move the caret as
 usual (line start and end, start and end of the text); in an empty one,
-or with focus outside text fields, they navigate. ⌘[ always goes back.
-The Back button at the left of the session header does the same. Back
-shows the open session's parent session (the listed session it was
-started from), and is disabled without one, since the list is beside
-the session already. There is no browser-like history and no Forward.
+or with focus outside text fields, they navigate. ⌘[ and ⌘] always go
+back and forward. The Back and Forward buttons at the left of the
+session header do the same. The history is in memory (the last 100
+sessions shown); sessions no longer listed are passed over. On iOS, a
+stack of pages, Back goes to the parent session instead and there is no
+Forward (see iOS below).
 
 ## Layout
 
@@ -629,9 +631,9 @@ the same on both. The UI definition names the differing ones by role
   dimmed. A row has no menu. At the bottom, the search field of iOS
   (36 high, rounded, magnifier, "Filter") and the filter menu button.
 - **Navigation bar (session page, iPhone)**: 44 high. Leading, in tint:
-  Back, as on the Mac (⌘[): to the parent session, else (on iPhone) to
+  Back (⌘[), not the Mac's history: to the parent session, else (on iPhone) to
   the list, which slides in as the drawer. The leading edge swipe is
-  Back too, the same on every device; in a regular width, where the list
+  Back too, on iPhone and iPad; in a regular width, where the list
   is beside the session, Back without a parent is disabled and the swipe
   does nothing. Nothing trailing. Center, on the middle of the bar (the sides are as
   wide), cut where it meets them: the title (`title`: Body, semibold,

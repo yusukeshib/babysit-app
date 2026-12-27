@@ -99,7 +99,7 @@ pub enum Method {
 /// [`Action::session_target`]). Nothing is shown, and what the human sees
 /// does not change.
 ///
-/// Actions of the display (`set_view`, `load_earlier`, `go_back`) name
+/// Actions of the display (`set_view`, `load_earlier`, `go_back`, `go_forward`) name
 /// the shown session; the engine refuses them for any other (the
 /// client's view of the open session can lag behind the engine's). That
 /// refusal is the action's error only, without a notice: it belongs to a
@@ -429,9 +429,17 @@ pub enum Action {
         host: String,
         id: String,
     },
-    /// Show the open session's parent session (the listed session it was
-    /// started from; `$.actions.go_back`). Refused without one.
+    /// Go back from the open session (`$.actions.go_back`): on the Mac to
+    /// the session shown before, as in a browser; on a touch screen to its
+    /// parent session (the listed session it was started from). Refused
+    /// without one.
     GoBack {
+        host: String,
+        id: String,
+    },
+    /// Go forward again after `go_back` (`$.actions.go_forward`; the Mac
+    /// only). Refused without a session to go to.
+    GoForward {
         host: String,
         id: String,
     },
@@ -529,7 +537,8 @@ impl Action {
         match self {
             Action::SetView { host, id, .. }
             | Action::LoadEarlier { host, id }
-            | Action::GoBack { host, id } => Some((host, id)),
+            | Action::GoBack { host, id }
+            | Action::GoForward { host, id } => Some((host, id)),
             _ => None,
         }
     }
@@ -971,6 +980,7 @@ mod tests {
             json!({"name": "network_changed"}),
             json!({"name": "flush"}),
             json!({"name": "go_back", "host": "local", "id": "x"}),
+            json!({"name": "go_forward", "host": "local", "id": "x"}),
             json!({"name": "begin_new_session", "host": "ts://h", "given": true}),
             json!({"name": "begin_new_session"}),
             json!({"name": "cancel_new_session"}),

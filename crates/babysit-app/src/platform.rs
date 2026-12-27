@@ -79,6 +79,10 @@ impl Platform for AppPlatform {
         !self.touch()
     }
 
+    fn navigates_by_history(&self) -> bool {
+        !self.touch()
+    }
+
     fn copy_text(&self, text: String) {
         let _ = self.tx.unbounded_send(Request::CopyText(text));
     }

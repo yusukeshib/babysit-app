@@ -164,7 +164,7 @@ then a call's result does not depend on what the human has open.
   shown session always did.
 - A session no row has is refused: `nope on local is not in the session
   list`.
-- The display's actions (`set_view`, `load_earlier`, `go_back`,
+- The display's actions (`set_view`, `load_earlier`, `go_back`, `go_forward`,
   `open_adjacent_session`, the sheets) stay the shown session's: naming
   another one is refused by their guard, so `$.actions` read for another
   session says they cannot run, with that reason.
@@ -182,7 +182,7 @@ then a call's result does not depend on what the human has open.
 ### Notices
 
 An agent's action that changes what the human sees (`open_session`,
-`open_link`, `open_adjacent_session`, `go_back`, `begin_new_session`,
+`open_link`, `open_adjacent_session`, `go_back`, `go_forward`, `begin_new_session`,
 `begin_rename`, `begin_rename_host`, `show_settings`, `new_session`,
 `stop_session`, `rename_session`, `rename_host`, `send_prompt`, `abort`)
 shows an info notice in `$.deck.notices` once it succeeds, for example

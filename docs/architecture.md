@@ -223,11 +223,12 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   (`$.view.toasts`: the engine's notices from the header, its own
   notices, the app update from `$.app`; their order, the 3 shown, info
   timers paused under the pointer), and the compact window's drawer:
-  `go_back` without a listed parent opens the drawer in a compact
+  on a touch screen `go_back` without a listed parent opens the drawer in a compact
   window, else it sends the engine's `go_back`). The app's own state is
   the engine's (`engine::app`, `$.app`, the header's `app`): the one
-  open sheet (New Session, Rename, Rename Host, Settings), whether Back
-  has a parent to go to, the settings (text size and scale, fonts) and
+  open sheet (New Session, Rename, Rename Host, Settings), where Back
+  and Forward go (`engine::history` on the Mac, the parent session on a
+  touch screen), the settings (text size and scale, fonts) and
   the app update offered and checked. The engine reaches what only the
   app can do through `engine::platform::Platform`, given in `Options`
   (`text_unit`, whether a host given starts a session without the
@@ -1200,7 +1201,7 @@ background connections.
   read builds `$.session`, `$.current`, `$.actions`, `$.log` and
   `$.screen` for it; the rest of `$` is the shown session's. A
   subscription naming a session stays bound to it, shown or not.
-- The display's actions (`set_view`, `load_earlier`, `go_back`,
+- The display's actions (`set_view`, `load_earlier`, `go_back`, `go_forward`,
   `open_adjacent_session`, the sheets) stay the shown session's.
 - Lifetime: a background connection goes after `BACKGROUND_IDLE` (60 s)
   without an action, read or subscription naming it (a subscription

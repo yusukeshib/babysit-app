@@ -829,7 +829,8 @@ impl WindowView {
         }
     }
 
-    /// Back (`go_back`): the engine shows the open session's parent
+    /// Back (`go_back`): on the Mac the engine shows the session shown
+    /// before, as a browser. On a touch screen it shows the open session's parent
     /// session (the listed session it was started from), and a compact
     /// window slides the page out to the right; without one, a compact
     /// window slides the page off the list under it, a wide one shows the
@@ -838,7 +839,9 @@ impl WindowView {
         let Some(open) = self.current_session() else {
             return;
         };
-        if self.header.parent.is_none() {
+        // On the Mac Back goes through the sessions shown, which the
+        // engine keeps (and refuses without one).
+        if self.touch && self.header.parent.is_none() {
             if self.compact {
                 self.open_drawer(cx);
                 self.compose();

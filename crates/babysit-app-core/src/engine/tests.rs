@@ -5194,6 +5194,7 @@ fn session_actions_must_name_the_open_session() {
     for a in [
         json!({"name": "set_view", "host": "local", "id": "s2", "view": "transcript"}),
         json!({"name": "go_back", "host": "local", "id": "s2"}),
+        json!({"name": "go_forward", "host": "local", "id": "s2"}),
         json!({"name": "load_earlier", "host": "ts://h1", "id": "s1"}),
     ] {
         let e = deck.act(a.clone()).unwrap_err();
@@ -10591,6 +10592,10 @@ fn a_read_names_a_session_that_is_not_shown() {
         (
             "go_back",
             json!({"name": "go_back", "host": "local", "id": "s2"}),
+        ),
+        (
+            "go_forward",
+            json!({"name": "go_forward", "host": "local", "id": "s2"}),
         ),
     ] {
         let a = &d["actions"][name];

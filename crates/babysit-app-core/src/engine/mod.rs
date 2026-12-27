@@ -110,6 +110,7 @@ mod conns;
 pub(crate) mod data;
 pub(crate) mod guard;
 mod handle;
+mod history;
 mod list;
 mod mirror;
 mod open;
@@ -273,6 +274,8 @@ pub struct Engine {
     conns: HashMap<SessionRef, OpenSession>,
     /// The session the window shows (the open session): one of `conns`.
     shown: Option<SessionRef>,
+    /// The sessions shown so far, for Back and Forward (see [`history`]).
+    history: history::History,
     /// Sessions to connect in the background once their row is known,
     /// with the number of their wait.
     connecting: HashMap<SessionRef, u64>,
@@ -373,6 +376,7 @@ impl Engine {
                 pollers: Vec::new(),
                 conns: HashMap::new(),
                 shown: None,
+                history: history::History::default(),
                 connecting: HashMap::new(),
                 held: HashMap::new(),
                 sweeping: false,
@@ -755,9 +759,11 @@ impl Engine {
             Action::SetView { view, .. } => self.set_view(view),
             Action::LoadEarlier { .. } => return self.load_earlier(reply),
             Action::GoBack { .. } => {
-                if let Some(parent) = self.go_back_target() {
-                    self.open_session(parent);
-                }
+                self.go(history::Step::Back);
+                Ok(())
+            }
+            Action::GoForward { .. } => {
+                self.go(history::Step::Forward);
                 Ok(())
             }
             Action::BeginNewSession { host, .. } => {

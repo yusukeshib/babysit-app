@@ -146,6 +146,7 @@ impl Engine {
         }
         if !self.is_shown(session) {
             let before = self.shown.replace(session.clone());
+            self.history.visit(session);
             if let Some(o) = self.conns.get_mut(session) {
                 o.used = Instant::now();
             }
