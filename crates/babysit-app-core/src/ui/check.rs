@@ -3702,21 +3702,20 @@ mod tests {
     /// The Back and adjacent-session actions, and the keys a definition
     /// may bind although text fields bind them too (⌘ arrows, ⌘[, ⌘]),
     /// in `shortcuts`, a button's `shortcut` or a textarea's `keys`; the
-    /// selection keys stay the window's. `go_forward` (a browser-like
-    /// history, removed) is an unknown action like any other.
+    /// selection keys stay the window's.
     #[test]
     fn back_actions_and_text_field_keys() {
         let ok = r#"{"version": 1,
           "shortcuts": [
             {"key": "cmd-left", "action": "go_back"},
-            {"key": "cmd-right", "action": {"name": "open_adjacent_session", "direction": "next"}},
+            {"key": "cmd-right", "action": "go_forward"},
             {"key": "cmd-up", "action": {"name": "open_adjacent_session", "direction": "previous"}},
             {"key": "cmd-down", "action": {"name": "open_adjacent_session", "direction": "next"}}
           ],
           "layout": {"id": "root", "type": "column", "children": [
             {"id": "back", "type": "button", "icon": "chevron_left", "action": "go_back",
              "shortcut": "cmd-[", "disabled": "!$.actions.go_back.enabled"},
-            {"id": "in", "type": "textarea", "keys": [{"key": "cmd-]", "action": "go_back"}]}
+            {"id": "in", "type": "textarea", "keys": [{"key": "cmd-]", "action": "go_forward"}]}
           ]}}"#;
         let c = check(ok);
         assert!(c.issues.is_empty(), "{:#?}", c.issues);
@@ -3730,7 +3729,7 @@ mod tests {
             {"key": "cmd-up", "action": "open_adjacent_session"},
             {"key": "cmd-down", "action": {"name": "open_adjacent_session", "direction": "down"}},
             {"key": "cmd-[", "action": {"name": "go_back", "session": "s1"}},
-            {"key": "cmd-]", "action": "go_forward"}
+            {"key": "cmd-]", "action": "go_sideways"}
           ],
           "layout": {"id": "root", "type": "column", "children": [
             {"id": "t", "type": "text", "text": "{{ $.app.sheets.can_go_up }}"},
@@ -3769,7 +3768,7 @@ mod tests {
         assert!(message("/shortcuts/1/key").contains("bound twice"));
         assert!(message("/shortcuts/2/key").contains("keeps for itself"));
         assert!(message("/shortcuts/5/action/direction").contains("unknown direction `down`"));
-        assert!(message("/shortcuts/7/action").contains("unknown action `go_forward`"));
+        assert!(message("/shortcuts/7/action").contains("unknown action `go_sideways`"));
         let expected = c
             .issues
             .iter()

@@ -18,6 +18,7 @@ pub(super) fn changes_what_the_human_sees(action: &Action) -> bool {
             | Action::OpenLink { .. }
             | Action::OpenAdjacentSession { .. }
             | Action::GoBack { .. }
+            | Action::GoForward { .. }
             | Action::BeginNewSession { .. }
             | Action::BeginRename { .. }
             | Action::BeginRenameHost { .. }
@@ -56,6 +57,7 @@ impl Engine {
                 format!("opened the {which} session ({})", open())
             }
             Action::GoBack { .. } => format!("went back to {}", open()),
+            Action::GoForward { .. } => format!("went forward to {}", open()),
             Action::BeginNewSession { host, .. } => match host {
                 Some(host) => format!("opened New Session on {host}"),
                 None => "opened New Session".to_owned(),

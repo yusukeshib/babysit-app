@@ -248,7 +248,7 @@ refused.
   `shortcuts`, while a run streams, `$.current.streaming`), in the
   composer Esc (`abort`, the same) and ⌥↑ (`dequeue`), each also only
   while the engine takes the action (see Whether an action can run),
-  and in `shortcuts` ⌘[ / ⌘← (`go_back`) and
+  and in `shortcuts` ⌘[ / ⌘← (`go_back`), ⌘] / ⌘→ (`go_forward`) and
   ⌘↑ / ⌘↓ (`open_adjacent_session`, `previous` / `next`); File > New
   Session runs the key bound to `begin_new_session` and shows it (the
   definition's keys are bound before the menus are set, from launch on).
@@ -511,19 +511,25 @@ refused.
   `compactionSummary` and `branchSummary`, and `message` (a speech
   bubble) for any other role; the default definition shows it instead of
   the role there likewise.
-- **Back**: `go_back` shows the open session's parent session (the
+- **Back and Forward**: on the Mac, `go_back` and `go_forward` go
+  through the sessions shown, as a browser does: every change of the open
+  session is a visit (a click in the sidebar, `open_adjacent_session`, a
+  `babysit://` link, a new session), and a visit after `go_back` drops
+  the ones ahead. Sessions no longer listed are passed over. The engine
+  keeps the last 100 visits, in memory. On a touch screen there is no
+  `go_forward`, and `go_back` shows the open session's parent session (the
   listed session it was started from, its `parent` resolved as the
   sidebar nests it: on its own host first, else on any host); in a
   compact window the page slides out as a pop. Without a listed parent
   it shows the session list: a compact window opens the drawer, and a
   wide one, where the list is beside the session already, does nothing.
-  The same on every platform; the leading edge swipe (iOS) runs it too.
-  `$.actions.go_back.enabled` says whether the engine has a parent to go
-  to: a session is open and it has a listed parent (the engine refuses
+  The leading edge swipe runs it too.
+  `$.actions.go_back.enabled` and `$.actions.go_forward.enabled` say
+  whether the engine has a session to go to (the engine refuses
   `go_back` without one; a compact window opens its drawer itself, so
   there `go_back` is not disabled while a session is open). The
-  default definition's header starts with a Back button (a chevron,
-  disabled while that is false; in a compact window while no session is
+  default definition's header starts with a Back button and, on the Mac,
+  a Forward button (chevrons, disabled while those are false; in a compact window while no session is
   open).
   `open_adjacent_session` opens the session of the sidebar row above
   (`"direction": "previous"`) or below (`next`) the open one's: the
@@ -693,7 +699,7 @@ refused.
   (the app carries out the clipboard and the install for it):
   `copy_text` (puts `text` on the clipboard; a session
   row's `info` is the session as another host names it), `attach_files`
-  (window-only, see Attaching files), `go_back` (see Back), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
+  (window-only, see Attaching files), `go_back` / `go_forward` (see Back and Forward), `show_list` / `hide_list` (see Touch screens), `begin_new_session` / `cancel_new_session` (the New
   Session sheet, where the host and the agent are chosen; `$.app.sheets.new_session.host` is the `host` given, else the
   open session's, else `""`, `$.app.sheets.new_session.hosts` the hosts to
   choose from, `{host, label}`, and `$.app.sheets.new_session.agents` the

@@ -18,6 +18,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "next",
             "prev",
             "back",
+            "forward",
             "current",
             "sessions",
             "transcript",

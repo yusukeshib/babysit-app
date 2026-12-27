@@ -20,7 +20,7 @@
 //! kind, whichever session the action is for. `$.actions` is built for
 //! the shown session, and a read naming a session builds it for that
 //! one. The actions of the display (`set_view`, `load_earlier`,
-//! `go_back`, see [`Action::shown_session_target`]) run on the shown
+//! `go_back`, `go_forward`, see [`Action::shown_session_target`]) run on the shown
 //! session only: their guard refuses any other target, so `$.actions`
 //! built for another session says so too.
 
@@ -30,6 +30,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::ser::SerializeMap as _;
 use serde::{Serialize, Serializer};
 
+use super::history::Step;
 use super::open::{Body, OpenSession};
 use super::{Action, Engine};
 use crate::agent::{AgentCommand, Answer, Capabilities};
@@ -115,6 +116,7 @@ action_kinds! {
     SetView = "set_view",
     LoadEarlier = "load_earlier",
     GoBack = "go_back",
+    GoForward = "go_forward",
     BeginNewSession = "begin_new_session",
     CancelNewSession = "cancel_new_session",
     BeginRename = "begin_rename",
@@ -193,6 +195,7 @@ impl ActionKind {
             // clipboard. (`begin_new_session` that starts a session at
             // once runs as `new_session`, with its guard.)
             | K::GoBack
+            | K::GoForward
             | K::BeginNewSession
             | K::CancelNewSession
             | K::BeginRename
@@ -500,9 +503,25 @@ impl Engine {
                 .not_shown(target)
                 .or_else(|| no_session(open))
                 .or_else(|| {
-                    self.go_back_target()
-                        .is_none()
-                        .then(|| Refusal::quiet("go_back: the open session has no listed parent"))
+                    self.go_target(Step::Back).is_none().then(|| {
+                        Refusal::quiet(if self.platform.navigates_by_history() {
+                            "go_back: no listed session was shown before"
+                        } else {
+                            "go_back: the open session has no listed parent"
+                        })
+                    })
+                }),
+            K::GoForward => self
+                .not_shown(target)
+                .or_else(|| no_session(open))
+                .or_else(|| {
+                    self.go_target(Step::Forward).is_none().then(|| {
+                        Refusal::quiet(if self.platform.navigates_by_history() {
+                            "go_forward: no listed session to go forward to"
+                        } else {
+                            "go_forward: only the Mac has a history"
+                        })
+                    })
                 }),
             K::CheckForUpdates => self.check_refusal().map(Refusal::quiet),
             K::ApplyUpdate => self.apply_refusal().map(Refusal::error),

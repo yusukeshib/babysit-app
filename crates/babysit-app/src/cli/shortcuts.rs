@@ -52,8 +52,11 @@ pub enum Shortcut {
     Next,
     /// Open the session of the sidebar row above the open session's.
     Prev,
-    /// Open the open session's parent session (Back).
+    /// Go back to the session shown before (Back; on a touch screen the
+    /// open session's parent session).
     Back,
+    /// Go forward again after `back` (Forward).
+    Forward,
     /// Print the open session: its host, id, title, status and kind.
     Current,
     /// List the sidebar's rows: the sessions its filter shows, under their
@@ -472,6 +475,10 @@ fn plan(
         Shortcut::Back => {
             let (host, id) = open_session(state, false)?;
             action("go_back", json!({"host": host, "id": id}))
+        }
+        Shortcut::Forward => {
+            let (host, id) = open_session(state, false)?;
+            action("go_forward", json!({"host": host, "id": id}))
         }
         Shortcut::Current => {
             open_session(state, false)?;
@@ -1459,6 +1466,10 @@ mod tests {
                 json!({"name": "go_back", "host": "local", "id": "s1"}),
             ),
             (
+                &["forward"],
+                json!({"name": "go_forward", "host": "local", "id": "s1"}),
+            ),
+            (
                 &["new", "local"],
                 json!({"name": "new_session", "host": "local"}),
             ),
@@ -1749,6 +1760,7 @@ mod tests {
             &["dialog", "--cancelled"],
             &["outbox", "cancel", "k"],
             &["back"],
+            &["forward"],
             &["current"],
             &["transcript"],
             &["outbox"],

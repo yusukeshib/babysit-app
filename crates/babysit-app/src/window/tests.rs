@@ -3217,10 +3217,12 @@ fn definition_keys(cx: &mut TestAppContext) {
             "alt-up",
             "cmd-.",
             "cmd-[",
+            "cmd-]",
             "cmd-down",
             "cmd-f",
             "cmd-left",
             "cmd-n",
+            "cmd-right",
             "cmd-up",
             "escape",
             "shift-cmd-."
@@ -3594,8 +3596,90 @@ fn idle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// Back and its keys in a wide window (the default definition): ⌘← / ⌘[
-/// show the open session's parent; ⌘↑ / ⌘↓ open the sidebar's row above
+/// On the Mac Back and Forward go through the sessions shown, as in a
+/// browser, whatever their parents: ⌘← / ⌘[ and ⌘→ / ⌘], and the header's
+/// buttons. In a text field with text ⌘← and ⌘→ move the caret instead.
+#[gpui_kit::test]
+fn back_and_forward_through_the_sessions_shown(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    fake.rows
+        .lock()
+        .unwrap()
+        .push(pi_row("local", "s3", Some("s2")));
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    let can = |cx: &mut VisualTestContext| {
+        let d = data(cx, &view);
+        (
+            d["actions"]["go_back"]["enabled"] == true,
+            d["actions"]["go_forward"]["enabled"] == true,
+        )
+    };
+    let shows = |cx: &mut VisualTestContext, id: &str| {
+        settle(cx, &view, id, |v, _| v.data()["session"]["id"] == id);
+        redraw(cx, &view);
+    };
+    assert_eq!(can(cx), (false, false), "no session");
+    live(cx, &view, &fake, "s2");
+    assert_eq!(can(cx), (false, false), "the first session");
+    live(cx, &view, &fake, "s3");
+    live(cx, &view, &fake, "s1");
+    assert_eq!(can(cx), (true, false));
+
+    // To the session shown before, though s1 has no parent.
+    cx.simulate_keystrokes("cmd-left");
+    shows(cx, "s3");
+    assert_eq!(can(cx), (true, true));
+    cx.simulate_keystrokes("cmd-[");
+    shows(cx, "s2");
+    assert_eq!(can(cx), (false, true));
+    cx.simulate_keystrokes("cmd-right");
+    shows(cx, "s3");
+    cx.simulate_keystrokes("cmd-]");
+    shows(cx, "s1");
+    assert_eq!(can(cx), (true, false));
+
+    // With text the arrows are the caret's; ⌘[ goes even so.
+    set_input(cx, &view, "input", "hello");
+    cx.simulate_keystrokes("cmd-left");
+    idle(cx);
+    assert_eq!(shown(cx, &view), "s1");
+    cx.simulate_keystrokes("cmd-[");
+    shows(cx, "s3");
+
+    // The buttons' actions; a session opened after Back drops what was
+    // ahead.
+    action(cx, &view, json!("go_back"), None);
+    shows(cx, "s2");
+    action(cx, &view, json!("go_forward"), None);
+    shows(cx, "s3");
+    action(cx, &view, json!("go_back"), None);
+    shows(cx, "s2");
+    action(
+        cx,
+        &view,
+        json!({"name": "open_session", "host": "local", "session": "s1"}),
+        None,
+    );
+    shows(cx, "s1");
+    assert_eq!(can(cx), (true, false));
+
+    // A session no longer listed is passed over.
+    fake.rows
+        .lock()
+        .unwrap()
+        .retain(|r| !(r.host == "local" && r.id == "s2"));
+    fake.changed("local");
+    settle(cx, &view, "nothing to go back to", |v, _| {
+        v.data()["actions"]["go_back"]["enabled"] == false
+    });
+    action(cx, &view, json!("go_back"), None);
+    idle(cx);
+    assert_eq!(shown(cx, &view), "s1");
+}
+
+/// Back on a touch screen and its keys (a keyboard on an iPad) in a wide
+/// window: ⌘← / ⌘[ show the open session's parent; ⌘↑ / ⌘↓ open the sidebar's row above
 /// or below. In a text field with text the ⌘ arrows move the caret
 /// instead; ⌘[ still goes. Without a listed parent Back does nothing (the
 /// list is beside the session) and is disabled.
@@ -3606,7 +3690,7 @@ fn back_to_the_parent_and_keys(cx: &mut TestAppContext) {
         .lock()
         .unwrap()
         .push(pi_row("local", "s3", Some("s2")));
-    let (view, cx) = open_window(cx, &fake, None);
+    let (view, cx) = open_window_with(cx, &fake, None, None, true);
     cx.update(|_, cx| super::bind_keys(cx));
     assert!(!can_go_back(cx, &view), "no session");
     live(cx, &view, &fake, "s1");
@@ -3617,6 +3701,11 @@ fn back_to_the_parent_and_keys(cx: &mut TestAppContext) {
     assert!(can_go_back(cx, &view), "s2 is s3's parent");
 
     // With text, the ⌘ arrows move the caret and the session stays.
+    // (A touch screen focuses no field by itself.)
+    cx.update(|window, cx| {
+        let input = view.read(cx).inputs["input"].clone();
+        input.update(cx, |i, cx| i.focus(window, cx));
+    });
     assert!(focused(cx, &view, "input"));
     set_input(cx, &view, "input", "hello");
     let cursor = |cx: &mut VisualTestContext| {
@@ -3757,7 +3846,7 @@ fn back_to_a_parent_on_another_host(cx: &mut TestAppContext) {
         rows.push(pi_row("ts://h2", "lead", None));
         rows.push(pi_row("local", "sub", Some("lead")));
     }
-    let (view, cx) = open_window(cx, &fake, None);
+    let (view, cx) = open_window_with(cx, &fake, None, None, true);
     let open_sub = |cx: &mut VisualTestContext| {
         action(
             cx,
@@ -3797,7 +3886,7 @@ fn back_to_a_parent_on_another_host(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn back_without_a_parent_shows_the_list(cx: &mut TestAppContext) {
     let fake = Fake::new();
-    let (view, cx) = open_window(cx, &fake, None);
+    let (view, cx) = open_window_with(cx, &fake, None, None, true);
     view.update(cx, |v, _| v.touch = true);
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
     redraw(cx, &view);

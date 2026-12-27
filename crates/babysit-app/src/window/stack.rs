@@ -137,6 +137,7 @@ impl WindowView {
             // Back: to the open session's parent.
             Action::GoBack { .. } => parent.as_ref(),
             Action::OpenAdjacentSession { .. }
+            | Action::GoForward { .. }
             | Action::NewSession { .. }
             | Action::RestoreSession => None,
             _ => return,

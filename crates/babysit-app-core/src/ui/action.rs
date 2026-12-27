@@ -213,11 +213,16 @@ pub enum ActionSpec {
         /// previous (the row above) or next (the row below).
         direction: Direction,
     },
-    /// Go back from the open session (`$.actions.go_back`): show its
-    /// parent session (the listed session it was started from); without
-    /// one, show the session list (a compact window opens its drawer; a
-    /// wide one shows the list beside the session and does nothing).
+    /// Go back from the open session (`$.actions.go_back`). On the Mac:
+    /// show the session shown before, as in a browser. On a touch screen:
+    /// show its parent session (the listed session it was started from);
+    /// without one, show the session list (a compact window opens its
+    /// drawer; a wide one shows the list beside the session and does
+    /// nothing).
     GoBack {},
+    /// Go forward again after `go_back`, as in a browser
+    /// (`$.actions.go_forward`; the Mac only).
+    GoForward {},
     /// Open the session list drawer where the list and the session share
     /// no window (`$.view.compact`, see `$.view.hide_list`). Elsewhere both
     /// are shown and it does nothing.
@@ -1037,6 +1042,7 @@ impl ActionSpec {
             ActionSpec::OpenSession { .. } => "open_session",
             ActionSpec::OpenAdjacentSession { .. } => "open_adjacent_session",
             ActionSpec::GoBack { .. } => "go_back",
+            ActionSpec::GoForward { .. } => "go_forward",
             ActionSpec::ShowList { .. } => "show_list",
             ActionSpec::HideList { .. } => "hide_list",
             ActionSpec::Reconnect { .. } => "reconnect",
@@ -1304,6 +1310,7 @@ impl ActionSpec {
             A::OpenSession { .. } => K::OpenSession,
             A::OpenAdjacentSession { .. } => K::OpenAdjacentSession,
             A::GoBack {} => K::GoBack,
+            A::GoForward {} => K::GoForward,
             A::ShowList {} | A::HideList {} | A::DismissToast { .. } | A::AttachFiles { .. } => {
                 return None;
             }
@@ -1608,9 +1615,16 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::OpenAdjacentSession { direction } => Engine(Action::OpenAdjacentSession {
             direction: *direction,
         }),
-        // Without an open session, Back does nothing.
+        // Without an open session, Back and Forward do nothing.
         ActionSpec::GoBack {} => match current {
             Some(s) => Engine(Action::GoBack {
+                host: s.host.clone(),
+                id: s.id.clone(),
+            }),
+            None => Resolved::Nothing,
+        },
+        ActionSpec::GoForward {} => match current {
+            Some(s) => Engine(Action::GoForward {
                 host: s.host.clone(),
                 id: s.id.clone(),
             }),
@@ -1899,6 +1913,7 @@ mod tests {
                 "open_session",
                 "open_adjacent_session",
                 "go_back",
+                "go_forward",
                 "show_list",
                 "hide_list",
                 "reconnect",
@@ -1972,6 +1987,7 @@ mod tests {
             [("key".into(), false, ArgKind::Text)]
         );
         assert_eq!(args("go_back"), []);
+        assert_eq!(args("go_forward"), []);
         assert_eq!(args("make_text_bigger"), []);
         assert_eq!(
             args("set_font"),
@@ -2145,7 +2161,6 @@ mod tests {
         );
         for bad in [
             json!("teleport"),
-            json!("go_forward"),
             json!("new_session"),
             json!({"name": "abort", "cwd": "/"}),
             json!({"name": "reset_filter", "field": "query"}),
@@ -2154,6 +2169,7 @@ mod tests {
             json!("open_adjacent_session"),
             json!({"name": "open_adjacent_session", "direction": "up"}),
             json!({"name": "go_back", "session": "s1"}),
+            json!({"name": "go_forward", "session": "s1"}),
             json!({"value": "x"}),
             json!(3),
         ] {
