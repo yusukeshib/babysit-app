@@ -75,7 +75,11 @@ jobs:
       # babysit.
       - name: Install babysit
         run: |
-          curl -fsSL --retry 3 --retry-all-errors https://raw.githubusercontent.com/yusukeshib/babysit/main/install.sh | sh
+          # To a file: piped to sh, a failed download would pass this step.
+          curl -fsSL --retry 8 --retry-all-errors --retry-max-time 300 \
+            -o "$RUNNER_TEMP/install-babysit.sh" \
+            https://raw.githubusercontent.com/yusukeshib/babysit/main/install.sh
+          sh "$RUNNER_TEMP/install-babysit.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # One cargo invocation for both crates, so the dependencies are built

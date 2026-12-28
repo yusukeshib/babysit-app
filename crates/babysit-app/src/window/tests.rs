@@ -3230,6 +3230,7 @@ fn definition_keys(cx: &mut TestAppContext) {
     );
     redraw(cx, &view);
     cx.simulate_keystrokes("cmd-n");
+    answered(cx, &view);
     redraw(cx, &view);
     // No session open: no host is chosen, and Create starts nothing.
     assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"]["host"], "");
@@ -3259,6 +3260,7 @@ fn definition_keys(cx: &mut TestAppContext) {
     // The File menu's item without a key in the definition runs the
     // action: the sheet, the open session's host chosen in its select.
     cx.dispatch_action(super::NewSessionSheet);
+    answered(cx, &view);
     redraw(cx, &view);
     assert_eq!(
         data(cx, &view)["app"]["sheets"]["new_session"]["host"],
@@ -3267,11 +3269,13 @@ fn definition_keys(cx: &mut TestAppContext) {
     assert_eq!(select_value(cx, &view, "new-host"), "local");
     // Esc cancels it.
     cx.simulate_keystrokes("escape");
+    answered(cx, &view);
     redraw(cx, &view);
     assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     assert_eq!(fake.log(|l| l.runs.len()), 1);
     // Again, and Create starts it on that host.
     cx.dispatch_action(super::NewSessionSheet);
+    answered(cx, &view);
     redraw(cx, &view);
     press(cx, &view, "new-create");
     assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
@@ -3330,6 +3334,7 @@ fn new_session_starts_on_the_host_chosen_with_the_keyboard(cx: &mut TestAppConte
     redraw(cx, &view);
     for key in ["cmd-n", "down", "down", "enter"] {
         cx.simulate_keystrokes(key);
+        answered(cx, &view);
         redraw(cx, &view);
     }
     assert_eq!(select_value(cx, &view, "new-host"), "ts://h1");
@@ -4818,6 +4823,7 @@ fn return_presses_a_sheets_default_button(cx: &mut TestAppContext) {
     assert!(fake.log(|l| l.runs.is_empty()));
 
     cx.simulate_keystrokes("cmd-n");
+    answered(cx, &view);
     redraw(cx, &view);
     assert_eq!(
         data(cx, &view)["app"]["sheets"]["new_session"]["host"],
