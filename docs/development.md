@@ -191,6 +191,9 @@ tests (`update::`). Releases: see below.
     `set_native_touch_selection`, which leaves touches on them to the
     platform: `ios_text_selection.rs` puts a transparent `UITextInput` view
     with a read-only `UITextInteraction` on each.
+  - `gpui-kit` 0009: a press on the list of a Select or Combobox starts no
+    text selection. It focused the selectable text behind the list (0001,
+    0002), so the list closed before the release and the click was lost.
   - `gpui` 0001: a list scrolls from the position set since its last paint.
   - `gpui` 0002: `pause_following_tail` also freezes a bottom-aligned list
     at its end, so a selection stays while a reply is written.

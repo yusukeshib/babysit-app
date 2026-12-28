@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusuke@yusukeshib.dev>
+Date: Mon, 28 Dec 2026 18:34:14 -0500
+Subject: [PATCH 9/9] Select, Combobox: a press on the list starts no window
+ text selection
+
+The selection focused the selectable text nearest to the press, behind the
+popup; the list closed on that blur before the release, and the click on
+the row was lost.
+
+diff --git a/crates/component/src/searchable_list/state.rs b/crates/component/src/searchable_list/state.rs
+index 9f18685e9defad8cdb8e319ef4c03377e9aafe5c..2ce93d24820a32170fac349474ba2f799c2bb82f 100644
+--- a/crates/component/src/searchable_list/state.rs
++++ b/crates/component/src/searchable_list/state.rs
+@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
+ 
+ use gpui::{
+     AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, FocusHandle,
+-    Focusable as _, Length, Pixels, StyleRefinement, Subscription, Window,
++    Focusable as _, InteractiveElement as _, Length, MouseButton, Pixels, StyleRefinement, Subscription, Window,
+     prelude::FluentBuilder as _, px,
+ };
+ 
+@@ -88,7 +88,15 @@ pub(crate) fn menu_popup(
+ ) -> Positioner {
+     let side = menu_side.clone();
+     let fit = menu_side.clone();
+-    let surface = surface.on_prepaint(move |_, window, _| fit.fit(bounds, &items, window));
++    let surface = surface
++        // A press on the list is the list's alone. A window text selection
++        // starting here would focus the selectable text nearest to it, behind
++        // the popup: the list would take that for a blur and close before the
++        // release, and the click on the row would be lost.
++        .on_mouse_down(MouseButton::Left, |_, _, cx| {
++            crate::GlobalState::suppress_text_selection(cx);
++        })
++        .on_prepaint(move |_, window, _| fit.fit(bounds, &items, window));
+     crate::popover::dropdown_popup(id, bounds, surface, cx)
+         .when_some(side.side.get(), |popup, placement| {
+             popup.placement(placement)
