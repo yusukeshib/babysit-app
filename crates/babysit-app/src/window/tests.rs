@@ -6240,3 +6240,100 @@ fn a_painted_text_reads_as_one_document(cx: &mut TestAppContext) {
     }
     assert!(row_starts > 0, "the plain paragraph wraps");
 }
+
+/// A font is chosen with one click in the Mac's Settings sheet, also after
+/// the list was scrolled or searched, with a frame drawn between the press
+/// and the release. The window is active, as GPUI reports a blur only then:
+/// a press that moved focus to the sheet's selectable text behind the list
+/// closed it before the release, and the click was lost.
+#[gpui_kit::test]
+fn a_font_is_chosen_with_one_click(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::snapshots;
+    use gpui_kit::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
+    let fake = Fake::new();
+    let (view, cx) = open_rooted_window(cx, &fake);
+    cx.update(|window, cx| {
+        super::bind_keys(cx);
+        window.activate_window();
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| window.is_window_active()));
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    cx.simulate_keystrokes("cmd-,");
+    answered(cx, &view);
+    let fonts: Vec<String> = (0..200).map(|i| format!("Font {i:03}")).collect();
+    view.update(cx, |v, _| {
+        v.report(babysit_app_core::engine::Report::Fonts(fonts))
+    });
+    settle(cx, &view, "the fonts", |v, _| {
+        v.data()["app"]["sheets"]["settings"]["fonts"]
+            .as_array()
+            .is_some_and(|f| f.len() == 201)
+    });
+    redraw(cx, &view);
+    // The visible rows of the open list, from the top.
+    let rows = |cx: &mut VisualTestContext| {
+        let mut rows: Vec<_> = cx.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .filter(|e| e.visible() && format!("{:?}", e.path().last()).contains("list-item"))
+                .map(|e| (e.label().unwrap_or_default().to_owned(), e.bounds()))
+                .collect()
+        });
+        rows.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap());
+        rows
+    };
+    for (search, wheel) in [
+        (None, 0.),
+        (None, -400.),
+        (None, -40.),
+        (Some("Font 15"), 0.),
+        (Some("Font 1"), -200.),
+    ] {
+        let case = format!("searched {search:?}, scrolled {wheel}");
+        let trigger = cx.update(|window, _| {
+            snapshots(window)
+                .iter()
+                .find(|e| {
+                    format!("{:?}", e.path()).contains("settings-ui-font")
+                        && e.path().last() == Some(&"input".into())
+                })
+                .expect("the font select")
+                .bounds()
+                .center()
+        });
+        cx.simulate_click(trigger, Modifiers::default());
+        redraw(cx, &view);
+        if let Some(text) = search {
+            cx.simulate_input(text);
+            redraw(cx, &view);
+        }
+        if wheel != 0. {
+            let over = rows(cx)[3].1.center();
+            cx.simulate_mouse_move(over, None, Modifiers::default());
+            cx.simulate_event(ScrollEvent {
+                position: over,
+                delta: ScrollDelta::Pixels(point(px(0.), px(wheel))),
+                ..Default::default()
+            });
+            redraw(cx, &view);
+        }
+        let (font, row) = rows(cx).swap_remove(4);
+        assert!(font.starts_with("Font "), "{case}: {font:?}");
+        assert_ne!(select_value(cx, &view, "settings-ui-font"), font, "{case}");
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::default());
+        redraw(cx, &view);
+        assert!(!rows(cx).is_empty(), "{case}: the press closed the list");
+        cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::default());
+        answered(cx, &view);
+        redraw(cx, &view);
+        assert!(rows(cx).is_empty(), "{case}: the list closes");
+        assert_eq!(
+            data(cx, &view)["app"]["sheets"]["settings"]["ui_font"],
+            font,
+            "{case}"
+        );
+    }
+}
