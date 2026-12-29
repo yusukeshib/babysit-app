@@ -71,7 +71,7 @@ xcrun altool --upload-app -t ios -f target/ios/babysit.ipa \
 
 The app icon is the one the Mac app has (see App icon below).
 
-CI (`.github/workflows/ios.yml`, macOS) runs clippy for `aarch64-apple-ios` and builds the simulator bundle when the app's sources change.
+CI (`.github/workflows/ios.yml`, macOS) runs clippy for `aarch64-apple-ios` and builds the simulator bundle when the app's sources change. It and the release's iOS jobs run on GitHub's `xcode-27` runner: from April 2027, App Store Connect takes only builds with the iOS 27 SDK or later.
 
 The simulator uses this Mac's network, so the Mac's Tailscale reaches the
 hosts. At first the app has no host: enter one in the list, as
