@@ -357,7 +357,10 @@ refused.
   `png`, `jpg`, `jpeg`, `gif`, `webp`, `heic`, `tif`, `tiff`, `bmp`,
   `mp3`, `wav`, `m4a`, `aac`, `mp4`, `mov`, `m4v`; only a failure is
   told in a toast); anything else is shown in the Finder, and a toast
-  says so. Every downloaded file is marked as downloaded from the
+  says so. A file on this Mac (the `local` host) is opened, or shown in
+  the Finder, where it is, without a copy (only a path that names nothing
+  as written goes through `babysit cat`, which tries more spellings).
+  Every downloaded file is marked as downloaded from the
   internet (`com.apple.quarantine`), as a browser marks what it saves,
   so Gatekeeper checks it when it is opened. The click is the
   file's alone (a collapsible's toggle target under it does not toggle).
@@ -475,8 +478,9 @@ refused.
   (`toasts`): an icon by level (an `i` for info, a check for success,
   the warning sign in orange for warnings and errors, a spinner for
   progress), the title, the detail in red under it for errors (in the
-  secondary color otherwise), a progress bar with its percentage while
-  an update downloads, Restart to Update when offered, and ✕. Check for
+  secondary color otherwise; for a file's download how much of it has
+  arrived, "12.3 MB / 48.0 MB"), a progress bar with its percentage while
+  an update or a file downloads (indeterminate while the size is unknown), Restart to Update when offered, and ✕. Check for
   Updates… shows "Checking for Updates…" at once, then "Downloading
   babysit X.Y.Z…" with the bar, "Verifying babysit X.Y.Z…", and its
   result: "babysit X.Y.Z is ready" (the update toast), "babysit X.Y.Z

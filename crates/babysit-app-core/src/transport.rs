@@ -102,6 +102,11 @@ pub(crate) mod args {
         owned(&["cat", "-s", &s.id, "--", path])
     }
 
+    /// `babysit cat --size`: the size of the file [`cat`] prints.
+    pub fn cat_size(s: &SessionRef, path: &str) -> Vec<String> {
+        owned(&["cat", "--size", "-s", &s.id, "--", path])
+    }
+
     /// `babysit put` (0.27.0): stdin into a new file named `name` in the
     /// session's uploads directory on its host. `--` keeps a name that
     /// starts with `-` a name.
@@ -818,6 +823,18 @@ pub trait Transport: Send + Sync + 'static {
         let _ = path;
         bail!("no files on {}", session.host)
     }
+    /// The size in bytes of the file [`Self::read_file`] reads (`babysit
+    /// cat --size`). An older babysit without `--size` fails with a usage
+    /// error.
+    fn file_size(
+        &self,
+        session: &SessionRef,
+        path: &str,
+    ) -> impl Future<Output = Result<u64>> + Send {
+        let host = session.host.clone();
+        let _ = path;
+        async move { bail!("no files on {host}") }
+    }
     /// Writes what `data` reads to a new file named `name` (a plain file
     /// name) for the session on its host (`babysit put`, babysit 0.27.0)
     /// and returns the absolute path written there:
@@ -979,6 +996,7 @@ trait DynTransport: Send + Sync + 'static {
     fn dyn_set_log_flags(&self, host: &str, flags: LogFlags);
     fn dyn_reset_log_flags(&self, host: &str);
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream>;
+    fn dyn_file_size<'a>(&'a self, session: &'a SessionRef, path: &'a str) -> BoxFuture<'a, u64>;
     fn dyn_write_file<'a>(
         &'a self,
         session: &'a SessionRef,
@@ -1045,6 +1063,9 @@ impl<T: Transport> DynTransport for T {
     }
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.read_file(session, path)
+    }
+    fn dyn_file_size<'a>(&'a self, session: &'a SessionRef, path: &'a str) -> BoxFuture<'a, u64> {
+        Box::pin(self.file_size(session, path))
     }
     fn dyn_write_file<'a>(
         &'a self,
@@ -1152,6 +1173,9 @@ impl Transport for SharedTransport {
     }
     fn read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream> {
         self.0.dyn_read_file(session, path)
+    }
+    async fn file_size(&self, session: &SessionRef, path: &str) -> Result<u64> {
+        self.0.dyn_file_size(session, path).await
     }
     async fn write_file(
         &self,
@@ -1884,6 +1908,12 @@ impl Transport for CliTransport {
         })
     }
 
+    async fn file_size(&self, session: &SessionRef, path: &str) -> Result<u64> {
+        let mut c = self.command(&session.host);
+        c.args(args::cat_size(session, path));
+        parse_size(&self.output(c, "cat --size").await?)
+    }
+
     async fn write_file(
         &self,
         session: &SessionRef,
@@ -2039,6 +2069,14 @@ impl Transport for CliTransport {
     }
 }
 
+/// Parses what `babysit cat --size` prints: a number of bytes.
+fn parse_size(out: &[u8]) -> Result<u64> {
+    let s = String::from_utf8_lossy(out);
+    s.trim()
+        .parse()
+        .with_context(|| format!("babysit cat --size printed {s:?}"))
+}
+
 /// The `--cwd` of `babysit run` on `host`: the home folder `home` on
 /// `local`. Without `--cwd`, babysit starts a local command in the
 /// caller's working directory, which is `/` for an app opened from the
@@ -2054,6 +2092,17 @@ fn run_cwd(host: &str, home: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_size_is_asked_for_and_read() {
+        let s = SessionRef::new("ts://h", "s1");
+        assert_eq!(
+            args::cat_size(&s, "-a b.txt"),
+            ["cat", "--size", "-s", "s1", "--", "-a b.txt"]
+        );
+        assert_eq!(parse_size(b"48000000\n").unwrap(), 48_000_000);
+        assert!(parse_size(b"").is_err());
+    }
 
     #[test]
     fn run_cwd_defaults_to_home_only_on_local() {

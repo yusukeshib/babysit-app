@@ -55,7 +55,7 @@ use super::{
     Attachment, BoxReader, CALL_TIMEOUT, FilterlessHosts, KeyedSend, LogFilter, LogStream,
     NODE_PREFIX, ProcessFailed, RemoteHost, RunSpec, STDERR_TAIL, SessionInfo, SessionRef,
     SessionScope, SessionStatus, StreamGuard, Transport, args, parse_host_list, parse_keyed_send,
-    parse_put, parse_status,
+    parse_put, parse_size, parse_status,
 };
 use crate::screen::{Screen, parse_screenshot};
 
@@ -1164,6 +1164,14 @@ impl Transport for TailnetTransport {
             reader: Box::pin(s.reader),
             guard: Box::new(s.guard),
         })
+    }
+
+    async fn file_size(&self, session: &SessionRef, path: &str) -> Result<u64> {
+        parse_size(
+            &self
+                .output(&session.host, args::cat_size(session, path))
+                .await?,
+        )
     }
 
     /// `babysit put` with `data` as its stdin, on the caller's task. No

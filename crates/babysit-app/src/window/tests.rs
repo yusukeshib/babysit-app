@@ -976,7 +976,7 @@ fn a_tool_file_path_downloads_from_its_context_menu(cx: &mut TestAppContext) {
         let menu = v.context_menu.as_ref().expect("a context menu");
         assert!(menu.entries.is_empty(), "the app's own menu");
         match menu.commands.as_slice() {
-            [(label, MenuCommand::Download(Download::File { session, path }))] => {
+            [(label, MenuCommand::Download(Download::File { session, path, .. }))] => {
                 assert_eq!(label, "Download");
                 assert_eq!((session.id.as_str(), path.as_str()), ("s1", "src/a.txt"));
             }
@@ -992,7 +992,7 @@ fn a_tool_file_path_downloads_from_its_context_menu(cx: &mut TestAppContext) {
     cx.simulate_click(at, Modifiers::default());
     redraw(cx, &view);
     view.read_with(cx, |v, _| match v.opened.as_slice() {
-        [Download::File { session, path }] => {
+        [Download::File { session, path, .. }] => {
             assert_eq!((session.id.as_str(), path.as_str()), ("s1", "src/a.txt"));
         }
         _ => panic!("one file opened"),

@@ -422,6 +422,56 @@ pub struct ViewNotice {
     pub level: ToastLevel,
     pub text: String,
     pub detail: String,
+    /// progress: how far a transfer is, shown as a bar and in words.
+    pub transfer: Option<Transfer>,
+}
+
+/// How far a download is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transfer {
+    /// The bytes here so far.
+    pub received: u64,
+    /// The bytes there are, when known.
+    pub total: Option<u64>,
+}
+
+impl Transfer {
+    /// The size, unless more has arrived (the file grew): then nobody
+    /// knows how much is left.
+    fn total(&self) -> Option<u64> {
+        self.total.filter(|t| *t >= self.received)
+    }
+
+    /// The fraction done (0 to 1), `None` when unknown.
+    pub fn fraction(&self) -> Option<f64> {
+        let total = self.total()?;
+        Some(if total == 0 {
+            1.
+        } else {
+            self.received as f64 / total as f64
+        })
+    }
+
+    /// `12.3 MB / 48.0 MB`, or `12.3 MB` without a known size.
+    pub fn text(&self) -> String {
+        let received = size_text(self.received);
+        match self.total() {
+            Some(total) => format!("{received} / {}", size_text(total)),
+            None => received,
+        }
+    }
+}
+
+/// `bytes` in decimal units, as the Finder shows sizes.
+fn size_text(bytes: u64) -> String {
+    let b = bytes as f64;
+    match bytes {
+        0..1_000 => format!("{bytes} bytes"),
+        // Up to what still rounds below 1000 KB (and 1000.0 MB).
+        1_000..999_500 => format!("{:.0} KB", b / 1e3),
+        999_500..999_950_000 => format!("{:.1} MB", b / 1e6),
+        _ => format!("{:.2} GB", b / 1e9),
+    }
 }
 
 impl ViewNotice {
@@ -438,6 +488,7 @@ impl ViewNotice {
             level,
             text: text.into(),
             detail: String::new(),
+            transfer: None,
         }
     }
 
@@ -456,6 +507,15 @@ impl ViewNotice {
         Self::new(ToastLevel::Progress, text)
     }
 
+    /// A download under way, `transfer` far.
+    pub fn transfer(text: impl Into<String>, transfer: Transfer) -> Self {
+        ViewNotice {
+            detail: transfer.text(),
+            transfer: Some(transfer),
+            ..Self::progress(text)
+        }
+    }
+
     /// An error notice saying `text`.
     pub fn error(text: impl Into<String>) -> Self {
         Self::new(ToastLevel::Error, text)
@@ -471,7 +531,11 @@ impl ViewNotice {
 
     /// Its toast, keyed `key`.
     pub fn toast(&self, key: impl Into<String>) -> ToastData {
-        ToastData::new(key, self.level, &self.text).with_detail(&self.detail)
+        let toast = ToastData::new(key, self.level, &self.text).with_detail(&self.detail);
+        match self.transfer {
+            Some(t) => toast.with_bar(t.fraction()),
+            None => toast,
+        }
     }
 }
 
@@ -1401,6 +1465,24 @@ mod tests {
     fn resolve(path: &str) -> Result<(), Miss> {
         let p = Path::parse(path).unwrap();
         shape().resolve(&p.segments)
+    }
+
+    #[test]
+    fn a_transfer_says_how_far_it_is() {
+        let toast = |received, total| {
+            let t = ViewNotice::transfer("Downloading a…", Transfer { received, total }).toast("k");
+            assert!(t.progress && t.has_bar);
+            (t.secondary_detail, t.percent_text, t.fraction)
+        };
+        assert_eq!(toast(12_340_000, Some(48_000_000)).0, "12.3 MB / 48.0 MB");
+        assert_eq!(toast(12_000_000, Some(48_000_000)).1, "25%");
+        // No size (an older babysit), or a file that grew: what arrived.
+        assert_eq!(toast(1_500, None), ("2 KB".into(), "".into(), None));
+        assert_eq!(toast(20, Some(10)), ("20 bytes".into(), "".into(), None));
+        assert_eq!(toast(0, Some(0)).2, Some(1.));
+        assert_eq!(size_text(999_499), "999 KB");
+        assert_eq!(size_text(999_500), "1.0 MB");
+        assert_eq!(size_text(999_950_000), "1.00 GB");
     }
 
     #[test]

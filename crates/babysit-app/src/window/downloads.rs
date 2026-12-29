@@ -4,7 +4,8 @@
 //! Every downloaded file is marked as downloaded from the internet (see
 //! `babysit_app_core::download`); a click on a file a tool names opens
 //! it only when it is a document or media, and shows anything else in
-//! the Finder.
+//! the Finder. A click on a file on this Mac (the `local` host) opens or
+//! shows the file itself: nothing is copied.
 //!
 //! On iOS (no ~/Downloads, no `open`, no Finder) a click on a file a tool
 //! names downloads it into its own directory under the app's temporary
@@ -13,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use babysit_app_core::download;
 use babysit_app_core::transport::SessionRef;
@@ -26,14 +28,23 @@ use crate::menu::MenuCommand;
 /// downloadable item drags it.
 const DRAG_SLOP: f32 = 4.;
 
+/// How often a download's toast says how far it is.
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+
 /// Something to download.
 #[derive(Clone)]
 pub enum Download {
     /// An image of the transcript: its bytes are here.
     Image(Arc<Image>),
     /// The file at `path` on `session`'s host (relative: in the session's
-    /// working directory).
-    File { session: SessionRef, path: String },
+    /// working directory, `cwd` when known).
+    File {
+        session: SessionRef,
+        path: String,
+        // Tests open nothing (see `WindowView::open_download`).
+        #[cfg_attr(test, allow(dead_code))]
+        cwd: Option<String>,
+    },
 }
 
 impl Download {
@@ -85,10 +96,10 @@ enum Done {
     Preview,
 }
 
-/// Opens the downloaded file `path` with its default app (`open`, as a
+/// Opens the file `path` (downloaded, or on this Mac) with its default app (`open`, as a
 /// double click in the Finder does) when it is a document or media
 /// ([`download::opens_with_default_app`]), else shows it selected in a
-/// Finder window (`open -R`). Waits for `open`: not on the main thread.
+/// Finder window (`open -R`), as a directory is. Waits for `open`: not on the main thread.
 fn open_file(path: &Path) -> anyhow::Result<Done> {
     if cfg!(target_os = "ios") {
         return Ok(Done::Preview);
@@ -96,7 +107,7 @@ fn open_file(path: &Path) -> anyhow::Result<Done> {
     if cfg!(not(target_os = "macos")) {
         anyhow::bail!("opening files is not supported here");
     }
-    let (args, done): (&[&str], _) = if download::opens_with_default_app(path) {
+    let (args, done): (&[&str], _) = if path.is_file() && download::opens_with_default_app(path) {
         (&[], Done::Opened)
     } else {
         (&["-R"], Done::Revealed)
@@ -205,9 +216,11 @@ impl WindowView {
     pub fn session_file(&self, path: &str) -> Option<Download> {
         let session = self.current_session()?;
         let path = path.trim();
+        let cwd = self.data["session"]["cwd"].as_str().map(str::to_owned);
         (!path.is_empty()).then(|| Download::File {
             session,
             path: path.to_owned(),
+            cwd,
         })
     }
 
@@ -226,6 +239,7 @@ impl WindowView {
     /// with its default app when it is a document or media, else shows it
     /// in the Finder and says so in a toast (a click on a file a tool
     /// names). The app opening says it worked; only a failure is told.
+    /// A file on this Mac is opened or shown where it is, without a copy.
     /// On iOS it previews the file with Quick Look instead (see the
     /// module's documentation).
     pub fn open_download(&mut self, d: Download, cx: &mut Context<Self>) {
@@ -236,7 +250,54 @@ impl WindowView {
             self.opened.push(d);
         }
         #[cfg(not(test))]
-        self.save_download(d, true, cx);
+        match d {
+            Download::File { session, path, cwd }
+                if cfg!(target_os = "macos") && session.host == "local" =>
+            {
+                self.open_local(session, path, cwd, cx)
+            }
+            d => self.save_download(d, true, cx),
+        }
+    }
+
+    /// Opens the file at `path` on this Mac, or shows it in the Finder
+    /// (see [`open_file`]). A path that names nothing here goes to
+    /// `babysit cat` as a download does, which knows more spellings (see
+    /// [`download::local_file`]) and says what is wrong.
+    #[cfg_attr(test, allow(dead_code))]
+    fn open_local(
+        &mut self,
+        session: SessionRef,
+        path: String,
+        cwd: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let (at, dir) = (path.clone(), cwd.clone());
+            let opened = cx
+                .background_spawn(async move {
+                    let home = std::env::var_os("HOME").map(PathBuf::from);
+                    let dir = dir.as_deref().map(Path::new);
+                    let file = download::local_file(&at, dir, home.as_deref())?;
+                    let name = download::file_name(&file.to_string_lossy());
+                    Some(match open_file(&file) {
+                        Ok(done) => done_notice(&name, done),
+                        Err(e) => Some(ViewNotice::error_with(
+                            format!("Couldn't open {name}"),
+                            format!("{e:#}"),
+                        )),
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| match opened {
+                Some(Some(notice)) => {
+                    v.show_local_notice(notice, cx);
+                }
+                Some(None) => {}
+                None => v.save_download(Download::File { session, path, cwd }, true, cx),
+            });
+        })
+        .detach();
     }
 
     fn save_download(&mut self, d: Download, open: bool, cx: &mut Context<Self>) {
@@ -269,7 +330,7 @@ impl WindowView {
                     None,
                 )
             }
-            Download::File { session, path } => {
+            Download::File { session, path, .. } => {
                 let Some(engine) = &self.engine else {
                     let _ = std::fs::remove_file(&dest);
                     if cfg!(target_os = "ios") && open {
@@ -279,11 +340,11 @@ impl WindowView {
                 };
                 let transport = engine.transport().clone();
                 let dest = dest.clone();
-                let shown = self
-                    .show_local_notice(ViewNotice::progress(format!("Downloading {name}…")), cx);
+                let progress = Arc::new(download::Progress::default());
+                let shown = self.show_transfer(format!("Downloading {name}…"), &progress, cx);
                 (
                     Box::pin(async move {
-                        download::fetch(&transport, &session, &path, &dest)
+                        download::fetch(&transport, &session, &path, &dest, &progress)
                             .await
                             .map(|_| ())
                     }),
@@ -326,6 +387,11 @@ impl WindowView {
                 Some(Ended::Notice(notice)) => Some(notice),
                 None => None,
             };
+            // The toast's updates end with the download.
+            let shown = shown.map(|(id, updates)| {
+                drop(updates);
+                id
+            });
             let _ = this.update(cx, |v, cx| match (shown, notice) {
                 (Some(shown), Some(notice)) => {
                     v.replace_local_notice(shown, notice, cx);
@@ -342,6 +408,42 @@ impl WindowView {
             });
         })
         .detach();
+    }
+
+    /// A toast saying `text` and how far `progress` is; returns its id and
+    /// the task that keeps it up to date until dropped or the toast is
+    /// closed.
+    fn show_transfer(
+        &mut self,
+        text: String,
+        progress: &Arc<download::Progress>,
+        cx: &mut Context<Self>,
+    ) -> (u64, Task<()>) {
+        let mut said = progress.now();
+        let id = self.show_local_notice(ViewNotice::transfer(text.clone(), said), cx);
+        let progress = progress.clone();
+        let updates = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_EVERY).await;
+                let now = progress.now();
+                if now == said {
+                    continue;
+                }
+                said = now;
+                let open = this.update(cx, |v, cx| {
+                    let open = v.toasts.update(id, ViewNotice::transfer(text.clone(), now));
+                    if open {
+                        v.compose();
+                        cx.notify();
+                    }
+                    open
+                });
+                if !open.unwrap_or(false) {
+                    return;
+                }
+            }
+        });
+        (id, updates)
     }
 
     /// The left button went down on downloadable `d` at `at`.
@@ -392,7 +494,7 @@ impl WindowView {
                     icon: Some(image.bytes.clone()),
                 }
             }
-            Download::File { session, path } => {
+            Download::File { session, path, .. } => {
                 let Some(engine) = &self.engine else {
                     return;
                 };
@@ -401,7 +503,11 @@ impl WindowView {
                     name,
                     fetch: Box::new(move |dest| {
                         futures::executor::block_on(download::fetch(
-                            &transport, &session, &path, dest,
+                            &transport,
+                            &session,
+                            &path,
+                            dest,
+                            &download::Progress::default(),
                         ))
                         .map(|_| ())
                     }),
@@ -428,6 +534,7 @@ mod tests {
         let file = Download::File {
             session: SessionRef::new("local", "s1"),
             path: "src/main.rs".into(),
+            cwd: None,
         };
         assert_eq!(file.name(), "main.rs");
         let image = Arc::new(Image::from_bytes(ImageFormat::Jpeg, vec![1, 2, 3]));

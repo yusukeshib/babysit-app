@@ -10,32 +10,88 @@
 //! What a click on a downloaded file does depends on its kind: only
 //! documents and media open with their default app
 //! ([`opens_with_default_app`]); the app shows anything else in the
-//! Finder.
+//! Finder. A file on this machine needs no download to be opened
+//! ([`local_file`]).
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::AsyncReadExt as _;
 
 use crate::transport::{LogStream, ProcessFailed, SessionRef, Transport};
+use crate::ui::data::Transfer;
 
 /// The babysit that `babysit cat` came with.
 pub const CAT_VERSION: &str = "0.26.0";
 
 /// Downloads the file at `path` on `session`'s host (a relative path
 /// starts at the session's working directory) to `dest`, replacing a file
-/// there. Returns the number of bytes written.
+/// there, and keeps `progress` up to date. Returns the number of bytes
+/// written.
+///
+/// The file's size is asked for alongside, so it never delays the
+/// download; it stays unknown when the host's babysit cannot tell it
+/// (before `babysit cat --size`).
 pub async fn fetch(
     transport: &impl Transport,
     session: &SessionRef,
     path: &str,
     dest: &Path,
+    progress: &Progress,
 ) -> Result<u64> {
     let stream = transport.read_file(session, path)?;
-    write_stream(stream, dest)
-        .await
-        .map_err(|e| explain(e, &session.host))
+    let write = std::pin::pin!(write_stream(stream, dest, progress));
+    let size = std::pin::pin!(async {
+        if let Ok(size) = transport.file_size(session, path).await {
+            let _ = progress.total.set(size);
+        }
+        // The download alone says when it is over.
+        std::future::pending::<()>().await
+    });
+    match futures::future::select(write, size).await {
+        futures::future::Either::Left((written, _)) => written,
+        futures::future::Either::Right(_) => unreachable!("the size never ends the download"),
+    }
+    .map_err(|e| explain(e, &session.host))
+}
+
+/// How far a download is: written by [`fetch`], read by who shows it.
+#[derive(Debug, Default)]
+pub struct Progress {
+    received: AtomicU64,
+    /// The file's size, once known.
+    total: OnceLock<u64>,
+}
+
+impl Progress {
+    /// How far it is now.
+    pub fn now(&self) -> Transfer {
+        Transfer {
+            received: self.received.load(Ordering::Relaxed),
+            total: self.total.get().copied(),
+        }
+    }
+}
+
+/// The file on this machine that `path` names, with symbolic links
+/// resolved: `~` starts at `home`, a relative path at `cwd` (the session's
+/// working directory). `None` when that names nothing, or when `cwd` or
+/// `home` is needed and unknown: `babysit cat` then decides, which also
+/// tries the spellings pi's `read` accepts, or says what is wrong.
+pub fn local_file(path: &str, cwd: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let full = if path == "~" {
+        home?.to_owned()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home?.join(rest)
+    } else if Path::new(path).is_absolute() {
+        PathBuf::from(path)
+    } else {
+        cwd.filter(|c| c.is_absolute())?.join(path)
+    };
+    full.canonicalize().ok()
 }
 
 /// Writes `bytes` to `dest`, replacing a file there, as a download is.
@@ -55,8 +111,9 @@ pub fn write_bytes(bytes: &[u8], dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes what `stream` reads to `dest` once the stream ends cleanly.
-pub async fn write_stream(mut stream: LogStream, dest: &Path) -> Result<u64> {
+/// Writes what `stream` reads to `dest` once the stream ends cleanly,
+/// counting the bytes in `progress`.
+pub async fn write_stream(mut stream: LogStream, dest: &Path, progress: &Progress) -> Result<u64> {
     let part = part_path(dest);
     let result = async {
         let mut file =
@@ -71,6 +128,7 @@ pub async fn write_stream(mut stream: LogStream, dest: &Path) -> Result<u64> {
             file.write_all(&buf[..n])
                 .with_context(|| format!("writing {}", part.display()))?;
             total += n as u64;
+            progress.received.store(total, Ordering::Relaxed);
         }
         // The end of the reader is also what a lost connection looks like.
         stream.guard.finish().await?;
@@ -265,12 +323,109 @@ mod tests {
         let dir = temp_dir("ok");
         let dest = dir.join("a.bin");
         let bytes: Vec<u8> = (0..=255).cycle().take(200_000).collect();
-        let n =
-            futures::executor::block_on(write_stream(stream(&bytes, Box::new(())), &dest)).unwrap();
+        let progress = Progress::default();
+        let n = futures::executor::block_on(write_stream(
+            stream(&bytes, Box::new(())),
+            &dest,
+            &progress,
+        ))
+        .unwrap();
         assert_eq!(n, 200_000);
+        assert_eq!(
+            progress.now(),
+            Transfer {
+                received: 200_000,
+                total: None
+            }
+        );
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
         // Nothing else is left in the directory.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    /// Sends a file in two pieces, the second once the reader was polled
+    /// again; `size` is what `file_size` says (`None`: an older babysit).
+    #[derive(Clone)]
+    struct Host {
+        size: Option<u64>,
+    }
+
+    impl Transport for Host {
+        fn read_file(&self, _: &SessionRef, _: &str) -> Result<LogStream> {
+            use futures::{StreamExt as _, TryStreamExt as _};
+            let mut polled = false;
+            let gap = futures::stream::poll_fn(move |cx| {
+                if std::mem::replace(&mut polled, true) {
+                    return std::task::Poll::Ready(None);
+                }
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            });
+            let piece = |b: &'static [u8]| futures::stream::iter([std::io::Result::Ok(b)]);
+            let all = piece(b"first").chain(gap).chain(piece(b"second"));
+            Ok(LogStream {
+                reader: Box::pin(all.into_async_read()),
+                guard: Box::new(()),
+            })
+        }
+        async fn file_size(&self, _: &SessionRef, _: &str) -> Result<u64> {
+            self.size.context("error: unexpected argument '--size'")
+        }
+        async fn status(&self, _: &SessionRef) -> Result<crate::transport::SessionStatus> {
+            bail!("none")
+        }
+        fn attach(&self, _: &SessionRef, _: u64) -> Result<crate::transport::Attachment> {
+            bail!("none")
+        }
+        fn log(&self, _: &SessionRef, _: u64, _: bool) -> Result<LogStream> {
+            bail!("none")
+        }
+        async fn screenshot(&self, _: &SessionRef) -> Result<crate::screen::Screen> {
+            bail!("none")
+        }
+        async fn list(
+            &self,
+            _: &str,
+            _: crate::transport::SessionScope,
+        ) -> Result<Vec<crate::transport::SessionInfo>> {
+            bail!("none")
+        }
+        async fn hosts(&self, _: &[String]) -> Result<Vec<crate::transport::RemoteHost>> {
+            bail!("none")
+        }
+        async fn run(&self, _: &crate::transport::RunSpec) -> Result<SessionRef> {
+            bail!("none")
+        }
+        async fn kill(&self, _: &SessionRef) -> Result<()> {
+            bail!("none")
+        }
+    }
+
+    #[test]
+    fn a_fetch_says_how_far_it_is_with_or_without_the_size() {
+        let dir = temp_dir("fetch");
+        let session = SessionRef::new("ts://t4", "s1");
+        for size in [Some(11), None] {
+            let dest = dir.join("a.txt");
+            let progress = Progress::default();
+            let n = futures::executor::block_on(fetch(
+                &Host { size },
+                &session,
+                "a.txt",
+                &dest,
+                &progress,
+            ))
+            .unwrap();
+            assert_eq!(n, 11);
+            assert_eq!(std::fs::read(&dest).unwrap(), b"firstsecond");
+            assert_eq!(
+                progress.now(),
+                Transfer {
+                    received: 11,
+                    total: size
+                }
+            );
+        }
     }
 
     #[test]
@@ -287,6 +442,7 @@ mod tests {
         let e = futures::executor::block_on(write_stream(
             stream(b"partial", failed("Error: /x is a directory\n", 1)),
             &dest,
+            &Progress::default(),
         ))
         .unwrap_err();
         assert!(!dest.exists());
@@ -299,12 +455,35 @@ mod tests {
                 failed("error: unrecognized subcommand 'cat'\n\nUsage: babysit", 2),
             ),
             &dest,
+            &Progress::default(),
         ))
         .unwrap_err();
         assert_eq!(
             explain(e, "ts://t4").to_string(),
             "the babysit on ts://t4 cannot send files: it needs babysit 0.26.0 or later"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_file_is_found_where_babysit_finds_it() {
+        let dir = temp_dir("local").canonicalize().unwrap();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        let file = dir.join("src/a.txt");
+        std::fs::write(&file, "a").unwrap();
+        let d = Some(dir.as_path());
+        let absolute = file.to_str().unwrap();
+        assert_eq!(local_file(absolute, None, None).as_ref(), Some(&file));
+        assert_eq!(local_file("src/a.txt", d, None).as_ref(), Some(&file));
+        assert_eq!(local_file("~/src/a.txt", None, d).as_ref(), Some(&file));
+        // What a link points at, so its own kind decides how it opens.
+        std::os::unix::fs::symlink(&file, dir.join("link.app")).unwrap();
+        assert_eq!(local_file("link.app", d, None).as_ref(), Some(&file));
+        // Nothing there, or nowhere to start.
+        assert_eq!(local_file("src/b.txt", d, d), None);
+        assert_eq!(local_file("src/a.txt", None, d), None);
+        assert_eq!(local_file("src/a.txt", Some(Path::new("rel")), d), None);
+        assert_eq!(local_file("~/src/a.txt", d, None), None);
     }
 
     #[test]
