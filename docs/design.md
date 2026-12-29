@@ -326,7 +326,11 @@ Forward (see iOS below).
   path is underlined under the pointer (with the pointing hand), and a
   click downloads it and opens it with its default app when it is a
   document or media; anything else (an app, a script, an archive) is
-  shown in the Finder, with a toast that says so. Downloads are marked
+  shown in the Finder, with a toast that says so. A file on this Mac is
+  not copied: the click opens it, or shows it in the Finder, where it is.
+  While a file downloads, its toast shows a progress bar, the percentage
+  and the sizes ("12.3 MB / 48.0 MB"; only what has arrived when the
+  host's babysit cannot tell the size). Downloads are marked
   as downloaded from the internet, as Safari marks them, so Gatekeeper
   checks them when they are opened. On iOS a tap on a file path
   downloads it into the app's temporary directory and previews it with

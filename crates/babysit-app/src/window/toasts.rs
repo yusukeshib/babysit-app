@@ -133,6 +133,16 @@ impl Toasts {
         self.push(notice)
     }
 
+    /// Changes what window notice `id` says, in the same toast (a
+    /// download's progress); whether it is still there (not closed).
+    pub(super) fn update(&mut self, id: u64, notice: ViewNotice) -> bool {
+        let Some((_, n)) = self.local.iter_mut().find(|(i, _)| *i == id) else {
+            return false;
+        };
+        *n = notice;
+        true
+    }
+
     /// Removes window notice `id`; whether it was there.
     pub(super) fn remove_local(&mut self, id: u64) -> bool {
         let before = self.local.len();
@@ -388,6 +398,23 @@ mod tests {
         let ready = ToastData::new("update", ToastLevel::Success, "ready").with_restart();
         t.arrange(&[], vec![ready], now);
         assert_eq!(t.next_expiry(now), None);
+    }
+
+    /// A download's progress changes its toast in place; closed, it does
+    /// not come back.
+    #[test]
+    fn progress_keeps_its_toast() {
+        let mut t = Toasts::default();
+        let now = Instant::now();
+        let id = t.push(ViewNotice::progress("a"));
+        t.push(ViewNotice::error("b"));
+        assert!(t.update(id, ViewNotice::progress("a 50%")));
+        let shown = t.arrange(&[], Vec::new(), now).shown;
+        assert_eq!(keys(&shown), ["window-2", "window-1"]);
+        assert_eq!(shown[1].title, "a 50%");
+        assert!(t.remove_local(id));
+        assert!(!t.update(id, ViewNotice::progress("a 60%")));
+        assert_eq!(keys(&t.arrange(&[], Vec::new(), now).shown), ["window-2"]);
     }
 
     #[test]
