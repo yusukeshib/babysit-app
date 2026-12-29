@@ -163,10 +163,10 @@ fn html_escapes(node: &Node, src: &str, all: bool, at: &mut Vec<usize>) {
             match (open, fence(line)) {
                 (Some((c, n)), Some((c2, n2))) if c == c2 && n2 >= n => open = None,
                 (None, Some(f)) => open = Some(f),
-                (None, None) if body.starts_with('<') && (n == 0 || indent < 4) => {
-                    if !is_line_break(body) {
-                        at.push(offset + indent);
-                    }
+                (None, None)
+                    if body.starts_with('<') && (n == 0 || indent < 4) && !is_line_break(body) =>
+                {
+                    at.push(offset + indent);
                 }
                 _ => {}
             }
