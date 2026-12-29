@@ -2710,6 +2710,70 @@ fn image_preview_opens_and_closes(cx: &mut TestAppContext) {
     assert!(focused(cx, &view, "input"));
 }
 
+/// A click on an image in the transcript opens it; one beside a narrow image
+/// does nothing. An image wider than the pane is scaled down to it.
+#[gpui_kit::test]
+fn only_the_picture_of_a_transcript_image_opens_it(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    // 40 x 20 and 3000 x 60 pixels.
+    let narrow = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAUAQAAAADXPUIWAAAADklEQVR42mMIBQEGupMAyREhNcTpnscAAAAASUVORK5CYII=";
+    let wide = "iVBORw0KGgoAAAANSUhEUgAAC7gAAAA8AQAAAADeSMrgAAAAZUlEQVR42u3QMQEAAAwCIEvav4oxdgwikHIhCrx7x7t3vHvHu3e8e8e7d+94945373j3jnfvePfuHe/e8e4d797x7h3v3vHu3TvevePdO96949073r17x7t3vHvHu3e8e8e799cGj4swaA2NsDoAAAAASUVORK5CYII=";
+    let image = |data: &str| json!({"type": "image", "mimeType": "image/png", "data": data});
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    fake.output(&json!({"type": "tool_execution_start", "toolCallId": "c1",
+        "toolName": "job", "args": {"description": "Draw", "command": "x"}}));
+    fake.output(&json!({"type": "tool_execution_end", "toolCallId": "c1",
+        "toolName": "job", "isError": false, "durationMs": 1200,
+        "result": {"content": [image(narrow), image(wide)]}}));
+    settle(cx, &view, "the tool", |v, _| {
+        v.data()["current"]["items"].as_array().is_some_and(|i| {
+            i.iter()
+                .any(|i| i["kind"] == "tool" && i["status"] == "done")
+        })
+    });
+    redraw(cx, &view);
+    let key = data(cx, &view)["current"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "tool")
+        .unwrap()["key"]
+        .clone();
+    let bounds = |cx: &mut VisualTestContext, id: &str| {
+        let id = format!("transcript-{key}-{id}");
+        cx.update(|window, _| find(window, &[], &id.into()).map(|e| e.bounds()))
+    };
+    if bounds(cx, "tool-images-list-0").is_none() {
+        let name = bounds(cx, "tool-block-toggle-label").expect("the tool's name");
+        cx.simulate_click(name.center(), Modifiers::default());
+        redraw(cx, &view);
+    }
+    let head = bounds(cx, "tool-block-head").expect("the header");
+    let small = bounds(cx, "tool-images-list-0").expect("the narrow image");
+    let large = bounds(cx, "tool-images-list-1").expect("the wide image");
+    assert_eq!((small.size.width, small.size.height), (px(40.), px(20.)));
+    assert!(large.right() <= head.right(), "{large:?} in {head:?}");
+    assert!(large.size.width > px(200.), "{large:?}");
+    let ratio = large.size.width / large.size.height;
+    assert!((ratio - 50.).abs() < 5., "keeps its shape: {large:?}");
+
+    for x in [small.right() + px(4.), large.center().x] {
+        cx.simulate_click(point(x, small.center().y), Modifiers::default());
+        redraw(cx, &view);
+        view.read_with(cx, |v, _| assert!(!v.preview_open(), "opened at {x:?}"));
+    }
+    for at in [small.center(), large.center()] {
+        cx.simulate_click(at, Modifiers::default());
+        redraw(cx, &view);
+        view.read_with(cx, |v, _| assert!(v.preview_open()));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.close_preview(window, cx)));
+        redraw(cx, &view);
+        view.read_with(cx, |v, _| assert!(!v.preview_open()));
+    }
+}
+
 #[gpui_kit::test]
 fn image_preview_zooms_with_a_pinch_and_pans_with_a_scroll(cx: &mut TestAppContext) {
     let fake = Fake::new();

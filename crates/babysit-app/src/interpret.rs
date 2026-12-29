@@ -914,21 +914,28 @@ fn images(node: &Node, v: &Value, max_height: f32, env: &Env) -> AnyElement {
                 .filter_map(content_image)
                 .enumerate()
                 .map(|(i, (image, size))| {
-                    let el = img(image.clone()).max_w_full().rounded(px(RADIUS));
-                    let el = match size {
+                    // Only the picture takes clicks: its box is as wide as it
+                    // is, not stretched over the pane.
+                    let d = div()
+                        .id(env.element_id(&format!("{}-{i}", node.id)))
+                        .flex_none()
+                        .self_start()
+                        .max_w_full();
+                    let el = img(image.clone()).rounded(px(RADIUS));
+                    let mut d = match size {
                         // One image pixel per point, scaled down (never up) to
                         // `max_height`; the aspect ratio keeps the height when the
                         // width is limited by the pane.
                         Some((w, h)) if w > 0. && h > 0. => {
                             let scale = (max_height / h).min(1.);
-                            el.w(px(w * scale)).aspect_ratio(w / h)
+                            d.w(px(w * scale)).aspect_ratio(w / h).child(el.size_full())
                         }
-                        _ => el.max_h(px(max_height)).object_fit(ObjectFit::ScaleDown),
+                        _ => d.child(
+                            el.max_w_full()
+                                .max_h(px(max_height))
+                                .object_fit(ObjectFit::ScaleDown),
+                        ),
                     };
-                    let mut d = div()
-                        .id(env.element_id(&format!("{}-{i}", node.id)))
-                        .flex_none()
-                        .child(el);
                     if let Some(view) = env.view.clone() {
                         let dl = image.clone();
                         d = downloadable(
