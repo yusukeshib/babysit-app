@@ -252,6 +252,11 @@ refused.
   ⌘↑ / ⌘↓ (`open_adjacent_session`, `previous` / `next`); File > New
   Session runs the key bound to `begin_new_session` and shows it (the
   definition's keys are bound before the menus are set, from launch on).
+- **Markdown shows all of its text**: a `markdown` node shows HTML tags and
+  comments (`Vec<String>`, `<system>`) as written instead of dropping them,
+  and link and footnote definitions nothing refers to. `<br>` is a line
+  break. The default definition shows both the agent's replies and the
+  user's messages, which other agents also send, as Markdown.
 - **Selectable text**: `text`, `markdown` and `raw_json` can be selected
   and copied (⌘C), except inside a `pressable`. A collapsible's toggle
   target toggles on a click, not on a drag that selects its text. On iOS
