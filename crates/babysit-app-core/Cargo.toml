@@ -25,6 +25,9 @@ serde_json.workspace = true
 url = "2"
 # Percent-encoded file paths in markdown links (`link::file_path`).
 percent-encoding = "2"
+# The parser of GPUI Kit's text view, to find what it would not show
+# (`ui::markdown`): keep it at the version gpui-base uses.
+markdown = "1.0.0"
 # Line diffs of edits (`edit_diff`).
 similar = "2.7"
 

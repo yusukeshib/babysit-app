@@ -3,7 +3,7 @@
 //! Every concrete look comes from the design system ([`crate::style`]);
 //! nodes only name roles.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -2043,6 +2043,34 @@ fn open_link(url: &str, view: Option<&WeakEntity<WindowView>>, cx: &mut App) {
     }
 }
 
+/// The source a `markdown` node gives its view: nothing in it is left out
+/// (`markdown::literal_markup`), and with `breaks` line breaks stay. Kept per
+/// text, as finding what to escape parses it and a node is built every frame.
+fn markdown_source(text: String, breaks: bool) -> SharedString {
+    const KEPT: usize = 256;
+    type Sources = HashMap<(String, bool), SharedString>;
+    thread_local! {
+        static SOURCES: RefCell<Sources> = RefCell::default();
+    }
+    SOURCES.with_borrow_mut(|sources| {
+        let key = (text, breaks);
+        if let Some(source) = sources.get(&key) {
+            return source.clone();
+        }
+        let literal = markdown::literal_markup(&key.0);
+        let source: SharedString = if breaks {
+            markdown::hard_breaks(&literal).into()
+        } else {
+            literal.into_owned().into()
+        };
+        if sources.len() >= KEPT {
+            sources.clear();
+        }
+        sources.insert(key, source.clone());
+        source
+    })
+}
+
 /// Whether a click on a markdown link opens it, as GPUI Kit's default
 /// handler decides: a left or middle click, a key press, or a tap that is
 /// not a long press (a right click is the context menu's).
@@ -2761,12 +2789,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .into_any_element()
         }
         NodeKind::Markdown(p) => {
-            let text = env.text(&p.text);
-            let text = if p.breaks {
-                markdown::hard_breaks(&text)
-            } else {
-                text
-            };
+            let text = markdown_source(env.text(&p.text), p.breaks);
             // Replies are text to read: the `body` role, as the user's
             // messages and thinking.
             let (size, _, _) = text_metrics(TextStyle::Body);

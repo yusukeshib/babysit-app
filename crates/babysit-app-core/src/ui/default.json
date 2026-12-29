@@ -1444,7 +1444,7 @@
         "surface": "accent_band",
         "padding_x": 12,
         "padding_y": 8,
-        "children": [ { "id": "user-text", "type": "text", "text": "{{ item.text }}", "style": "body" } ]
+        "children": [ { "id": "user-text", "type": "markdown", "text": "{{ item.text }}", "breaks": true } ]
       }
     },
     {

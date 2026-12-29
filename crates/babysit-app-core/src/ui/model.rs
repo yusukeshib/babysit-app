@@ -597,7 +597,8 @@ pub struct IconProps {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MarkdownProps {
-    /// Markdown source with `{{ path }}` interpolation.
+    /// Markdown source with `{{ path }}` interpolation. HTML (except
+    /// `<br>`) and definitions nothing refers to show as written.
     pub text: String,
     /// Render single newlines as line breaks (outside code blocks), as chat
     /// replies usually mean them. Default: Markdown rules (soft breaks join
