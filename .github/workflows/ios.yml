@@ -37,8 +37,8 @@ env:
 
 jobs:
   ios:
-    # Xcode 26 or later compiles the Icon Composer app icon.
-    runs-on: macos-26
+    # The Xcode the releases are built with (ios-build in release.yml).
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 
