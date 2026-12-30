@@ -538,7 +538,14 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   before O it starts with does not count); until then the session stays
   connecting or reconnecting. After a disconnect it re-attaches from the exact byte offset it
   has read, so nothing is lost or duplicated; attaches that read nothing
-  back off up to 5 s. The first `status` is asked again for as long as
+  back off up to 5 s. When more than 256 KiB of output came meanwhile
+  (`MAX_CATCH_UP`, checked by a `status` alongside the attach), it starts
+  over with a window at the end instead, so what a reconnect transfers
+  does not grow with the time away; scrolling up loads what is between.
+  The answers the watchdog waits for come after the output an attach
+  catches up on, so it starts over while that output still arrives (not
+  for output printed later: lost input is noticed in a session that never
+  stops printing). The first `status` is asked again for as long as
   the session is open (from 1 s, doubling up to 5 s), never given up on.
   When the output is shorter than the offset (the
   session restarted), the driver starts over with a window at the new
@@ -747,8 +754,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (reconnecting), attaches from the offset without waiting for `status`,
   and applies the lines since then; no window is read. A `status` running
   alongside checks the offset: when the output is shorter (restarted) or
-  more than 8 MB longer, the driver starts over with a window at the end,
-  as on a first open. Its dialogs are in the kept transcript, so no
+  more than 256 KiB longer (`MAX_CATCH_UP`), the driver starts over with
+  a window at the end, as on a first open. Its dialogs are in the kept transcript, so no
   output before the offset is read (those kept apart from it, see above,
   join them). Whenever a window replaces a transcript, its pending
   dialogs are kept apart first and restored with the reported ones. A

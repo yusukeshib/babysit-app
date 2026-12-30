@@ -31,7 +31,9 @@
 //!    get lost on its way to pi), they are sent again on the same
 //!    attachment; when that goes unanswered for
 //!    [`crate::driver::REATTACH_TIMEOUT`] too, the driver attaches again
-//!    (step 6). An attachment works once it read something; the
+//!    (step 6). The answer comes after the output the attachment catches up
+//!    on, so while that output still arrives the watchdog starts over
+//!    instead ([`CatchUp`]). An attachment works once it read something; the
 //!    transcript is live ([`Update::Synced`]) once the window was sent and
 //!    an attachment works.
 //! 4. pi may still wait for an extension dialog it asked before the
@@ -67,7 +69,8 @@
 //! without `status` and without reading a window, and send every line from
 //! there (its dialogs are in the transcript already), reporting
 //! [`Update::Resumed`] once the attachment read something. A `status`
-//! running alongside checks the offset: when the output is shorter
+//! running alongside checks the offset, as it does for every attachment
+//! that reads on from one (step 6): when the output is shorter
 //! (restarted) or more than [`MAX_CATCH_UP`] bytes longer, the driver
 //! starts over from the end of the output, as on a first open.
 //!
@@ -770,10 +773,50 @@ fn refuse_waiting(commands: &mut UnboundedReceiver<Command>) -> bool {
     }
 }
 
-/// A resumed transcript catches up from its offset while at most this much
-/// output came after it; with more, starting over from the end of the
-/// output (a window) is cheaper.
-pub const MAX_CATCH_UP: u64 = 8 * 1024 * 1024;
+/// An attachment (a resumed transcript's, or one after a disconnect)
+/// catches up from its offset while at most this much output came after it.
+/// With more, the driver starts over from the end of the output with a
+/// window of about the same size, so what a reconnect transfers does not
+/// grow with the time away; scrolling up reads what is between.
+pub const MAX_CATCH_UP: u64 = TRANSCRIPT_STEP_BYTES;
+
+/// Whether an attachment still reads output that was there when it started.
+/// pi's answers come after that output: until it was read, a missing answer
+/// says nothing about the attachment as long as output arrives. Output
+/// past it does not count, so a session that never stops printing cannot
+/// hide that the commands written to it got lost.
+struct CatchUp {
+    /// The output's size when the attachment started; `None` until `status`
+    /// answered.
+    until: Option<u64>,
+    /// Such output arrived since the watchdog was last armed.
+    moved: bool,
+}
+
+impl CatchUp {
+    /// `checking`: a `status` that will say how much output there is runs.
+    fn new(checking: bool) -> Self {
+        Self {
+            until: (!checking).then_some(0),
+            moved: false,
+        }
+    }
+
+    /// `status` answered (0: it failed).
+    fn known(&mut self, output_bytes: u64) {
+        self.until = Some(output_bytes);
+    }
+
+    /// Output from `offset` on arrived.
+    fn read(&mut self, offset: u64) {
+        self.moved |= self.until.is_none_or(|until| offset < until);
+    }
+
+    /// The watchdog fired: whether it starts over.
+    fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
+    }
+}
 
 impl Refuse for Command {
     fn refuse(self) {
@@ -789,7 +832,7 @@ enum Event {
     /// The commands an attachment started with went unanswered for
     /// [`SYNC_TIMEOUT`].
     Unanswered,
-    /// The `status` checking a resumed transcript's offset.
+    /// The `status` checking the offset an attachment reads on from.
     Checked(Result<SessionStatus>),
     Opening(OpenEvent),
 }
@@ -1249,7 +1292,7 @@ async fn end_deck<T: Transport>(
     send(exited(s, lines.offset()).into());
 }
 
-/// Why a resumed transcript cannot continue from `offset` with a session
+/// Why a transcript cannot continue from `offset` with a session
 /// whose `status` is `s`, after reading up to `read`: `None` when it can.
 fn resume_refused(s: &SessionStatus, offset: u64, read: u64) -> Option<String> {
     if s.output_bytes < offset {
@@ -1316,8 +1359,9 @@ async fn drive<T: Transport>(
     // An attachment worked since the transcript started (or resumed): later
     // ones start with the probe.
     let mut worked = false;
-    // Checks a resumed transcript's offset alongside its first attachment.
-    let mut check = resume.map(|offset| (offset, transport.status(&session).boxed_local()));
+    // The next attachment reads on from an offset (not from the output's
+    // end, as `status` just gave it).
+    let mut reads_on = resume.is_some();
     // A kept transcript shows as reconnecting until it resumes.
     let mut link = Link::new(resuming);
     // A write failed part way: the next attachment ends that partial line
@@ -1340,6 +1384,12 @@ async fn drive<T: Transport>(
             }
         };
         let before = lines.offset();
+        // Checks that offset alongside the attachment. Not while the start
+        // of the transcript is still read: starting over would read it
+        // again.
+        let mut check = (std::mem::replace(&mut reads_on, true) && opening.is_none())
+            .then(|| (before, transport.status(&session).boxed_local()));
+        let mut catch_up = CatchUp::new(check.is_some());
         let mut first = Vec::new();
         if torn {
             first.push(b"\n".to_vec());
@@ -1399,6 +1449,7 @@ async fn drive<T: Transport>(
             match event {
                 Event::Read(Ok(0)) | Event::Read(Err(_)) => attached = false,
                 Event::Read(Ok(n)) => {
+                    catch_up.read(lines.offset());
                     // What comes before the attach's first line is output
                     // babysit had (the attach starts a byte early): only
                     // what follows shows that the attachment reads on.
@@ -1453,6 +1504,13 @@ async fn drive<T: Transport>(
                         attached = false;
                     }
                 }
+                Event::Unanswered if catch_up.take_moved() => {
+                    watchdog = Some(timing.sleep(if resent {
+                        timing.reattach_timeout
+                    } else {
+                        timing.sync_timeout
+                    }));
+                }
                 Event::Unanswered if resent => {
                     send(Update::Status(
                         "commands unanswered again; attaching again".into(),
@@ -1484,6 +1542,7 @@ async fn drive<T: Transport>(
                 }
                 Event::Checked(r) => {
                     let (offset, _) = check.take().expect("checking");
+                    catch_up.known(r.as_ref().map_or(0, |s| s.output_bytes));
                     // A session that stopped ends the attachment; a failed
                     // check leaves the transcript as it is.
                     if let Ok(s) = r
@@ -1533,7 +1592,7 @@ async fn drive<T: Transport>(
             o.progress(&mut lines, &sync, send, false);
         }
         // A check still waiting is answered by the status below.
-        let checking = check.take().is_some();
+        drop(check);
         if resync.is_none() {
             let status = transport.status(&session).await;
             if let Ok(s) = &status {
@@ -1543,9 +1602,10 @@ async fn drive<T: Transport>(
                     return Ok(());
                 }
                 // Every byte read is in the output, unless it restarted.
+                // Too far behind: as for the check of an attachment.
                 let read = lines.offset();
                 resync = resume_refused(s, read, read)
-                    .filter(|_| checking || s.output_bytes < read)
+                    .filter(|_| opening.is_none() || s.output_bytes < read)
                     .map(|why| (s.output_bytes, why));
             }
             if resync.is_none() {
@@ -1600,6 +1660,7 @@ async fn drive<T: Transport>(
             lines = Lines::at_end(at);
             opening = Some(Opening::new(transport, &session, at, timing));
             resuming = false;
+            reads_on = false;
             worked = false;
             link.set_connecting();
             send(Update::State(ConnState::Connecting));
@@ -3057,6 +3118,87 @@ mod tests {
             // As on a first open, the dialogs before the window follow.
             assert!(h.seen.contains(&Update::Dialogs(RequestScan::default())));
         }
+    }
+
+    /// A disconnect during which much was printed, with the host out of
+    /// reach until the next attachment: that one is checked too, and the
+    /// driver starts over at the end instead of reading all of it.
+    #[test]
+    fn a_reconnect_too_far_behind_starts_over() {
+        for (more, over) in [(MAX_CATCH_UP, false), (MAX_CATCH_UP + 1, true)] {
+            let mut h = Harness::start(100, Start::default());
+            let at = h.sync();
+            h.pipe.status_fails.store(true, Ordering::SeqCst);
+            h.cut(0);
+            h.pipe.status_fails.store(false, Ordering::SeqCst);
+            h.pipe.output_bytes.store(at + more, Ordering::SeqCst);
+            h.advance(RETRY_MAX);
+            assert_eq!(h.since(1), at);
+            if !over {
+                assert_eq!(h.attaches(), 2);
+                assert!(h.is_open(1));
+                continue;
+            }
+            assert_eq!(h.attaches(), 3, "{:?}", h.seen);
+            assert!(!h.is_open(1));
+            assert_eq!(h.since(2), at + more - 1, "attached at the end");
+            assert_eq!(h.types(2), START);
+            let state = h.id_of(2, "get_state");
+            h.output(2, response(&state, "get_state", json!({})));
+            assert_eq!(h.count(|u| matches!(u, Update::Synced)), 2);
+        }
+    }
+
+    /// The probe's answer comes after the output an attachment catches up
+    /// on: on a slow network the attachment stays while that output
+    /// arrives. Output after it does not keep an attachment whose commands
+    /// go unanswered.
+    #[test]
+    fn a_slow_catch_up_is_not_cut_off() {
+        let line = || json!({"type": "unknown", "text": "x".repeat(20_000)});
+        let len = line().to_string().len() as u64 + 1;
+        let start = Start {
+            sync: Rc::default(),
+            resume: Some(1000),
+        };
+        let mut h = Harness::start(1000 + 10 * len, start);
+        let step = APP_SYNC_TIMEOUT - Duration::from_millis(100);
+        for _ in 0..10 {
+            h.advance(step);
+            h.output(0, line());
+        }
+        assert_eq!(h.attaches(), 1);
+        assert!(h.is_open(0));
+        assert_eq!(h.types(0), START, "written once");
+
+        // Caught up; the session prints on, and nothing is answered.
+        let printing = |h: &mut Harness, d: Duration| {
+            for _ in 0..4 {
+                h.output(0, line());
+                h.advance(d / 4);
+            }
+        };
+        printing(&mut h, APP_SYNC_TIMEOUT * 2);
+        assert_eq!(h.types(0)[2..], ["get_state"], "the probe, again");
+        printing(&mut h, REATTACH_TIMEOUT);
+        assert!(!h.is_open(0));
+    }
+
+    /// While catching up, a network that stalls is still noticed.
+    #[test]
+    fn a_stalled_catch_up_is_replaced() {
+        let start = Start {
+            sync: Rc::default(),
+            resume: Some(1000),
+        };
+        let mut h = Harness::start(100_000, start);
+        h.output(0, json!({"type": "unknown"}));
+        h.advance(APP_SYNC_TIMEOUT);
+        assert_eq!(h.writes(0).len(), 2, "output arrived meanwhile");
+        h.advance(APP_SYNC_TIMEOUT);
+        assert_eq!(h.types(0)[2..], ["get_state"], "the probe, again");
+        h.advance(REATTACH_TIMEOUT);
+        assert!(!h.is_open(0));
     }
 
     /// An attachment past the end ends at once (babysit: "resume offset is
