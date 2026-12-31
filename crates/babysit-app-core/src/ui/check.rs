@@ -2146,6 +2146,7 @@ mod tests {
             uses(DEFAULT_DEFINITION),
             DataUses {
                 outbox: false,
+                all_sessions: false,
                 ..DataUses::ALL
             }
         );
@@ -2193,6 +2194,7 @@ mod tests {
             uses(untemplated),
             DataUses {
                 outbox: false,
+                all_sessions: false,
                 ..DataUses::ALL
             }
         );

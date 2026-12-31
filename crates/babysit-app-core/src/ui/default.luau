@@ -2196,6 +2196,26 @@ ui.define("App", function()
   }
 end)
 
+-- The session list --------------------------------------------------------------
+
+-- Whether the list shows `session` (a row of `ctx.data.all_sessions`). A
+-- session in a section of the user's shows always.
+ui.define("SessionFilter", function(session)
+  return session.shown
+end)
+
+-- Its place in its section: a number, a string or a list of these, the
+-- smallest first. Those with nil come after, in the order chosen.
+ui.define("SessionOrder", function()
+  return nil
+end)
+
+-- The section it is in: a title, or `{ id, title, order }`; nil leaves it
+-- where the grouping chosen puts it.
+ui.define("SessionGroup", function()
+  return nil
+end)
+
 -- Commands -------------------------------------------------------------------
 
 -- File > New Session is always there.

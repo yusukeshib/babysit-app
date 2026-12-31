@@ -96,6 +96,7 @@ action_kinds! {
     SetGroupBy = "set_group_by",
     SetSortBy = "set_sort_by",
     ToggleGroup = "toggle_group",
+    SetListRules = "set_list_rules",
     SetCollapsible = "set_collapsible",
     AddHost = "add_host",
     RenameHost = "rename_host",
@@ -189,6 +190,7 @@ impl ActionKind {
             // The app's own store, not a session.
             | K::Flush
             | K::DismissNotice
+            | K::SetListRules
             | K::SetView
             | K::LoadEarlier
             // The app's own state: sheets, settings, the app update, the
@@ -553,6 +555,7 @@ impl Engine {
             | K::NetworkChanged
             | K::Flush
             | K::DismissNotice
+            | K::SetListRules
             | K::BeginNewSession
             | K::CancelNewSession
             | K::BeginRename

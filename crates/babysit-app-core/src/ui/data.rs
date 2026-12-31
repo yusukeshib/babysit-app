@@ -29,7 +29,7 @@ use super::path::Segment;
 use crate::engine::data::{CurrentData, DeckData, HiddenHostItem, ScreenData, SessionData};
 use crate::filter::FilterData;
 use crate::host_labels::HostItem;
-use crate::sessions::{GroupBy, SidebarItem, SortBy};
+use crate::sessions::{AnySessionRow, GroupBy, SidebarItem, SortBy};
 use crate::tail::LogData;
 use crate::transport::SessionRef;
 
@@ -97,6 +97,9 @@ pub struct DataModel {
     /// where a host has no events); a host's last rows are kept while it
     /// is unreachable.
     sessions: Vec<SidebarItem<'static>>,
+    /// Every session babysit lists, in the order chosen, with whether it
+    /// passes the filter. null unless the client reads it (see `DataUses`).
+    all_sessions: Option<Vec<AnySessionRow<'static>>>,
     /// How `sessions` is divided: `host` (a section per host, the
     /// default), `kind` (a section per type of session) or `parent` (no
     /// sections, each session under its parent); set with
@@ -1562,7 +1565,11 @@ mod tests {
             .field("items")
             .unwrap()
             .items();
-        assert_eq!(list_items().len(), 3, "transcript, sessions, log lines");
+        assert_eq!(
+            list_items().len(),
+            4,
+            "transcript, sessions, all sessions, log lines"
+        );
         let tool = items.variants("tool");
         assert_eq!(tool.len(), 1);
         let seg = |p: &str| Path::parse(p).unwrap().segments;

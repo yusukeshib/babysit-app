@@ -6480,3 +6480,126 @@ fn a_plugin_opens_the_list_with_a_key(cx: &mut TestAppContext) {
     redraw(cx, &view);
     assert!(!shown(cx));
 }
+
+/// Plugins choose the sessions of the list, their order and their groups,
+/// and a state of theirs changes it.
+#[gpui_kit::test]
+fn plugins_say_what_the_list_shows(cx: &mut TestAppContext) {
+    drop(ui_of(
+        r#"
+        local only = ui.state("only", nil)
+        ui.replace("SessionFilter", function(s, ctx, original)
+          return if only.get() then s.id == only.get() else original()
+        end)
+        ui.replace("SessionOrder", function(s) return s.id end)
+        ui.replace("SessionGroup", function(s)
+          return if s.id == "s1" then "First" else nil
+        end)
+        ui.command { id = "only-s2", title = "Only s2", shortcut = "cmd-shift-l", run = function()
+          only.set("s2")
+        end }
+        "#,
+    ));
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    redraw(cx, &view);
+    let keys = |v: &WindowView| -> Vec<String> {
+        let rows = v.data()["sessions"].as_array().unwrap().clone();
+        rows.iter()
+            .map(|r| r["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    settle(cx, &view, "the groups", |v, _| {
+        keys(v)[..2] == ["group:First", "local/s1"]
+    });
+    view.read_with(cx, |v, _| {
+        let all = keys(v);
+        assert!(!all[2..].contains(&"local/s1".to_owned()), "{all:?}");
+    });
+    // A group of a plugin closes as the others do.
+    let group = json!({"group": "First"});
+    action(cx, &view, json!("toggle_group"), Some(group));
+    settle(cx, &view, "the closed group", |v, _| {
+        !keys(v).contains(&"local/s1".to_owned())
+    });
+    cx.simulate_keystrokes("cmd-shift-l");
+    redraw(cx, &view);
+    settle(cx, &view, "s2 alone", |v, _| {
+        keys(v).iter().filter(|k| k.starts_with("local/")).count() == 1
+            && keys(v).contains(&"local/s2".to_owned())
+    });
+}
+
+/// `ui.view`, timers, and what handlers wait for, in a window.
+#[gpui_kit::test]
+fn plugins_open_views_and_wait_for_work(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    // One answer over HTTP.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = server.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut c, _) = server.accept().unwrap();
+        let mut asked = [0; 4096];
+        let n = c.read(&mut asked).unwrap();
+        let asked = String::from_utf8_lossy(&asked[..n]).to_lowercase();
+        let ok = asked.starts_with("post /x") && asked.contains("x-mine: yes");
+        let body = if ok { r#"{"n": 7}"# } else { r#"{"n": 0}"# };
+        let _ = write!(
+            c,
+            "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    drop(ui_of(&format!(
+        r#"
+        local said = ui.state("said", "")
+        local ticks = ui.state("ticks", 0)
+        ui.every(0.1, function() ticks.set(ticks.get() + 1) end)
+        ui.view {{ id = "mine", title = "Mine", view = function()
+          return column {{ id = "body", children = {{
+            text {{ id = "said-text", text = said.get() }},
+            if ticks.get() > 1 then text {{ id = "ticked", text = "ticked" }} else nil,
+          }} }}
+        end }}
+        ui.command {{ id = "go", title = "Go", shortcut = "cmd-shift-l", run = function(app)
+          app.open_view("mine")
+          local out = app.exec({{ "echo", "hello" }})
+          local res = app.fetch("http://{at}/x", {{
+            method = "POST", headers = {{ ["X-Mine"] = "yes" }}, body = "b",
+          }})
+          said.set(`{{(out.stdout:gsub("\n", ""))}} {{res.status}} {{app.json.decode(res.body).n}}`)
+        end }}
+        "#
+    )));
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    redraw(cx, &view);
+    cx.simulate_keystrokes("cmd-shift-l");
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        redraw(cx, &view);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let shown = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+        if shown.contains("hello 201 7") && shown.contains("ticked") {
+            break;
+        }
+        let problems = babysit_app_core::ui::script::current().problems();
+        assert!(Instant::now() < end, "{problems:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    redraw(cx, &view);
+    let has = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| find(window, &[], &id.to_owned().into()).is_some())
+    };
+    assert!(has(cx, "view-close") && !has(cx, "main"));
+    let close = cx.update(|window, _| {
+        let id = "view-close".to_owned().into();
+        find(window, &[], &id).unwrap().bounds().center()
+    });
+    cx.simulate_click(close, Modifiers::default());
+    redraw(cx, &view);
+    assert!(!has(cx, "view-close") && has(cx, "main"));
+}

@@ -26,7 +26,9 @@ pub use self::jobs::{Reply, Request};
 pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
 use super::action::{ActionProp, HANDLER};
 use super::{COMPONENT, Node, NodeKind, path, shortcut};
+use crate::sessions::{ListRules, RuleGroup, SessionRule};
 use saved::Saved;
+use std::cmp::Ordering;
 
 /// The built-in components.
 pub const DEFAULT_SCRIPT: &str = include_str!("default.luau");
@@ -510,6 +512,8 @@ pub struct Script {
     timers: RefCell<Vec<Timer>>,
     /// Handlers that wait for a [`Job`], by its id.
     waiting: RefCell<HashMap<u64, (Thread, String)>>,
+    /// What was said of each session, by its key (see [`Self::judge`]).
+    judged: RefCell<HashMap<String, Judged>>,
     next_job: Cell<u64>,
     /// What the handler that runs asked for as it stopped.
     asked: Rc<RefCell<Option<Request>>>,
@@ -552,6 +556,49 @@ impl Command {
     pub fn menu(&self) -> Option<&str> {
         let default = self.title.is_some().then_some("Commands");
         self.menu.as_deref().or(default)
+    }
+}
+
+/// What the plugins said of a session.
+struct Judged {
+    source: Rc<Source>,
+    reads: Vec<Read>,
+    verdict: Verdict,
+}
+
+#[derive(Clone, Default)]
+struct Verdict {
+    shown: bool,
+    order: Value,
+    /// Its id, title and order.
+    group: Option<(String, String, Value)>,
+}
+
+/// The order of what `SessionOrder` returns: nothing last, numbers before
+/// strings before lists.
+fn compare(a: &Value, b: &Value) -> Ordering {
+    fn rank(v: &Value) -> u8 {
+        match v {
+            Value::Bool(_) => 0,
+            Value::Number(_) => 1,
+            Value::String(_) => 2,
+            Value::Array(_) => 3,
+            _ => 4,
+        }
+    }
+    match (a, b) {
+        (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+        (Value::Number(a), Value::Number(b)) => {
+            let of = |n: &serde_json::Number| n.as_f64().unwrap_or(f64::MAX);
+            of(a).total_cmp(&of(b))
+        }
+        (Value::String(a), Value::String(b)) => a.cmp(b),
+        (Value::Array(a), Value::Array(b)) => {
+            let first = a.iter().zip(b).map(|(a, b)| compare(a, b));
+            let differs = first.into_iter().find(|o| o.is_ne());
+            differs.unwrap_or_else(|| a.len().cmp(&b.len()))
+        }
+        _ => rank(a).cmp(&rank(b)),
     }
 }
 
@@ -780,6 +827,121 @@ impl Script {
                 false
             }
         }
+    }
+
+    /// What the plugins say of the sessions of the list; `None` when none
+    /// says anything. Only sessions of which something read has changed are
+    /// judged again.
+    pub fn judge(&self, data: &Rc<Value>) -> Option<ListRules> {
+        let judges = self.registry.get::<Function>("judges").ok()?;
+        if !judges.call::<bool>(()).unwrap_or(false) {
+            self.judged.borrow_mut().clear();
+            return None;
+        }
+        self.data.set(data);
+        let judge = self.registry.get::<Function>("judge").ok()?;
+        let mut old = std::mem::take(&mut *self.judged.borrow_mut());
+        let mut all = Vec::new();
+        for s in data["all_sessions"].as_array().into_iter().flatten() {
+            let (Some(host), Some(id)) = (s["host"].as_str(), s["id"].as_str()) else {
+                continue;
+            };
+            let key = format!("{host}/{id}");
+            let known = old.remove(&key);
+            let source = match &known {
+                Some(k) => {
+                    if *k.source.value.borrow().as_ref() != *s {
+                        k.source.set(&Rc::new(s.clone()));
+                    }
+                    k.source.clone()
+                }
+                None => Source::new("item", Rc::new(s.clone())),
+            };
+            let judged = match known {
+                Some(k) if k.reads.iter().all(Read::unchanged) => k,
+                _ => {
+                    let (verdict, reads) = self.judge_one(&judge, &source, &key);
+                    Judged {
+                        source,
+                        reads,
+                        verdict,
+                    }
+                }
+            };
+            all.push((host.to_owned(), id.to_owned(), judged.verdict.clone()));
+            self.judged.borrow_mut().insert(key, judged);
+        }
+        let mut order: Vec<usize> = (0..all.len())
+            .filter(|&i| !all[i].2.order.is_null())
+            .collect();
+        order.sort_by(|&a, &b| compare(&all[a].2.order, &all[b].2.order));
+        let mut ranks: Vec<Option<u32>> = vec![None; all.len()];
+        let mut rank = 0;
+        for (n, &i) in order.iter().enumerate() {
+            // The same place: in the order chosen.
+            if n > 0 && compare(&all[order[n - 1]].2.order, &all[i].2.order).is_ne() {
+                rank += 1;
+            }
+            ranks[i] = Some(rank);
+        }
+        let mut groups: Vec<(String, String, Value)> = Vec::new();
+        for g in all.iter().filter_map(|(_, _, v)| v.group.as_ref()) {
+            if !groups.iter().any(|o| o.0 == g.0) {
+                groups.push(g.clone());
+            }
+        }
+        groups.sort_by(|a, b| compare(&a.2, &b.2).then_with(|| a.1.cmp(&b.1)));
+        let rules = all
+            .into_iter()
+            .zip(ranks)
+            .map(|((host, id, v), order)| SessionRule {
+                host,
+                id,
+                shown: v.shown,
+                order,
+                group: v.group.map(|g| g.0),
+            });
+        let groups = groups
+            .into_iter()
+            .map(|(id, title, _)| RuleGroup { id, title });
+        Some(ListRules::new(rules.collect(), groups.collect()))
+    }
+
+    fn judge_one(&self, judge: &Function, source: &Rc<Source>, key: &str) -> (Verdict, Vec<Read>) {
+        type Said = (LuaValue, LuaValue, Option<String>, Option<String>, LuaValue);
+        self.watch.allow(self.watch.budget.get());
+        *self.recorder.key.borrow_mut() = Some(format!("session {key}"));
+        let said = self
+            .lua
+            .create_userdata(Proxy {
+                source: source.clone(),
+                path: Vec::new(),
+                recorder: self.recorder.clone(),
+            })
+            .and_then(|s| judge.call::<Said>((s, &self.ctx)));
+        *self.recorder.key.borrow_mut() = None;
+        let reads = std::mem::take(&mut *self.recorder.reads.borrow_mut());
+        let verdict = said
+            .map_err(|e| e.to_string())
+            .and_then(|(shown, order, id, title, at)| {
+                Ok(Verdict {
+                    shown: !matches!(shown, LuaValue::Nil | LuaValue::Boolean(false)),
+                    order: plain(&order, 0)?,
+                    group: match (id, title) {
+                        (Some(id), Some(title)) => Some((id, title, plain(&at, 0)?)),
+                        _ => None,
+                    },
+                })
+            })
+            .unwrap_or_else(|e| {
+                self.watch.failed("the session list", key, &e);
+                // Not hidden by a mistake.
+                Verdict {
+                    shown: true,
+                    ..Verdict::default()
+                }
+            });
+        (verdict, reads)
     }
 
     /// When [`Self::tick`] has a timer to run next.
@@ -1257,6 +1419,7 @@ impl Script {
             watchers: RefCell::default(),
             timers: RefCell::default(),
             waiting: RefCell::default(),
+            judged: RefCell::default(),
             next_job: Cell::new(0),
             asked,
         })

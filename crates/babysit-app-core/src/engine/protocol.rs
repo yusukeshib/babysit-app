@@ -22,7 +22,7 @@ use super::View;
 use crate::agent::Answer;
 use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
-use crate::sessions::{Direction, GroupBy, SessionGroup, SortBy};
+use crate::sessions::{Direction, GroupBy, ListRules, SortBy};
 use crate::transport::SessionRef;
 use crate::ui::DataUses;
 
@@ -299,7 +299,13 @@ pub enum Action {
     /// grouped by type). Saved in the state file (`collapsed_groups`),
     /// apart from the hosts' sections.
     ToggleGroup {
-        group: SessionGroup,
+        group: String,
+    },
+    /// What the window's plugins say of the sessions of the list, instead
+    /// of the filter and the order (null: nothing). Not saved. Sent by the
+    /// window.
+    SetListRules {
+        rules: Option<ListRules>,
     },
     /// Keep a collapsible of session `host`/`id`'s page (a layout one
     /// with `remember`, by its node id `key`) open or closed: saved in the
@@ -909,8 +915,12 @@ mod tests {
             (
                 json!({"name": "toggle_group", "group": "subagents"}),
                 Action::ToggleGroup {
-                    group: SessionGroup::Subagents,
+                    group: "subagents".into(),
                 },
+            ),
+            (
+                json!({"name": "set_list_rules", "rules": null}),
+                Action::SetListRules { rules: None },
             ),
             (
                 json!({"name": "rename_host", "host": "ts://h", "label": "Work"}),
@@ -1031,7 +1041,6 @@ mod tests {
             json!({"name": "set_filter", "field": "color", "value": "x"}),
             json!({"name": "set_view", "host": "local", "id": "x", "view": "movie"}),
             json!({"name": "set_group_by", "value": "color"}),
-            json!({"name": "toggle_group", "group": "hosts"}),
         ] {
             assert!(
                 serde_json::from_value::<Action>(bad.clone()).is_err(),
@@ -1086,6 +1095,7 @@ mod tests {
             action(json!({"name": "toggle_host", "host": "local"})),
             action(json!({"name": "set_group_by", "value": "host"})),
             action(json!({"name": "toggle_group", "group": "agents"})),
+            action(json!({"name": "set_list_rules", "rules": {"sessions": [], "groups": []}})),
             action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
             action(json!({"name": "hide_host", "host": "ts://h"})),
             action(json!({"name": "show_host", "host": "ts://h"})),

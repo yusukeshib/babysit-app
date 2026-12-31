@@ -237,6 +237,8 @@ pub struct WindowView {
     /// socket's `view` or `screenshot` (see [`crate::inspect`]).
     recording: Option<Rc<crate::inspect::Recorder>>,
     _events: Option<Task<()>>,
+    /// What the plugins last said of the sessions of the list.
+    list_rules: Option<babysit_app_core::sessions::ListRules>,
     /// Runs the timers of `ui.every`.
     script_timers: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -357,6 +359,7 @@ impl WindowView {
             recording: None,
             _events: None,
             script_timers: None,
+            list_rules: None,
             _subscriptions: vec![appearance, activation],
         };
         // Bounds a move left unsaved are written when the app quits or the
@@ -738,10 +741,24 @@ impl WindowView {
         Rc::make_mut(&mut self.data)
     }
 
+    /// Tells the engine what the plugins say of the sessions of the list,
+    /// when that changed.
+    fn judge_sessions(&mut self) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        let rules = script::current().judge(&self.data);
+        if rules != self.list_rules {
+            self.list_rules.clone_from(&rules);
+            drop(engine.action(babysit_app_core::engine::Action::SetListRules { rules }));
+        }
+    }
+
     /// Draws `App` with the data and the text fields as they are; when it
     /// changed, makes the states its new nodes need. A new field's value
     /// can change it again.
     fn refresh_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.judge_sessions();
         for _ in 0..3 {
             let input = Rc::new(self.input_values(cx));
             match layout::draw_window("app", &self.data, &input) {

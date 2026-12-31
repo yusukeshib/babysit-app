@@ -24,7 +24,8 @@ use crate::driver::NoticeLevel;
 use crate::filter::{Filter, HostState, SavedSection, SavedSession, SavedState};
 use crate::host_labels::HostLabels;
 use crate::sessions::{
-    self, Direction, GroupBy, POLL_INTERVAL, SectionRows, SessionGroup, SortBy, UserSection,
+    self, Direction, GroupBy, ListRules, POLL_INTERVAL, SectionRows, SessionGroup, SortBy,
+    UserSection,
 };
 use crate::transport::{
     LabelChange, RemoteHost, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
@@ -79,6 +80,8 @@ pub(super) struct ListSeed {
 pub(super) struct SessionList {
     /// Shared with the host watchers' copy (see [`HostSessions::rows`]).
     pub(super) sessions: Vec<Arc<SessionInfo>>,
+    /// What the plugins of the window say of the sessions.
+    pub(super) rules: Option<Arc<ListRules>>,
     /// Changes whenever `sessions` does (see [`Engine::changes`]).
     pub(super) list_rev: u64,
     /// The rows of sessions their host's list leaves out (they ended
@@ -228,6 +231,7 @@ impl SessionList {
         };
         let list = Self {
             sessions: Vec::new(),
+            rules: None,
             list_rev: 0,
             looked_up: HashMap::new(),
             looking_up: HashSet::new(),
@@ -472,7 +476,13 @@ impl SessionList {
             }
         }
         let active = self.filter.active_hosts(&self.sessions);
-        out.retain(|h| self.filter.shows_host(h, self.host_state(h, &active)));
+        let ruled: BTreeSet<&str> = match &self.rules {
+            Some(_) => self.shown().iter().map(|s| s.host.as_str()).collect(),
+            None => BTreeSet::new(),
+        };
+        out.retain(|h| {
+            ruled.contains(h.as_str()) || self.filter.shows_host(h, self.host_state(h, &active))
+        });
         out
     }
 
@@ -508,6 +518,7 @@ impl SessionList {
             collapsed_hosts: &self.collapsed_hosts,
             collapsed_groups: &self.collapsed_groups,
             kinds: &self.filter.kinds,
+            rules: self.rules.as_deref(),
         }
     }
 
@@ -543,8 +554,23 @@ impl SessionList {
             .collect()
     }
 
-    /// The rows the filter shows, in list order.
+    /// The rows the sidebar shows, in list order: those the plugins say,
+    /// without them those that pass the filter. One the plugins have not
+    /// judged yet waits until they have.
     pub(super) fn shown(&self) -> Vec<&SessionInfo> {
+        match &self.rules {
+            Some(rules) => self
+                .sessions
+                .iter()
+                .map(|s| &**s)
+                .filter(|s| rules.rule(s).is_some_and(|r| r.shown))
+                .collect(),
+            None => self.passing(),
+        }
+    }
+
+    /// The rows that pass the filter, in list order.
+    pub(super) fn passing(&self) -> Vec<&SessionInfo> {
         let active = self.filter.active_hosts(&self.sessions);
         self.filter
             .apply(&self.sessions, |h| self.host_state(h, &active))
@@ -1038,15 +1064,23 @@ impl Engine {
 
     /// Opens or closes the sidebar section of the type `group` (when
     /// grouped by type). Saved.
-    pub(super) fn toggle_group(&mut self, group: SessionGroup) {
+    pub(super) fn toggle_group(&mut self, group: &str) -> Result<(), String> {
+        let own = self.list.rules.iter().flat_map(|r| &r.groups);
+        if SessionGroup::parse(group).is_none() && !own.into_iter().any(|g| g.id == group) {
+            return Err(format!(
+                "toggle_group: `{group}` is not a group ({})",
+                SessionGroup::NAMES
+            ));
+        }
         let collapsed = &mut self.list.collapsed_groups;
-        match collapsed.iter().position(|g| g == group.as_str()) {
+        match collapsed.iter().position(|g| g == group) {
             Some(i) => {
                 collapsed.remove(i);
             }
-            None => collapsed.push(group.as_str().to_owned()),
+            None => collapsed.push(group.to_owned()),
         }
         self.save_state();
+        Ok(())
     }
 
     /// The index of user section `section`, or an error naming `action`.

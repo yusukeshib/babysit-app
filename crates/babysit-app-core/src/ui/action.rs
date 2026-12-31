@@ -1789,13 +1789,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::ToggleGroup { .. } => {
             let group = from_item("no group (needs `value` or a group item)")?;
             Engine(Action::ToggleGroup {
-                group: SessionGroup::parse(group.trim()).ok_or_else(|| {
-                    format!(
-                        "toggle_group: `{}` is not a group ({})",
-                        group.trim(),
-                        SessionGroup::NAMES
-                    )
-                })?,
+                group: group.trim().to_owned(),
             })
         }
         ActionSpec::AddHost { value } => Engine(Action::AddHost {
@@ -2415,7 +2409,7 @@ mod tests {
                 cx(scope.with_item(&group), None)
             )),
             Action::ToggleGroup {
-                group: SessionGroup::Processes
+                group: "processes".into()
             }
         );
         assert_eq!(
@@ -2424,18 +2418,11 @@ mod tests {
                 cx(scope, None)
             )),
             Action::ToggleGroup {
-                group: SessionGroup::Agents
+                group: "agents".into()
             }
         );
         assert!(resolve(&spec(json!("toggle_group")), cx(scope, None)).is_err());
         assert!(resolve(&spec(json!("toggle_group")), cx(in_item, None)).is_err());
-        assert_eq!(
-            resolve(
-                &spec(json!({"name": "toggle_group", "value": "{{ $.input.new-host }}"})),
-                cx(scope, None)
-            ),
-            Err("toggle_group: `ts://h2` is not a group (agents, subagents, processes)".into())
-        );
 
         // A `session` or `host` given but empty is an error, not the item's
         // or the open session (a dropped pending Stop must not kill the
@@ -2748,12 +2735,8 @@ mod tests {
                 continue;
             };
             seen += 1;
-            // The item's key, wherever the action puts it (a typed one
-            // read as its type).
-            let (value, read) = match name {
-                "toggle_group" => ("subagents", "Subagents"),
-                _ => ("from-item", "\"from-item\""),
-            };
+            // The item's key, wherever the action puts it.
+            let (value, read) = ("from-item", "\"from-item\"");
             let mut item = json!({});
             item[d.key] = json!(value);
             let r = resolve(&s, cx(scope.with_item(&item), Some(&current)));

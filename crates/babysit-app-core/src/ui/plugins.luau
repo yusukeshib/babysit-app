@@ -87,6 +87,33 @@ return function(host)
     return results(run(name, list, if builtin_only then 1 else #list, props, ctx))
   end
 
+  -- Whether a plugin says which sessions the list shows, and how.
+  function registry.judges(): boolean
+    for _, name in { "SessionFilter", "SessionOrder", "SessionGroup" } do
+      if #implementations(name) > 1 then
+        return true
+      end
+    end
+    return false
+  end
+
+  -- What they say of `session`: whether it shows, its order, and the id,
+  -- title and order of its group.
+  function registry.judge(session, ctx)
+    if not registry.call("SessionFilter", session, ctx) then
+      return false
+    end
+    local order = registry.call("SessionOrder", session, ctx)
+    local group = registry.call("SessionGroup", session, ctx)
+    if type(group) == "table" then
+      local id = tostring(group.id or group.title)
+      return true, order, id, tostring(group.title or id), group.order
+    elseif group ~= nil then
+      return true, order, tostring(group), tostring(group), nil
+    end
+    return true, order
+  end
+
   function registry.running(): string?
     return running
   end
@@ -236,18 +263,16 @@ return function(host)
   local function each_session(field: string)
     return function(ctx)
       local out = {}
-      for _, s in ctx.data.sessions or {} do
-        if s.kind == "session" then
-          out[s.key] = s[field] or false
-        end
+      for _, s in ctx.data.all_sessions or {} do
+        out[s.key] = s[field] or false
       end
       return out
     end
   end
 
   local function session_of(app, key: string)
-    for _, s in app.data.sessions or {} do
-      if s.kind == "session" and s.key == key then
+    for _, s in app.data.all_sessions or {} do
+      if s.key == key then
         return s
       end
     end

@@ -31,12 +31,13 @@ use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
 /// The top-level keys of the data model, in order (see [`Engine::key_value`]).
-pub(super) const DATA_KEYS: [&str; 21] = [
+pub(super) const DATA_KEYS: [&str; 22] = [
     "session",
     "current",
     "children",
     "children_summary",
     "sessions",
+    "all_sessions",
     "group_by",
     "group_by_host",
     "group_by_kind",
@@ -604,6 +605,9 @@ impl Engine {
             "children" => self.children_value(),
             "children_summary" => Value::from(self.children_summary()),
             "sessions" => self.sessions_value(shown.get_or_insert_with(rows), uses),
+            // Only for a client that reads it.
+            "all_sessions" if uses.all_sessions => self.all_sessions_value(uses),
+            "all_sessions" => Value::Null,
             "group_by" => to_value(self.list.group_by),
             "group_by_host" => Value::from(self.list.group_by == sessions::GroupBy::Host),
             "group_by_kind" => Value::from(self.list.group_by == sessions::GroupBy::Kind),
@@ -881,6 +885,26 @@ impl Engine {
             uses.session_raw,
         );
         Value::Array(items.into_iter().map(to_value).collect())
+    }
+
+    /// `$.all_sessions`: every session babysit lists, and whether it passes
+    /// the filter.
+    fn all_sessions_value(&self, uses: DataUses) -> Value {
+        let attention = self.attention_rows();
+        to_value(sessions::all_rows(
+            self.list.sessions.iter().map(|s| &**s),
+            &self.list.passing(),
+            self.list.sections(),
+            sessions::RowMarks {
+                selected: self.shown.as_ref(),
+                stop_pending: self.pending_stop.as_ref().map(|p| &p.session),
+                attention: &attention,
+                sections: &self.list.user_sections,
+                this_host: self.list.this_host.as_deref(),
+            },
+            &self.list.host_labels,
+            uses.session_raw,
+        ))
     }
 
     /// `$.host_items`: the hosts of `$.hosts` with their names, without

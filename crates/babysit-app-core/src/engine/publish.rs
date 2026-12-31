@@ -138,6 +138,7 @@ impl Publishing {
 /// What `$.filter` is built from.
 #[derive(Debug, Clone, PartialEq)]
 struct ListInputs {
+    rules: Option<std::sync::Arc<crate::sessions::ListRules>>,
     /// [`super::list::SessionList::list_rev`].
     list_rev: u64,
     filter: Filter,
@@ -492,6 +493,7 @@ impl Engine {
             };
         }
         let list = ListInputs {
+            rules: self.list.rules.clone(),
             list_rev: self.list.list_rev,
             filter: self.list.filter.clone(),
             hosts: self.list.host_options(),
@@ -530,7 +532,7 @@ impl Engine {
                     self.current_changes(old, &mut cache.rows, uses, &mut ops);
                     continue;
                 }
-                "sessions" if cache.sidebar.as_ref() == Some(&sidebar) => continue,
+                "sessions" | "all_sessions" if cache.sidebar.as_ref() == Some(&sidebar) => continue,
                 "filter" if cache.filter.as_ref() == Some(&list) => continue,
                 "log" if cache.log == Some(log) => continue,
                 "children" if cache.children.as_ref() == Some(&children) => continue,

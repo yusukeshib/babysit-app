@@ -542,6 +542,7 @@ impl Engine {
                 | Action::NetworkChanged
                 | Action::Flush
                 | Action::DismissNotice { .. }
+                | Action::SetListRules { .. }
                 // The app's own state, which a Stop's confirmation does
                 // not depend on.
                 | Action::BeginNewSession { .. }
@@ -691,8 +692,12 @@ impl Engine {
                 self.set_sort_by(value);
                 Ok(())
             }
-            Action::ToggleGroup { group } => {
-                self.toggle_group(group);
+            Action::ToggleGroup { group } => self.toggle_group(&group),
+            Action::SetListRules { rules } => {
+                self.list.rules = rules.map(|mut r| {
+                    r.index();
+                    std::sync::Arc::new(r)
+                });
                 Ok(())
             }
             Action::SetCollapsible {

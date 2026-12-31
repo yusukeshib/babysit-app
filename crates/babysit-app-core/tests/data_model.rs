@@ -70,6 +70,7 @@ fn section_parent_sessions() -> Value {
             collapsed_hosts: &[],
             collapsed_groups: &[],
             kinds: &SessionKind::ALL,
+            rules: None,
         },
         HostStates {
             labels: &labels,

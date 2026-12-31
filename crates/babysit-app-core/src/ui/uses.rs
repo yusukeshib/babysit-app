@@ -40,6 +40,8 @@ pub struct DataUses {
     /// the open session's, `$.session.outbox`): built only for a client
     /// that reads it.
     pub outbox: bool,
+    /// `$.all_sessions`: every session babysit lists (null without it).
+    pub all_sessions: bool,
 }
 
 impl Default for DataUses {
@@ -59,6 +61,7 @@ impl DataUses {
         blocks: true,
         session_raw: true,
         outbox: true,
+        all_sessions: true,
     };
     /// No optional field.
     pub const NONE: DataUses = DataUses {
@@ -69,6 +72,7 @@ impl DataUses {
         blocks: false,
         session_raw: false,
         outbox: false,
+        all_sessions: false,
     };
 
     fn transcript_all(&mut self) {
@@ -146,6 +150,7 @@ impl DataUses {
                 [s] | [s, Index(_)] if whole && key(s, "sessions") => self.session_raw = true,
                 // Read at all (a condition on it, too).
                 [o, ..] if key(o, "outbox") => self.outbox = true,
+                [o, ..] if key(o, "all_sessions") => self.all_sessions = true,
                 [s, Index(_), Key(k), ..] if key(s, "sessions") => self.field(k, false, true),
                 _ => {}
             },

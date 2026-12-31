@@ -945,7 +945,7 @@ fn watches_events_and_timers_run() {
     let start = Instant::now();
     let at = |busy: bool, n: u32| {
         Rc::new(
-            json!({"n": n, "sessions": [{"kind": "session", "key": "k", "id": "s1", "busy": busy}]}),
+            json!({"n": n, "all_sessions": [{"kind": "session", "key": "k", "id": "s1", "busy": busy}]}),
         )
     };
     let tick = |d: &Rc<Value>, secs: u64| {
@@ -995,4 +995,88 @@ fn a_later_plugin_changes_a_command() {
     assert_eq!(back.keys, ["cmd-b"]);
     assert_eq!(back.title.as_deref(), Some("Back"));
     assert!(all.iter().all(|c| c.id != "forward"));
+}
+
+#[test]
+fn plugins_choose_order_and_group_the_sessions() {
+    assert_eq!(
+        plugin("").judge(&Rc::new(json!({"all_sessions": []}))),
+        None
+    );
+    let s = plugin(
+        r#"
+        local ran = 0
+        ui.replace("SessionFilter", function(s, ctx, original)
+          return original() or s.id == ctx.data.keep
+        end)
+        ui.replace("SessionOrder", function(s) return if s.id == "c" then { 0, "x" } else nil end)
+        ui.replace("SessionGroup", function(s)
+          ran += 1
+          print(ran)
+          return if s.busy then { id = "busy", title = "Busy", order = 1 } else nil
+        end)
+        "#,
+    );
+    let row = |id: &str, shown: bool, busy: bool| json!({"key": format!("h/{id}"), "host": "h", "id": id, "shown": shown, "busy": busy});
+    let all = [
+        row("a", true, true),
+        row("b", false, false),
+        row("c", true, false),
+        row("d", false, false),
+    ];
+    let said = |keep: &str| {
+        let rules = s
+            .judge(&Rc::new(json!({"keep": keep, "all_sessions": all})))
+            .unwrap();
+        let of: Vec<String> = rules
+            .sessions
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {} {:?} {:?}",
+                    r.id,
+                    r.shown,
+                    r.order,
+                    r.group.as_deref()
+                )
+            })
+            .collect();
+        (of, rules.groups)
+    };
+    let (of, groups) = said("b");
+    assert_eq!(
+        of,
+        [
+            "a true None Some(\"busy\")",
+            "b true None None",
+            "c true Some(0) None",
+            "d false None None"
+        ]
+    );
+    assert_eq!(groups[0].title, "Busy");
+    assert_eq!(said("d").0[1], "b false None None");
+    assert_eq!(s.problems(), []);
+}
+
+#[test]
+fn a_plugin_raises_the_time_limit() {
+    let text = |limits: &str| {
+        format!(
+            r#"
+            local ui = require("babysit/ui")
+            {limits}
+            ui.replace("SpaceRow", function()
+              local start = os.clock()
+              while os.clock() - start < 0.06 do end
+              return text {{ id = "slow", text = "slow" }}
+            end)
+            "#
+        )
+    };
+    for (limits, drawn) in [("", false), ("ui.limits { draw = 2000 }", true)] {
+        let s = Script::load(&[Plugin::new("t.luau", &text(limits))], None);
+        let none = Rc::new(json!({}));
+        let node = s.draw("SpaceRow", "k", &none, &none).expect("a node");
+        assert_eq!(node.id == "slow", drawn, "{limits}: {:?}", s.problems());
+    }
 }
