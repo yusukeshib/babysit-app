@@ -1,7 +1,7 @@
-//! The actions of a UI definition: [`ActionSpec`] is the one definition of
+//! The actions of the UI: [`ActionSpec`] is the one definition of
 //! every action and its typed arguments. The rest is derived from it:
 //!
-//! - its JSON form (a definition writes `"name"` or `{"name": ..., <args>}`),
+//! - its JSON form (a plugin writes `"name"` or `{"name": ..., <args>}`),
 //! - the action names and the arguments of each ([`catalog`]), from its JSON
 //!   Schema, which `ui check` validates against and `babysit-app schema` shows,
 //! - what an action does: [`resolve`] evaluates its bindings and yields an
@@ -52,10 +52,10 @@ impl From<&str> for Text {
     }
 }
 
-/// An action of a UI definition, with its arguments. In a definition it is
+/// An action, with its arguments. In a component it is
 /// written as its name (when it needs no argument) or as an object with
 /// `name` and the arguments. Session arguments (`session`, `host`) default to
-/// the template item's `id` and `host`; which other argument defaults to
+/// the list item's `id` and `host`; which other argument defaults to
 /// which key of the item is [`ActionSpec::item_default`].
 ///
 /// Each variant's documentation is the action's description in the schema
@@ -80,7 +80,7 @@ pub enum ActionSpec {
     /// Put the queued steering and follow-up messages back in the composer
     /// (before its text) without interrupting: `clear_queue` (pi's Alt+Up).
     Dequeue {},
-    /// Open a session: `session` (and `host`), or the template item's
+    /// Open a session: `session` (and `host`), or the list item's
     /// `host`/`id`. Closes the previously open session's connection (the
     /// session keeps running). Deck sessions (top-level pi agents) get
     /// full control; pi_rpc sessions (children of other sessions, and pi
@@ -90,7 +90,7 @@ pub enum ActionSpec {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's `host` and `id`.
+        /// Session id. Default: the list item's `host` and `id`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
     },
@@ -147,15 +147,15 @@ pub enum ActionSpec {
     },
     /// Close the new-session sheet.
     CancelNewSession {},
-    /// Kill a session (`session`/`host`, the template item, or the open
+    /// Kill a session (`session`/`host`, the list item, or the open
     /// one) with babysit kill. Every session needs a second, confirming
     /// Stop: the first sets `$.deck.confirm_stop` (the
-    /// default definition shows a confirmation sheet).
+    /// built-in UI shows a confirmation sheet).
     StopSession {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
+        /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
         /// `true`: the user confirmed already; the session is killed at
@@ -166,16 +166,16 @@ pub enum ActionSpec {
     /// Drop a Stop waiting for its confirmation (`$.deck.confirm_stop`).
     /// Any other action drops it too.
     CancelStop {},
-    /// Open the Rename sheet for a session (`session`/`host`, the template
+    /// Open the Rename sheet for a session (`session`/`host`, the list
     /// item, or the open one); `$.app.sheets.rename` is set while it is open.
     BeginRename {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
+        /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
-        /// Its current title (`$.app.sheets.rename.title`). Default: the template
+        /// Its current title (`$.app.sheets.rename.title`). Default: the list
         /// item's `title` (without `session`), or the open session's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<Text>,
@@ -183,16 +183,16 @@ pub enum ActionSpec {
     /// Close the Rename sheet (a session's, a host's) or the Section
     /// sheet.
     CancelRename {},
-    /// Open the Rename sheet for a host (`host`, else the template item's
+    /// Open the Rename sheet for a host (`host`, else the list item's
     /// `host`); `$.app.sheets.rename_host` is set while it is open, and
     /// `cancel_rename` closes it.
     BeginRenameHost {
-        /// The host (`local`, `ts://<name>`, ...). Default: the template
+        /// The host (`local`, `ts://<name>`, ...). Default: the list
         /// item's `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
         /// Its label now
-        /// (`$.app.sheets.rename_host.custom_label`). Default: the template
+        /// (`$.app.sheets.rename_host.custom_label`). Default: the list
         /// item's `custom_label` (without `host`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<Text>,
@@ -227,14 +227,14 @@ pub enum ActionSpec {
         /// The family, e.g. `Lato`.
         value: Text,
     },
-    /// Set a session's title (`session`/`host`, the template item, or the
+    /// Set a session's title (`session`/`host`, the list item, or the
     /// open one) to `value` with babysit title; an empty `value` removes it.
     /// Closes the Rename sheet.
     RenameSession {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
+        /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
         /// The new title (empty removes it).
@@ -252,7 +252,7 @@ pub enum ActionSpec {
     /// is enabled). Refused unless the session is connected and its
     /// agent offers that model now.
     SetModel {
-        /// The model option's `value`. Default: the template item's
+        /// The model option's `value`. Default: the list item's
         /// `value` (an element of `$.current.model_settings.models`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
@@ -261,7 +261,7 @@ pub enum ActionSpec {
     /// `$.current.model_settings.thinking_levels` (while
     /// `$.actions.set_thinking` is enabled), as `set_model`.
     SetThinking {
-        /// The level option's `value`. Default: the template item's
+        /// The level option's `value`. Default: the list item's
         /// `value` (an element of `$.current.model_settings.thinking_levels`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
@@ -273,7 +273,7 @@ pub enum ActionSpec {
     /// as a prompt does (`$.actions.send_prompt`), and once written the dialog
     /// shows how it was answered.
     AnswerDialog {
-        /// The dialog's request id. Default: the template item's
+        /// The dialog's request id. Default: the list item's
         /// `request_id` (a dialog item, or an entry of its `choices`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<Text>,
@@ -299,7 +299,7 @@ pub enum ActionSpec {
     /// cancelled the same way, and a warning notice says it may have been
     /// sent. It is the only action on a failed entry.
     CancelOutbox {
-        /// The entry's key. Default: the template item's `key` (an entry of
+        /// The entry's key. Default: the list item's `key` (an entry of
         /// `$.session.outbox`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Text>,
@@ -329,7 +329,7 @@ pub enum ActionSpec {
     /// every host).
     ResetFilter {},
     /// Open or close the sidebar section of host `value` (default: the
-    /// template item's `host`). Persisted.
+    /// list item's `host`). Persisted.
     ToggleHost {
         /// The host whose section opens or closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,7 +355,7 @@ pub enum ActionSpec {
     },
     /// Open or close the sidebar section of the type `value` (agents,
     /// subagents or processes, when the sidebar is grouped by type);
-    /// default: the template item's `group`. Persisted, apart from the hosts' sections.
+    /// default: the list item's `group`. Persisted, apart from the hosts' sections.
     ToggleGroup {
         /// The type whose section opens or closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -368,13 +368,13 @@ pub enum ActionSpec {
         /// The host.
         value: Text,
     },
-    /// Set a host's label (`host`, else the template item's `host`) to
+    /// Set a host's label (`host`, else the list item's `host`) to
     /// `value` on the host (`babysit host-label`, babysit 0.40.0 there):
     /// the sidebar, menus, sheets, every other app and `babysit hosts` show
     /// it instead of the host's own name, which stays as `name` beside it.
     /// An empty `value` removes it. Closes the host's Rename sheet.
     RenameHost {
-        /// The host (`local`, `ts://<name>`, ...). Default: the template
+        /// The host (`local`, `ts://<name>`, ...). Default: the list
         /// item's `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
@@ -396,40 +396,40 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
     },
-    /// Rename a sidebar section (`section`, else the template item's) to
+    /// Rename a sidebar section (`section`, else the list item's) to
     /// `value`. Persisted. Closes the Section sheet.
     RenameSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
         /// The new name (an empty one is an error).
         value: Text,
     },
-    /// Remove a sidebar section (`section`, else the template item's):
+    /// Remove a sidebar section (`section`, else the list item's):
     /// its sessions go back to their own sections. Persisted.
     DeleteSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
     },
-    /// Move a sidebar section (`section`, else the template item's) to
+    /// Move a sidebar section (`section`, else the list item's) to
     /// the place of section `to`: onto the one above (a `section` item's
     /// `prev`) or below (`next`), it moves one up or down. Persisted.
     MoveSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
         /// The id of the section whose place it takes.
         to: Text,
     },
-    /// Open or close a sidebar section (`section`, else the template
+    /// Open or close a sidebar section (`section`, else the list
     /// item's). Persisted.
     ToggleSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
     },
-    /// Move a session (`session`/`host`, the template item, or the open
+    /// Move a session (`session`/`host`, the list item, or the open
     /// one) into sidebar section `section`, out of the one it was in (a
     /// session is in one at most); an empty `section` moves it out of
     /// every section. A session in a section is listed there (a row's
@@ -439,7 +439,7 @@ pub enum ActionSpec {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
+        /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
         /// The section's id; empty: none.
@@ -458,29 +458,29 @@ pub enum ActionSpec {
         session: Option<Text>,
     },
     /// Open the Section sheet to rename a sidebar section (`section`,
-    /// else the template item's); `$.app.sheets.section` is set while it
+    /// else the list item's); `$.app.sheets.section` is set while it
     /// is open, and `cancel_rename` closes it.
     BeginRenameSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
     },
-    /// Hide a host (`host`, else the template item's `host`) while its
+    /// Hide a host (`host`, else the list item's `host`) while its
     /// list is not followed (Hide While Offline): its section and rows,
     /// its entries in `$.filter.host_items` and `$.host_items` are left
     /// out while it is offline, failed or still being connected; it shows
     /// while its list is followed. Listed in `$.hidden_hosts` until
     /// `show_host`. Persisted. `local` cannot be hidden.
     HideHost {
-        /// The host (`ts://<name>`, ...). Default: the template item's
+        /// The host (`ts://<name>`, ...). Default: the list item's
         /// `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
     },
-    /// Show a hidden host (`host`, else the template item's `host`) again
+    /// Show a hidden host (`host`, else the list item's `host`) again
     /// whether its list is followed or not (see `hide_host`). Persisted.
     ShowHost {
-        /// The host. Default: the template item's `host`.
+        /// The host. Default: the list item's `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
     },
@@ -514,7 +514,7 @@ pub enum ActionSpec {
     /// `$.deck.notices`, a window notice goes, the update toasts close as
     /// `dismiss_update` closes them.
     DismissToast {
-        /// The toast's key. Default: the template item's `key` (an element
+        /// The toast's key. Default: the list item's `key` (an element
         /// of `$.view.toasts`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Text>,
@@ -540,7 +540,7 @@ pub enum ActionSpec {
     LoadEarlier {},
 }
 
-/// An action prop as written in a definition: a known action with valid
+/// An action prop as written in a plugin: a known action with valid
 /// arguments, or anything else (kept as written; `ui check` says what is
 /// wrong, and an unknown action renders its node as a placeholder).
 #[derive(Debug, Clone, PartialEq)]
@@ -721,7 +721,7 @@ pub fn catalog() -> &'static [ActionInfo] {
 
 /// Every action the engine takes ([`crate::engine::Action`], in its
 /// order) and its arguments (by name), from its JSON Schema, as
-/// [`catalog`] has the definition's: what a client of the control socket
+/// [`catalog`] has the UI's: what a client of the control socket
 /// sends (see [`crate::control`]).
 pub fn engine_catalog() -> &'static [ActionInfo] {
     static CATALOG: OnceLock<Vec<ActionInfo>> = OnceLock::new();
@@ -867,7 +867,7 @@ pub struct Problem {
     pub expected: String,
 }
 
-/// An argument that, left out, takes a key of the template item (see
+/// An argument that, left out, takes a key of the list item (see
 /// [`ActionSpec::item_default`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ItemDefault<'a> {
@@ -884,7 +884,7 @@ pub struct ItemDefault<'a> {
 }
 
 impl ActionSpec {
-    /// The action name: its `name` tag in a definition (serde's
+    /// The action name: its `name` tag in a plugin (serde's
     /// `snake_case` of the variant; a test checks it against the catalog).
     pub fn name(&self) -> &'static str {
         match self {
@@ -968,7 +968,7 @@ impl ActionSpec {
     }
 
     /// The one table of which argument of an action, left out, takes which
-    /// key of the template item: [`resolve`] reads the item through it, and
+    /// key of the list item: [`resolve`] reads the item through it, and
     /// `ui check` reports an action that leaves the argument out where no
     /// item can give it (it would fail every time it runs, unless
     /// [`ItemDefault::or_open`]). A session's `session` takes the item's
@@ -1142,7 +1142,7 @@ impl ActionSpec {
     /// The engine action that running this one comes to, whose guard
     /// (`$.actions.<name>`) decides whether it can run now; `None` for an
     /// action only the window carries out without the engine. The one
-    /// table from a definition's actions (window-only ones included: the
+    /// table from a plugin's actions (window-only ones included: the
     /// composer's `send_prompt` sends the engine's) to the engine's.
     pub fn engine_kind(&self) -> Option<ActionKind> {
         use ActionKind as K;
@@ -1213,8 +1213,8 @@ impl ActionSpec {
     /// (`$.actions.<name>`, from its guard): `None` while it can, for an
     /// action of the window alone, and for data without the entry (not
     /// an engine's). The window and `view` treat an element or a key
-    /// whose action this refuses as disabled, whatever the definition's
-    /// `disabled` and `when` say: a definition can narrow what the
+    /// whose action this refuses as disabled, whatever the UI's
+    /// `disabled` and `when` say: a plugin can narrow what the
     /// engine allows, never widen it. The guard does not depend on the
     /// action's arguments, so one answer serves every row of a list.
     ///
@@ -1261,7 +1261,7 @@ pub enum Resolved {
 /// Where an action runs.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
-    /// The data model (with `$.input`) and the template `item`, if any.
+    /// The data model (with `$.input`) and the list `item`, if any.
     pub scope: Scope<'a>,
     /// The engine's header of the revision the window shows: the session
     /// it shows open.
@@ -1271,9 +1271,9 @@ pub struct Context<'a> {
 }
 
 /// The value of the argument of `spec`'s [`ActionSpec::item_default`]:
-/// the text given, else the template item's key; `None` when it is left out
+/// the text given, else the list item's key; `None` when it is left out
 /// and there is no item with that key (or the action has no such
-/// argument). An argument that is given but interpolates to nothing is an
+/// argument). An argument that is given but empty is an
 /// error, not "none given": falling back to the item or the open session
 /// would act on another one than meant (a confirmed Stop whose pending
 /// session was dropped would kill the open session).
@@ -1295,7 +1295,7 @@ fn item_arg(spec: &ActionSpec, scope: Scope<'_>) -> Result<Option<String>, Strin
 }
 
 /// The session a session action names: its `session` (on `host`, else
-/// `local`), else the template item's (its `id`, on its `host`, else
+/// `local`), else the list item's (its `id`, on its `host`, else
 /// `local`); `None` when it names none. A `session` or `host` given but
 /// empty is an error (see [`item_arg`]).
 fn target(
@@ -1317,7 +1317,7 @@ fn target(
     Ok(Some(SessionRef::new(host, id)))
 }
 
-/// The template item's `host`, if it has one.
+/// The list item's `host`, if it has one.
 fn item_host(scope: Scope<'_>) -> Option<String> {
     scope
         .item?
@@ -2282,7 +2282,7 @@ mod tests {
             engine(json!("cancel_new_session"), scope, None),
             Action::CancelNewSession
         );
-        // copy_text: the interpolated text (a session row's `info`).
+        // copy_text: the text (a session row's `info`).
         let row = json!({"kind": "session", "info": "{\"host\":\"ts://m\",\"id\":\"a\"}"});
         assert_eq!(
             engine(
@@ -2494,7 +2494,7 @@ mod tests {
         }
     }
 
-    /// An action whose argument is left out takes the template item's key
+    /// An action whose argument is left out takes the list item's key
     /// that [`ActionSpec::item_default`] names (the table `ui check`
     /// checks with), and fails without it unless it takes the open
     /// session. Given but empty, the argument is an error, never the

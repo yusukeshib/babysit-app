@@ -1,26 +1,18 @@
-//! UI definition files: model, validation, bindings and template selection.
+//! The UI: components in Luau, the nodes they return, and what they read.
 //!
-//! A definition is JSON:
+//! Everything here is without GPUI; the app draws the nodes.
 //!
-//! ```json
-//! { "version": 1, "layout": { "id": "root", "type": "column", "children": [...] },
-//!   "templates": [ { "name": "user", "match": { "kind": "user" }, "layout": {...} } ],
-//!   "shortcuts": [ { "key": "cmd-n", "action": "begin_new_session" } ] }
-//! ```
-//!
-//! Everything here is pure; the app interprets the checked [`Definition`].
-//!
-//! - [`model`]: the props of each primitive.
+//! - [`script`]: the components and the plugins that replace or add them.
+//! - [`model`]: the nodes and the props of each.
+//! - [`check`](mod@check): a component's table as a [`Node`], or what is
+//!   wrong with it.
 //! - [`action`]: every action ([`ActionSpec`]) and its arguments, and
 //!   resolving actions in the window.
-//! - [`check`](mod@check): validation of a definition file, which yields a
-//!   [`Definition`] and its [`Issue`]s.
-//! - [`data`]: the data model `$` that bindings read, and the shape the
-//!   checker resolves `$.` and `item.` paths against.
-//! - [`schema`]: the JSON Schema of definition files (`babysit-app schema`).
-//! - [`template`]: which template renders a list item.
-//! - [`path`]: the binding language; [`uses`]: which optional fields a
-//!   definition reads; [`shortcut`]: the keys a definition binds.
+//! - [`data`]: the data model `$` that components read as `ctx.data`.
+//! - [`path`]: the paths of live data (`$.current.items`); [`uses`]: which
+//!   optional fields a client wants; [`shortcut`]: the keys that can be
+//!   bound.
+//! - [`types`]: the plugin API's types for editors (`babysit-app ui types`).
 
 pub mod action;
 pub mod check;

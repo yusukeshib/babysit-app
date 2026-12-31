@@ -86,7 +86,7 @@ enum UiCommand {
     Check { file: PathBuf },
     /// Print the built-in components (Luau).
     Default,
-    /// Print the plugin API's types, a definitions file for editors
+    /// Print the plugin API's types, a plugins file for editors
     /// (`luau-lsp`).
     Types,
     /// Render the UI to a PNG without a window: against a recorded

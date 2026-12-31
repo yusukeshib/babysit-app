@@ -1,7 +1,7 @@
-//! Textarea and select states: created for the definition's nodes,
+//! Textarea and select states: created for the UI's nodes,
 //! their options and values kept in line with `$`, their values as
 //! `$.input`, and their `submit` and `change` actions. A textarea inside a
-//! template has a state per list item ([`ItemInput`]).
+//! list item has a state per list item ([`ItemInput`]).
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -53,7 +53,7 @@ impl SearchableListItem for SelectOption {
     }
 }
 
-/// The text field of a textarea inside a template, for one list item; by
+/// The text field of a textarea in a list item; by
 /// its element id (`<list>-<item key>-<node id>`).
 pub(super) struct ItemInput {
     pub(super) state: Entity<TextareaState>,
@@ -197,7 +197,7 @@ impl WindowView {
 
     /// Whether `state` is the text field of a list item, and if so whether
     /// it is shown: its item is still listed and its textarea is shown in
-    /// the item's template (e.g. not once the dialog it answers is over).
+    /// the item's row (e.g. not once the dialog it answers is over).
     pub(super) fn item_input_shown(&self, state: &Entity<TextareaState>, cx: &App) -> Option<bool> {
         let input = self.item_inputs.values().find(|i| &i.state == state)?;
         Some(self.item_field(input, cx).is_some())

@@ -1,4 +1,4 @@
-//! Keys a definition binds: a button's or textarea's `shortcut`, and the
+//! Keys a plugin binds: a button's or textarea's `shortcut`, and the
 //! top-level `shortcuts` (see [`super::Shortcut`]).
 //!
 //! A key is written as GPUI writes keystrokes: modifiers, then the key,
@@ -30,9 +30,9 @@ const NAMED: &[&str] = &[
 /// Keys the window keeps for itself, in canonical form: text editing in
 /// text fields (GPUI Kit's and the readline keys), the text size, Settings…, quitting
 /// and the macOS system keys, GPUI Kit's inspector and context menu keys.
-/// A definition cannot bind them. (GPUI Kit's text fields also bind ⌘.,
+/// A plugin cannot bind them. (GPUI Kit's text fields also bind ⌘.,
 /// ⌘F, ⇧⌘F, ⌘[ and ⌘] for code editors; the window's textareas do not
-/// use them, so a definition can. It can bind the [`CARET_KEYS`] too.)
+/// use them, so a plugin can. It can bind the [`CARET_KEYS`] too.)
 pub const RESERVED: &[&str] = &[
     // Text size.
     "cmd-=",
@@ -96,14 +96,14 @@ pub const RESERVED: &[&str] = &[
 ];
 
 /// Keys that move the caret in a text field (⌘← and ⌘→ to the line's start
-/// and end, ⌘↑ and ⌘↓ to the text's), which a definition may bind too: the
+/// and end, ⌘↑ and ⌘↓ to the text's), which a plugin may bind too: the
 /// window runs its binding only while focus is not in a text field or the
 /// focused one is empty, and the caret moves otherwise.
 pub const CARET_KEYS: &[&str] = &["cmd-left", "cmd-right", "cmd-up", "cmd-down"];
 
-/// Keys GPUI Kit's text fields bind that a definition may bind: the
+/// Keys GPUI Kit's text fields bind that a plugin may bind: the
 /// [`CARET_KEYS`], and ⌘[ and ⌘] (indenting in code editors). The
-/// definition's binding comes first in a text field too (for the caret
+/// plugin's binding comes first in a text field too (for the caret
 /// keys, as [`CARET_KEYS`] says).
 pub const TEXT_FIELD_KEYS: &[&str] = &[
     "cmd-left",

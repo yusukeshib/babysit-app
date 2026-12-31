@@ -1,6 +1,6 @@
 //! The app's design system: macOS roles mapped to fonts, colors and sizes.
 //!
-//! Definitions name roles ([`TextStyle`], [`Surface`], button variants);
+//! Components name roles ([`TextStyle`], [`Surface`], button variants);
 //! everything concrete lives here. Colors follow the system appearance
 //! (light or dark) and the user's accent color.
 

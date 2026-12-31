@@ -304,7 +304,7 @@ impl WindowView {
         true
     }
 
-    /// The definition's layout drawn as `page`, in a compact window in a
+    /// The UI's layout drawn as `page`, in a compact window in a
     /// frame where a push or a pop slides it (a wide window draws `page`
     /// as it is).
     pub(super) fn render_page(

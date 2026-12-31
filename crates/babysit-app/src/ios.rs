@@ -1,4 +1,4 @@
-//! The iOS app: the same window, engine and UI definition as the Mac app,
+//! The iOS app: the same window, engine and UI as the Mac app,
 //! on the tailnet transport.
 //!
 //! iOS cannot start processes, so there is no `babysit` CLI, no updater,
@@ -6,7 +6,7 @@
 //! `babysit serve` on tailnet hosts through the iOS Tailscale app
 //! ([`TailnetTransport`]); the hosts to start from are added in the app
 //! (`add_host`). There is one full-screen window, so no window bounds are
-//! kept. The definition is the built-in one unless the app's configuration
+//! kept. The UI is the built-in one unless the app's configuration
 //! directory holds a `plugins` folder, read at start. Back in the foreground the
 //! app connects again at once (`reconnect`); when the network path changes
 //! ([`crate::ios_network`]) it tries at once what waits to be tried again
@@ -31,7 +31,7 @@ use crate::window::{self, WindowView};
 
 pub fn run() {
     crate::syntax::preload();
-    let store = PluginStore::load(definition::default_ui_path(), true);
+    let store = PluginStore::load(plugins::default_ui_path(), true);
     if !store.errors.is_empty() {
         eprintln!(
             "babysit-app: {} has errors; using the built-in UI",
@@ -62,14 +62,13 @@ pub fn run() {
         window::bind_keys(cx);
         // The hosts' addresses learned in earlier runs are dialed at once.
         let tailnet = TailnetTransport::with_address_file(
-            definition::config_dir().join("tailnet-addresses.json"),
+            plugins::config_dir().join("tailnet-addresses.json"),
         );
         let transport = SharedTransport::new(tailnet.clone());
-        let first = store.definition.clone();
         let first_errors = store.errors.clone();
         let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
-                let dir = definition::config_dir();
+                let dir = plugins::config_dir();
                 let (platform, requests) = crate::platform::AppPlatform::new(true);
                 let engine = Engine::spawn_with(
                     transport,
@@ -84,7 +83,7 @@ pub fn run() {
                         preview: false,
                     },
                 );
-                let mut v = WindowView::new(first, Some(engine), window, cx);
+                let mut v = WindowView::new(Some(engine), window, cx);
                 v.serve_platform(requests, cx);
                 if !first_errors.is_empty() {
                     v.set_ui_errors(first_errors, cx);

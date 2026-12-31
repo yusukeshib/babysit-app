@@ -273,7 +273,7 @@ const_str!(SpaceRowKind = "space");
 const_str!(SectionRowKind = "section");
 const_str!(SectionParentRowKind = "section_parent");
 
-/// A row of `$.sessions`; `kind` picks the template.
+/// A row of `$.sessions`; `kind` picks the component.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum SidebarItem<'a> {
@@ -561,7 +561,7 @@ pub struct SessionRow<'a> {
     /// told that name (no serve, or not on the tailnet). An SSH
     /// destination stays as this machine names it.
     info: Option<String>,
-    /// The babysit list row as is. Only when the definition reads it
+    /// The babysit list row as is. Only when the UI reads it
     /// (see ui-definition.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     raw: Option<&'a Value>,
@@ -608,7 +608,7 @@ pub struct RowMarks<'r> {
 /// processes, each group newest first. `selected` marks the open session, `stop_pending` the session
 /// whose Stop waits for its confirmation, `attention` those that
 /// `needs_attention`; `labels` names their hosts, and with `with_raw`
-/// each row has `raw` (the babysit row; large, so only when a definition
+/// each row has `raw` (the babysit row; large, so only when a plugin
 /// reads it, see [`crate::ui::DataUses`]).
 pub fn session_rows<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,

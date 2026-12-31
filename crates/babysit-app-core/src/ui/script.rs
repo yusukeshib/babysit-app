@@ -2,8 +2,8 @@
 //!
 //! A component is a function of its data to a node tree. It reads the data
 //! through read-only proxies that record each value read, so its result is
-//! kept until one of those values changes. The tree is checked like a
-//! definition's. `plugins.luau` keeps who registered what; the built-in
+//! kept until one of those values changes. The tree is checked before
+//! it is drawn. `plugins.luau` keeps who registered what; the built-in
 //! components are a plugin too, loaded first. A component that fails gives
 //! way to the one it replaced.
 
@@ -109,7 +109,7 @@ pub fn current() -> Rc<Script> {
 /// component kept (in a handler, in another's props) reads what is current.
 struct Source {
     value: RefCell<Rc<Value>>,
-    /// Its path in a definition's bindings.
+    /// Its path as live data.
     root: &'static str,
 }
 
@@ -460,7 +460,7 @@ struct Cached {
     handlers: Vec<u64>,
 }
 
-/// What a component returned, as a definition's node.
+/// What a component returned, as a plugin's node.
 #[derive(Default)]
 struct Built {
     slots: Vec<Slot>,
@@ -1308,7 +1308,7 @@ impl Script {
                 Ok(())
             })?,
         )?;
-        // `ui.has` of data: a condition of a definition.
+        // `ui.has` of data: a condition of a plugin.
         host.set(
             "truthy",
             lua.create_function(|_, v: mlua::AnyUserData| {
@@ -1902,7 +1902,7 @@ fn prefix(node: &mut Node, key: &str) {
     }
 }
 
-/// A script's node table as a definition's JSON. Its strings are marked as
+/// A script's node table as a plugin's JSON. Its strings are marked as
 fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, String> {
     if depth == 0 && matches!(v, LuaValue::Nil | LuaValue::Boolean(false)) {
         return Ok(serde_json::json!({
@@ -1973,7 +1973,7 @@ fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, Strin
     Ok(Value::Object(out))
 }
 
-/// What the definition calls prop `k`.
+/// What the UI calls prop `k`.
 fn prop_name(k: String) -> String {
     match &*k {
         "on_press" | "on_drop" => "action".into(),

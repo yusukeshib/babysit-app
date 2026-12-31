@@ -1229,7 +1229,7 @@ fn restart_warns_when_the_app_cannot_be_reopened() {
 }
 
 #[test]
-fn relaunch_keeps_only_the_ui_definition_made_absolute() {
+fn relaunch_keeps_only_the_ui_path_made_absolute() {
     let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
     let cwd = Path::new("/Users/me/src");
     assert_eq!(

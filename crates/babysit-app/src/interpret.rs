@@ -1,4 +1,4 @@
-//! The definition interpreter: turns definition nodes into GPUI elements.
+//! The UI interpreter: turns nodes into GPUI elements.
 //!
 //! Every concrete look comes from the design system ([`crate::style`]);
 //! nodes only name roles.
@@ -54,7 +54,7 @@ pub struct Env {
     pub prefix: SharedString,
     pub view: Option<WeakEntity<WindowView>>,
     pub inputs: Rc<HashMap<String, Entity<TextareaState>>>,
-    /// The text fields of textareas inside templates, one per list item,
+    /// The text fields of textareas in list items, one per list item,
     /// by element id (see [`crate::deck`]'s item inputs).
     pub item_inputs: Rc<HashMap<String, Entity<TextareaState>>>,
     pub selects: Rc<HashMap<String, Entity<OptionSelect>>>,
@@ -533,8 +533,8 @@ const RESIZE_HANDLE: f32 = 6.;
 /// The value of an edge drag: the node id of the container.
 struct ResizeDrag(String);
 
-/// The value of a template row's drag (a `pressable` with `drag`): its
-/// type name, its template item (`$.drag` where it is dropped) and the
+/// The value of a list row's drag (a `pressable` with `drag`): its
+/// type name, its list item (`$.drag` where it is dropped) and the
 /// item's label, shown under the pointer.
 pub struct ItemDrag {
     pub kind: String,
@@ -1108,14 +1108,14 @@ fn collapsible(
     c.into_any_element()
 }
 
-/// Items without a template: a collapsed raw-JSON row.
-fn untemplated(item: &Value, env: &Env, cx: &App) -> AnyElement {
+/// Items no component draws: a collapsed raw-JSON row.
+fn unknown_item(item: &Value, env: &Env, cx: &App) -> AnyElement {
     let kind = item.get("kind").and_then(Value::as_str).unwrap_or("item");
-    let key = env.element_id("untemplated");
+    let key = env.element_id("unknown_item");
     let open = env.expanded.get(&key).copied().unwrap_or(false);
     let header = text_with(
-        env.element_id("untemplated-text"),
-        format!("{kind} (no template)"),
+        env.element_id("unknown_item-text"),
+        format!("{kind} (unknown kind)"),
         TextStyle::CodeTertiary,
         None,
         false,
@@ -1135,14 +1135,14 @@ fn untemplated(item: &Value, env: &Env, cx: &App) -> AnyElement {
         None,
         None,
         &props,
-        // The label is the target (as a definition's leading element).
+        // The label is the target (as a plugin's leading element).
         |toggle| toggle.label(header, false, env),
         |open| {
             if !open {
                 return Vec::new();
             }
             vec![raw_json(
-                env.element_id("untemplated-json"),
+                env.element_id("unknown_item-json"),
                 item,
                 Some(40),
                 env,
@@ -2640,7 +2640,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     open(e.position, cx);
                 });
             }
-            // Dragging a template's row onto another (with the mouse: on a
+            // Dragging a list row onto another (with the mouse: on a
             // touch screen a press scrolls the list, and the context menu
             // offers the same).
             if !env.touch
@@ -2897,7 +2897,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             p.max_height.unwrap_or(300.),
             env,
         ),
-        // A layout textarea by its id; a template's, one per list item, by
+        // A textarea by its id; one in a list item by
         // its element id.
         NodeKind::Textarea(p) if env.inert => {
             let mut d = div()
@@ -3067,11 +3067,11 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                             }
                             render_node(&node, &env, cx)
                         }
-                        None => untemplated(item, &env, cx),
+                        None => unknown_item(item, &env, cx),
                     },
                     None => match env.record.clone() {
-                        Some(rec) => rec.untemplated(item, &env, untemplated(item, &env, cx)),
-                        None => untemplated(item, &env, cx),
+                        Some(rec) => rec.unknown_item(item, &env, unknown_item(item, &env, cx)),
+                        None => unknown_item(item, &env, cx),
                     },
                 };
                 row_time(start.elapsed());
@@ -3148,7 +3148,7 @@ fn row_time(t: std::time::Duration) {
     });
 }
 
-/// The component that draws list item `item`; the rest have a template.
+/// The component that draws list item `item`; an unknown kind has none.
 pub(crate) fn row_component(item: &Value) -> Option<&'static str> {
     match item["kind"].as_str()? {
         "tool" => Some("ToolRow"),

@@ -1,5 +1,5 @@
 //! What opens over the layout: the focus of shown sheets (the engine's
-//! `$.app.sheets` and the definition's own),
+//! `$.app.sheets` and the UI's own),
 //! and the context menu of a row (the image preview is in `preview`).
 
 use std::rc::Rc;
@@ -260,8 +260,8 @@ impl WindowView {
         cx.notify();
     }
 
-    /// Runs the menu item's `command` (`item`: the template item a
-    /// definition's action runs with).
+    /// Runs the menu item's `command` (`item`: the list item a
+    /// node's action runs with).
     pub fn run_menu_command(
         &mut self,
         command: &MenuCommand,

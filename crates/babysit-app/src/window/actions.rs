@@ -1,4 +1,4 @@
-//! Running the definition's actions: resolving their bindings, sending
+//! Running the UI's actions: resolving their bindings, sending
 //! engine actions and handling the answers, carrying out window-only
 //! actions, and the window's own notices (toasts in `$.view.toasts`).
 
@@ -282,10 +282,10 @@ impl WindowView {
         }
     }
 
-    /// Runs an action from the definition: resolves its bindings (`$.input`,
+    /// Runs an action from the UI: resolves its bindings (`$.input`,
     /// `item`) here and sends the result to the engine, or carries out a
     /// window-only one (the sheets, reading the composer, updating). `item`
-    /// is the template item the action was triggered from, if any. Nothing
+    /// is the list item the action was triggered from, if any. Nothing
     /// runs while the engine refuses the action (`$.actions`).
     pub fn run_action(
         &mut self,
@@ -418,7 +418,7 @@ impl WindowView {
         }
         let mut input = self.input_values(cx);
         if let Some(item) = item {
-            // The item's own text fields (textareas inside its template).
+            // The item's own text fields (textareas in its row).
             input = self.item_input_values(input, item, cx);
         }
         let mut scope = Scope::new(&self.data).with_input(&input);

@@ -1,4 +1,4 @@
-//! Queries over the definition's layout: its textareas, selects and
+//! Queries over the UI's layout: its textareas, selects and
 //! virtual lists, which nodes are shown, and its sheets.
 
 use std::rc::Rc;

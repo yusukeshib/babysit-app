@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The optional raw fields a definition reads. A field left out of `$` is
+/// The optional raw fields a plugin reads. A field left out of `$` is
 /// absent (it evaluates to `null`); everything else is always present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
@@ -25,7 +25,7 @@ pub struct DataUses {
     /// Session rows (`$.sessions`): `raw` (the babysit row).
     pub session_raw: bool,
     /// `$.outbox`: every session's outbox entries (null without it). Not a
-    /// raw field, but one the built-in definition never reads (it shows
+    /// raw field, but one the built-in UI never reads (it shows
     /// the open session's, `$.session.outbox`): built only for a client
     /// that reads it.
     pub outbox: bool,

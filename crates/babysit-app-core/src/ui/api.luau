@@ -14,9 +14,9 @@ export type Ctx = {
   data: Data,
   -- `data.view`: the window. `at_least` asks for a width of the session's
   -- column without drawing again at every change of it.
-  view: any,
+  view: ViewData & { at_least: (width: number) -> boolean },
   -- `data.actions`: whether each action can run now, and why not.
-  actions: any,
+  actions: { [string]: { enabled: boolean, reason: string? } },
   -- What the text fields and selects hold, by id.
   input: { [string]: string },
   -- A value the component keeps, by name, with its first value.
@@ -25,8 +25,8 @@ export type Ctx = {
 
 export type AppApi = {
   data: Data,
-  view: any,
-  actions: any,
+  view: ViewData & { at_least: (width: number) -> boolean },
+  actions: { [string]: { enabled: boolean, reason: string? } },
   -- The text in a text field of the same item, or of the window.
   input: (id: string) -> string,
   -- Runs a program with its arguments, or a line of /bin/sh.
@@ -35,19 +35,19 @@ export type AppApi = {
     env: { [string]: string }?,
     stdin: string?,
     timeout: number?,
-  }?) -> { code: number?, stdout: string, stderr: string },
+  }?) -> { ok: boolean, code: number?, stdout: string, stderr: string },
   fetch: (url: string, options: {
     method: string?,
     headers: { [string]: string }?,
     body: string?,
     timeout: number?,
-  }?) -> { status: number, headers: { [string]: string }, body: string },
+  }?) -> { ok: boolean, status: number, headers: { [string]: string }, body: string },
   sleep: (seconds: number) -> (),
   fs: {
     read: (path: string) -> string?,
     write: (path: string, data: string) -> (),
     append: (path: string, data: string) -> (),
-    list: (path: string) -> { { name: string, dir: boolean } },
+    list: (path: string) -> { { name: string, folder: boolean } },
     remove: (path: string) -> (),
   },
   json: Json,
@@ -59,13 +59,34 @@ export type Json = { encode: (value: any) -> string, decode: (text: string) -> a
 
 export type Cell<T> = { get: () -> T, set: (value: T) -> () }
 
-type Component = (props: any, ctx: Ctx) -> Node?
+-- A node, or other values for components that say something (as `ToolName`).
+export type Component = (props: any, ctx: Ctx) -> ...any
+
+-- What a closed tool row shows: its lines, a note above and below them, and
+-- the name of the file they are of.
+export type Preview = { text: string, above: string?, below: string?, file: string? }
+
+-- How a tool shows: each a value, or a function of the item.
+export type ToolDisplay = {
+  name: (string | (item: any, ctx: Ctx) -> string?)?,
+  icon: (string | (item: any, ctx: Ctx) -> string?)?,
+  -- The text, whether it is code, and the file it names.
+  summary: (string | (item: any, ctx: Ctx) -> (string?, boolean?, string?))?,
+  -- What shows below the header while it is closed; `false`: nothing.
+  preview: (Preview | false | (item: any, ctx: Ctx) -> (Preview | false)?)?,
+  -- How many lines of its output that is (`bash`, `write` and errors).
+  preview_lines: (number | (item: any, ctx: Ctx) -> number?)?,
+  -- What shows open, below the header.
+  body: ((item: any, ctx: Ctx) -> Children?)?,
+  -- The whole row.
+  row: ((item: any, ctx: Ctx) -> Node?)?,
+}
 
 -- What `require("babysit/ui")` gives.
 export type Ui = {
   define: (name: string, draw: Component) -> (),
-  replace: (name: string, draw: (props: any, ctx: Ctx, original: Component) -> Node?) -> (),
-  tool: (name: string, display: { [string]: any }) -> (),
+  replace: (name: string, draw: (props: any, ctx: Ctx, original: (props: any?) -> ...any) -> ...any) -> (),
+  tool: (name: string, display: ToolDisplay) -> (),
   add: (place: string, entry: {
     id: string,
     order: number?,
@@ -93,7 +114,7 @@ export type Ui = {
   limits: (limits: { draw: number?, load: number?, memory: number? }) -> (),
   theme: (colors: { light: { [string]: string }?, dark: { [string]: string }? }) -> (),
   has: (value: any) -> boolean,
-  call: (name: string, props: any, ctx: Ctx) -> Node?,
+  call: (name: string, props: any, ctx: Ctx) -> ...any,
   added: (place: string, ctx: Ctx, item: any) -> { Node },
   tool_field: (tool: string, field: string, item: any, ctx: Ctx) -> any,
   shown_view: () -> (string?, string?),
@@ -102,4 +123,7 @@ export type Ui = {
 
 -- A component drawn on its own: it runs again only when what it reads, or
 -- its props, change. Two of one name under one parent need keys.
-declare component: (name: string, props: any, key: string?) -> Node
+declare component: (name: string, props: any?, key: string?) -> Node
+
+-- The first `max` lines of `text` (`tail`: the last ones), and how many it has.
+declare lines: (text: string, max: number, tail: boolean?) -> ({ string }, number)

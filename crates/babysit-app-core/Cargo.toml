@@ -1,6 +1,6 @@
 [package]
 name = "babysit-app-core"
-description = "babysit-app core: babysit transport, JSONL framing, pi RPC protocol, reducer and UI definitions (no GPUI)"
+description = "babysit-app core: babysit transport, JSONL framing, pi RPC protocol, reducer and plugins (no GPUI)"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

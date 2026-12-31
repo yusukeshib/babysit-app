@@ -68,7 +68,7 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionRef>,
     },
-    /// What the window shows now: the UI definition as it was drawn in a
+    /// What the window shows now: the UI as it was drawn in a
     /// frame drawn for the request, as a tree of nodes (see
     /// `docs/control.md`). `node`: the subtree of the node with this id
     /// (or element id); `all`: nodes whose `visible` is false too. Only

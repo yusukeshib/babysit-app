@@ -177,7 +177,7 @@ pub struct Options {
     /// The engine shows what the app would show (`ui render`): `$.actions`
     /// says what the app's engine would allow, as if it had a transport
     /// and the open session's driver and did more than observe, so a
-    /// rendered definition draws the controls the app enables (the
+    /// UI draws the controls the app enables (the
     /// composer, Stop, New Session). What runs is refused as without the
     /// flag: a preview engine writes nothing. The app's engines (desktop,
     /// iOS) never set it.
@@ -504,7 +504,7 @@ impl Engine {
     }
 
     fn action(&mut self, action: Action, actor: &Actor, reply: Reply) {
-        // A host the definition gave starts a session there at once where
+        // A host the UI gave starts a session there at once where
         // the platform says so: it is `new_session`, with its guard.
         if let Action::BeginNewSession {
             host: Some(host),

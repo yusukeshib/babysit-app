@@ -50,7 +50,7 @@ pub fn schema(which: protocol::SchemaKind) -> serde_json::Value {
 }
 
 /// The value at `path` in `value`: `$`, then `.key` and `[index]`
-/// segments (the UI definitions' path language, rooted at `$`). A missing
+/// segments (the UI' path language, rooted at `$`). A missing
 /// value is `null`.
 pub fn select(value: &serde_json::Value, path: &str) -> Result<serde_json::Value, String> {
     use crate::ui::path::{Path, Root, Scope};

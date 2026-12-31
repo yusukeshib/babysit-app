@@ -13,7 +13,7 @@ use super::layout::{collect, sheet_focus, sheet_shown, shown_sheets, shown_texta
 
 impl WindowView {
     /// The composer's state (the first `autofocus` textarea of the
-    /// definition), shown or not: the queued messages go back to it even
+    /// built-in UI), shown or not: the queued messages go back to it even
     /// while a sheet hides it.
     pub(super) fn composer_state(&self) -> Option<Entity<TextareaState>> {
         let mut textareas = Vec::new();

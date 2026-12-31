@@ -262,7 +262,6 @@ fn union(mut of: Vec<String>) -> String {
     if of.is_empty() || of.iter().any(|t| t == "any") {
         return "any".into();
     }
-    // What gives any string says so; the names stay for the editor.
     match of.len() {
         1 => of.remove(0),
         _ => format!("({})", of.join(" | ")),
@@ -314,7 +313,11 @@ pub fn luau_types() -> String {
             _ => {}
         }
     }
-    for (name, schema) in defs.iter().filter(|(name, _)| used.contains(name)) {
+    // An action's own type, with functions, is in `api.luau`.
+    for (name, schema) in defs
+        .iter()
+        .filter(|(name, _)| used.contains(name) && *name != "Action")
+    {
         comment(&mut out, "", schema["description"].as_str().unwrap_or(""));
         let ty = match &**name {
             // Also `#rrggbb`, and an SVG document.
@@ -408,6 +411,14 @@ mod tests {
     fn the_types_parse() {
         let types = luau_types();
         let lua = mlua::Lua::new();
+        // An editor takes no file that defines a type twice.
+        let mut names = BTreeSet::new();
+        for l in types.lines() {
+            if let Some(name) = l.strip_prefix("export type ") {
+                let name = name.split([' ', '<']).next().unwrap();
+                assert!(names.insert(name), "{name} twice");
+            }
+        }
         // `declare` is of definitions files only.
         if let Err(e) = lua
             .load(types.replace("\ndeclare ", "\nlocal "))

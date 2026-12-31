@@ -1,4 +1,4 @@
-//! The Luau rows (`ui::script`) show what their JSON templates showed.
+//! The Luau rows (`ui::script`) show what the recording says.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

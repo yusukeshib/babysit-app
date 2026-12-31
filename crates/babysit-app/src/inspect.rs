@@ -112,15 +112,15 @@ impl Recorder {
         .into_any_element()
     }
 
-    /// A list row drawn without a template.
-    pub fn untemplated(self: &Rc<Self>, item: &Value, env: &Env, el: AnyElement) -> AnyElement {
+    /// A list row drawn no component draws.
+    pub fn unknown_item(self: &Rc<Self>, item: &Value, env: &Env, el: AnyElement) -> AnyElement {
         let mut props = Map::new();
         props.insert("text".into(), json!(item.to_string()));
         let idx = self.push(Rec {
             parent: env.record_parent,
             id: String::new(),
             element_id: env.prefix.to_string(),
-            kind: "untemplated".into(),
+            kind: "unknown_item".into(),
             visible: true,
             disabled: false,
             props,
@@ -860,7 +860,7 @@ pub fn screen_hash(image: &image::RgbaImage) -> String {
 }
 
 /// The window's own parts besides the layout, for `view`: the
-/// definition's keys and an open context menu.
+/// commands' keys and an open context menu.
 pub fn extras(
     rec: &Recorder,
     env: &Env,

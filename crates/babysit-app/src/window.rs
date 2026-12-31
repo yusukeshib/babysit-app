@@ -1,12 +1,12 @@
 //! The window: a client of the engine. It holds view state only (the
-//! definition, input and select states, list states, expanded blocks,
+//! layout, input and select states, list states, expanded blocks,
 //! resized containers, focus, the new-session and rename sheets, the
 //! appearance, the history of sessions shown), keeps a local copy of the engine's data model `$` and its
 //! [`SessionHeader`] from its events, and sends it resolved actions.
 //!
 //! The boundary: the window writes only `$.view` (and `$.input`, which is
 //! never stored in `$`), keys the engine never builds; it reads the engine
-//! only through the definition's bindings and the typed header, never by
+//! only through the UI's bindings and the typed header, never by
 //! fixed paths into `$`.
 //!
 //! [`WindowView`] is defined here with what ties it together: following
@@ -16,16 +16,16 @@
 //! - [`lists`]: virtual list states kept in line with `$` (snapshots and
 //!   patch splices, earlier output prepended), collapsibles and
 //!   `on_reach_start`;
-//! - [`widgets`]: textarea and select states for the definition's nodes,
+//! - [`widgets`]: textarea and select states for the UI's nodes,
 //!   their values (`$.input`) and their `submit` / `change` actions;
-//! - [`actions`]: running the definition's actions (resolving them, sending
+//! - [`actions`]: running the UI's actions (resolving them, sending
 //!   engine actions, carrying out window-only ones) and handling the
 //!   answers;
 //! - [`overlays`]: the new-session and rename sheets and the context menu;
 //! - [`downloads`]: downloading images and files (context menu, drags out
 //!   of the window);
 //! - [`preview`]: the image preview sheet, its zoom and pan;
-//! - [`keys`]: the app's key bindings and menus, and the keys a definition
+//! - [`keys`]: the app's key bindings and menus, and the keys a plugin
 //!   binds;
 //! - [`focus`]: keeping keyboard focus on the composer;
 //! - [`editing`]: readline keys and dropped files in text fields;
@@ -34,7 +34,7 @@
 //!   the window's own, the update's, their order and timers;
 //! - [`stack`]: a compact window's stack navigation (a session opened
 //!   from within the one shown slides in, Back slides it out);
-//! - [`layout`]: queries over the definition's layout (its widgets, what is
+//! - [`layout`]: queries over the UI's layout (its widgets, what is
 //!   shown, sheets).
 
 mod actions;
@@ -97,7 +97,7 @@ pub use layout::empty_window;
 use widgets::ItemInput;
 pub use widgets::OptionSelect;
 
-/// The view that fills the window: renders the definition against `$`.
+/// The view that fills the window: renders the UI against `$`.
 pub struct WindowView {
     /// What the window shows: `App`, drawn again when what it read changes
     /// (see `refresh_layout`).
@@ -132,7 +132,7 @@ pub struct WindowView {
     /// Counts subscriptions to the engine's events (see `follow_events`).
     events_generation: u64,
     inputs: Rc<HashMap<String, Entity<TextareaState>>>,
-    /// The text fields of textareas inside templates, one per list item,
+    /// The text fields of textareas in list items, one per list item,
     /// by element id.
     item_inputs: HashMap<String, ItemInput>,
     selects: Rc<HashMap<String, Entity<OptionSelect>>>,
@@ -714,7 +714,7 @@ impl WindowView {
     }
 
     /// Puts the window's keys into the data: `$.view` (its sheets, toasts,
-    /// update, definition status and navigation). Nothing else of `$` is
+    /// update, plugin status and navigation). Nothing else of `$` is
     /// written. Toasts pushed out of the stack are closed here (an engine
     /// notice is dismissed at the next render, see [`Self::settle_toasts`]).
     fn compose(&mut self) {
@@ -1383,7 +1383,7 @@ impl Render for WindowView {
             .on_action(|_: &HideOtherApps, _, cx| cx.hide_other_apps())
             .on_action(|_: &ShowAllApps, _, cx| cx.unhide_other_apps())
             .on_action(cx.listener(|v, _: &NewSessionSheet, window, cx| {
-                // As a definition's key: nothing while a sheet is shown.
+                // As a plugin's key: nothing while a sheet is shown.
                 if v.modal_shown(cx) {
                     return;
                 }
@@ -1403,7 +1403,7 @@ impl Render for WindowView {
                 }))
             })
             .on_action(cx.listener(|v, _: &OpenSettings, window, cx| {
-                // Nothing while another sheet is shown (as a definition's
+                // Nothing while another sheet is shown (as a plugin's
                 // key).
                 if v.modal_shown(cx) && v.header.app.sheet.as_deref() != Some("settings") {
                     return;

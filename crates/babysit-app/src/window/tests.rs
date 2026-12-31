@@ -592,7 +592,7 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
     assert_eq!(d["deck"]["notices"][0], Value::Null);
     assert!(fake.log(|l| l.kills.is_empty()));
 
-    // On the Mac a host the definition gives (a host header's +) is
+    // On the Mac a host the UI gives (a host header's +) is
     // known: a session starts there at once, with no sheet (and no folder:
     // the transport starts it in the home folder).
     action(
@@ -1845,7 +1845,7 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     assert_eq!(host_row(&data(cx, &view))["custom_label"], Value::Null);
 }
 
-/// The default definition's Section sheet makes a section; a session row
+/// The built-in UI's Section sheet makes a section; a session row
 /// dragged onto a section heading moves into it, and a section heading
 /// dragged onto another takes its place.
 #[gpui_kit::test]
@@ -1958,7 +1958,7 @@ fn sections_are_made_in_the_sheet_and_take_drops(cx: &mut TestAppContext) {
     });
 }
 
-/// ⌘. is the Stop Run button's `shortcut` in the default definition: it
+/// ⌘. is the Stop Run button's `shortcut` in the built-in UI: it
 /// aborts only while the button is shown (`$.actions.abort` while `$.current.streaming`), and the
 /// abort names the open session (the engine refuses one for another
 /// session). On a read-only session it sends nothing (no "abort not sent"
@@ -2034,7 +2034,7 @@ fn abort_key_follows_can_abort(cx: &mut TestAppContext) {
     assert!(!refused(cx));
 }
 
-/// On a touch screen, which has no Esc or ⌘., the default definition's
+/// On a touch screen, which has no Esc or ⌘., the built-in UI's
 /// composer has a Stop button while `$.actions.abort` and a run streams: beside Send
 /// when the composer has text (a prompt steers the run), alone when it
 /// has none. Tapping it aborts the run. The Mac has the keys and no such
@@ -2555,7 +2555,7 @@ fn view_notice(d: &Value) -> Value {
 }
 
 /// The element id of child `id` of the toast with `key` in `$.view.toasts`
-/// (its `for_each` element), if it shows.
+/// (its element), if it shows.
 fn toast_element(
     cx: &mut VisualTestContext,
     view: &Entity<WindowView>,
@@ -3103,7 +3103,7 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
         (json!(""), json!(""))
     );
 
-    // The default definition's buttons step the window's text size.
+    // The built-in UI's buttons step the window's text size.
     action(cx, &view, json!("make_text_bigger"), None);
     assert_eq!(cx.update(|_, cx| TextSize::global(cx).0), 14.);
     let s = data(cx, &view)["app"]["sheets"]["settings"]["text_size"].clone();
@@ -3170,7 +3170,7 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
     );
     assert_eq!(s["matches_system"], false);
 
-    // The default definition's buttons: larger up to the end, where it
+    // The built-in UI's buttons: larger up to the end, where it
     // has no next step.
     for _ in 0..2 {
         let larger = data(cx, &view)["app"]["sheets"]["settings"]["larger"].to_string();
@@ -3287,7 +3287,7 @@ fn select_value(cx: &mut VisualTestContext, view: &Entity<WindowView>, id: &str)
     })
 }
 
-/// ⌘N and ⌘F are the default definition's keys: ⌘N opens the New Session
+/// ⌘N and ⌘F are the built-in UI's keys: ⌘N opens the New Session
 /// sheet with the open session's host chosen, else none (`shortcuts`),
 /// ⌘F focuses the Filter (its textarea's `shortcut`), and File > New
 /// Session runs ⌘N.
@@ -3348,7 +3348,7 @@ fn layout_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-f");
     redraw(cx, &view);
     assert!(focused(cx, &view, "filter-query"));
-    // The File menu's item without a key in the definition runs the
+    // The File menu's item without a key in the UI runs the
     // action: the sheet, the open session's host chosen in its select.
     cx.dispatch_action(super::NewSessionSheet);
     answered(cx, &view);
@@ -3473,17 +3473,17 @@ fn new_session_menu_item_has_its_key_at_launch(cx: &mut TestAppContext) {
 }
 
 /// Every key the window binds itself (and GPUI Kit's text fields) is one a
-/// definition cannot bind (`babysit_app_core::ui::shortcut::RESERVED`), but for
+/// plugin cannot bind (`babysit_app_core::ui::shortcut::RESERVED`), but for
 /// GPUI Kit's code editor keys, which the window's textareas do not handle
 /// (a key they do not handle goes on to the window's binding), and the
-/// text field keys a definition's binding goes before
+/// text field keys a plugin's binding goes before
 /// (`shortcut::TEXT_FIELD_KEYS`: the caret keys only while the field is
 /// empty, see `session_history_and_keys`). macOS only:
 /// GPUI Kit binds other keys elsewhere (ctrl for cmd), and the app is a Mac
 /// app.
 #[cfg(target_os = "macos")]
 #[gpui_kit::test]
-fn window_keys_cannot_be_bound_by_a_definition(cx: &mut TestAppContext) {
+fn window_keys_cannot_be_bound_by_a_plugin(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         super::bind_keys(cx);
@@ -3525,7 +3525,7 @@ fn window_keys_cannot_be_bound_by_a_definition(cx: &mut TestAppContext) {
         .filter(|k| babysit_app_core::ui::shortcut::parse(k).is_ok())
         .filter(|k| !["cmd-.", "cmd-f", "shift-cmd-f"].contains(&k.as_str()) && !text_field(k))
         .collect();
-    assert!(bindable.is_empty(), "a definition could bind {bindable:?}");
+    assert!(bindable.is_empty(), "a plugin could bind {bindable:?}");
     // A textarea's `keys` may also take Esc: the composer's goes before the
     // window's Dismiss (which it leaves to while anything is open) and GPUI
     // Kit's field Escape.
@@ -3572,7 +3572,7 @@ fn opening_a_sheet_sets_and_focuses_its_field(cx: &mut TestAppContext) {
 }
 
 /// A virtual list's `on_reach_start` runs when its first item is drawn
-/// (the transcript's `load_earlier`): through the definition and the
+/// (the transcript's `load_earlier`): through the UI and the
 /// header, not the engine's `earlier` row; not again before the engine
 /// answers; nothing while the header says there is nothing to load.
 #[gpui_kit::test]
@@ -4014,7 +4014,7 @@ fn back_without_a_parent_shows_the_list(cx: &mut TestAppContext) {
     assert!(!view.read_with(cx, |v, _| v.drawer_shown()));
 }
 
-/// The built-in dialog template: a text field per dialog item (prefilled
+/// The built-in dialog row: a text field per dialog item (prefilled
 /// from the item), whose Return and Submit answer with that dialog's text,
 /// and a button per select option; the fields go with their items.
 #[gpui_kit::test]
@@ -5012,7 +5012,7 @@ fn shift_cmd_period_toggles_the_gray_rows(cx: &mut TestAppContext) {
 /// longer has: a removed textarea's text is no longer `$.input`.
 #[gpui_kit::test]
 fn a_reload_drops_the_widgets_of_removed_nodes(cx: &mut TestAppContext) {
-    let definition = |children: &str| {
+    let shown = |children: &str| {
         ui_of(&format!(
             r#"ui.replace("App", function(_, ctx)
                 return column {{ id = "root", children = {{ {children} }} }}
@@ -5021,12 +5021,12 @@ fn a_reload_drops_the_widgets_of_removed_nodes(cx: &mut TestAppContext) {
     };
     let all = r#"textarea { id = "x" }, textarea { id = "y" }, select { id = "s", options = {} },
         virtual_list { id = "l", items = ctx.data.sessions }"#;
-    definition(all);
+    shown(all);
     let (view, cx) = bare_window(cx);
     set_input(cx, &view, "x", "draft");
     let inputs = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.input_values(cx));
     assert_eq!(inputs(cx)["x"], "draft");
-    definition(r#"textarea { id = "y" }"#);
+    shown(r#"textarea { id = "y" }"#);
     cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
     assert_eq!(inputs(cx), json!({"y": ""}));
     view.read_with(cx, |v, _| {
@@ -5037,7 +5037,7 @@ fn a_reload_drops_the_widgets_of_removed_nodes(cx: &mut TestAppContext) {
         assert_eq!(subscribed, ["y"]);
     });
     // Back again: a new, empty field.
-    definition(all);
+    shown(all);
     cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
     assert_eq!(inputs(cx)["x"], "");
 }
@@ -6000,8 +6000,8 @@ fn view_shows_an_open_sheet_with_its_actions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn view_disabled_follows_the_definition(cx: &mut TestAppContext) {
-    // A button disabled by `$.actions` in a definition of its own.
+fn view_disabled_follows_the_component(cx: &mut TestAppContext) {
+    // A button disabled by `$.actions` in a plugin of its own.
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     ui_of(
@@ -6021,7 +6021,7 @@ fn view_disabled_follows_the_definition(cx: &mut TestAppContext) {
 
 /// The engine decides whether an action can run: a button, a textarea's
 /// `submit`, a menu item and a key bound to an action `$.actions` refuses
-/// are disabled although the definition's `disabled` and `when` say
+/// are disabled although the UI's `disabled` and `when` say
 /// otherwise, and `view` says so with the reason.
 #[gpui_kit::test]
 fn the_engine_refusal_disables_what_runs_the_action(cx: &mut TestAppContext) {
@@ -6194,7 +6194,7 @@ fn screenshot_hash_follows_what_is_shown() {
 }
 
 /// What `$.session.can_abort` said: abort can run (`$.actions.abort`) and
-/// a run streams, as the default definition's Stop and keys read it.
+/// a run streams, as the built-in UI's Stop and keys read it.
 fn can_abort(d: &Value) -> bool {
     d["actions"]["abort"]["enabled"] == true && d["current"]["streaming"] == true
 }

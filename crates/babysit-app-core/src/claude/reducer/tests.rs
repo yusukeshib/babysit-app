@@ -158,7 +158,7 @@ fn tool_items_have_their_input_and_result() {
             "text": "Claude requested permissions to use Bash, but you haven't granted it yet."}]})
     );
     assert_eq!(tool("toolu_04")["status"], "interrupted");
-    // The raw item's `type` is the line's (what a template's
+    // The raw item's `type` is the line's (what a component's
     // `match.type` compares).
     let raw = t
         .items

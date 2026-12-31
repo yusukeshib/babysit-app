@@ -103,7 +103,7 @@ pub enum Control {
     /// Wait until the value at --path holds; print `{rev, value}`. Exit
     /// status 4 on timeout.
     Wait(WaitArgs),
-    /// Print what the window shows now: the UI definition as drawn, one
+    /// Print what the window shows now: the UI as drawn, one
     /// node a line (`type#id "text" [disabled] -> action(args)`).
     View(ViewArgs),
     /// Save what the window shows now as a PNG, drawn offscreen (not a

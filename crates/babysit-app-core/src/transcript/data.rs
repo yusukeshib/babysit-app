@@ -4,7 +4,7 @@
 //!
 //! Every item has `key` and `kind` first, in that order, then its fields.
 //! Optional raw fields ([`DataUses`]) are left out (not `null`) unless the
-//! client's definition reads them.
+//! client wants them.
 
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
@@ -37,7 +37,7 @@ const_str!(TextBlockType = "text");
 const_str!(ThinkingBlockType = "thinking");
 const_str!(ToolCallBlockType = "toolCall");
 
-/// A transcript item; `kind` picks the template and decides the other
+/// A transcript item; `kind` picks the component and decides the other
 /// fields. `key` is stable.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
@@ -70,7 +70,7 @@ pub struct AssistantItem<'a> {
     text: String,
     thinking: String,
     /// The content blocks (`{type: text|thinking|toolCall, ...}`).
-    /// Only when the definition reads them (see ui-definition.md).
+    /// Only when the UI reads them (see ui-definition.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     blocks: Option<Vec<BlockData<'a>>>,
     /// Still streaming.
@@ -164,7 +164,7 @@ pub struct ToolItemData<'a> {
     /// definition reads it (see ui-definition.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     partial: Option<&'a Value>,
-    /// The final result as sent by pi, when the definition reads
+    /// The final result as sent by pi, when the UI reads
     /// `result`. When it reads only `result.content` with an `images`
     /// node, `{"content": [...]}` with just the image blocks, and absent
     /// without images (see ui-definition.md).
@@ -183,7 +183,7 @@ pub struct ToolItemData<'a> {
     duration_ms: Option<u64>,
     /// `85 ms`, `1.2 s`.
     duration: Option<String>,
-    /// There is a diff (an edit). The default definition opens such a
+    /// There is a diff (an edit). The built-in UI opens such a
     /// block until the user collapses it.
     has_diff: bool,
     /// edit: the changes as `- old` / `+ new` lines.
@@ -230,7 +230,7 @@ pub struct RequestItem<'a> {
     is_editor: bool,
     /// input or editor: the answer is text.
     is_text: bool,
-    /// select: one entry per option, to answer with (e.g. a `for_each`
+    /// select: one entry per option, to answer with (e.g. a loop
     /// of buttons running `answer_dialog`); empty for other methods.
     choices: Vec<DialogChoice<'a>>,
     /// How it ended, null while pending: how the app answered
@@ -334,7 +334,7 @@ impl Transcript {
 
 impl Item {
     /// JSON view used by UI bindings, with every optional field. `kind`
-    /// selects the template.
+    /// picks the component.
     pub fn to_value(&self) -> Value {
         self.to_value_with(DataUses::ALL)
     }

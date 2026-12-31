@@ -1510,7 +1510,7 @@ fn feeding_records_updates_the_data_model() {
     assert_eq!(content(&d).len(), 2);
 }
 
-/// Resolves an action of the built-in definition like the window does
+/// Resolves an action of the built-in UI like the window does
 /// (with `$.input` values `input`) and runs it.
 fn run_builtin_with(
     deck: &Deck,
@@ -1562,7 +1562,7 @@ fn dialog_request(id: &str, method: &str, extra: Value) -> Update {
     line(v)
 }
 
-/// The built-in dialog template answers each method with the response
+/// The built-in dialog row answers each method with the response
 /// pi's RPC documents, with the request's id (not an id of ours); the
 /// dialog then shows how it was answered, and its controls go.
 #[test]
@@ -3996,7 +3996,7 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         let frames = Framer::new(0).push(fixture);
         let (early, late) = frames.split_at(frames.len() / 2);
         let start = late[0].start;
-        // None of the optional fields (the builtin definition reads only
+        // None of the optional fields (the built-in UI reads only
         // `result`, for images).
         futures::executor::block_on(deck.h.call(Method::Uses(DataUses::NONE))).unwrap();
         step(&deck, &mut rx, &mut client, move |e| {
@@ -10268,7 +10268,7 @@ fn parent_of_prefers_the_same_host() {
 mod control;
 
 /// What `$.session.can_abort` said: the open session's abort can run now
-/// (`$.actions.abort`) and a run streams (the default definition's
+/// (`$.actions.abort`) and a run streams (the built-in UI's
 /// condition for its Stop button and keys).
 fn can_abort(d: &Value) -> bool {
     d["actions"]["abort"]["enabled"] == true && d["current"]["streaming"] == true
@@ -10277,7 +10277,7 @@ fn can_abort(d: &Value) -> bool {
 /// `ui render --fixture`'s data (`render_data`, a preview engine without
 /// a transport or a driver) says what the app would allow: the composer,
 /// Stop and New Session are enabled, for a pi session and for a Claude
-/// one taking keyed sends, as the default definition draws them.
+/// one taking keyed sends, as the built-in UI draws them.
 #[test]
 fn a_preview_offers_what_the_app_would() {
     use crate::agent::{Access, AgentId, SessionClass};

@@ -29,11 +29,11 @@ pub struct ContextMenuState {
     /// button's menu on a touch screen, the corner nearest the button.
     pub corner: gpui::Anchor,
     pub entries: Vec<MenuEntry>,
-    /// The template item of the row it belongs to.
+    /// The list item of the row it belongs to.
     pub item: Option<Rc<Value>>,
     /// The highlighted row (pointer or arrow keys).
     pub highlighted: Option<usize>,
-    /// The app's own items, before the definition's `entries` (Download
+    /// The app's own items, before the UI's `entries` (Download
     /// on an image or a file).
     pub commands: Vec<(String, MenuCommand)>,
     /// A searchable menu's filter (what was typed; `None`: not
@@ -45,7 +45,7 @@ pub struct ContextMenuState {
 /// What a menu item does.
 #[derive(Clone)]
 pub enum MenuCommand {
-    /// A definition's action, run with the item's template item.
+    /// A plugin's action, run with the item's list item.
     Action(ActionProp),
     /// Download an image or a file (to ~/Downloads).
     Download(Download),

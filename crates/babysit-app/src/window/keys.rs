@@ -1,5 +1,5 @@
 //! Keys and menus: the app's actions and key bindings, the app menus,
-//! and the keys a definition binds (a button's or textarea's `shortcut`,
+//! and the keys a plugin binds (a button's or textarea's `shortcut`,
 //! a textarea's `keys`, `shortcuts`) with what they run.
 
 use babysit_app_core::ui::path::Scope;
@@ -20,7 +20,7 @@ actions!(
     [
         /// Quit the app (⌘Q).
         Quit,
-        /// File > New Session without a key in the definition: runs
+        /// File > New Session without a key in the UI: runs
         /// `begin_new_session`.
         NewSessionSheet,
         /// babysit > Restart to Update (X.Y.Z)…: runs `apply_update`.
@@ -100,15 +100,15 @@ pub struct RunCommand {
 const BUILTIN_MENUS: &[&str] = &["Babysit", "File", "Session", "Go", "Edit", "View", "Window"];
 
 /// The keys bound to [`BoundKey`] so far (bindings stay for the
-/// app's life; a key a later definition dropped does nothing).
+/// app's life; a key a later layout dropped does nothing).
 #[derive(Default)]
 struct BoundKeys(std::collections::HashSet<String>);
 
 impl Global for BoundKeys {}
 
-/// Binds the keys `definition` binds that are not bound yet. Keys GPUI
+/// Binds the keys of `layout` that are not bound yet. Keys GPUI
 /// Kit's text fields bind too ([`shortcut::TEXT_FIELD_KEYS`]) are bound in
-/// their context as well, so the definition's binding comes first there
+/// their context as well, so the UI's binding comes first there
 /// (and passes a caret key on to the field while it has text, see
 /// [`WindowView::on_bound_key`]).
 pub(super) fn bind_layout_keys(layout: &Node, cx: &mut App) {
@@ -141,8 +141,8 @@ pub(super) fn bind_layout_keys(layout: &Node, cx: &mut App) {
     cx.default_global::<BoundKeys>().0.extend(keys);
 }
 
-/// The key `definition` binds to an action `matches` takes (a button's
-/// `shortcut`, else a `shortcuts` entry), in canonical form: a menu item
+/// The key `layout` or a command binds to an action `matches` takes (a button's
+/// `shortcut`, else a command's), in canonical form: a menu item
 /// runs that key, so the menu shows it and it does what the key does.
 fn action_key(layout: &Node, matches: &dyn Fn(&ActionSpec) -> bool) -> Option<String> {
     let takes = |a: &ActionProp| a.spec().is_some_and(matches);
@@ -164,7 +164,7 @@ fn action_key(layout: &Node, matches: &dyn Fn(&ActionSpec) -> bool) -> Option<St
         .and_then(|k| shortcut::parse(&k).ok())
 }
 
-/// The key of `begin_new_session` (without a host) in `definition`, if it
+/// The key of `begin_new_session` (without a host), if `layout` or a command
 /// binds one: File > New Session runs that key, and shows it.
 pub(super) fn new_session_key(layout: &Node) -> Option<String> {
     action_key(layout, &|a| {
@@ -227,9 +227,9 @@ pub(super) fn set_app_menu_state(state: AppMenuState, layout: &Node, cx: &mut Ap
     set_menus(layout, cx);
 }
 
-/// The app's menus. File > New Session runs the definition's key for
+/// The app's menus. File > New Session runs the UI's key for
 /// `begin_new_session` (and shows it) when it binds one. Binds the
-/// definition's keys first: macOS reads an item's key from the keymap when
+/// commands' keys first: macOS reads an item's key from the keymap when
 /// the menus are set.
 ///
 /// The babysit menu has Check for Updates… (always there; disabled while a
@@ -362,7 +362,7 @@ pub fn set_menus(layout: &Node, cx: &mut App) {
     cx.set_menus(menus);
 }
 
-/// The keys a definition binds, in canonical form (`ui check` rejects
+/// The keys a plugin binds, in canonical form (`ui check` rejects
 /// invalid ones).
 pub(super) fn layout_keys(layout: &Node) -> Vec<String> {
     fn walk(n: &Node, out: &mut Vec<String>) {
@@ -400,10 +400,10 @@ pub(super) const SELECTABLE_TEXT_CONTEXT: &str = "SelectableText";
 /// GPUI Kit's key context of a select (its trigger).
 const SELECT_CONTEXT: &str = "Select";
 
-/// Key bindings of the window itself (keys a definition cannot bind:
+/// Key bindings of the window itself (keys a plugin cannot bind:
 /// see `babysit_app_core::ui::shortcut::RESERVED`). Call after
 /// `gpui_kit::init`: the readline keys here replace GPUI Kit's bindings of
-/// the same keys. The definition's keys are bound by each [`WindowView`].
+/// the same keys. The UI's keys are bound by each [`WindowView`].
 pub fn bind_keys(cx: &mut App) {
     let input = Some(INPUT_CONTEXT);
     cx.bind_keys([
@@ -540,7 +540,7 @@ impl WindowView {
         })
     }
 
-    /// A key the definition binds: runs the focused textarea's `keys`
+    /// A key the UI binds: runs the focused textarea's `keys`
     /// entry (while it is enabled and no menu, preview or sheet is open),
     /// else presses the button, or focuses the textarea, whose `shortcut`
     /// it is while it is shown and enabled, else runs the `shortcuts`

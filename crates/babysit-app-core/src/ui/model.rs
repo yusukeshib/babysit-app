@@ -762,10 +762,9 @@ pub struct CollapsibleProps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<u32>,
     /// The id of the node in the header that toggles the collapsible, with
-    /// the chevron (a button-like label such as a tool's name; not inside a
-    /// `for_each`). Default: the header's leading element (the header, or
+    /// the chevron (a button-like label such as a tool's name). Default: the header's leading element (the header, or
     /// for a `row` or `column` the leading element of its first shown
-    /// child; none when that is a `for_each`).
+    /// child).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle: Option<String>,
     /// The user's toggle is kept per session (by the node's id) in the
@@ -787,9 +786,8 @@ pub struct CollapsibleProps {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VirtualListProps {
-    /// Path to an array (normally `$.current.items`). Each element is rendered
-    /// with the first matching template; elements without one render as raw
-    /// JSON.
+    /// Path to an array (normally `$.current.items`). The component of an
+    /// element's `kind` draws it; an unknown kind shows as raw JSON.
     #[serde(default)]
     pub items: String,
     /// Keep the view scrolled to the end while new items arrive.
@@ -827,8 +825,7 @@ pub enum TextareaVariant {
 /// A text field. Its text is `$.input.<id>`. In a list, each
 /// item has its own field (its `value` sees the `item`), and `$.input.<id>`
 /// in the item's actions (its buttons', its `submit`) is that item's text;
-/// such a textarea takes no `autofocus`, `keys`, `change` or `shortcut`,
-/// and none goes inside a `for_each`.
+/// such a textarea takes no `autofocus`, `keys`, `change` or `shortcut`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextareaProps {
@@ -1021,7 +1018,7 @@ pub struct SheetProps {
 /// the appearance) with its children in a row, then a small round close
 /// button when it has a `dismiss` action. Put it in the root to center it
 /// in the window. Toasts on their own overlap; inside a `toast_stack`
-/// (also in its `for_each`) they stack instead.
+/// they stack instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToastProps {
@@ -1042,8 +1039,8 @@ pub struct ToastProps {
 }
 
 /// Toasts stacked at the top center of its parent, over the content (it
-/// takes no room in the layout): its children (`toast` nodes, or a
-/// `for_each` of one, e.g. over `$.view.toasts`) one under the other, in
+/// takes no room in the layout): its children (`toast` nodes, e.g.
+/// one per entry of `$.view.toasts`) one under the other, in
 /// order.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
