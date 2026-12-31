@@ -24,7 +24,7 @@ use babysit_app_core::ui::data::{
     SettingsData, Shape, SheetsData, TextSizeData, UiData, UpdateCheckData, UpdateCheckStage,
     UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
-use babysit_app_core::ui::{Issue, Severity};
+use babysit_app_core::ui::script::Problem;
 use common::engine_states;
 use serde_json::{Value, json};
 
@@ -104,11 +104,10 @@ fn view_states() -> Vec<ViewData> {
         narrow: false,
         hide_list: false,
     };
-    let issue = Issue {
-        severity: Severity::Error,
-        pointer: "/layout".into(),
+    let problem = Problem {
+        plugin: "names.luau".into(),
+        what: Some("ToolRow".into()),
         message: "missing `id`".into(),
-        expected: Some("a stable string id".into()),
     };
     vec![
         none.clone(),
@@ -122,7 +121,7 @@ fn view_states() -> Vec<ViewData> {
                 })
                 .toast(),
             ],
-            ui: UiData::new(vec![issue]),
+            ui: UiData::new(vec![problem]),
             ..none.clone()
         },
         ViewData {

@@ -74,7 +74,7 @@ impl WindowView {
     /// where the layout hides it (`$.view.hide_list`).
     pub(super) fn drawer_page(&self) -> Option<Node> {
         let mut page = drawer_node(&self.layout)?.clone();
-        page.visible = None;
+        page.visible = true;
         Some(page)
     }
 

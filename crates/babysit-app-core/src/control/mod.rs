@@ -46,7 +46,6 @@ pub fn schema(which: protocol::SchemaKind) -> serde_json::Value {
                 .expect("the actions' schema"),
             "actions": crate::ui::action::engine_catalog(),
         }),
-        SchemaKind::Ui => crate::ui::json_schema(),
     }
 }
 

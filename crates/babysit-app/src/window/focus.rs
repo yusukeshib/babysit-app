@@ -35,11 +35,11 @@ impl WindowView {
         }
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
-        if sheet_shown(&self.layout, scope) {
+        if sheet_shown(&self.layout) {
             return None;
         }
         let mut shown = Vec::new();
-        shown_textareas(&self.layout, scope, &mut shown);
+        shown_textareas(&self.layout, &mut shown);
         let (id, props) = shown.into_iter().find(|(_, p)| p.autofocus)?;
         let disabled = props.is_disabled(scope);
         if disabled {
@@ -78,9 +78,8 @@ impl WindowView {
         // (and the other text fields of the layout): the window holds
         // focus. A control of the sheet that took focus keeps it (the
         // search field of a select's list, in Settings).
-        let scope = Scope::new(&self.data);
         let mut sheets = Vec::new();
-        shown_sheets(&self.layout, scope, &mut sheets);
+        shown_sheets(&self.layout, &mut sheets);
         if sheets.first().is_some_and(|s| sheet_focus(s).is_none()) {
             self.keyless_sheet_shown = true;
             if window.focused(cx).is_none() || self.focused_input(window, cx).is_some() {
@@ -133,17 +132,15 @@ impl WindowView {
         if let Some(shown) = self.item_input_shown(&focused, cx) {
             return !shown;
         }
-        let input = self.input_values(cx);
-        let scope = Scope::new(&self.data).with_input(&input);
         let mut shown = Vec::new();
         // The drawer shows the list the page hides, with its fields
         // (Filter).
         if self.drawer_shown()
             && let Some(list) = self.drawer_page()
         {
-            shown_textareas(&list, scope, &mut shown);
+            shown_textareas(&list, &mut shown);
         }
-        shown_textareas(&self.layout, scope, &mut shown);
+        shown_textareas(&self.layout, &mut shown);
         !shown
             .iter()
             .any(|(id, _)| self.inputs.get(id) == Some(&focused))

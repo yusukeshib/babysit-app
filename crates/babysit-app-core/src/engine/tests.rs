@@ -30,7 +30,7 @@ use crate::transport::{
 use crate::ui::action::{self as ui_action, Resolved};
 use crate::ui::path::Scope;
 use crate::ui::script::Script;
-use crate::ui::{ActionProp, Definition, Node, NodeKind};
+use crate::ui::{ActionProp, Node, NodeKind};
 use crate::update::Update;
 
 const LIST_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/babysit-list-all-hosts.json");
@@ -1031,12 +1031,6 @@ fn writes_of(fake: &Fake, ty: &str) -> Vec<Value> {
     })
 }
 
-fn builtin() -> Definition {
-    crate::ui::check(crate::ui::DEFAULT_DEFINITION)
-        .definition
-        .expect("valid built-in definition")
-}
-
 fn find_node<'a>(n: &'a Node, id: &str) -> Option<&'a Node> {
     if n.id == id {
         return Some(n);
@@ -1056,7 +1050,7 @@ fn window(data: &Value) -> Rc<Node> {
     })
 }
 
-/// Evaluates a `disabled` condition of the built-in layout against `data`.
+/// Whether a node of the built-in window is disabled with `data`.
 fn disabled(data: &Value, id: &str) -> bool {
     let window = window(data);
     let node = find_node(&window, id).unwrap_or_else(|| panic!("no node {id}"));
@@ -1072,15 +1066,15 @@ fn disabled(data: &Value, id: &str) -> bool {
 /// condition and its ancestors' hold, and none of them is `hidden`. One not
 /// in the tree is not shown.
 fn shown(data: &Value, id: &str) -> bool {
-    fn walk(n: &Node, id: &str, scope: Scope<'_>) -> Option<bool> {
-        let visible = n.shown_in(scope);
+    fn walk(n: &Node, id: &str) -> Option<bool> {
+        let visible = n.shown();
         if n.id == id {
             return Some(visible);
         }
-        let found = n.children.iter().find_map(|c| walk(c, id, scope))?;
+        let found = n.children.iter().find_map(|c| walk(c, id))?;
         Some(visible && found)
     }
-    walk(&window(data), id, Scope::new(data)).unwrap_or(false)
+    walk(&window(data), id).unwrap_or(false)
 }
 
 /// The composer of a deck session shows while it runs (disabled while not
@@ -4023,10 +4017,10 @@ fn patches_equal_the_full_diff_on_recorded_sessions() {
         assert_eq!(items[0]["kind"], "earlier", "{name}");
         assert!(items.iter().all(|i| i.get("result").is_none()));
         assert!(sessions(&d).iter().all(|r| r.get("raw").is_none()));
-        // The builtin definition's fields, then every field again: every
+        // No optional field, then every field again: every
         // row is built again.
         step(&deck, &mut rx, &mut client, |e| {
-            e.clients.insert(0, builtin().uses);
+            e.clients.insert(0, DataUses::NONE);
         });
         step(&deck, &mut rx, &mut client, |e| {
             e.clients.insert(0, DataUses::ALL);

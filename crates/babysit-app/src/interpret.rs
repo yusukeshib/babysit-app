@@ -9,13 +9,13 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use babysit_app_core::ui::path::{self, Scope};
+use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::script;
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, CollapsibleProps, ContainerProps, Direction, Edge, Justify,
     Mark, MenuButtonProps, Node, NodeKind, PressStyle, Resizable, ResizeEdge, SelectProps,
-    SheetProps, Surface, Symbol, Template, TextStyle, TextareaVariant, Tint, ToastProps,
-    ToastStackProps, markdown, select_template,
+    SheetProps, Surface, Symbol, TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps,
+    markdown, select_option,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
@@ -58,7 +58,6 @@ pub struct Env {
     /// by element id (see [`crate::deck`]'s item inputs).
     pub item_inputs: Rc<HashMap<String, Entity<TextareaState>>>,
     pub selects: Rc<HashMap<String, Entity<OptionSelect>>>,
-    pub templates: Rc<Vec<Template>>,
     pub lists: Rc<HashMap<String, ListSnapshot>>,
     /// Collapsibles the user toggled: element id → open.
     pub expanded: Rc<HashMap<SharedString, bool>>,
@@ -191,13 +190,6 @@ impl Env {
             Some(i) => s.with_item(i),
             None => s,
         }
-    }
-    pub(crate) fn text(&self, template: &str) -> String {
-        path::interpolate(template, self.scope())
-    }
-    pub(crate) fn condition(&self, cond: &Option<String>) -> bool {
-        cond.as_ref()
-            .is_some_and(|c| path::condition(c, self.scope()))
     }
     pub(crate) fn element_id(&self, id: &str) -> SharedString {
         format!("{}{}", self.prefix, id).into()
@@ -457,7 +449,7 @@ fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
     if let Some(v) = props.padding_y {
         d = d.py(px(v));
     }
-    let fill = env.condition(&props.fill);
+    let fill = props.fill;
     if props.grow || fill {
         d = d.flex_1().min_h_0().min_w_0();
     }
@@ -503,7 +495,7 @@ fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
     }
     // Laid out, not painted: GPUI paints nothing of a hidden element and
     // registers none of its listeners.
-    if env.condition(&props.hidden) {
+    if props.hidden {
         d = d.invisible();
     }
     if props.overlay {
@@ -593,7 +585,7 @@ fn container_node(
 ) -> AnyElement {
     let mut d = container(base, props, env, cx);
     let mut handle = None;
-    let fill = env.condition(&props.fill);
+    let fill = props.fill;
     if let (Some(limits), Some(default), false) = (props.resizable, props.width, fill) {
         // The user's width stays saved; a narrower window narrows the
         // container only while it is that narrow.
@@ -728,58 +720,23 @@ impl IntoStateful for Stateful<Div> {
     }
 }
 
-/// Whether `node` is shown (its `visible` condition holds, if any).
-pub(crate) fn shown(node: &Node, env: &Env) -> bool {
-    node.visible
-        .as_ref()
-        .is_none_or(|cond| path::condition(cond, env.scope()))
-}
-
-/// The visible children (hidden ones take no space, not even a gap); a
-/// `for_each` child gives its elements' children in its place.
+/// The visible children (hidden ones take no space, not even a gap).
 fn children(node: &Node, env: &Env, cx: &App) -> Vec<AnyElement> {
     node.children
         .iter()
         .filter(|c| shown_or_recorded(c, env, cx))
-        .flat_map(|c| placed(c, env, cx))
+        .map(|c| render_node(c, env, cx))
         .collect()
 }
 
-/// [`shown`]; while a `view` with hidden nodes is recorded, a hidden
+/// Whether `node` is shown; while a `view` with hidden nodes is recorded, a hidden
 /// node is recorded as such.
 fn shown_or_recorded(node: &Node, env: &Env, cx: &App) -> bool {
-    let s = shown(node, env);
+    let s = node.visible;
     if !s && let Some(rec) = &env.record {
         rec.hidden(node, env, cx);
     }
     s
-}
-
-/// A shown node as children of its parent: itself, or for a `for_each`
-/// its children once per element.
-fn placed(node: &Node, env: &Env, cx: &App) -> Vec<AnyElement> {
-    match &node.kind {
-        NodeKind::ForEach(p) => for_each(node, &p.items, env, cx),
-        _ => vec![render_node(node, env, cx)],
-    }
-}
-
-/// The children of a `for_each` once per element of `items`, each with the
-/// element as `item` and ids made unique by its index.
-fn for_each(node: &Node, items: &str, env: &Env, cx: &App) -> Vec<AnyElement> {
-    let Some(elements) = path::eval(items, env.scope()).as_array().cloned() else {
-        return Vec::new();
-    };
-    elements
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, element)| {
-            let mut each = env.clone();
-            each.prefix = format!("{}{}-{i}-", env.prefix, node.id).into();
-            each.item = Some(Rc::new(element));
-            children(node, &each, cx)
-        })
-        .collect()
 }
 
 pub(crate) fn pretty_json(v: &Value, max_lines: Option<u32>) -> String {
@@ -1483,7 +1440,7 @@ impl TextLink {
         let url = p
             .url
             .as_deref()
-            .map(|u| env.text(u))
+            .map(|u| u.to_owned())
             .filter(|u| !u.is_empty());
         match url {
             Some(u) => Some(Self::Url(u)),
@@ -1739,7 +1696,7 @@ fn popup_row(
         .and_then(|chosen| {
             let options = p.options.eval(env.scope()).as_array()?;
             options.iter().find_map(|o| {
-                let (value, label) = p.option(o, env.scope());
+                let (value, label) = select_option(o);
                 (value == *chosen).then_some(label)
             })
         })
@@ -1826,7 +1783,7 @@ fn popup_row(
 /// the one a row's context menu is, so both look the same.
 fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElement {
     let pal = Palette::global(cx);
-    let active = env.condition(&p.active);
+    let active = p.active;
     let color = if active { pal.accent } else { pal.secondary };
     let touch = env.touch;
     let b = if let Some(text) = &p.text {
@@ -1855,7 +1812,7 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
                 env.text_color(style, None, cx)
             })
             .hover(move |s| s.bg(pal.hover))
-            .child(div().min_w_0().truncate().child(env.text(text)));
+            .child(div().min_w_0().truncate().child(text.to_owned()));
         if style == TextStyle::Numeric {
             b = b.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
         }
@@ -1863,7 +1820,7 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             b = b.py(px(6.));
         }
         if let Some(t) = p.tooltip.as_ref().filter(|_| !touch) {
-            let t = env.text(t);
+            let t = t.to_owned();
             b = b.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx));
         }
         b
@@ -1898,7 +1855,7 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             b = b.child(icon_el(icon, color, 14.));
         }
         if let Some(t) = &p.tooltip {
-            let t = env.text(t);
+            let t = t.to_owned();
             b = b.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx));
         }
         b
@@ -2480,7 +2437,7 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
     }
     if env.in_toast_stack {
         // Its timer pauses while the pointer is on it.
-        let key = p.key.as_ref().map(|k| env.text(k));
+        let key = p.key.as_ref().map(|k| k.to_owned());
         if let (Some(key), Some(view)) = (key, env.view.clone()) {
             pill = pill.on_hover(move |hovered: &bool, _window: &mut Window, cx: &mut App| {
                 let _ = view.update(cx, |v, cx| v.set_toast_hovered(&key, *hovered, cx));
@@ -2519,7 +2476,7 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
 }
 
 fn draw_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
-    if !shown(node, env) {
+    if !node.visible {
         return div().into_any_element();
     }
     // A collapsible's toggle target: drawn as a button (its content not,
@@ -2533,7 +2490,7 @@ fn draw_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
         let mut inner = env.clone();
         inner.toggle = None;
         let el = render_shown(node, &inner, cx);
-        return toggle.label(el, grows(node, env), env);
+        return toggle.label(el, grows(node), env);
     }
     render_shown(node, env, cx)
 }
@@ -2556,13 +2513,13 @@ pub(crate) fn collapsible_open(node: &Node, p: &CollapsibleProps, env: &Env) -> 
         // default (an edit's diff): on a touch screen every block in a
         // list starts closed and opens on a tap. One in the layout (the
         // running children, closed on a touch screen too) follows `open`.
-        .unwrap_or_else(|| !(env.touch && env.list_item.is_some()) && env.condition(&p.open))
+        .unwrap_or_else(|| !(env.touch && env.list_item.is_some()) && p.open == Some(true))
 }
 
 /// Whether `node` takes the remaining room of its row or column.
-fn grows(node: &Node, env: &Env) -> bool {
+fn grows(node: &Node) -> bool {
     match &node.kind {
-        NodeKind::Row(p) | NodeKind::Column(p) => p.grow || env.condition(&p.fill),
+        NodeKind::Row(p) | NodeKind::Column(p) => p.grow || p.fill,
         NodeKind::Text(p) => p.grow,
         NodeKind::Spans(p) => p.grow,
         _ => false,
@@ -2591,13 +2548,9 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
         NodeKind::ToastStack(p) => toast_stack(node, p, env, cx),
         NodeKind::Pressable(p) => {
             let style = p.style.unwrap_or(PressStyle::Row);
-            let selected = env.condition(&p.selected);
-            let dimmed = env.condition(&p.dimmed);
-            let levels = p
-                .level
-                .as_ref()
-                .and_then(|l| l.eval(env.scope()).as_u64())
-                .map_or(1., |l| 1. + l as f32);
+            let selected = p.selected;
+            let dimmed = p.dimmed;
+            let levels = p.level.map_or(1., |l| 1. + l as f32);
             let mut d = match p.direction {
                 Some(Direction::Column) => div().flex().flex_col(),
                 Some(Direction::Row) | None => div().flex().flex_row().items_center(),
@@ -2759,7 +2712,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
         }
         NodeKind::Text(p) => text_with(
             env.element_id(&format!("{}-text", node.id)),
-            env.text(&p.text),
+            p.text.clone(),
             p.style.unwrap_or(TextStyle::Body),
             p.tint,
             p.italic,
@@ -2768,11 +2721,11 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             TextLink::of(p, env),
             p.file
                 .as_deref()
-                .map(|f| env.text(f))
+                .map(|f| f.to_owned())
                 .filter(|f| !f.trim().is_empty()),
             p.language
                 .as_deref()
-                .map(|l| env.text(l))
+                .map(|l| l.to_owned())
                 .filter(|l| !l.trim().is_empty()),
             &p.marks,
             env,
@@ -2787,7 +2740,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             let symbol = p
                 .value
                 .as_deref()
-                .and_then(|v| Symbol::from_name(env.text(v).trim()))
+                .and_then(|v| Symbol::from_name(v.to_owned().trim()))
                 .unwrap_or(p.symbol);
             if symbol == Symbol::Spinner {
                 // Turning, as an activity indicator does.
@@ -2837,7 +2790,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             }
         }
         NodeKind::Progress(p) => {
-            let value = p.value.eval(env.scope()).as_f64();
+            let value = p.value;
             let bar = gpui_kit::component::progress::Progress::new(env.element_id(&node.id))
                 .color(pal.accent)
                 .loading(value.is_none())
@@ -2851,7 +2804,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .into_any_element()
         }
         NodeKind::Markdown(p) => {
-            let text = markdown_source(env.text(&p.text), p.breaks);
+            let text = markdown_source(p.text.clone(), p.breaks);
             // Replies are text to read: the `body` role, as the user's
             // messages and thinking.
             let (size, _, _) = text_metrics(TextStyle::Body);
@@ -2895,7 +2848,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             let key = env.element_id(&node.id);
             let remember = (p.remember && env.list_item.is_none()).then(|| node.id.clone());
             let open = collapsible_open(node, p, env);
-            let target = node.toggle_target(env.scope()).map(|n| n.pointer.clone());
+            let target = node.toggle_target().map(|n| n.pointer.clone());
             // The toggle reaches the header alone (not the body, nor a
             // collapsible's header this one is in).
             let mut inner = env.clone();
@@ -2924,7 +2877,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     kids.enumerate()
                         .filter(|(i, _)| (*i < preview) != open)
                         .filter(|(_, c)| shown_or_recorded(c, env, cx))
-                        .flat_map(|(_, c)| placed(c, env, cx))
+                        .map(|(_, c)| render_node(c, env, cx))
                         .collect()
                 },
                 env,
@@ -3039,9 +2992,9 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
         NodeKind::Button(p) => {
             let b = button(
                 env.element_id(&node.id),
-                p.label.as_deref().map(|l| env.text(l)),
+                p.label.as_deref().map(|l| l.to_owned()),
                 p.icon,
-                p.tooltip.as_deref().map(|t| env.text(t)),
+                p.tooltip.as_deref().map(|t| t.to_owned()),
                 p.variant.unwrap_or(ButtonVariant::Bordered),
                 p.is_disabled(env.scope()),
                 env.on_action(&p.action),
@@ -3096,14 +3049,13 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 env.prefix = format!("{list_id}-{}-", item_key(item)).into();
                 env.item = Some(Rc::new(item.clone()));
                 env.list_item = Some((list_id.clone(), ix));
-                let template = select_template(&env.templates, item, env.scope());
-                let body = match (template, row_component(item)) {
-                    (None, Some(component)) => match scripted(component, &env) {
+                let body = match row_component(item) {
+                    Some(component) => match scripted(component, &env) {
                         // A hidden item takes no space, not even the gap.
-                        Some(node) if !shown(&node, &env) => return div().into_any_element(),
+                        Some(node) if !node.visible => return div().into_any_element(),
                         Some(node) => {
                             let mut fields = Vec::new();
-                            crate::window::layout::shown_textareas(&node, env.scope(), &mut fields);
+                            crate::window::layout::shown_textareas(&node, &mut fields);
                             if !fields.is_empty()
                                 && let Some(view) = &env.view
                                 && let Ok(states) = view.update(cx, |v, cx| {
@@ -3117,10 +3069,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         }
                         None => untemplated(item, &env, cx),
                     },
-                    // A hidden item takes no space, not even the gap.
-                    (Some(t), _) if !shown(&t.layout, &env) => return div().into_any_element(),
-                    (Some(t), _) => render_node(&t.layout, &env, cx),
-                    (None, None) => match env.record.clone() {
+                    None => match env.record.clone() {
                         Some(rec) => rec.untemplated(item, &env, untemplated(item, &env, cx)),
                         None => untemplated(item, &env, cx),
                     },
@@ -3154,13 +3103,6 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             }
             d.into_any_element()
         }
-        // In place in its parent (see `children`); alone (e.g. a template's
-        // root), its elements in a column.
-        NodeKind::ForEach(p) => div()
-            .flex()
-            .flex_col()
-            .children(for_each(node, &p.items, env, cx))
-            .into_any_element(),
         // Its tree is in its place by now.
         NodeKind::SessionView(p) => match env.panes.get(&node.id) {
             Some(pane) => div()
@@ -3176,7 +3118,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             None => unsupported("session_view", &p.session, cx),
         },
         NodeKind::Component(_) => unsupported("component", "not drawn", cx),
-        NodeKind::Unsupported { type_name, reason } => unsupported(type_name, reason, cx),
+        NodeKind::Failed(name) => unsupported(name, "it failed", cx),
     }
 }
 

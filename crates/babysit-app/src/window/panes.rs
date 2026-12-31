@@ -119,10 +119,9 @@ impl WindowView {
                 session: session.clone(),
             };
             let engine = self.engine.as_ref().map(|e| e.client());
-            let definition = (*self.definition).clone();
             let draft = self.drafts.remove(&session);
             let view = cx.new(|cx| {
-                let mut v = WindowView::build(definition, engine, Some(pane), window, cx);
+                let mut v = WindowView::build(engine, Some(pane), window, cx);
                 v.drafts.extend(draft.map(|d| (session, d)));
                 v.connect_pane(window, cx);
                 v

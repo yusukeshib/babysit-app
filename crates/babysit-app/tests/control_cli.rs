@@ -372,10 +372,11 @@ fn actions_list_and_say_what_can_run() {
 #[test]
 fn schemas_come_from_the_app_or_this_executable() {
     let app = App::new("schema");
-    let ui = app.run(&["schema"]);
-    assert_eq!(code(&ui), 0);
-    assert_eq!(app.run(&["schema", "--ui"]).stdout, ui.stdout);
-    assert!(parse(&ui.stdout)["x-actions"].is_object());
+    let plain = app.run(&["schema"]);
+    assert_eq!(code(&plain), 0);
+    assert_eq!(app.run(&["schema", "--data"]).stdout, plain.stdout);
+    let types = app.run(&["ui", "types"]);
+    assert!(text(&types.stdout).contains("export type Ui = {"));
     for which in ["--data", "--actions"] {
         let online = app.json(&["schema", which]);
         let offline = app.json(&["schema", which, "--offline"]);

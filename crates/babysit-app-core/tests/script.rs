@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use babysit_app_core::agent::AgentId;
 use babysit_app_core::framing::Framer;
 use babysit_app_core::transcript::Transcript;
-use babysit_app_core::ui::path::{self, Scope, interpolate};
+use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::script::{Acts, Plugin, Script, read_plugins};
 use babysit_app_core::ui::{
     self, ActionProp, ActionSpec, Bound, DataUses, MenuEntry, Node, NodeKind, Symbol, Tint,
@@ -50,33 +50,18 @@ fn items(file: &Path) -> Vec<Rc<Value>> {
 }
 
 /// The entries a menu shows.
-fn menu(entries: &[MenuEntry], scope: Scope<'_>, out: &mut Vec<String>) {
+fn menu(entries: &[MenuEntry], out: &mut Vec<String>) {
     for e in entries {
-        if let Some(list) = &e.for_each {
-            let one = MenuEntry {
-                for_each: None,
-                ..e.clone()
-            };
-            for v in path::eval(list, scope).as_array().into_iter().flatten() {
-                menu(std::slice::from_ref(&one), scope.with_item(v), out);
-            }
+        if e.visible == Some(false) {
             continue;
         }
-        if e.visible
-            .as_ref()
-            .is_some_and(|c| !path::condition(c, scope))
-        {
-            continue;
-        }
-        let text = |s: &Option<String>| s.as_ref().map(|s| interpolate(s, scope));
+        let text = |s: &Option<String>| s.clone();
         out.push(format!(
             "entry {:?} {:?} {} checked={} acts={}",
             text(&e.label),
             text(&e.header),
             e.separator,
-            e.checked
-                .as_ref()
-                .is_some_and(|c| path::condition(c, scope)),
+            e.checked == Some(true),
             e.action.is_some(),
         ));
     }
@@ -84,17 +69,18 @@ fn menu(entries: &[MenuEntry], scope: Scope<'_>, out: &mut Vec<String>) {
 
 /// What each leaf shown says, and how.
 fn leaves(n: &Node, scope: Scope<'_>, out: &mut Vec<String>) {
-    if !n.shown_in(scope) {
+    if !n.shown() {
         return;
     }
-    let text = |s: &Option<String>| {
-        s.as_ref()
-            .map(|s| interpolate(s, scope))
-            .unwrap_or_default()
-    };
+    let text = |s: &Option<String>| s.as_ref().cloned().unwrap_or_default();
     match &n.kind {
         NodeKind::Text(p) => {
-            let shown = interpolate(&p.text, scope);
+            // A record's key order depends on how serde_json was built.
+            let record = p.text.starts_with("{\"");
+            let shown = match record {
+                true => "a record".to_owned(),
+                false => p.text.clone(),
+            };
             out.push(format!(
                 "text {:?} {:?} trunc={} file={:?} lang={:?} {shown:?}",
                 p.style,
@@ -106,11 +92,7 @@ fn leaves(n: &Node, scope: Scope<'_>, out: &mut Vec<String>) {
         }
         NodeKind::Icon(p) => out.push(format!("icon {} {:?}", text(&p.value), p.tint)),
         NodeKind::Spans(p) => out.push(format!("spans {:?}", p.value)),
-        NodeKind::Markdown(p) => out.push(format!(
-            "markdown {} {:?}",
-            p.breaks,
-            interpolate(&p.text, scope)
-        )),
+        NodeKind::Markdown(p) => out.push(format!("markdown {} {:?}", p.breaks, p.text)),
         NodeKind::RawJson(p) => out.push(format!("raw_json {:?} {:?}", p.value, p.max_lines)),
         NodeKind::Button(p) => out.push(format!(
             "button {:?} {:?} {}",
@@ -127,49 +109,24 @@ fn leaves(n: &Node, scope: Scope<'_>, out: &mut Vec<String>) {
         )),
         NodeKind::Images(p) => out.push(format!("images {:?}", p.value)),
         NodeKind::Pressable(p) => {
-            let on = |c: &Option<String>| c.as_ref().is_some_and(|c| path::condition(c, scope));
             out.push(format!(
                 "pressable {:?} selected={} dimmed={} level={:?} {:?} drag={:?} drop={:?}",
                 p.style,
-                on(&p.selected),
-                on(&p.dimmed),
-                p.level
-                    .as_ref()
-                    .map(|l| l.eval(scope))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
+                p.selected,
+                p.dimmed,
+                p.level.unwrap_or(0),
                 (p.gap, p.padding_x, p.indent),
                 p.drag,
                 p.drop.iter().map(|d| &d.accepts).collect::<Vec<_>>(),
             ));
-            menu(p.context_menu.as_deref().unwrap_or_default(), scope, out);
+            menu(p.context_menu.as_deref().unwrap_or_default(), out);
         }
         _ => {}
     }
     // A container takes room (its gaps) for each child shown, also one that
     // is empty.
-    // A `for_each` is its children, once per element.
-    if let NodeKind::ForEach(p) = &n.kind {
-        for v in path::eval(&p.items, scope).as_array().into_iter().flatten() {
-            n.children
-                .iter()
-                .for_each(|c| leaves(c, scope.with_item(v), out));
-        }
-        return;
-    }
     if !n.children.is_empty() || matches!(n.kind, NodeKind::Column(_) | NodeKind::Row(_)) {
-        let shown: usize = n
-            .children
-            .iter()
-            .filter(|c| c.shown_in(scope))
-            .map(|c| match &c.kind {
-                NodeKind::ForEach(p) => {
-                    let of = path::eval(&p.items, scope).as_array().map_or(0, Vec::len);
-                    of * c.children.len()
-                }
-                _ => 1,
-            })
-            .sum();
+        let shown = n.children.iter().filter(|c| c.shown()).count();
         // One child alone: a wrapper, which changes nothing.
         let bare = shown == 0 && matches!(n.kind, NodeKind::Pressable(_));
         if shown != 1 && !bare {
@@ -179,16 +136,6 @@ fn leaves(n: &Node, scope: Scope<'_>, out: &mut Vec<String>) {
     for c in &n.children {
         leaves(c, scope, out);
     }
-}
-
-fn json_template(kind: &str) -> Option<Node> {
-    ui::check(include_str!("fixtures/rows.json"))
-        .definition
-        .unwrap()
-        .templates
-        .into_iter()
-        .find(|t| t.matcher.kind == kind)
-        .map(|t| t.layout)
 }
 
 const ROWS: &[(&str, &str)] = &[
@@ -275,79 +222,10 @@ fn made_items() -> Vec<Rc<Value>> {
     all.into_iter().map(Rc::new).collect()
 }
 
-/// `App` with states written by the engine tests (`DUMP_STATES=DIR`), against
-/// the JSON layout it was written from (`OLD_LAYOUT=FILE`).
 #[test]
-#[ignore = "needs recorded states"]
-fn the_window_shows_what_the_json_layout_showed() {
-    let old = std::fs::read_to_string(std::env::var("OLD_LAYOUT").unwrap()).unwrap();
-    let old = ui::check(&old).definition.unwrap().layout;
+fn the_rows_show_what_they_showed() {
     let script = Script::builtin();
-    let (mut n, mut failed) = (0, Vec::new());
-    for f in std::fs::read_dir(std::env::var("STATES").unwrap()).unwrap() {
-        let f = f.unwrap().path();
-        let state: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
-        for (compact, touch) in [(false, false), (true, false), (true, true), (false, true)] {
-            let mut d = state.clone();
-            d["view"] = json!({"compact": compact, "narrow": compact, "touch": touch, "hide_list": false,
-                "ui": {"errors": []},
-                "toasts": [{"key": "t", "success": true, "title": "T", "secondary_detail": "d"},
-                    {"key": "u", "error": true, "title": "U", "error_detail": "e", "has_bar": true,
-                     "fraction": 0.5, "percent_text": "50%", "restart": true}]});
-            d["app"]["sheets"] = json!({
-                "rename": {"host": "local", "id": "s", "label": "L", "title": "t"},
-                "rename_host": {"host": "local", "label": "L", "name": "n", "custom_label": "c"},
-                "section": {"new": true, "section": "s1", "name": "One", "host": "", "id": ""},
-                "new_session": {"host": "local", "hosts": [{"host": "local", "label": "Mac"}],
-                    "agents": [{"agent": "pi", "label": "pi"}]},
-                "settings": {"text_size": {"normal": false, "smaller": true, "larger": false, "text": "110%"},
-                    "fonts": [{"family": "f", "label": "F"}], "ui_font": "f", "mono_font": "f"},
-            });
-            d["hidden_hosts"] =
-                json!([{"host": "h", "label": "H", "name": "h", "custom_label": "H"}]);
-            d["deck"]["confirm_stop"] = json!({"host": "local", "id": "s", "label": "L",
-                "host_label": "Mac", "kind": "pi", "owned_elsewhere": compact});
-            let d = Rc::new(d);
-            let input =
-                Rc::new(json!({"input": if touch { "x" } else { "" }, "new-host": "local"}));
-            let mut with_input = (*d).clone();
-            with_input["input"] = (*input).clone();
-            script.set_input(&input);
-            let says = |n: &Node| {
-                let mut out = Vec::new();
-                leaves(n, Scope::new(&with_input), &mut out);
-                out.retain(|l| !l.starts_with("container"));
-                out
-            };
-            let drawn = script
-                .draw("App", "app", &Rc::new(Value::Null), &d)
-                .unwrap();
-            let (want, got) = (says(&old), says(&drawn));
-            n += 1;
-            if want != got {
-                let at = want.iter().zip(&got).take_while(|(a, b)| a == b).count();
-                failed.push(format!(
-                    "{} {compact} {touch}\n want {:#?}\n got {:#?}",
-                    f.display(),
-                    &want[at..want.len().min(at + 5)],
-                    &got[at..got.len().min(at + 5)]
-                ));
-            }
-        }
-    }
-    assert_eq!(script.problems(), []);
-    println!("{n} compared, {} differ", failed.len());
-    for f in failed.iter().take(6) {
-        println!("{f}");
-    }
-    assert!(failed.is_empty());
-}
-
-#[test]
-fn the_luau_rows_show_what_the_json_templates_showed() {
-    let script = Script::builtin();
-    let mut seen = std::collections::BTreeMap::new();
-    let mut failed = Vec::new();
+    let mut got = String::new();
     let mut all = made_items();
     all.extend(fixtures().iter().flat_map(|f| items(f)));
     for (i, item) in all.iter().enumerate() {
@@ -355,33 +233,28 @@ fn the_luau_rows_show_what_the_json_templates_showed() {
         let Some((_, component)) = ROWS.iter().find(|(k, _)| *k == kind) else {
             continue;
         };
-        let template = json_template(kind).unwrap();
-        for (narrow, touch) in [(false, false), (true, false), (true, true)] {
+        for (narrow, touch) in [(false, false), (true, true)] {
             let data = Rc::new(json!({
                 "view": {"narrow": narrow, "touch": touch},
                 "session": {"writable": !narrow, "read_only": narrow && touch},
                 "actions": {"answer_dialog": {"enabled": i % 2 == 0}},
             }));
-            let mut want = Vec::new();
-            leaves(&template, Scope::new(&data).with_item(item), &mut want);
             let drawn = script.draw(component, &i.to_string(), item, &data).unwrap();
-            let mut got = Vec::new();
-            leaves(&drawn, Scope::new(&data).with_item(item), &mut got);
-            *seen.entry(kind.to_owned()).or_insert(0) += 1;
-            if want != got {
-                failed.push(format!("{item}\n want {want:#?}\n got {got:#?}"));
-            }
+            let mut out = Vec::new();
+            leaves(&drawn, Scope::new(&data).with_item(item), &mut out);
+            got += &format!("# {i} {kind} narrow={narrow}\n{}\n", out.join("\n"));
         }
     }
-    println!("rows compared: {seen:?}");
-    assert_eq!(seen.len(), ROWS.len());
     assert_eq!(script.problems(), []);
-    assert!(
-        failed.is_empty(),
-        "{} differ, first:\n{}",
-        failed.len(),
-        failed[0]
-    );
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rows.txt");
+    if std::env::var_os("BABYSIT_APP_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&file, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(&file).unwrap();
+    for (n, (want, got)) in want.lines().zip(got.lines()).enumerate() {
+        assert_eq!(want, got, "line {} of {}", n + 1, file.display());
+    }
+    assert_eq!(want.len(), got.len());
 }
 
 fn item() -> Rc<Value> {
@@ -741,7 +614,6 @@ fn measure() {
         Err(_) => fixtures(),
     };
     let items: Vec<Rc<Value>> = files.iter().flat_map(|f| tools(f)).collect();
-    let template = json_template("tool").unwrap();
     let data = Rc::new(json!({"view": {"narrow": false, "touch": false}}));
     let script = Script::builtin();
     let report = |what: &str, mut t: Vec<Duration>| {
@@ -764,18 +636,12 @@ fn measure() {
         .map(|_| time(&mut || drop(Script::builtin())))
         .collect();
     report("load", load);
-    let mut walk = Vec::new();
     let mut clone = Vec::new();
     let mut first = Vec::new();
     let mut hit = Vec::new();
     let mut slow = Vec::new();
     for (i, item) in items.iter().enumerate() {
         clone.push(time(&mut || drop(std::hint::black_box((**item).clone()))));
-        walk.push(time(&mut || {
-            let mut out = Vec::new();
-            leaves(&template, Scope::new(&data).with_item(item), &mut out);
-            std::hint::black_box(out);
-        }));
         let key = i.to_string();
         let mut draw = || {
             let own = Rc::new((**item).clone());
@@ -793,7 +659,6 @@ fn measure() {
         hit.push(time(&mut draw));
     }
     report("item clone (the app does it now)", clone);
-    report("JSON template, texts evaluated", walk);
     report("Luau, run (with item clone)", first);
     report("Luau, kept (with item clone)", hit);
     slow.sort_by_key(|x| std::cmp::Reverse(x.0));
@@ -833,9 +698,7 @@ fn data_props_are_live_paths_or_values() {
     let ids: Vec<&str> = node.children.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["t", "p", "r", "s", "m", "i", "l"]);
     let kind = |i: usize| &node.children[i].kind;
-    assert!(
-        matches!(kind(1), NodeKind::Progress(p) if p.value == Bound::Value { value: json!(0.5) })
-    );
+    assert!(matches!(kind(1), NodeKind::Progress(p) if p.value == Some(0.5)));
     assert!(matches!(kind(2), NodeKind::RawJson(p) if p.value == Bound::Path("item.sub".into())));
     let NodeKind::Select(s) = kind(3) else {
         panic!()
@@ -846,9 +709,8 @@ fn data_props_are_live_paths_or_values() {
             value: json!([{"value": "a", "label": "A"}, {"value": "b"}])
         }
     );
-    let scope = Scope::new(&data);
     assert_eq!(
-        s.option(&json!({"value": "b"}), scope),
+        ui::select_option(&json!({"value": "b"})),
         ("b".into(), "b".into())
     );
     let Some(ActionProp::Handler(id)) = s.change else {
@@ -860,11 +722,8 @@ fn data_props_are_live_paths_or_values() {
         panic!()
     };
     assert_eq!(m.items.len(), 1);
-    assert_eq!(
-        path::interpolate(m.items[0].label.as_ref().unwrap(), scope),
-        "{{ x }}"
-    );
-    assert!(path::condition(m.items[0].checked.as_ref().unwrap(), scope));
+    assert_eq!(m.items[0].label.as_deref(), Some("{{ x }}"));
+    assert_eq!(m.items[0].checked, Some(true));
     assert!(matches!(kind(6), NodeKind::VirtualList(p) if p.items == "$.sessions"));
     // Typing draws it again.
     script.set_input(&Rc::new(json!({"field": "more"})));

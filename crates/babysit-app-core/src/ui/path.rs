@@ -1,16 +1,12 @@
-//! Bindings: a small path language over the app data model and `{{ path }}`
-//! string interpolation. No general expressions.
+//! Paths into the app data model: `$.current.items` (or `item.x`, in the
+//! list item a component draws), as nodes keep them for data they show
+//! live ([`super::model::Bound`]). Missing values are `null`.
 //!
 //! ```text
-//! path      := root segment*
-//! root      := "$" | "item"
-//! segment   := "." name | "[" digits "]"
-//! condition := "!"? path
+//! path    := root segment*
+//! root    := "$" | "item"
+//! segment := "." name | "[" digits "]"
 //! ```
-//!
-//! `$` is the app data model (see [`super::DataModel`]); `item` is the
-//! transcript item a template is rendering. Missing values evaluate to
-//! `null`.
 
 use serde_json::Value;
 
@@ -40,8 +36,6 @@ pub struct Scope<'a> {
     /// Overrides `$.input` (the live input values), so callers need not
     /// copy the whole data model to add them.
     pub input: Option<&'a Value>,
-    /// `$.drag`: the item dropped, while a `drop` action runs.
-    pub drag: Option<&'a Value>,
 }
 
 impl<'a> Scope<'a> {
@@ -50,13 +44,6 @@ impl<'a> Scope<'a> {
             data,
             item: None,
             input: None,
-            drag: None,
-        }
-    }
-    pub fn with_drag(self, drag: &'a Value) -> Self {
-        Self {
-            drag: Some(drag),
-            ..self
         }
     }
     pub fn with_input(self, input: &'a Value) -> Self {
@@ -122,14 +109,10 @@ impl Path {
     pub fn eval<'a>(&self, scope: Scope<'a>) -> &'a Value {
         let mut segments = self.segments.as_slice();
         let mut v = match self.root {
-            Root::Data => match (scope.input, scope.drag, segments.first()) {
-                (Some(input), _, Some(Segment::Key(k))) if k == "input" => {
+            Root::Data => match (scope.input, segments.first()) {
+                (Some(input), Some(Segment::Key(k))) if k == "input" => {
                     segments = &segments[1..];
                     input
-                }
-                (_, Some(drag), Some(Segment::Key(k))) if k == "drag" => {
-                    segments = &segments[1..];
-                    drag
                 }
                 _ => scope.data,
             },
@@ -167,115 +150,6 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
-/// Starts a string that is shown as it is, whatever is in it: what a script
-/// made (a definition's strings are templates).
-pub const LITERAL: char = '\u{1}';
-
-/// Conditions that always or never hold.
-pub const ALWAYS: &str = "\u{1}1";
-pub const NEVER: &str = "\u{1}0";
-
-/// `s` as a string that is shown as it is.
-pub fn literal(s: &str) -> String {
-    format!("{LITERAL}{s}")
-}
-
-/// A condition: a path, optionally negated with a leading `!`.
-pub fn parse_condition(s: &str) -> Result<(bool, Path), String> {
-    let s = s.trim();
-    match s.strip_prefix('!') {
-        Some(rest) => Ok((true, Path::parse(rest)?)),
-        None => Ok((false, Path::parse(s)?)),
-    }
-}
-
-pub fn condition(s: &str, scope: Scope<'_>) -> bool {
-    if s.starts_with(LITERAL) {
-        return s == ALWAYS;
-    }
-    match parse_condition(s) {
-        Ok((neg, p)) => truthy(p.eval(scope)) != neg,
-        Err(_) => false,
-    }
-}
-
-/// A piece of an interpolated string.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Piece {
-    Lit(String),
-    Path(Path),
-}
-
-/// Parses `"text {{ path }} more"`. `{{` without a closing `}}` is an error.
-pub fn parse_template(s: &str) -> Result<Vec<Piece>, String> {
-    if let Some(s) = s.strip_prefix(LITERAL) {
-        return Ok(vec![Piece::Lit(s.to_owned())]);
-    }
-    let mut out = Vec::new();
-    let mut rest = s;
-    while let Some(start) = rest.find("{{") {
-        if start > 0 {
-            out.push(Piece::Lit(rest[..start].to_owned()));
-        }
-        let after = &rest[start + 2..];
-        let end = after
-            .find("}}")
-            .ok_or_else(|| format!("unclosed `{{{{` in `{s}`"))?;
-        out.push(Piece::Path(Path::parse(&after[..end])?));
-        rest = &after[end + 2..];
-    }
-    if !rest.is_empty() {
-        out.push(Piece::Lit(rest.to_owned()));
-    }
-    Ok(out)
-}
-
-fn display(v: &Value) -> String {
-    match v {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-/// Interpolates `{{ path }}` placeholders. On a syntax error the template is
-/// returned unchanged (validation reports it).
-pub fn interpolate(s: &str, scope: Scope<'_>) -> String {
-    match parse_template(s) {
-        Ok(pieces) => pieces
-            .iter()
-            .map(|p| match p {
-                Piece::Lit(l) => l.clone(),
-                Piece::Path(p) => display(p.eval(scope)),
-            })
-            .collect(),
-        Err(_) => s.to_owned(),
-    }
-}
-
-/// Interpolates every string inside a JSON template. A string that is
-/// exactly one `{{ path }}` takes the bound value with its JSON type.
-pub fn interpolate_value(v: &Value, scope: Scope<'_>) -> Value {
-    match v {
-        Value::String(s) => match parse_template(s) {
-            Ok(pieces) if pieces.len() == 1 && matches!(pieces[0], Piece::Path(_)) => {
-                let Piece::Path(p) = &pieces[0] else {
-                    unreachable!()
-                };
-                p.eval(scope).clone()
-            }
-            _ => Value::String(interpolate(s, scope)),
-        },
-        Value::Array(a) => Value::Array(a.iter().map(|x| interpolate_value(x, scope)).collect()),
-        Value::Object(o) => Value::Object(
-            o.iter()
-                .map(|(k, x)| (k.clone(), interpolate_value(x, scope)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,27 +166,5 @@ mod tests {
         assert!(Path::parse("current.x").is_err());
         assert!(Path::parse("$.a[x]").is_err());
         assert!(Path::parse("$.").is_err());
-        assert!(condition("$.current.streaming", s));
-        assert!(!condition("!$.current.streaming", s));
-        assert!(!condition("$.current.missing", s));
-    }
-
-    #[test]
-    fn interpolation() {
-        let data = json!({"session": {"id": "abc", "host": "ts://h"}, "n": 3});
-        let s = Scope::new(&data);
-        assert_eq!(
-            interpolate("{{ $.session.id }} on {{$.session.host}} ({{ $.n }})", s),
-            "abc on ts://h (3)"
-        );
-        assert_eq!(interpolate("no placeholders", s), "no placeholders");
-        assert!(parse_template("{{ $.x ").is_err());
-        assert_eq!(
-            interpolate_value(
-                &json!({"type": "x", "n": "{{ $.n }}", "s": "id={{ $.session.id }}"}),
-                s
-            ),
-            json!({"type": "x", "n": 3, "s": "id=abc"})
-        );
     }
 }

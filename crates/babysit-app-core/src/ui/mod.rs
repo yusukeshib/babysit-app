@@ -28,22 +28,16 @@ pub mod data;
 pub mod markdown;
 pub mod model;
 pub mod path;
-pub mod schema;
 pub mod script;
 pub mod shortcut;
-pub mod template;
+pub mod types;
 pub mod uses;
 
 pub use action::{ActionProp, ActionSpec};
-pub use check::{Checked, Issue, Severity, check, prop_names};
 pub use data::DataModel;
 pub use model::*;
-pub use schema::json_schema;
-pub use template::{Template, select_template};
+pub use types::luau_types;
 pub use uses::DataUses;
-
-/// The built-in default definition.
-pub const DEFAULT_DEFINITION: &str = include_str!("default.json");
 
 /// Top-level names under `$`. The engine builds all but `input`,
 /// `view` and `drag`, which are the window's.
@@ -100,7 +94,6 @@ pub const PRIMITIVES: &[&str] = &[
     "select",
     "pressable",
     "collapsible",
-    "for_each",
     "session_view",
 ];
 
@@ -117,77 +110,55 @@ pub struct ComponentProps {
     pub key: Option<String>,
 }
 
-/// A checked definition (see [`check()`]).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Definition {
-    pub layout: Node,
-    pub templates: Vec<Template>,
-    /// Keys bound to actions (besides buttons' and textareas' own
-    /// `shortcut`).
-    pub shortcuts: Vec<Shortcut>,
-    /// The optional raw fields of `$` its bindings read (the engine leaves
-    /// the others out).
-    pub uses: DataUses,
-}
-
 /// A checked layout node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     /// Stable id: keeps focus, input text and scroll across reloads.
     pub id: String,
-    /// JSON pointer of the node in the definition file.
+    /// Where the node is in its component's tree (a JSON pointer).
     pub pointer: String,
-    /// Condition (`path` / `!path`); the node renders only while it holds.
-    pub visible: Option<String>,
+    /// The node takes room and is drawn.
+    pub visible: bool,
     pub kind: NodeKind,
     pub children: Vec<Node>,
 }
 
 impl Node {
-    /// Whether the node is shown in `scope`, given that its ancestors are:
-    /// its `visible` condition holds and, for a `row` or `column`, its
-    /// `hidden` one does not (a hidden container keeps its room but shows
+    /// Whether the node is shown, given that its ancestors are:
+    /// its `visible` is true and, for a `row` or `column`, its
+    /// `hidden` is not (a hidden container keeps its room but shows
     /// nothing and takes no input).
-    pub fn shown_in(&self, scope: path::Scope<'_>) -> bool {
-        let visible = self
-            .visible
-            .as_ref()
-            .is_none_or(|c| path::condition(c, scope));
+    pub fn shown(&self) -> bool {
         let hidden = match &self.kind {
-            NodeKind::Row(p) | NodeKind::Column(p) => {
-                p.hidden.as_ref().is_some_and(|c| path::condition(c, scope))
-            }
+            NodeKind::Row(p) | NodeKind::Column(p) => p.hidden,
             _ => false,
         };
-        visible && !hidden
+        self.visible && !hidden
     }
 
     /// For a `collapsible`, the node in its header that toggles it with
-    /// the chevron in `scope`: the one its `toggle` names, else the
+    /// the chevron: the one its `toggle` names, else the
     /// header's leading element ([`Node::leading`]). `None` for other
     /// nodes and when there is no such node.
-    pub fn toggle_target(&self, scope: path::Scope<'_>) -> Option<&Node> {
+    pub fn toggle_target(&self) -> Option<&Node> {
         let NodeKind::Collapsible(p) = &self.kind else {
             return None;
         };
         let header = self.children.first()?;
         match &p.toggle {
-            Some(id) => header.find_outside_each(id),
-            None => header.leading(scope),
+            Some(id) => header.find(id),
+            None => header.leading(),
         }
     }
 
-    /// The leading element of a node in `scope`: the node itself, or for a
+    /// The leading element of a node: the node itself, or for a
     /// `row` or `column` the leading element of its first shown child
-    /// (`None` when it has none or that child is a `for_each`).
-    pub fn leading(&self, scope: path::Scope<'_>) -> Option<&Node> {
+    /// (`None` when it has none).
+    pub fn leading(&self) -> Option<&Node> {
         match &self.kind {
-            NodeKind::Row(_) | NodeKind::Column(_) => self
-                .children
-                .iter()
-                .find(|c| c.shown_in(scope))?
-                .leading(scope),
-            NodeKind::ForEach(_) => None,
+            NodeKind::Row(_) | NodeKind::Column(_) => {
+                self.children.iter().find(|c| c.shown())?.leading()
+            }
             _ => Some(self),
         }
     }
@@ -196,16 +167,12 @@ impl Node {
         matches!(self.kind, NodeKind::Component(_)) || self.children.iter().any(Node::has_component)
     }
 
-    /// The node with id `id` in this subtree, not inside a `for_each`
-    /// (there it would be drawn once per element).
-    pub fn find_outside_each(&self, id: &str) -> Option<&Node> {
-        if matches!(self.kind, NodeKind::ForEach(_)) {
-            return None;
-        }
+    /// The node with id `id` in this subtree.
+    pub fn find(&self, id: &str) -> Option<&Node> {
         if self.id == id {
             return Some(self);
         }
-        self.children.iter().find_map(|c| c.find_outside_each(id))
+        self.children.iter().find_map(|c| c.find(id))
     }
 }
 
@@ -231,14 +198,10 @@ pub enum NodeKind {
     Select(SelectProps),
     Pressable(PressableProps),
     Collapsible(CollapsibleProps),
-    ForEach(ForEachProps),
     /// A component drawn for another session (see [`SessionViewProps`]).
     SessionView(SessionViewProps),
     /// A component of a script, drawn apart (see [`script`]).
     Component(ComponentProps),
-    /// Unknown primitive or action: renders as a placeholder.
-    Unsupported {
-        type_name: String,
-        reason: String,
-    },
+    /// A component that failed, by its name.
+    Failed(String),
 }

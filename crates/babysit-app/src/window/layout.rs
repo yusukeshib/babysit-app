@@ -1,7 +1,6 @@
 //! Queries over the definition's layout: its textareas, selects and
 //! virtual lists, which nodes are shown, and its sheets.
 
-use babysit_app_core::ui::path::Scope;
 use std::rc::Rc;
 
 use babysit_app_core::ui::{
@@ -72,69 +71,65 @@ pub(super) fn collect(
 
 /// Whether `node` and its ancestors (the caller checked those) are shown:
 /// what a `hidden` container holds is not (it takes no focus or keys).
-fn node_shown(node: &Node, scope: Scope<'_>) -> bool {
-    node.shown_in(scope)
+fn node_shown(node: &Node) -> bool {
+    node.shown()
 }
 
 /// Whether a `sheet` node of the layout is shown.
-pub(super) fn sheet_shown(node: &Node, scope: Scope<'_>) -> bool {
-    if !node_shown(node, scope) {
+pub(super) fn sheet_shown(node: &Node) -> bool {
+    if !node_shown(node) {
         return false;
     }
-    matches!(node.kind, NodeKind::Sheet(_)) || node.children.iter().any(|c| sheet_shown(c, scope))
+    matches!(node.kind, NodeKind::Sheet(_)) || node.children.iter().any(sheet_shown)
 }
 
 /// The textareas of the layout that are shown (with every ancestor), in
 /// layout order.
-pub(crate) fn shown_textareas(
-    node: &Node,
-    scope: Scope<'_>,
-    out: &mut Vec<(String, TextareaProps)>,
-) {
-    if !node_shown(node, scope) {
+pub(crate) fn shown_textareas(node: &Node, out: &mut Vec<(String, TextareaProps)>) {
+    if !node_shown(node) {
         return;
     }
     if let NodeKind::Textarea(p) = &node.kind {
         out.push((node.id.clone(), p.clone()));
     }
     for c in &node.children {
-        shown_textareas(c, scope, out);
+        shown_textareas(c, out);
     }
 }
 
-/// The `dismiss` action of the first `sheet` node shown in `scope`.
-pub(super) fn sheet_dismiss(node: &Node, scope: Scope<'_>) -> Option<ActionProp> {
-    if !node_shown(node, scope) {
+/// The `dismiss` action of the first `sheet` node shown.
+pub(super) fn sheet_dismiss(node: &Node) -> Option<ActionProp> {
+    if !node_shown(node) {
         return None;
     }
     if let NodeKind::Sheet(p) = &node.kind {
         return p.dismiss.clone();
     }
-    node.children.iter().find_map(|c| sheet_dismiss(c, scope))
+    node.children.iter().find_map(sheet_dismiss)
 }
 
-/// The `sheet` nodes of the layout shown in `scope`, in layout order.
-pub(super) fn shown_sheets<'a>(node: &'a Node, scope: Scope<'_>, out: &mut Vec<&'a Node>) {
-    if !node_shown(node, scope) {
+/// The `sheet` nodes of the layout shown, in layout order.
+pub(super) fn shown_sheets<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+    if !node_shown(node) {
         return;
     }
     if let NodeKind::Sheet(_) = node.kind {
         out.push(node);
     }
     for c in &node.children {
-        shown_sheets(c, scope, out);
+        shown_sheets(c, out);
     }
 }
 
 /// The nodes of the layout that are shown (with every ancestor), in
 /// layout order.
-pub(super) fn shown_nodes<'a>(node: &'a Node, scope: Scope<'_>, out: &mut Vec<&'a Node>) {
-    if !node_shown(node, scope) {
+pub(super) fn shown_nodes<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+    if !node_shown(node) {
         return;
     }
     out.push(node);
     for c in &node.children {
-        shown_nodes(c, scope, out);
+        shown_nodes(c, out);
     }
 }
 

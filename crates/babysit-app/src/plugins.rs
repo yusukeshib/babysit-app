@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use babysit_app_core::ui::script::{self, Problem, Script, Stamp};
-use babysit_app_core::ui::{self, Definition, Issue};
 use serde_json::{Value, json};
 
 /// `~/.config/babysit-app`; on iOS, where the app's sandbox has no
@@ -37,38 +36,25 @@ pub fn status_path_for(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-pub fn builtin() -> Definition {
-    let mut d = ui::check(ui::DEFAULT_DEFINITION)
-        .definition
-        .expect("the built-in definition is valid");
-    // A plugin may read any of them.
-    d.uses = ui::DataUses::ALL;
-    d
-}
-
 /// Tracks the plugins' files and what runs of them.
-pub struct DefinitionStore {
+pub struct PluginStore {
     pub path: PathBuf,
-    pub definition: Definition,
     /// What is wrong now: plugins that did not load, and parts that failed
     /// (empty when all is well).
-    pub errors: Vec<Issue>,
+    pub errors: Vec<Problem>,
     script: Rc<Script>,
-    problems: Vec<Problem>,
     stamp: Stamp,
     write_status: bool,
 }
 
-impl DefinitionStore {
+impl PluginStore {
     /// Loads the plugins at `path` (the built-in UI alone when there are
     /// none).
     pub fn load(path: PathBuf, write_status: bool) -> Self {
         let mut s = Self {
             path,
-            definition: builtin(),
             errors: Vec::new(),
             script: Rc::new(Script::builtin()),
-            problems: Vec::new(),
             stamp: Stamp::new(),
             write_status,
         };
@@ -83,7 +69,7 @@ impl DefinitionStore {
             self.reload();
             return true;
         }
-        if self.script.problems() != self.problems {
+        if self.script.problems() != self.errors {
             self.report();
             return true;
         }
@@ -102,17 +88,7 @@ impl DefinitionStore {
     }
 
     fn report(&mut self) {
-        self.problems = self.script.problems();
-        self.errors = self
-            .problems
-            .iter()
-            .map(|p| Issue {
-                severity: ui::Severity::Error,
-                pointer: String::new(),
-                message: p.to_string(),
-                expected: None,
-            })
-            .collect();
+        self.errors = self.script.problems();
         if self.write_status {
             self.write_status_file();
         }
@@ -128,8 +104,7 @@ impl DefinitionStore {
             "status": if self.errors.is_empty() { "ok" } else { "error" },
             "path": self.path.display().to_string(),
             "running": self.script.running(),
-            "errors": self
-                .problems
+            "errors": self.errors
                 .iter()
                 .map(|p| json!({"plugin": p.plugin, "part": p.what, "message": p.message}))
                 .collect::<Vec<_>>(),
@@ -156,13 +131,13 @@ impl DefinitionStore {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{DefinitionStore, status_path_for};
+    use super::{PluginStore, status_path_for};
 
     #[test]
     fn the_plugins_load_reload_and_report() {
         let dir = std::env::temp_dir().join(format!("babysit-app-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut store = DefinitionStore::load(dir.clone(), false);
+        let mut store = PluginStore::load(dir.clone(), false);
         assert!(store.script.running().is_empty() && store.errors.is_empty());
         assert!(!store.poll());
 
@@ -177,7 +152,7 @@ mod tests {
         // One that does not load is reported; its last good version stays.
         write("a.luau", "local ui = = 1");
         assert!(store.poll());
-        assert!(store.errors[0].message.contains("a.luau"));
+        assert!(store.errors[0].plugin.contains("a.luau"));
         assert_eq!(store.script.running(), ["a.luau", "b.luau"]);
 
         // So is a part that fails as it draws, once.

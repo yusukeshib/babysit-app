@@ -78,12 +78,12 @@ actions!(
 /// command's), in its canonical form.
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(namespace = babysit_app, no_json)]
-pub struct DefinitionKey {
+pub struct BoundKey {
     key: String,
 }
 
 #[cfg(test)]
-impl DefinitionKey {
+impl BoundKey {
     pub(super) fn new(key: &str) -> Self {
         Self { key: key.into() }
     }
@@ -99,7 +99,7 @@ pub struct RunCommand {
 /// The menus the app has; a plugin's command can go in one, or in another.
 const BUILTIN_MENUS: &[&str] = &["Babysit", "File", "Session", "Go", "Edit", "View", "Window"];
 
-/// The keys bound to [`DefinitionKey`] so far (bindings stay for the
+/// The keys bound to [`BoundKey`] so far (bindings stay for the
 /// app's life; a key a later definition dropped does nothing).
 #[derive(Default)]
 struct BoundKeys(std::collections::HashSet<String>);
@@ -110,9 +110,9 @@ impl Global for BoundKeys {}
 /// Kit's text fields bind too ([`shortcut::TEXT_FIELD_KEYS`]) are bound in
 /// their context as well, so the definition's binding comes first there
 /// (and passes a caret key on to the field while it has text, see
-/// [`WindowView::on_definition_key`]).
-pub(super) fn bind_definition_keys(layout: &Node, cx: &mut App) {
-    let keys: Vec<String> = definition_keys(layout)
+/// [`WindowView::on_bound_key`]).
+pub(super) fn bind_layout_keys(layout: &Node, cx: &mut App) {
+    let keys: Vec<String> = layout_keys(layout)
         .into_iter()
         .filter(|k| !cx.default_global::<BoundKeys>().0.contains(k))
         .collect();
@@ -130,7 +130,7 @@ pub(super) fn bind_definition_keys(layout: &Node, cx: &mut App) {
             contexts.push(input.clone());
         }
         for context in contexts {
-            let action = Box::new(DefinitionKey { key: k.clone() });
+            let action = Box::new(BoundKey { key: k.clone() });
             match KeyBinding::load(k, action, context, false, None, cx) {
                 Ok(b) => bindings.push(b),
                 Err(e) => eprintln!("babysit-app: cannot bind `{k}`: {e}"),
@@ -183,7 +183,7 @@ fn command_items(menu: &str, checked: &[String]) -> Vec<MenuItem> {
             out.push(MenuItem::separator());
         }
         let item = match c.keys.first() {
-            Some(key) => MenuItem::action(title, DefinitionKey { key: key.clone() }),
+            Some(key) => MenuItem::action(title, BoundKey { key: key.clone() }),
             None => MenuItem::action(title, RunCommand { id: c.id.clone() }),
         };
         out.push(item.checked(checked.contains(&c.id)));
@@ -244,9 +244,9 @@ pub fn set_menus(layout: &Node, cx: &mut App) {
         .try_global::<AppMenuState>()
         .map(|s| s.checked.clone())
         .unwrap_or_default();
-    bind_definition_keys(layout, cx);
+    bind_layout_keys(layout, cx);
     let new_session = match new_session_key(layout) {
-        Some(key) => MenuItem::action("New Session", DefinitionKey { key }),
+        Some(key) => MenuItem::action("New Session", BoundKey { key }),
         None => MenuItem::action("New Session", NewSessionSheet),
     };
     let state = cx.try_global::<AppMenuState>().cloned().unwrap_or_default();
@@ -364,7 +364,7 @@ pub fn set_menus(layout: &Node, cx: &mut App) {
 
 /// The keys a definition binds, in canonical form (`ui check` rejects
 /// invalid ones).
-pub(super) fn definition_keys(layout: &Node) -> Vec<String> {
+pub(super) fn layout_keys(layout: &Node) -> Vec<String> {
     fn walk(n: &Node, out: &mut Vec<String>) {
         let key = match &n.kind {
             NodeKind::Button(p) => p.shortcut.as_deref(),
@@ -477,7 +477,7 @@ impl WindowView {
         }) {
             // The app's sheet (the engine's): closed there.
             self.send_action(cancel, super::actions::Then::Nothing, cx);
-        } else if let Some(dismiss) = sheet_dismiss(&self.layout, Scope::new(&self.data)) {
+        } else if let Some(dismiss) = sheet_dismiss(&self.layout) {
             // A sheet the data shows: its `dismiss` action closes it.
             self.run_action(&dismiss, None, None, window, cx);
         } else {
@@ -527,9 +527,9 @@ impl WindowView {
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
         let mut sheets = Vec::new();
-        shown_sheets(&self.layout, scope, &mut sheets);
+        shown_sheets(&self.layout, &mut sheets);
         let mut shown = Vec::new();
-        shown_nodes(sheets.last()?, scope, &mut shown);
+        shown_nodes(sheets.last()?, &mut shown);
         shown.into_iter().find_map(|node| match &node.kind {
             NodeKind::Button(p)
                 if p.variant == Some(ButtonVariant::Default) && !p.is_disabled(scope) =>
@@ -552,9 +552,9 @@ impl WindowView {
     /// takes it (e.g. to Esc's Dismiss), and a caret key
     /// ([`shortcut::CARET_KEYS`]) while the focused text field has text,
     /// to move its caret.
-    pub(super) fn on_definition_key(
+    pub(super) fn on_bound_key(
         &mut self,
-        key: &DefinitionKey,
+        key: &BoundKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -576,12 +576,12 @@ impl WindowView {
         };
         let overlay = self.menu_or_preview_shown() || self.covered();
         let mut sheets = Vec::new();
-        shown_sheets(&self.layout, scope, &mut sheets);
+        shown_sheets(&self.layout, &mut sheets);
         let mut shown = Vec::new();
         if !overlay {
             // Later sheets draw on top of earlier ones.
             let root = sheets.last().copied().unwrap_or(&self.layout);
-            shown_nodes(root, scope, &mut shown);
+            shown_nodes(root, &mut shown);
         }
         for node in shown {
             match &node.kind {
@@ -645,15 +645,12 @@ impl WindowView {
 
     /// Whether a sheet, a menu or the image preview is open: the window
     /// behind takes no keys or menu commands.
-    pub(super) fn modal_shown(&self, cx: &App) -> bool {
-        let input = self.input_values(cx);
-        self.menu_or_preview_shown()
-            || self.covered()
-            || sheet_shown(&self.layout, Scope::new(&self.data).with_input(&input))
+    pub(super) fn modal_shown(&self, _cx: &App) -> bool {
+        self.menu_or_preview_shown() || self.covered() || sheet_shown(&self.layout)
     }
 
     /// The focused textarea and the action of its `keys` entry for `key`,
-    /// if it takes the key now (see [`Self::on_definition_key`]).
+    /// if it takes the key now (see [`Self::on_bound_key`]).
     fn focused_key(&self, key: &str, window: &Window, cx: &App) -> Option<(String, ActionProp)> {
         if self.modal_shown(cx) {
             return None;
@@ -661,7 +658,7 @@ impl WindowView {
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
         let mut shown = Vec::new();
-        shown_textareas(&self.layout, scope, &mut shown);
+        shown_textareas(&self.layout, &mut shown);
         let (id, props) = shown.into_iter().find(|(id, _)| {
             self.inputs
                 .get(id)

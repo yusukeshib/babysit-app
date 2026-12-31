@@ -425,9 +425,6 @@ impl WindowView {
         if let Some(item) = item {
             scope = scope.with_item(item);
         }
-        if let Some(drag) = drag {
-            scope = scope.with_drag(drag);
-        }
         let resolved = ui_action::resolve(
             spec,
             ui_action::Context {

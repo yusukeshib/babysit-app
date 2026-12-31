@@ -46,7 +46,7 @@ pub struct Loaded {
 }
 
 pub fn path() -> PathBuf {
-    crate::definition::config_dir().join("window.json")
+    crate::plugins::config_dir().join("window.json")
 }
 
 /// The parts of a saved file, each read on its own, so one bad field (a

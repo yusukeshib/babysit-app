@@ -11,11 +11,11 @@ extern crate gpui_kit as gpui;
 mod busy;
 #[cfg(not(target_os = "ios"))]
 mod cli;
-mod definition;
 #[cfg(not(target_os = "ios"))]
 mod desktop;
 #[cfg(target_os = "macos")]
 mod drag_out;
+mod plugins;
 // The control socket's `view` and `screenshot` (no socket on iOS).
 #[cfg_attr(target_os = "ios", allow(dead_code))]
 mod inspect;

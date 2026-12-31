@@ -1,0 +1,2604 @@
+# 0 log_line narrow=false
+text Some(Code) None trunc=false file="" lang="" "a {{ b }}"
+# 0 log_line narrow=true
+text Some(Code) None trunc=false file="" lang="" "a {{ b }}"
+# 1 text narrow=false
+text Some(CodeTertiary) None trunc=false file="" lang="" "plain"
+# 1 text narrow=true
+text Some(CodeTertiary) None trunc=false file="" lang="" "plain"
+# 2 earlier narrow=false
+text Some(Tertiary) None trunc=false file="" lang="" "Loading earlier messages…"
+# 2 earlier narrow=true
+text Some(Tertiary) None trunc=false file="" lang="" "Loading earlier messages…"
+# 3 earlier narrow=false
+text Some(Tertiary) None trunc=false file="" lang="" "Earlier messages load as you scroll up"
+# 3 earlier narrow=true
+text Some(Tertiary) None trunc=false file="" lang="" "Earlier messages load as you scroll up"
+# 4 assistant narrow=false
+
+# 4 assistant narrow=true
+
+# 5 assistant narrow=false
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "t"
+text Some(CodeTertiary) None trunc=false file="" lang="" "…"
+# 5 assistant narrow=true
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "t"
+text Some(CodeTertiary) None trunc=false file="" lang="" "…"
+# 6 assistant narrow=false
+container 2
+markdown true "x"
+text Some(CodeError) None trunc=false file="" lang="" "s: e"
+# 6 assistant narrow=true
+container 2
+markdown true "x"
+text Some(CodeError) None trunc=false file="" lang="" "s: e"
+# 7 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "l"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 3"
+text Some(Secondary) None trunc=true file="" lang="" "p"
+raw_json Path("item.records") Some(80)
+# 7 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "l"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 3"
+text Some(Secondary) None trunc=true file="" lang="" "p"
+raw_json Path("item.records") Some(80)
+# 8 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "l"
+text Some(Secondary) None trunc=true file="" lang="" "p"
+raw_json Path("item.record") Some(40)
+# 8 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "l"
+text Some(Secondary) None trunc=true file="" lang="" "p"
+raw_json Path("item.record") Some(40)
+# 9 log_earlier narrow=false
+text Some(Tertiary) None trunc=false file="" lang="" "Loading earlier output…"
+# 9 log_earlier narrow=true
+text Some(Tertiary) None trunc=false file="" lang="" "Loading earlier output…"
+# 10 log_earlier narrow=false
+text Some(Tertiary) None trunc=false file="" lang="" "Earlier output loads as you scroll up"
+# 10 log_earlier narrow=true
+text Some(Tertiary) None trunc=false file="" lang="" "Earlier output loads as you scroll up"
+# 11 log_earlier narrow=false
+text Some(Tertiary) None trunc=false file="" lang="" "Earlier output not shown (the log keeps the last 8 MiB)"
+# 11 log_earlier narrow=true
+text Some(Tertiary) None trunc=false file="" lang="" "Earlier output not shown (the log keeps the last 8 MiB)"
+# 12 notice narrow=false
+text Some(Error) None trunc=false file="" lang="" "n"
+# 12 notice narrow=true
+text Some(Error) None trunc=false file="" lang="" "n"
+# 13 notice narrow=false
+text Some(Body) Some(Orange) trunc=false file="" lang="" "n"
+# 13 notice narrow=true
+text Some(Body) Some(Orange) trunc=false file="" lang="" "n"
+# 14 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "n"
+# 14 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "n"
+# 15 request narrow=false
+container 4
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 2
+container 2
+button "{{ a }}" None true
+button "b" None true
+button "Cancel" None true
+# 15 request narrow=true
+container 4
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 3
+text Some(Secondary) None trunc=false file="" lang="" "Options: a, b"
+text Some(CodeSecondary) None trunc=false file="" lang="" "p"
+text Some(Tertiary) None trunc=false file="" lang="" "The session's owner answers this request."
+# 16 request narrow=false
+container 5
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "a"
+# 16 request narrow=true
+container 5
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 3
+text Some(Secondary) None trunc=false file="" lang="" "Options: a, b"
+text Some(CodeSecondary) None trunc=false file="" lang="" "p"
+text Some(Tertiary) None trunc=false file="" lang="" "The session's owner answers this request."
+text Some(Tertiary) None trunc=false file="" lang="" "a"
+# 17 request narrow=false
+container 4
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 3
+textarea Some("Your answer") "p" Some(12) true
+button "Submit" Some(Default) true
+button "Cancel" None true
+# 17 request narrow=true
+container 4
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 3
+text Some(Secondary) None trunc=false file="" lang="" "Options: a, b"
+text Some(CodeSecondary) None trunc=false file="" lang="" "p"
+text Some(Tertiary) None trunc=false file="" lang="" "The session's owner answers this request."
+# 18 request narrow=false
+container 5
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "a"
+# 18 request narrow=true
+container 5
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 3
+text Some(Secondary) None trunc=false file="" lang="" "Options: a, b"
+text Some(CodeSecondary) None trunc=false file="" lang="" "p"
+text Some(Tertiary) None trunc=false file="" lang="" "The session's owner answers this request."
+text Some(Tertiary) None trunc=false file="" lang="" "a"
+# 19 request narrow=false
+container 4
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 2
+container 2
+button "Confirm" Some(Default) true
+button "Deny" None true
+button "Cancel" None true
+# 19 request narrow=true
+container 4
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 3
+text Some(Secondary) None trunc=false file="" lang="" "Options: a, b"
+text Some(CodeSecondary) None trunc=false file="" lang="" "p"
+text Some(Tertiary) None trunc=false file="" lang="" "The session's owner answers this request."
+# 20 request narrow=false
+container 5
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "a"
+# 20 request narrow=true
+container 5
+text Some(Title) None trunc=false file="" lang="" "T"
+text Some(Body) None trunc=false file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "i"
+container 3
+text Some(Secondary) None trunc=false file="" lang="" "Options: a, b"
+text Some(CodeSecondary) None trunc=false file="" lang="" "p"
+text Some(Tertiary) None trunc=false file="" lang="" "The session's owner answers this request."
+text Some(Tertiary) None trunc=false file="" lang="" "a"
+# 21 message narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "r"
+text Some(Secondary) None trunc=true file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "m"
+# 21 message narrow=true
+container 2
+container 2
+icon message None
+text Some(Secondary) None trunc=true file="" lang="" "m"
+text Some(Secondary) None trunc=false file="" lang="" "m"
+# 22 message narrow=false
+container 2
+container 2
+text Some(Code) Some(Purple) trunc=false file="" lang="" "r"
+text Some(Body) None trunc=true file="" lang="" "m"
+text Some(Body) None trunc=false file="" lang="" "m"
+# 22 message narrow=true
+container 2
+container 2
+icon message Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "m"
+text Some(Body) None trunc=false file="" lang="" "m"
+# 23 host narrow=false
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Hide While Offline") None false checked=false acts=true
+container 7
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Green)
+text Some(Tertiary) None trunc=true file="" lang="" "a"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+button "" Some(Borderless) false
+# 23 host narrow=true
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Hide While Offline") None false checked=false acts=true
+container 6
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Green)
+text Some(Tertiary) None trunc=true file="" lang="" "a"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+# 24 host narrow=false
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Show While Offline") None false checked=false acts=true
+container 6
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Green)
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+button "" Some(Borderless) false
+# 24 host narrow=true
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Show While Offline") None false checked=false acts=true
+container 5
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Green)
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+# 25 host narrow=false
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Hide While Offline") None false checked=false acts=true
+container 7
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Orange)
+text Some(Tertiary) None trunc=true file="" lang="" "a"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+button "" Some(Borderless) false
+# 25 host narrow=true
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Hide While Offline") None false checked=false acts=true
+container 6
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Orange)
+text Some(Tertiary) None trunc=true file="" lang="" "a"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+# 26 host narrow=false
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Show While Offline") None false checked=false acts=true
+container 6
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Orange)
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+button "" Some(Borderless) false
+# 26 host narrow=true
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Show While Offline") None false checked=false acts=true
+container 5
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Orange)
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+# 27 host narrow=false
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Hide While Offline") None false checked=false acts=true
+container 7
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Red)
+text Some(Tertiary) None trunc=true file="" lang="" "a"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+button "" Some(Borderless) false
+# 27 host narrow=true
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Hide While Offline") None false checked=false acts=true
+container 6
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Red)
+text Some(Tertiary) None trunc=true file="" lang="" "a"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+# 28 host narrow=false
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Show While Offline") None false checked=false acts=true
+container 6
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Red)
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+button "" Some(Borderless) false
+# 28 host narrow=true
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Show While Offline") None false checked=false acts=true
+container 5
+icon  None
+text None None trunc=true file="" lang="" "A {{ x }}"
+icon  Some(Red)
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "3"
+# 29 group narrow=false
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("New Section…") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "Agents"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "2"
+# 29 group narrow=true
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=None drop=["session"]
+entry Some("New Section…") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "Agents"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "2"
+# 30 section narrow=false
+container 3
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=Some("section") drop=["session", "section"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Delete Section") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(23.0), None) drag=None drop=["session"]
+text Some(Tertiary) None trunc=false file="" lang="" "Drag sessions here"
+# 30 section narrow=true
+container 3
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=Some("section") drop=["session", "section"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Delete Section") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(23.0), None) drag=None drop=["session"]
+text Some(Tertiary) None trunc=false file="" lang="" "Use Move to Section in a session's menu"
+# 31 section narrow=false
+container 3
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=Some("section") drop=["session", "section"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Up") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Delete Section") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(23.0), None) drag=None drop=["session"]
+# 31 section narrow=true
+container 3
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=Some("section") drop=["session", "section"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Up") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Delete Section") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(23.0), None) drag=None drop=["session"]
+# 32 section narrow=false
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=Some("section") drop=["session", "section"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Delete Section") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "2"
+# 32 section narrow=true
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(6.0), Some(4.0), None) drag=Some("section") drop=["session", "section"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Section…") None false checked=false acts=true
+entry Some("Delete Section") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "2"
+# 33 space narrow=false
+container 0
+# 33 space narrow=true
+container 0
+# 34 session narrow=false
+pressable None selected=true dimmed=false level=0 (Some(6.0), Some(4.0), Some(19.0)) drag=Some("session") drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry None Some("Move to Section") false checked=false acts=false
+entry Some("One") None false checked=true acts=true
+entry Some("Remove from Section") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("Copy Session Info") None false checked=false acts=true
+entry Some("Stop") None false checked=false acts=true
+container 3
+icon  None
+text None None trunc=true file="" lang="" "Do {{ it }}"
+icon  None
+# 34 session narrow=true
+pressable None selected=true dimmed=false level=0 (Some(6.0), Some(4.0), Some(19.0)) drag=Some("session") drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry None Some("Move to Section") false checked=false acts=false
+entry Some("One") None false checked=true acts=true
+entry Some("Remove from Section") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("Copy Session Info") None false checked=false acts=true
+entry Some("Stop") None false checked=false acts=true
+container 3
+icon  None
+text None None trunc=true file="" lang="" "Do {{ it }}"
+icon  None
+# 35 section_parent narrow=false
+pressable None selected=false dimmed=true level=0 (Some(6.0), Some(4.0), Some(19.0)) drag=None drop=[]
+container 3
+icon  None
+text Some(Tertiary) None trunc=true file="" lang="" "P"
+text Some(Tertiary) None trunc=true file="" lang="" "In One"
+# 35 section_parent narrow=true
+pressable None selected=false dimmed=true level=0 (Some(6.0), Some(4.0), Some(19.0)) drag=None drop=[]
+container 3
+icon  None
+text Some(Tertiary) None trunc=true file="" lang="" "P"
+text Some(Tertiary) None trunc=true file="" lang="" "In One"
+# 36 session narrow=false
+pressable None selected=false dimmed=true level=1 (Some(6.0), Some(4.0), Some(19.0)) drag=Some("session") drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry None Some("Move to Section") false checked=false acts=false
+entry Some("One") None false checked=true acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("Copy Session Info") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "Do {{ it }}"
+text Some(Tertiary) None trunc=true file="" lang="" "Mac"
+icon  Some(Orange)
+# 36 session narrow=true
+pressable None selected=false dimmed=true level=1 (Some(6.0), Some(4.0), Some(19.0)) drag=Some("session") drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry None Some("Move to Section") false checked=false acts=false
+entry Some("One") None false checked=true acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("Copy Session Info") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "Do {{ it }}"
+text Some(Tertiary) None trunc=true file="" lang="" "Mac"
+icon  Some(Orange)
+# 37 section_parent narrow=false
+pressable None selected=false dimmed=true level=1 (Some(6.0), Some(4.0), Some(19.0)) drag=None drop=[]
+container 3
+icon  None
+text Some(Tertiary) None trunc=true file="" lang="" "P"
+text Some(Tertiary) None trunc=true file="" lang="" "In One"
+# 37 section_parent narrow=true
+pressable None selected=false dimmed=true level=1 (Some(6.0), Some(4.0), Some(19.0)) drag=None drop=[]
+container 3
+icon  None
+text Some(Tertiary) None trunc=true file="" lang="" "P"
+text Some(Tertiary) None trunc=true file="" lang="" "In One"
+# 38 session narrow=false
+pressable None selected=false dimmed=false level=2 (Some(6.0), Some(4.0), Some(19.0)) drag=Some("session") drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("Copy Session Info") None false checked=false acts=true
+entry Some("Stop") None false checked=false acts=true
+container 3
+icon  None
+text None None trunc=true file="" lang="" "Do {{ it }}"
+icon  Some(Red)
+# 38 session narrow=true
+pressable None selected=false dimmed=false level=2 (Some(6.0), Some(4.0), Some(19.0)) drag=Some("session") drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("New Section…") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("Copy Session Info") None false checked=false acts=true
+entry Some("Stop") None false checked=false acts=true
+container 3
+icon  None
+text None None trunc=true file="" lang="" "Do {{ it }}"
+icon  Some(Red)
+# 39 section_parent narrow=false
+pressable None selected=false dimmed=true level=2 (Some(6.0), Some(4.0), Some(19.0)) drag=None drop=[]
+container 3
+icon  None
+text Some(Tertiary) None trunc=true file="" lang="" "P"
+text Some(Tertiary) None trunc=true file="" lang="" "In One"
+# 39 section_parent narrow=true
+pressable None selected=false dimmed=true level=2 (Some(6.0), Some(4.0), Some(19.0)) drag=None drop=[]
+container 3
+icon  None
+text Some(Tertiary) None trunc=true file="" lang="" "P"
+text Some(Tertiary) None trunc=true file="" lang="" "In One"
+# 40 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 6"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 40 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 6"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 41 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_started"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 41 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_started"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 42 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 42 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 43 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 43 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 44 assistant narrow=false
+markdown true "hello one"
+# 44 assistant narrow=true
+markdown true "hello one"
+# 45 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "rate_limit_event"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 45 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "rate_limit_event"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 46 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 46 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 47 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 47 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 48 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Body) None trunc=true file="" lang="" "Sleep 4 seconds then list files in current directory"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 4; ls\",\n  \"description\": \"Sleep 4 seconds then list files in current directory\"\n}"
+text Some(Code) None trunc=false file="" lang="" "a.txt\nb.txt"
+# 48 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Sleep 4 seconds then list files in current directory"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 4; ls\",\n  \"description\": \"Sleep 4 seconds then list files in current directory\"\n}"
+text Some(Code) None trunc=false file="" lang="" "a.txt\nb.txt"
+# 49 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_started"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 49 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_started"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 50 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_notification"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 50 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_notification"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 51 assistant narrow=false
+markdown true "The files in the current directory are:\n\n- a.txt\n- b.txt\n\nbanana"
+# 51 assistant narrow=true
+markdown true "The files in the current directory are:\n\n- a.txt\n- b.txt\n\nbanana"
+# 52 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 52 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 53 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 53 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 54 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Body) None trunc=true file="" lang="" "Sleep 30 seconds then echo finished"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 30; echo finished\",\n  \"description\": \"Sleep 30 seconds then echo finished\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed. Correction to the text above: this call was stopped while running, not refused before it ran. It may have run in part or in full, and its changes may have been written. No permission prompt was involved. Work it started elsewhere (a remote command, a background process) may still be running, so check before starting the same work again. The instruction to stop and wait still stands."
+# 54 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Sleep 30 seconds then echo finished"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 30; echo finished\",\n  \"description\": \"Sleep 30 seconds then echo finished\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed. Correction to the text above: this call was stopped while running, not refused before it ran. It may have run in part or in full, and its changes may have been written. No permission prompt was involved. Work it started elsewhere (a remote command, a background process) may still be running, so check before starting the same work again. The instruction to stop and wait still stands."
+# 55 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 55 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 56 message narrow=false
+container 2
+container 2
+text Some(Code) Some(Purple) trunc=false file="" lang="" "user"
+text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
+text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
+# 56 message narrow=true
+container 2
+container 2
+icon message Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
+text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
+# 57 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "interrupted"
+# 57 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "interrupted"
+# 58 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 58 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 59 assistant narrow=false
+markdown true "hello four"
+# 59 assistant narrow=true
+markdown true "hello four"
+# 60 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 60 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 61 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_started"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 61 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_started"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 62 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 62 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 63 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 63 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 64 user narrow=false
+markdown true "Use the Bash tool to run `sleep 20; echo finished`, then report the output."
+# 64 user narrow=true
+markdown true "Use the Bash tool to run `sleep 20; echo finished`, then report the output."
+# 65 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Body) None trunc=true file="" lang="" "Sleep 20 seconds then echo finished"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 20; echo finished\",\n  \"description\": \"Sleep 20 seconds then echo finished\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed. Correction to the text above: this call was stopped while running, not refused before it ran. It may have run in part or in full, and its changes may have been written. No permission prompt was involved. Work it started elsewhere (a remote command, a background process) may still be running, so check before starting the same work again. The instruction to stop and wait still stands."
+# 65 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Sleep 20 seconds then echo finished"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 20; echo finished\",\n  \"description\": \"Sleep 20 seconds then echo finished\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed. Correction to the text above: this call was stopped while running, not refused before it ran. It may have run in part or in full, and its changes may have been written. No permission prompt was involved. Work it started elsewhere (a remote command, a background process) may still be running, so check before starting the same work again. The instruction to stop and wait still stands."
+# 66 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "rate_limit_event"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 66 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "rate_limit_event"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 67 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 67 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 68 message narrow=false
+container 2
+container 2
+text Some(Code) Some(Purple) trunc=false file="" lang="" "user"
+text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
+text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
+# 68 message narrow=true
+container 2
+container 2
+icon message Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
+text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
+# 69 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "interrupted"
+# 69 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "interrupted"
+# 70 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 70 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 71 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/thinking_tokens"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 71 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/thinking_tokens"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 72 user narrow=false
+markdown true "Then also say the word mango."
+# 72 user narrow=true
+markdown true "Then also say the word mango."
+# 73 assistant narrow=false
+
+# 73 assistant narrow=true
+
+# 74 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Body) None trunc=true file="" lang="" "Sleep 20 seconds then echo finished"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 20; echo finished\",\n  \"description\": \"Sleep 20 seconds then echo finished\"\n}"
+text Some(Code) None trunc=false file="" lang="" "finished"
+# 74 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Sleep 20 seconds then echo finished"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 20; echo finished\",\n  \"description\": \"Sleep 20 seconds then echo finished\"\n}"
+text Some(Code) None trunc=false file="" lang="" "finished"
+# 75 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_started"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 75 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_started"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 76 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_notification"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 76 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_notification"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 77 assistant narrow=false
+markdown true "The command printed: `finished`\n\nMango."
+# 77 assistant narrow=true
+markdown true "The command printed: `finished`\n\nMango."
+# 78 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 78 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 79 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_started"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 79 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_started"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 80 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 80 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/hook_response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 81 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 81 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 82 user narrow=false
+markdown true "Reply with exactly: hello one"
+# 82 user narrow=true
+markdown true "Reply with exactly: hello one"
+# 83 assistant narrow=false
+markdown true "hello one"
+# 83 assistant narrow=true
+markdown true "hello one"
+# 84 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "rate_limit_event"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 84 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "rate_limit_event"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 85 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 85 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 86 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 86 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 87 user narrow=false
+markdown true "Use the Bash tool to run `sleep 4; ls` in the current directory, then tell me the file names."
+# 87 user narrow=true
+markdown true "Use the Bash tool to run `sleep 4; ls` in the current directory, then tell me the file names."
+# 88 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Body) None trunc=true file="" lang="" "Wait 4 seconds and list files in current directory"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 4; ls\",\n  \"description\": \"Wait 4 seconds and list files in current directory\"\n}"
+text Some(Code) None trunc=false file="" lang="" "a.txt\nb.txt"
+# 88 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Wait 4 seconds and list files in current directory"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 4; ls\",\n  \"description\": \"Wait 4 seconds and list files in current directory\"\n}"
+text Some(Code) None trunc=false file="" lang="" "a.txt\nb.txt"
+# 89 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_started"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 89 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_started"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 90 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_notification"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 90 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/task_notification"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 91 user narrow=false
+markdown true "Also, at the end of your answer, add the word banana."
+# 91 user narrow=true
+markdown true "Also, at the end of your answer, add the word banana."
+# 92 assistant narrow=false
+markdown true "The files in the current directory are:\n\n- a.txt\n- b.txt\n\nbanana"
+# 92 assistant narrow=true
+markdown true "The files in the current directory are:\n\n- a.txt\n- b.txt\n\nbanana"
+# 93 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 93 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 94 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 94 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 95 user narrow=false
+markdown true "Use the Bash tool to run `sleep 30; echo finished`, then report the output."
+# 95 user narrow=true
+markdown true "Use the Bash tool to run `sleep 30; echo finished`, then report the output."
+# 96 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Body) None trunc=true file="" lang="" "Wait 30 seconds then print finished"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 30; echo finished\",\n  \"description\": \"Wait 30 seconds then print finished\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed. Correction to the text above: this call was stopped while running, not refused before it ran. It may have run in part or in full, and its changes may have been written. No permission prompt was involved. Work it started elsewhere (a remote command, a background process) may still be running, so check before starting the same work again. The instruction to stop and wait still stands."
+# 96 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Wait 30 seconds then print finished"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 30; echo finished\",\n  \"description\": \"Wait 30 seconds then print finished\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed. Correction to the text above: this call was stopped while running, not refused before it ran. It may have run in part or in full, and its changes may have been written. No permission prompt was involved. Work it started elsewhere (a remote command, a background process) may still be running, so check before starting the same work again. The instruction to stop and wait still stands."
+# 97 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 97 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 98 message narrow=false
+container 2
+container 2
+text Some(Code) Some(Purple) trunc=false file="" lang="" "user"
+text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
+text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
+# 98 message narrow=true
+container 2
+container 2
+icon message Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
+text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
+# 99 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "interrupted"
+# 99 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "interrupted"
+# 100 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 100 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 101 user narrow=false
+markdown true "Reply with exactly: hello four"
+# 101 user narrow=true
+markdown true "Reply with exactly: hello four"
+# 102 assistant narrow=false
+markdown true "hello four"
+# 102 assistant narrow=true
+markdown true "hello four"
+# 103 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 103 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 104 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 104 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "control_response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 105 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 105 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 106 user narrow=false
+markdown true "List the files and read README.md"
+# 106 user narrow=true
+markdown true "List the files and read README.md"
+# 107 assistant narrow=false
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "The user wants the files first."
+markdown true "I'll list the files first."
+# 107 assistant narrow=true
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "The user wants the files first."
+markdown true "I'll list the files first."
+# 108 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Body) None trunc=true file="" lang="" "List files"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"ls\",\n  \"description\": \"List files\"\n}"
+text Some(Code) None trunc=false file="" lang="" "README.md\nsrc"
+# 108 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "List files"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"ls\",\n  \"description\": \"List files\"\n}"
+text Some(Code) None trunc=false file="" lang="" "README.md\nsrc"
+# 109 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "rate_limit_event"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 109 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "rate_limit_event"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 110 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Read"
+text Some(Body) None trunc=true file="/home/u/proj/README.md" lang="" "/home/u/proj/README.md"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"file_path\": \"/home/u/proj/README.md\"\n}"
+text Some(Code) None trunc=false file="" lang="" "     1\t# Project\n     2\tA small example."
+# 110 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="/home/u/proj/README.md" lang="" "/home/u/proj/README.md"
+text Some(Tertiary) None trunc=false file="" lang="" "done"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"file_path\": \"/home/u/proj/README.md\"\n}"
+text Some(Code) None trunc=false file="" lang="" "     1\t# Project\n     2\tA small example."
+# 111 assistant narrow=false
+markdown true "There are two entries, README.md and src. README.md says: A small example."
+# 111 assistant narrow=true
+markdown true "There are two entries, README.md and src. README.md says: A small example."
+# 112 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 112 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 113 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 113 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 114 user narrow=false
+markdown true "Delete src"
+# 114 user narrow=true
+markdown true "Delete src"
+# 115 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Body) None trunc=true file="" lang="" "Delete src"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"rm -r src\",\n  \"description\": \"Delete src\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "Claude requested permissions to use Bash, but you haven't granted it yet."
+# 115 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Delete src"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"rm -r src\",\n  \"description\": \"Delete src\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "Claude requested permissions to use Bash, but you haven't granted it yet."
+# 116 assistant narrow=false
+markdown true "I could not delete src: the permission was denied."
+# 116 assistant narrow=true
+markdown true "I could not delete src: the permission was denied."
+# 117 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 117 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "result"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 118 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/compact_boundary"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 118 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/compact_boundary"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 119 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 119 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "system/init"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 120 user narrow=false
+markdown true "Keep going"
+# 120 user narrow=true
+markdown true "Keep going"
+# 121 tool narrow=false
+container 2
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "Bash"
+text Some(Code) None trunc=true file="" lang="" "sleep 600"
+text Some(Tertiary) Some(Orange) trunc=false file="" lang="" "interrupted"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 600\"\n}"
+# 121 tool narrow=true
+container 2
+container 3
+icon tool Some(Purple)
+text Some(Code) None trunc=true file="" lang="" "sleep 600"
+text Some(Tertiary) Some(Orange) trunc=false file="" lang="" "interrupted"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 600\"\n}"
+# 122 notice narrow=false
+text Some(Error) None trunc=false file="" lang="" "the run failed: error_max_turns"
+# 122 notice narrow=true
+text Some(Error) None trunc=false file="" lang="" "the run failed: error_max_turns"
+# 123 notice narrow=false
+text Some(Body) Some(Orange) trunc=false file="" lang="" "MCP servers need attention:\n  datadog: needs sign-in\n  statsig: needs sign-in\nRun /mcp to fix."
+# 123 notice narrow=true
+text Some(Body) Some(Orange) trunc=false file="" lang="" "MCP servers need attention:\n  datadog: needs sign-in\n  statsig: needs sign-in\nRun /mcp to fix."
+# 124 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 124 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 125 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 125 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 126 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 126 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 127 message narrow=false
+container 2
+container 2
+text Some(Code) Some(Purple) trunc=false file="" lang="" "system"
+text Some(Body) None trunc=true file="" lang="" ""
+text Some(Body) None trunc=false file="" lang="" ""
+# 127 message narrow=true
+container 2
+container 2
+icon info Some(Purple)
+text Some(Body) None trunc=true file="" lang="" ""
+text Some(Body) None trunc=false file="" lang="" ""
+# 128 user narrow=false
+markdown true "say hi in one word"
+# 128 user narrow=true
+markdown true "say hi in one word"
+# 129 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:47 PM"
+# 129 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:47 PM"
+# 130 assistant narrow=false
+markdown true "Hi"
+# 130 assistant narrow=true
+markdown true "Hi"
+# 131 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:47 PM"
+# 131 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:47 PM"
+# 132 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 132 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 133 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 133 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 134 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 134 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 135 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 135 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 136 user narrow=false
+markdown true "run `echo hi` with bash, then reply with just the output"
+# 136 user narrow=true
+markdown true "run `echo hi` with bash, then reply with just the output"
+# 137 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 137 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 138 assistant narrow=false
+
+# 138 assistant narrow=true
+
+# 139 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "babysit_run"
+text Some(Body) None trunc=true file="" lang="" "Run echo hi as requested"
+text Some(Tertiary) None trunc=false file="" lang="" "107 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"echo hi\",\n  \"description\": \"Run echo hi as requested\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Process 91a6 (Run echo hi as requested) completed successfully after 0s.\nLog: 'babysit' log -s '91a6-bdee4d'\n\nOutput:\nhi"
+# 139 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Run echo hi as requested"
+text Some(Tertiary) None trunc=false file="" lang="" "107 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"echo hi\",\n  \"description\": \"Run echo hi as requested\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Process 91a6 (Run echo hi as requested) completed successfully after 0s.\nLog: 'babysit' log -s '91a6-bdee4d'\n\nOutput:\nhi"
+# 140 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM · babysit_run"
+# 140 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM · babysit_run"
+# 141 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 141 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 142 assistant narrow=false
+markdown true "hi"
+# 142 assistant narrow=true
+markdown true "hi"
+# 143 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 143 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 144 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 144 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 145 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 145 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 146 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 146 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 147 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 147 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 148 user narrow=false
+markdown true "Think it through before answering: is 391 prime? Answer yes or no in one word."
+# 148 user narrow=true
+markdown true "Think it through before answering: is 391 prime? Answer yes or no in one word."
+# 149 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 149 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 150 assistant narrow=false
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "I'm checking whether 391 is prime by factoring it: 17 times 23 gives 391, so it isn't prime."
+markdown true "No"
+# 150 assistant narrow=true
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "I'm checking whether 391 is prime by factoring it: 17 times 23 gives 391, so it isn't prime."
+markdown true "No"
+# 151 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 151 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 152 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 152 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 153 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 153 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 154 request narrow=false
+container 2
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "Pick a deployment target"
+container 2
+container 3
+button "staging" None false
+button "production" None false
+button "canary" None false
+button "Cancel" None false
+# 154 request narrow=true
+container 2
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "Pick a deployment target"
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "Options: staging · production · canary"
+text Some(Tertiary) None trunc=false file="" lang="" "The session's owner answers this request."
+# 155 request narrow=false
+container 3
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "Run the migration?"
+text Some(Body) None trunc=false file="" lang="" "This rewrites 3 tables."
+container 2
+container 2
+button "Confirm" Some(Default) true
+button "Deny" None true
+button "Cancel" None true
+# 155 request narrow=true
+container 3
+container 2
+icon  Some(Orange)
+text Some(Title) None trunc=false file="" lang="" "Run the migration?"
+text Some(Body) None trunc=false file="" lang="" "This rewrites 3 tables."
+text Some(Tertiary) None trunc=false file="" lang="" "The session's owner answers this request."
+# 156 assistant narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "X'x xxxxxxxx xxxxxxx xxx xxxx xxxx xxxxx xx xxx xxxx xxxxxx xxx xxxxx xxxxxxxxxx, xxxxx xxxx xxxx'x xxxxx xxx xxxxx xxxx xxxxxx xx x xxxxxxxxx xxxxx. X'xx xxxx xxx xxx xxxxxxx-xxx xxxx xxxxx, xxxxxxxx xxxx xxx xxx xxxxxx xxxx."
+# 156 assistant narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "X'x xxxxxxxx xxxxxxx xxx xxxx xxxx xxxxx xx xxx xxxx xxxxxx xxx xxxxx xxxxxxxxxx, xxxxx xxxx xxxx'x xxxxx xxx xxxxx xxxx xxxxxx xx x xxxxxxxxx xxxxx. X'xx xxxx xxx xxx xxxxxxx-xxx xxxx xxxxx, xxxxxxxx xxxx xxx xxx xxxxxx xxxx."
+# 157 tool narrow=false
+container 3
+container 4
+text Some(Code) Some(Purple) trunc=false file="" lang="" "babysit_run"
+text Some(Body) None trunc=true file="" lang="" "Xxxxxx xxxxxxx-xxx xxxxxxxxxx"
+spans Path("item.links")
+text Some(Tertiary) None trunc=false file="" lang="" "925 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"xxx xxxxxx xxxx 2>/xxx/xxxx | xxxx -x xxxxxxx; xx ~/xxxx 2>/xxx/xxxx | xxxx -50\",\n  \"description\": \"Xxxxxx xxxxxxx-xxx xxxxxxxxxx\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Xxxxxxx 4x57 (Xxxxxx xxxxxxx-xxx xxxxxxxxxx) xxxxxxxxx xxxxxxxxxxxx xxxxx 1x.\nXxx: 'xxxxxxx' xxx -x '4x57-819786'\n\nXxxxxx:\n  xxxxxxx                              xxx@xxxxxx.xxx:xxxxxxxxxx/xxxxxxx.xxx                               \n  xxxxxxx                              xxxxx://xxxxxx.xxx/xxxxxxxxxx/xxxxxxx-xxx                           \n  xx-xxxxxxx                           xxx@xxxxxx.xxx:xxxxxxxxxx/xx-xxxxxxx.xxx"
+# 157 tool narrow=true
+container 3
+container 4
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Xxxxxx xxxxxxx-xxx xxxxxxxxxx"
+spans Path("item.links")
+text Some(Tertiary) None trunc=false file="" lang="" "925 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"xxx xxxxxx xxxx 2>/xxx/xxxx | xxxx -x xxxxxxx; xx ~/xxxx 2>/xxx/xxxx | xxxx -50\",\n  \"description\": \"Xxxxxx xxxxxxx-xxx xxxxxxxxxx\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Xxxxxxx 4x57 (Xxxxxx xxxxxxx-xxx xxxxxxxxxx) xxxxxxxxx xxxxxxxxxxxx xxxxx 1x.\nXxx: 'xxxxxxx' xxx -x '4x57-819786'\n\nXxxxxx:\n  xxxxxxx                              xxx@xxxxxx.xxx:xxxxxxxxxx/xxxxxxx.xxx                               \n  xxxxxxx                              xxxxx://xxxxxx.xxx/xxxxxxxxxx/xxxxxxx-xxx                           \n  xx-xxxxxxx                           xxx@xxxxxx.xxx:xxxxxxxxxx/xx-xxxxxxx.xxx"
+# 158 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 158 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 159 assistant narrow=false
+
+# 159 assistant narrow=true
+
+# 160 tool narrow=false
+container 3
+container 4
+text Some(Code) Some(Purple) trunc=false file="" lang="" "babysit_run"
+text Some(Body) None trunc=true file="" lang="" "Xxxx xxxxxxxx xxxxxxxxx xx xxxxxx xxxx xxx xxxxxxx-xxx"
+spans Path("item.links")
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error · 258 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"xxx xxxxxxxxx xxxx 2>/xxx/xxxx | xxxx -40; xxx xxxxxx xxxx xxxxxxx 2>/xxx/xxxx || xxx xxxxxx xxxx xxxxxxx 2>/xxx/xxxx\",\n  \"description\": \"Xxxx xxxxxxxx xxxxxxxxx xx xxxxxx xxxx xxx xxxxxxx-xxx\",\n  \"foreground\": true\n}"
+text Some(CodeError) None trunc=false file="" lang="" "Xxxxxxx 7xx4 (Xxxx xxxxxxxx xxxxxxxxx xx xxxxxx xxxx xxx xxxxxxx-xxx) xxxxxx xxxx xxxx 2 xxxxx 0x.\nXxx: 'xxxxxxx' xxx -x '7xx4-95x030'\n\nXxxxxx:\n  XXXX                       XXXXXXX                                                     XXXXX     XXXXXXX\n  xxxxxxx-xxxxxxx            xxxxxxx, xx-xxxxxxx                                         xxxxxxxx  2026-12-09 22:48:42 -05:00\n  xxxxxxx-xxxx-xxxxxx        xx-xxxxxxx                                                  xxxxxxxx  2026-12-09 11:16:26 -05:00\n  xxxxxxx-xxxx-xxxxx         xxxxxxx, xxxxxxx                                            xxxxxxxx  2026-12-11 21:55:01 -05:00\n  xxx-xxx-1210               xxxxxxxx-xxxxxxx, xxxxxx, xxxxxxxx-xxxxxx                   xxxxxxxx  2026-12-09 21:13:03 -05:00\n  xxx-xxx-1212               xxxxxxxx-xxxxxxx, xxxxxx-xxx, xxxxx-xxxxx, xxxxxxxx-xxxxxx  xxxxxxxx  2026-12-11 23:30:19 -05:00\n  xxxxx-xxxx-xxxxxxx         xxxxxxxx-xxxxxxx, Xxxxxxxxx, xxxxxx                         xxxxxxxx  2026-12-11 22:45:06 -05:00\n  xxxxxxx-xxxxxxxxxx-xxxxxx  xxxxxxxx-xxxxxxx                                            xxxxxxxx  2026-12-09 17:48:30 -05:00\n  xxxxxx-xxxxxxxx-xxxx       xxxxxx                                                      xxxxxxxx  2026-12-09 16:43:42 -05:00\n  xxx-3612                   xxxxxx, xxxxxxxx-xxxxxxx                                    xxxxxxxx  2026-12-09 08:04:50 -05:00\n  xxxxxx-xxx-xx              xxxxxxxx                                                    xxxxxxxx  2026-12-12 07:52:21 -05:00\n  xxxxxxx                    xxxxxxx                                                     xxxxxxxx  2026-12-10 16:46:39 -05:00\n  xxxxxxx-xxx                xxxxxxx, xxxxxxx                                            xxxxxxxx  2026-12-11 22:47:38 -05:00\n  xx-xxxxxxx-xxxx-xxxx       xx-xxxxxxx                                                  xxxxxxxx  2026-12-09 08:59:56 -05:00\n  xxxxx-xxxxx-xxxxxxxxxx-xx  xxxxx-xxxxx                                                 xxxxxxxx  2026-12-09 17:45:21 -05:00"
+# 160 tool narrow=true
+container 3
+container 4
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Xxxx xxxxxxxx xxxxxxxxx xx xxxxxx xxxx xxx xxxxxxx-xxx"
+spans Path("item.links")
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error · 258 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"xxx xxxxxxxxx xxxx 2>/xxx/xxxx | xxxx -40; xxx xxxxxx xxxx xxxxxxx 2>/xxx/xxxx || xxx xxxxxx xxxx xxxxxxx 2>/xxx/xxxx\",\n  \"description\": \"Xxxx xxxxxxxx xxxxxxxxx xx xxxxxx xxxx xxx xxxxxxx-xxx\",\n  \"foreground\": true\n}"
+text Some(CodeError) None trunc=false file="" lang="" "Xxxxxxx 7xx4 (Xxxx xxxxxxxx xxxxxxxxx xx xxxxxx xxxx xxx xxxxxxx-xxx) xxxxxx xxxx xxxx 2 xxxxx 0x.\nXxx: 'xxxxxxx' xxx -x '7xx4-95x030'\n\nXxxxxx:\n  XXXX                       XXXXXXX                                                     XXXXX     XXXXXXX\n  xxxxxxx-xxxxxxx            xxxxxxx, xx-xxxxxxx                                         xxxxxxxx  2026-12-09 22:48:42 -05:00\n  xxxxxxx-xxxx-xxxxxx        xx-xxxxxxx                                                  xxxxxxxx  2026-12-09 11:16:26 -05:00\n  xxxxxxx-xxxx-xxxxx         xxxxxxx, xxxxxxx                                            xxxxxxxx  2026-12-11 21:55:01 -05:00\n  xxx-xxx-1210               xxxxxxxx-xxxxxxx, xxxxxx, xxxxxxxx-xxxxxx                   xxxxxxxx  2026-12-09 21:13:03 -05:00\n  xxx-xxx-1212               xxxxxxxx-xxxxxxx, xxxxxx-xxx, xxxxx-xxxxx, xxxxxxxx-xxxxxx  xxxxxxxx  2026-12-11 23:30:19 -05:00\n  xxxxx-xxxx-xxxxxxx         xxxxxxxx-xxxxxxx, Xxxxxxxxx, xxxxxx                         xxxxxxxx  2026-12-11 22:45:06 -05:00\n  xxxxxxx-xxxxxxxxxx-xxxxxx  xxxxxxxx-xxxxxxx                                            xxxxxxxx  2026-12-09 17:48:30 -05:00\n  xxxxxx-xxxxxxxx-xxxx       xxxxxx                                                      xxxxxxxx  2026-12-09 16:43:42 -05:00\n  xxx-3612                   xxxxxx, xxxxxxxx-xxxxxxx                                    xxxxxxxx  2026-12-09 08:04:50 -05:00\n  xxxxxx-xxx-xx              xxxxxxxx                                                    xxxxxxxx  2026-12-12 07:52:21 -05:00\n  xxxxxxx                    xxxxxxx                                                     xxxxxxxx  2026-12-10 16:46:39 -05:00\n  xxxxxxx-xxx                xxxxxxx, xxxxxxx                                            xxxxxxxx  2026-12-11 22:47:38 -05:00\n  xx-xxxxxxx-xxxx-xxxx       xx-xxxxxxx                                                  xxxxxxxx  2026-12-09 08:59:56 -05:00\n  xxxxx-xxxxx-xxxxxxxxxx-xx  xxxxx-xxxxx                                                 xxxxxxxx  2026-12-09 17:45:21 -05:00"
+# 161 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 161 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 162 assistant narrow=false
+
+# 162 assistant narrow=true
+
+# 163 tool narrow=false
+container 2
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "read"
+text Some(Body) None trunc=true file="/Xxxxx/xxxxxx/.xxx/xxxxxxxxxx/xxxx-xxxx-xxxxx/xxx/xxxx.xxx" lang="" "/Xxxxx/xxxxxx/.xxx/xxxxxxxxxx/xxxx-xxxx-xxxxx/xxx/xxxx.xxx"
+text Some(Tertiary) None trunc=false file="" lang="" "23 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"path\": \"/Xxxxx/xxxxxx/.xxx/xxxxxxxxxx/xxxx-xxxx-xxxxx/xxx/xxxx.xxx\"\n}"
+text Some(Code) None trunc=false file="" lang="/Xxxxx/xxxxxx/.xxx/xxxxxxxxxx/xxxx-xxxx-xxxxx/xxx/xxxx.xxx" "Xxxx xxxxx xxxx [xxxxx/xxx]\n[image image/png]"
+images Path("item.result.content")
+# 163 tool narrow=true
+container 2
+container 3
+container 3
+icon file_text Some(Purple)
+text Some(Body) None trunc=true file="/Xxxxx/xxxxxx/.xxx/xxxxxxxxxx/xxxx-xxxx-xxxxx/xxx/xxxx.xxx" lang="" "/Xxxxx/xxxxxx/.xxx/xxxxxxxxxx/xxxx-xxxx-xxxxx/xxx/xxxx.xxx"
+text Some(Tertiary) None trunc=false file="" lang="" "23 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"path\": \"/Xxxxx/xxxxxx/.xxx/xxxxxxxxxx/xxxx-xxxx-xxxxx/xxx/xxxx.xxx\"\n}"
+text Some(Code) None trunc=false file="" lang="/Xxxxx/xxxxxx/.xxx/xxxxxxxxxx/xxxx-xxxx-xxxxx/xxx/xxxx.xxx" "Xxxx xxxxx xxxx [xxxxx/xxx]\n[image image/png]"
+images Path("item.result.content")
+# 164 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 164 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 165 notice narrow=false
+text Some(Body) Some(Orange) trunc=false file="" lang="" "MCP servers need attention:\n  datadog: needs sign-in\n  statsig: needs sign-in\nRun /mcp to fix."
+# 165 notice narrow=true
+text Some(Body) Some(Orange) trunc=false file="" lang="" "MCP servers need attention:\n  datadog: needs sign-in\n  statsig: needs sign-in\nRun /mcp to fix."
+# 166 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 166 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 167 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 167 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 168 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 168 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 169 message narrow=false
+container 2
+container 2
+text Some(Code) Some(Purple) trunc=false file="" lang="" "system"
+text Some(Body) None trunc=true file="" lang="" ""
+text Some(Body) None trunc=false file="" lang="" ""
+# 169 message narrow=true
+container 2
+container 2
+icon info Some(Purple)
+text Some(Body) None trunc=true file="" lang="" ""
+text Some(Body) None trunc=false file="" lang="" ""
+# 170 user narrow=false
+markdown true "Run `echo hi; echo there` in a shell (your shell/bash tool), then reply with just the output."
+# 170 user narrow=true
+markdown true "Run `echo hi; echo there` in a shell (your shell/bash tool), then reply with just the output."
+# 171 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM"
+# 171 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM"
+# 172 assistant narrow=false
+
+# 172 assistant narrow=true
+
+# 173 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "babysit_run"
+text Some(Body) None trunc=true file="" lang="" "Run the requested echo commands"
+text Some(Tertiary) None trunc=false file="" lang="" "114 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"echo hi; echo there\",\n  \"description\": \"Run the requested echo commands\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Process 7460 (Run the requested echo commands) completed successfully after 0s.\nLog: 'babysit' log -s '7460-1f7b38'\n\nOutput:\nhi\nthere"
+# 173 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Run the requested echo commands"
+text Some(Tertiary) None trunc=false file="" lang="" "114 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"echo hi; echo there\",\n  \"description\": \"Run the requested echo commands\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Process 7460 (Run the requested echo commands) completed successfully after 0s.\nLog: 'babysit' log -s '7460-1f7b38'\n\nOutput:\nhi\nthere"
+# 174 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM · babysit_run"
+# 174 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM · babysit_run"
+# 175 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 175 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 176 assistant narrow=false
+markdown true "hi\nthere"
+# 176 assistant narrow=true
+markdown true "hi\nthere"
+# 177 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM"
+# 177 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM"
+# 178 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 178 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 179 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 179 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 180 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 180 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 181 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 181 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 182 user narrow=false
+markdown true "Use the read tool to read /nonexistent/pi-deck-missing.txt, then say in one short sentence what happened."
+# 182 user narrow=true
+markdown true "Use the read tool to read /nonexistent/pi-deck-missing.txt, then say in one short sentence what happened."
+# 183 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM"
+# 183 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM"
+# 184 assistant narrow=false
+
+# 184 assistant narrow=true
+
+# 185 tool narrow=false
+container 4
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "read"
+text Some(Body) None trunc=true file="/nonexistent/pi-deck-missing.txt" lang="" "/nonexistent/pi-deck-missing.txt"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error · 2 ms"
+text Some(CodeError) None trunc=false file="" lang="" "ENOENT: no such file or directory, access '/nonexistent/pi-deck-missing.txt'"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"path\": \"/nonexistent/pi-deck-missing.txt\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "ENOENT: no such file or directory, access '/nonexistent/pi-deck-missing.txt'"
+# 185 tool narrow=true
+container 4
+container 3
+icon file_text Some(Purple)
+text Some(Body) None trunc=true file="/nonexistent/pi-deck-missing.txt" lang="" "/nonexistent/pi-deck-missing.txt"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error · 2 ms"
+container 0
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"path\": \"/nonexistent/pi-deck-missing.txt\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "ENOENT: no such file or directory, access '/nonexistent/pi-deck-missing.txt'"
+# 186 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM · read"
+# 186 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM · read"
+# 187 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 187 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 188 assistant narrow=false
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "The read just failed with ENOENT, meaning the file or directory it was looking for doesn't exist at that path. I'll need to check the path and confirm the file is where I expect it."
+markdown true "The read failed with ENOENT because `/nonexistent/pi-deck-missing.txt` doesn't exist."
+# 188 assistant narrow=true
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "The read just failed with ENOENT, meaning the file or directory it was looking for doesn't exist at that path. I'll need to check the path and confirm the file is where I expect it."
+markdown true "The read failed with ENOENT because `/nonexistent/pi-deck-missing.txt` doesn't exist."
+# 189 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM"
+# 189 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:43 PM"
+# 190 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 190 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 191 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 191 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 192 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 192 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 193 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 193 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 194 user narrow=false
+markdown true "Run `sleep 6; echo slept` in a shell, then reply with the output."
+# 194 user narrow=true
+markdown true "Run `sleep 6; echo slept` in a shell, then reply with the output."
+# 195 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:44 PM"
+# 195 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:44 PM"
+# 196 assistant narrow=false
+
+# 196 assistant narrow=true
+
+# 197 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "babysit_run"
+text Some(Body) None trunc=true file="" lang="" "Run the requested sleep and echo command"
+text Some(Tertiary) None trunc=false file="" lang="" "6.1 s"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 6; echo slept\",\n  \"description\": \"Run the requested sleep and echo command\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Process 1207 (Run the requested sleep and echo command) completed successfully after 6s.\nLog: 'babysit' log -s '1207-cf5e40'\n\nOutput:\nslept"
+# 197 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Run the requested sleep and echo command"
+text Some(Tertiary) None trunc=false file="" lang="" "6.1 s"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 6; echo slept\",\n  \"description\": \"Run the requested sleep and echo command\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Process 1207 (Run the requested sleep and echo command) completed successfully after 6s.\nLog: 'babysit' log -s '1207-cf5e40'\n\nOutput:\nslept"
+# 198 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "queue_update"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 198 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "queue_update"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 199 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 199 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 200 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:44 PM · babysit_run"
+# 200 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:44 PM · babysit_run"
+# 201 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 201 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 202 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "queue_update"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 202 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "queue_update"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 203 user narrow=false
+markdown true "Also end your reply with the word STEERED."
+# 203 user narrow=true
+markdown true "Also end your reply with the word STEERED."
+# 204 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:44 PM"
+# 204 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:44 PM"
+# 205 assistant narrow=false
+markdown true "slept\n\nSTEERED"
+# 205 assistant narrow=true
+markdown true "slept\n\nSTEERED"
+# 206 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:44 PM"
+# 206 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:44 PM"
+# 207 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 207 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 208 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 208 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 209 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 209 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 210 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 210 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 211 user narrow=false
+markdown true "Run `sleep 40; echo late` in a shell, then write a four-line poem about waiting."
+# 211 user narrow=true
+markdown true "Run `sleep 40; echo late` in a shell, then write a four-line poem about waiting."
+# 212 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:45 PM"
+# 212 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:45 PM"
+# 213 assistant narrow=false
+
+# 213 assistant narrow=true
+
+# 214 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "babysit_run"
+text Some(Body) None trunc=true file="" lang="" "Run the requested 40-second sleep then echo"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error · 11.0 s"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 40; echo late\",\n  \"description\": \"Run the requested 40-second sleep then echo\",\n  \"foreground\": true,\n  \"timeout\": \"90s\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "Foreground process f28e was interrupted; attached lifecycle cleanup confirmed terminal state.\nLog: 'babysit' log -s 'f28e-eb350a'"
+# 214 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Run the requested 40-second sleep then echo"
+text Some(Tertiary) Some(Red) trunc=false file="" lang="" "error · 11.0 s"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"sleep 40; echo late\",\n  \"description\": \"Run the requested 40-second sleep then echo\",\n  \"foreground\": true,\n  \"timeout\": \"90s\"\n}"
+text Some(CodeError) None trunc=false file="" lang="" "Foreground process f28e was interrupted; attached lifecycle cleanup confirmed terminal state.\nLog: 'babysit' log -s 'f28e-eb350a'"
+# 215 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:45 PM · babysit_run"
+# 215 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:45 PM · babysit_run"
+# 216 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 216 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 217 assistant narrow=false
+text Some(CodeError) None trunc=false file="" lang="" "aborted: This operation was aborted"
+# 217 assistant narrow=true
+text Some(CodeError) None trunc=false file="" lang="" "aborted: This operation was aborted"
+# 218 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:45 PM"
+# 218 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 08:45 PM"
+# 219 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 219 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 220 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "aborted"
+# 220 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "aborted"
+# 221 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 221 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 222 notice narrow=false
+text Some(Body) Some(Orange) trunc=false file="" lang="" "MCP servers need attention:\n  datadog: needs sign-in\n  statsig: needs sign-in\nRun /mcp to fix."
+# 222 notice narrow=true
+text Some(Body) Some(Orange) trunc=false file="" lang="" "MCP servers need attention:\n  datadog: needs sign-in\n  statsig: needs sign-in\nRun /mcp to fix."
+# 223 raw narrow=false
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 223 raw narrow=true
+container 2
+container 3
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(CodeSecondary) None trunc=false file="" lang="" "× 2"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.records") Some(80)
+# 224 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 224 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 225 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 225 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 226 message narrow=false
+container 2
+container 2
+text Some(Code) Some(Purple) trunc=false file="" lang="" "system"
+text Some(Body) None trunc=true file="" lang="" ""
+text Some(Body) None trunc=false file="" lang="" ""
+# 226 message narrow=true
+container 2
+container 2
+icon info Some(Purple)
+text Some(Body) None trunc=true file="" lang="" ""
+text Some(Body) None trunc=false file="" lang="" ""
+# 227 user narrow=false
+markdown true "say hi in one word"
+# 227 user narrow=true
+markdown true "say hi in one word"
+# 228 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:47 PM"
+# 228 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:47 PM"
+# 229 assistant narrow=false
+markdown true "Hi"
+# 229 assistant narrow=true
+markdown true "Hi"
+# 230 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:47 PM"
+# 230 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:47 PM"
+# 231 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 231 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 232 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 232 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 233 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 233 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 234 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 234 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 235 user narrow=false
+markdown true "run `echo hi` with bash, then reply with just the output"
+# 235 user narrow=true
+markdown true "run `echo hi` with bash, then reply with just the output"
+# 236 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 236 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 237 assistant narrow=false
+
+# 237 assistant narrow=true
+
+# 238 tool narrow=false
+container 3
+container 3
+text Some(Code) Some(Purple) trunc=false file="" lang="" "babysit_run"
+text Some(Body) None trunc=true file="" lang="" "Run echo hi as requested"
+text Some(Tertiary) None trunc=false file="" lang="" "107 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"echo hi\",\n  \"description\": \"Run echo hi as requested\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Process 91a6 (Run echo hi as requested) completed successfully after 0s.\nLog: 'babysit' log -s '91a6-bdee4d'\n\nOutput:\nhi"
+# 238 tool narrow=true
+container 3
+container 3
+icon tool Some(Purple)
+text Some(Body) None trunc=true file="" lang="" "Run echo hi as requested"
+text Some(Tertiary) None trunc=false file="" lang="" "107 ms"
+text Some(CodeSecondary) None trunc=false file="" lang="args.json" "{\n  \"command\": \"echo hi\",\n  \"description\": \"Run echo hi as requested\",\n  \"foreground\": true\n}"
+text Some(Code) None trunc=false file="" lang="" "Process 91a6 (Run echo hi as requested) completed successfully after 0s.\nLog: 'babysit' log -s '91a6-bdee4d'\n\nOutput:\nhi"
+# 239 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM · babysit_run"
+# 239 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM · babysit_run"
+# 240 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 240 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 241 assistant narrow=false
+markdown true "hi"
+# 241 assistant narrow=true
+markdown true "hi"
+# 242 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 242 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 243 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 243 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 244 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 244 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "response"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 245 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 245 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 246 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 246 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "turn_start"
+text Some(Secondary) None trunc=true file="" lang="" ""
+raw_json Path("item.record") Some(40)
+# 247 user narrow=false
+markdown true "Think it through before answering: is 391 prime? Answer yes or no in one word."
+# 247 user narrow=true
+markdown true "Think it through before answering: is 391 prime? Answer yes or no in one word."
+# 248 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 248 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 249 assistant narrow=false
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "I'm checking whether 391 is prime by factoring it: 17 times 23 gives 391, so it isn't prime."
+markdown true "No"
+# 249 assistant narrow=true
+container 2
+text Some(Secondary) None trunc=false file="" lang="" "I'm checking whether 391 is prime by factoring it: 17 times 23 gives 391, so it isn't prime."
+markdown true "No"
+# 250 notice narrow=false
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 250 notice narrow=true
+text Some(Secondary) None trunc=false file="" lang="" "Dec 10, 06:48 PM"
+# 251 raw narrow=false
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)
+# 251 raw narrow=true
+container 2
+container 2
+text Some(CodeSecondary) None trunc=false file="" lang="" "agent_settled"
+text Some(Secondary) None trunc=true file="" lang="" "a record"
+raw_json Path("item.record") Some(40)

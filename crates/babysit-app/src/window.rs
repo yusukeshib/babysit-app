@@ -63,9 +63,8 @@ use babysit_app_core::engine::{
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{AppSettings, UiData, ViewData, ViewNotice};
 use babysit_app_core::ui::script;
-use babysit_app_core::ui::{
-    ActionProp, ActionSpec, Definition, Issue, Node, Resizable, ResizeEdge,
-};
+use babysit_app_core::ui::script::Problem;
+use babysit_app_core::ui::{ActionProp, ActionSpec, DataUses, Node, Resizable, ResizeEdge};
 use futures::StreamExt as _;
 use gpui_kit::component::input::{Enter, TextareaState};
 use gpui_kit::*;
@@ -82,7 +81,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use keys::{
     FocusNext, FocusPrevious, HideApp, HideOtherApps, MenuConfirm, MenuDown, MenuUp, Minimize,
     NewSessionSheet, OpenSettings, RestartToUpdate, ShowAllApps, ToggleFullScreen, Zoom,
-    bind_definition_keys,
+    bind_layout_keys,
 };
 use lists::ListEntry;
 use preview::Preview;
@@ -100,11 +99,10 @@ pub use widgets::OptionSelect;
 
 /// The view that fills the window: renders the definition against `$`.
 pub struct WindowView {
-    definition: Rc<Definition>,
     /// What the window shows: `App`, drawn again when what it read changes
     /// (see `refresh_layout`).
     layout: Rc<Node>,
-    ui_errors: Vec<Issue>,
+    ui_errors: Vec<Problem>,
     /// `None` in `ui render`: data is set directly.
     engine: Option<EngineHandle>,
     window_handle: AnyWindowHandle,
@@ -275,18 +273,12 @@ struct Resize {
 
 impl WindowView {
     /// A window on `engine`.
-    pub fn new(
-        definition: Definition,
-        engine: Option<EngineHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::build(definition, engine, None, window, cx)
+    pub fn new(engine: Option<EngineHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(engine, None, window, cx)
     }
 
     /// The window's view, or that of a `session_view` node (`pane`).
     fn build(
-        definition: Definition,
         engine: Option<EngineHandle>,
         pane: Option<panes::Pane>,
         window: &mut Window,
@@ -313,7 +305,6 @@ impl WindowView {
             cx.notify();
         });
         let mut view = Self {
-            definition: Rc::new(definition),
             layout: layout::empty_window(),
             ui_errors: Vec::new(),
             engine: engine.clone(),
@@ -411,10 +402,10 @@ impl WindowView {
         view.start_script_timers(window, cx);
         cx.on_release(|v: &mut Self, _| v.flush_window_state())
             .detach();
-        bind_definition_keys(&view.layout, cx);
+        bind_layout_keys(&view.layout, cx);
         if let Some(engine) = engine {
             // Before subscribing: the snapshot has only the fields in use.
-            engine.set_uses(view.definition.uses);
+            engine.set_uses(DataUses::ALL);
             let mut rx = engine.subscribe();
             // The snapshot comes at once. Data first: textareas take their
             // initial `value` from it.
@@ -435,7 +426,7 @@ impl WindowView {
         // Also when it is the same as without data.
         view.sync_widgets(window, cx);
         view.sync_all_lists();
-        view.sync_item_inputs(window, cx);
+        view.sync_item_inputs();
         view
     }
 
@@ -533,46 +524,37 @@ impl WindowView {
         self.compose();
         self.refresh_layout(window, cx);
         self.sync_all_lists();
-        self.sync_item_inputs(window, cx);
+        self.sync_item_inputs();
         cx.notify();
     }
 
-    /// Replaces the definition (hot reload). Widget state is kept by node id.
-    pub fn set_definition(
+    /// Draws with the plugins installed now ([`script::install`]). Widget
+    /// state is kept by node id.
+    pub fn plugins_changed(
         &mut self,
-        definition: Definition,
-        errors: Vec<Issue>,
+        errors: Vec<Problem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(engine) = &self.engine
-            && definition.uses != self.definition.uses
-        {
-            engine.set_uses(definition.uses);
-        }
-        self.definition = Rc::new(definition);
         self.ui_errors = errors;
         // The plugins' colors.
         style::apply_appearance(self.accent, window, cx);
         self.compose();
         self.refresh_layout(window, cx);
         for pane in self.panes.values() {
-            let definition = (*self.definition).clone();
-            pane.update(cx, |v, cx| {
-                v.set_definition(definition, Vec::new(), window, cx)
-            });
+            pane.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx));
         }
         if self.pane.is_none() {
             set_menus(&self.layout, cx);
             self.start_script_timers(window, cx);
         }
         self.sync_all_lists();
-        self.sync_item_inputs(window, cx);
+        self.sync_item_inputs();
         cx.notify();
     }
 
-    /// Keeps the last good definition and shows the errors.
-    pub fn set_ui_errors(&mut self, errors: Vec<Issue>, cx: &mut Context<Self>) {
+    /// Shows what is wrong with the plugins now.
+    pub fn set_ui_errors(&mut self, errors: Vec<Problem>, cx: &mut Context<Self>) {
         self.ui_errors = errors;
         self.compose();
         cx.notify();
@@ -680,7 +662,7 @@ impl WindowView {
         self.compose();
         self.refresh_layout(window, cx);
         self.sync_lists(&ops, full, session != session_before);
-        self.sync_item_inputs(window, cx);
+        self.sync_item_inputs();
         if diverged {
             self.resubscribe(window, cx);
         }
@@ -814,7 +796,7 @@ impl WindowView {
                 }
                 _ => return,
             }
-            bind_definition_keys(&self.layout, cx);
+            bind_layout_keys(&self.layout, cx);
             self.sync_widgets(window, cx);
             self.sync_selects(window, cx);
             self.sync_panes(window, cx);
@@ -1189,12 +1171,7 @@ impl WindowView {
         rec: &crate::inspect::Recorder,
         cx: &App,
     ) -> Vec<(&'static str, Value)> {
-        crate::inspect::extras(
-            rec,
-            &self.env(cx),
-            &self.definition.shortcuts,
-            self.context_menu.as_ref(),
-        )
+        crate::inspect::extras(rec, &self.env(cx), self.context_menu.as_ref())
     }
 
     fn env(&self, cx: &App) -> Env {
@@ -1209,7 +1186,6 @@ impl WindowView {
             inputs: self.inputs.clone(),
             item_inputs: self.item_input_states(),
             selects: self.selects.clone(),
-            templates: Rc::new(self.definition.templates.clone()),
             lists: Rc::new(
                 self.lists
                     .iter()
@@ -1257,7 +1233,7 @@ impl WindowView {
             })
             .on_action(cx.listener(Self::on_dismiss))
             .on_action(cx.listener(Self::on_confirm_sheet))
-            .on_action(cx.listener(Self::on_definition_key))
+            .on_action(cx.listener(Self::on_bound_key))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_kill_to_end))
             .on_action(cx.listener(Self::on_kill_to_start))

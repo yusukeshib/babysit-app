@@ -414,7 +414,7 @@ fn open_window_with<'a>(
         )
     };
     let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut v = WindowView::new(crate::definition::builtin(), Some(engine), window, cx);
+        let mut v = WindowView::new(Some(engine), window, cx);
         v.serve_platform(requests, cx);
         v.test_platform = Some(platform);
         v.touch = touch;
@@ -652,7 +652,7 @@ fn sheet_stop_and_unresolved_actions(cx: &mut TestAppContext) {
         data(cx, &view)["app"]["sheets"]["new_session"]["host"],
         "local"
     );
-    let form = json!({"name": "new_session", "host": "{{ $.app.sheets.new_session.host }}"});
+    let form = json!({"name": "new_session", "host": "local"});
     action(cx, &view, form, None);
     assert_eq!(data(cx, &view)["app"]["sheets"]["new_session"], Value::Null);
     settle(cx, &view, "the second new session", |v, _| {
@@ -1811,8 +1811,8 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     action(
         cx,
         &view,
-        json!({"name": "rename_host", "host": "{{ $.app.sheets.rename_host.host }}",
-               "value": "{{ $.input.rename-host-label }}"}),
+        json!({"name": "rename_host", "host": "local",
+               "value": "Studio"}),
         None,
     );
     assert_eq!(data(cx, &view)["app"]["sheets"]["rename_host"], Value::Null);
@@ -1871,8 +1871,7 @@ fn sections_are_made_in_the_sheet_and_take_drops(cx: &mut TestAppContext) {
         action(
             cx,
             &view,
-            json!({"name": "create_section", "value": "{{ $.input.new-section-name }}",
-                   "host": "{{ $.app.sheets.section.host }}", "session": "{{ $.app.sheets.section.id }}"}),
+            json!({"name": "create_section", "value": name}),
             None,
         );
         assert_eq!(data(cx, &view)["app"]["sheets"]["section"], Value::Null);
@@ -2265,11 +2264,7 @@ fn an_ended_deck_session_has_no_composer(cx: &mut TestAppContext) {
     let shown = |cx: &mut VisualTestContext, id: &str| {
         view.read_with(cx, |v, _| {
             let mut out = Vec::new();
-            super::layout::shown_nodes(
-                &v.layout,
-                babysit_app_core::ui::path::Scope::new(v.data()),
-                &mut out,
-            );
+            super::layout::shown_nodes(&v.layout, &mut out);
             out.iter().any(|n| n.id == id)
         })
     };
@@ -3177,9 +3172,11 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
 
     // The default definition's buttons: larger up to the end, where it
     // has no next step.
-    let larger = json!({"name": "set_text_scale", "value": "{{ $.app.sheets.settings.larger }}"});
-    action(cx, &view, larger.clone(), None);
-    action(cx, &view, larger.clone(), None);
+    for _ in 0..2 {
+        let larger = data(cx, &view)["app"]["sheets"]["settings"]["larger"].to_string();
+        let larger = json!({"name": "set_text_scale", "value": larger});
+        action(cx, &view, larger, None);
+    }
     assert_eq!(scale(cx), 150);
     assert_eq!(
         data(cx, &view)["app"]["sheets"]["settings"]["larger"],
@@ -3231,7 +3228,7 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     action(
         cx,
         &view,
-        json!({"name": "set_view", "value": "{{ $.input.nope }}"}),
+        json!({"name": "set_view", "value": "nope"}),
         None,
     );
     let d = data(cx, &view);
@@ -3242,8 +3239,8 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     settle(cx, &view, "the engine's `$`", |v, _| {
         let mut mine = v.data().clone();
         mine.as_object_mut().unwrap().remove("view");
-        // With the fields the window's definition reads.
-        let uses = Some(v.definition.uses);
+        // With every field, as the window has it.
+        let uses = Some(babysit_app_core::ui::DataUses::ALL);
         let theirs =
             futures::executor::block_on(engine.call(babysit_app_core::engine::Method::State {
                 uses,
@@ -3271,11 +3268,9 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
 /// Presses the window's button `id` (runs its action, with
 /// the window's fields as they are).
 fn press(cx: &mut VisualTestContext, view: &Entity<WindowView>, id: &str) {
-    let prop = view.read_with(cx, |v, _| {
-        match &v.layout.find_outside_each(id).expect(id).kind {
-            babysit_app_core::ui::NodeKind::Button(p) => p.action.clone(),
-            _ => panic!("`{id}` is not a button"),
-        }
+    let prop = view.read_with(cx, |v, _| match &v.layout.find(id).expect(id).kind {
+        babysit_app_core::ui::NodeKind::Button(p) => p.action.clone(),
+        _ => panic!("`{id}` is not a button"),
     });
     cx.update(|window, cx| view.update(cx, |v, cx| v.run_action(&prop, None, None, window, cx)));
     answered(cx, view);
@@ -3297,7 +3292,7 @@ fn select_value(cx: &mut VisualTestContext, view: &Entity<WindowView>, id: &str)
 /// ⌘F focuses the Filter (its textarea's `shortcut`), and File > New
 /// Session runs ⌘N.
 #[gpui_kit::test]
-fn definition_keys(cx: &mut TestAppContext) {
+fn layout_keys(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     cx.update(|_, cx| super::bind_keys(cx));
@@ -3305,7 +3300,7 @@ fn definition_keys(cx: &mut TestAppContext) {
         super::keys::new_session_key(&super::empty_window()).as_deref(),
         Some("cmd-n")
     );
-    let mut keys = super::keys::definition_keys(&super::empty_window());
+    let mut keys = super::keys::layout_keys(&super::empty_window());
     keys.sort();
     assert_eq!(
         keys,
@@ -3402,7 +3397,7 @@ fn open_rooted_window<'a>(
     let (_root, cx) = cx.add_window_view(move |window, cx| {
         use gpui_kit::AppContext as _;
         let view = cx.new(|cx| {
-            let mut v = WindowView::new(crate::definition::builtin(), Some(engine), window, cx);
+            let mut v = WindowView::new(Some(engine), window, cx);
             v.serve_platform(requests, cx);
             v.test_platform = Some(platform);
             v
@@ -3498,7 +3493,7 @@ fn window_keys_cannot_be_bound_by_a_definition(cx: &mut TestAppContext) {
         let keymap = keymap.borrow();
         keymap
             .bindings()
-            .filter(|b| b.action().name() != "babysit_app::DefinitionKey")
+            .filter(|b| b.action().name() != "babysit_app::BoundKey")
             .flat_map(|b| {
                 b.keystrokes()
                     .iter()
@@ -4092,7 +4087,7 @@ fn dialogs_answer_with_their_own_fields(cx: &mut TestAppContext) {
     action(
         cx,
         &view,
-        json!({"name": "answer_dialog", "value": "{{ $.input.ext-text }}"}),
+        json!({"name": "answer_dialog", "value": "draft\nmore"}),
         Some(e1),
     );
     // A select option's button runs with its choice.
@@ -4100,7 +4095,7 @@ fn dialogs_answer_with_their_own_fields(cx: &mut TestAppContext) {
     action(
         cx,
         &view,
-        json!({"name": "answer_dialog", "value": "{{ item.value }}"}),
+        json!({"name": "answer_dialog", "value": "production"}),
         Some(choice),
     );
     settle(cx, &view, "the answers", |_, _| {
@@ -4357,7 +4352,7 @@ fn a_read_only_session_looks_like_a_deck_session(cx: &mut TestAppContext) {
 }
 
 /// The built-in UI with `plugin` over it, installed on this thread.
-fn ui_of(plugin: &str) -> babysit_app_core::ui::Definition {
+fn ui_of(plugin: &str) {
     use babysit_app_core::ui::script::{Plugin, Script, install};
     let script = Script::load(
         &[Plugin::new(
@@ -4368,18 +4363,12 @@ fn ui_of(plugin: &str) -> babysit_app_core::ui::Definition {
     );
     assert_eq!(script.problems(), []);
     install(std::rc::Rc::new(script));
-    crate::definition::builtin()
 }
 
-/// A window without an engine, on `definition` (the built-in one when
-/// `None`).
-fn bare_window(
-    cx: &mut TestAppContext,
-    definition: Option<babysit_app_core::ui::Definition>,
-) -> (Entity<WindowView>, &mut VisualTestContext) {
+/// A window without an engine, with the plugins installed.
+fn bare_window(cx: &mut TestAppContext) -> (Entity<WindowView>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
-    let definition = definition.unwrap_or_else(crate::definition::builtin);
-    cx.add_window_view(|window, cx| WindowView::new(definition, None, window, cx))
+    cx.add_window_view(|window, cx| WindowView::new(None, window, cx))
 }
 
 /// Applies engine events as if they came from the engine.
@@ -4488,7 +4477,7 @@ fn scroll_top(cx: &mut VisualTestContext, view: &Entity<WindowView>, list: &str)
 /// (`$.current.prepended`), also on the `earlier` row, which stays first.
 #[gpui_kit::test]
 fn the_transcript_keeps_its_position(cx: &mut TestAppContext) {
-    let (view, cx) = bare_window(cx, None);
+    let (view, cx) = bare_window(cx);
     let earlier = |loading: bool| json!({"key": "earlier", "kind": "earlier", "loading": loading});
     let mut items = vec![earlier(true)];
     items.extend(rows(0..300, "t"));
@@ -4561,7 +4550,7 @@ fn the_transcript_keeps_its_position(cx: &mut TestAppContext) {
 fn earlier_output_loaded_from_the_earlier_row_keeps_the_item_below_in_place(
     cx: &mut TestAppContext,
 ) {
-    let (view, cx) = bare_window(cx, None);
+    let (view, cx) = bare_window(cx);
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
     let earlier = json!({"key": "earlier", "kind": "earlier", "loading": false});
     let reply = |k: u64, words: usize| {
@@ -4610,7 +4599,7 @@ fn earlier_output_loaded_from_the_earlier_row_keeps_the_item_below_in_place(
 /// trackpad kept sending events (patches/gpui).
 #[gpui_kit::test]
 fn a_wheel_event_before_the_next_frame_scrolls_from_the_kept_position(cx: &mut TestAppContext) {
-    let (view, cx) = bare_window(cx, None);
+    let (view, cx) = bare_window(cx);
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
     let earlier = json!({"key": "earlier", "kind": "earlier", "loading": false});
     let reply = |k: u64| {
@@ -4675,7 +4664,7 @@ fn a_wheel_event_before_the_next_frame_scrolls_from_the_kept_position(cx: &mut T
 /// the transcript list does not move for it.
 #[gpui_kit::test]
 fn the_log_keeps_its_position(cx: &mut TestAppContext) {
-    let (view, cx) = bare_window(cx, None);
+    let (view, cx) = bare_window(cx);
     let earlier = json!({"key": "log_earlier", "kind": "log_earlier", "loading": false,
         "more": true, "kept_all": false});
     let mut lines = vec![earlier.clone()];
@@ -4716,7 +4705,7 @@ fn the_log_keeps_its_position(cx: &mut TestAppContext) {
 /// that lost its lines too); the sidebar keeps its place.
 #[gpui_kit::test]
 fn another_session_starts_its_lists_anew(cx: &mut TestAppContext) {
-    let (view, cx) = bare_window(cx, None);
+    let (view, cx) = bare_window(cx);
     let data = json!({"sessions": rows(0..300, "s"), "current": {"items": rows(0..300, "a")},
         "log": {"lines": rows(0..300, "l")}});
     events(cx, &view, vec![snapshot(data, "s1")]);
@@ -4748,7 +4737,7 @@ fn another_session_starts_its_lists_anew(cx: &mut TestAppContext) {
 /// follow the data (and the window subscribes again for a snapshot).
 #[gpui_kit::test]
 fn lists_follow_the_data_after_a_bad_patch_in_a_batch(cx: &mut TestAppContext) {
-    let (view, cx) = bare_window(cx, None);
+    let (view, cx) = bare_window(cx);
     events(
         cx,
         &view,
@@ -4775,7 +4764,7 @@ fn lists_follow_the_data_after_a_bad_patch_in_a_batch(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_virtual_list_is_padded_at_both_ends(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
-    let definition = ui_of(
+    ui_of(
         r#"ui.replace("App", function(_, ctx)
             return column { id = "root", grow = true, children = {
                 virtual_list { id = "list", items = ctx.data.sessions, follow_tail = true, padding = 16, gap = 12 },
@@ -4785,7 +4774,7 @@ fn a_virtual_list_is_padded_at_both_ends(cx: &mut TestAppContext) {
             return column { id = "row", children = { text { id = "t", text = item.text } } }
         end)"#,
     );
-    let (view, cx) = bare_window(cx, Some(definition));
+    let (view, cx) = bare_window(cx);
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.show_data(
@@ -4824,7 +4813,7 @@ fn a_virtual_list_is_padded_at_both_ends(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_scrolled_back_list_jumps_to_its_end(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
-    let definition = ui_of(
+    ui_of(
         r#"ui.replace("App", function(_, ctx)
             return column { id = "root", grow = true, children = {
                 virtual_list { id = "list", items = ctx.data.sessions, follow_tail = true },
@@ -4834,7 +4823,7 @@ fn a_scrolled_back_list_jumps_to_its_end(cx: &mut TestAppContext) {
             return column { id = "row", children = { text { id = "t", text = item.text } } }
         end)"#,
     );
-    let (view, cx) = bare_window(cx, Some(definition));
+    let (view, cx) = bare_window(cx);
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.show_data(
@@ -5013,7 +5002,7 @@ fn shift_cmd_period_toggles_the_gray_rows(cx: &mut TestAppContext) {
             .any(|i| {
                 matches!(i, gpui_kit::OwnedMenuItem::Action { name, action, .. }
                     if name == "Show Gray Rows"
-                        && action.partial_eq(&super::keys::DefinitionKey::new("shift-cmd-.")))
+                        && action.partial_eq(&super::keys::BoundKey::new("shift-cmd-.")))
             });
         assert!(found, "View > Show Gray Rows runs ⇧⌘.");
     });
@@ -5032,16 +5021,13 @@ fn a_reload_drops_the_widgets_of_removed_nodes(cx: &mut TestAppContext) {
     };
     let all = r#"textarea { id = "x" }, textarea { id = "y" }, select { id = "s", options = {} },
         virtual_list { id = "l", items = ctx.data.sessions }"#;
-    let (view, cx) = bare_window(cx, Some(definition(all)));
+    definition(all);
+    let (view, cx) = bare_window(cx);
     set_input(cx, &view, "x", "draft");
     let inputs = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.input_values(cx));
     assert_eq!(inputs(cx)["x"], "draft");
-    let reloaded = definition(r#"textarea { id = "y" }"#);
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.set_definition(reloaded, Vec::new(), window, cx)
-        })
-    });
+    definition(r#"textarea { id = "y" }"#);
+    cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
     assert_eq!(inputs(cx), json!({"y": ""}));
     view.read_with(cx, |v, _| {
         assert!(v.selects.is_empty());
@@ -5051,10 +5037,8 @@ fn a_reload_drops_the_widgets_of_removed_nodes(cx: &mut TestAppContext) {
         assert_eq!(subscribed, ["y"]);
     });
     // Back again: a new, empty field.
-    let again = definition(all);
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| v.set_definition(again, Vec::new(), window, cx))
-    });
+    definition(all);
+    cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
     assert_eq!(inputs(cx)["x"], "");
 }
 
@@ -5065,7 +5049,7 @@ fn window_bounds_are_saved_once_they_settle(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("babysit-app-bounds-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("window.json");
-    let (view, cx) = bare_window(cx, None);
+    let (view, cx) = bare_window(cx);
     view.update(cx, |v, _| {
         v.keep_window_state(path.clone(), Default::default())
     });
@@ -5086,7 +5070,7 @@ fn window_bounds_are_saved_once_they_settle(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_accent_color_follows_the_system(cx: &mut TestAppContext) {
     use crate::style::{Accent, Palette};
-    let (view, cx) = bare_window(cx, None);
+    let (view, cx) = bare_window(cx);
     let before = cx.update(|_, cx| Palette::global(cx).accent);
     view.update(cx, |v, _| v.read_accent = || Accent::Red);
     cx.deactivate_window();
@@ -6020,7 +6004,7 @@ fn view_disabled_follows_the_definition(cx: &mut TestAppContext) {
     // A button disabled by `$.actions` in a definition of its own.
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
-    let def = ui_of(
+    ui_of(
         r#"ui.replace("App", function(_, ctx)
             return column { id = "root", children = {
                 button { id = "back", label = "Back", action = "go_back",
@@ -6028,7 +6012,7 @@ fn view_disabled_follows_the_definition(cx: &mut TestAppContext) {
             } }
         end)"#,
     );
-    cx.update(|window, cx| view.update(cx, |v, cx| v.set_definition(def, Vec::new(), window, cx)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
     let r = view_of(cx, &view, Some("back"), false).unwrap();
     let enabled = data(cx, &view)["actions"]["go_back"]["enabled"].clone();
     assert_eq!(r["root"]["disabled"], json!(enabled != true), "{r}");
@@ -6043,7 +6027,7 @@ fn view_disabled_follows_the_definition(cx: &mut TestAppContext) {
 fn the_engine_refusal_disables_what_runs_the_action(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
-    let mut def = ui_of(
+    ui_of(
         r#"ui.replace("App", function(_, ctx)
             return column { id = "root", children = {
                 button { id = "stop", label = "Stop", action = "abort", disabled = ctx.data.session.open == true },
@@ -6053,13 +6037,11 @@ fn the_engine_refusal_disables_what_runs_the_action(cx: &mut TestAppContext) {
                     { label = "Filter", action = "reset_filter" },
                 } },
             } }
-        end)"#,
+        end)
+        ui.command { id = "stop", shortcut = "cmd-k", run = "abort",
+            enabled = function(ctx) return ctx.data.session.writable end }"#,
     );
-    def.shortcuts = serde_json::from_value(
-        json!([{"key": "cmd-k", "action": "abort", "when": "$.session.writable"}]),
-    )
-    .unwrap();
-    cx.update(|window, cx| view.update(cx, |v, cx| v.set_definition(def, Vec::new(), window, cx)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
     redraw(cx, &view);
     // No session is open: abort, send_prompt, dequeue and go_back are
     // refused; reset_filter is not.
@@ -6146,7 +6128,7 @@ fn screenshot_hash_follows_what_is_shown() {
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(gpui_kit::init);
-    let def = ui_of(
+    ui_of(
         r#"ui.replace("App", function(_, ctx)
             return column { id = "root", padding = 20, children = {
                 column { id = "box", surface = "accent_band", width = 100, height = 50,
@@ -6159,7 +6141,7 @@ fn screenshot_hash_follows_what_is_shown() {
     let handle = cx
         .open_window(size(px(400.), px(300.)), |window, cx| {
             let v = cx.new(|cx| {
-                let mut v = WindowView::new(def, None, window, cx);
+                let mut v = WindowView::new(None, window, cx);
                 v.show_data(
                     json!({"deck": {"list_loaded": false}}),
                     Default::default(),
@@ -6221,7 +6203,7 @@ fn can_abort(d: &Value) -> bool {
 /// comes in at its end moves nothing, also in a list that was at its end.
 #[gpui_kit::test]
 fn a_held_list_stays_while_output_comes_in(cx: &mut TestAppContext) {
-    let definition = ui_of(
+    ui_of(
         r#"ui.replace("App", function(_, ctx)
             return column { id = "root", grow = true, children = {
                 virtual_list { id = "list", items = ctx.data.sessions, follow_tail = true },
@@ -6231,7 +6213,7 @@ fn a_held_list_stays_while_output_comes_in(cx: &mut TestAppContext) {
             return column { id = "row", children = { text { id = "t", text = item.text } } }
         end)"#,
     );
-    let (view, cx) = bare_window(cx, Some(definition));
+    let (view, cx) = bare_window(cx);
     let show = |cx: &mut VisualTestContext, count: u64| {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
@@ -6259,15 +6241,12 @@ fn a_held_list_stays_while_output_comes_in(cx: &mut TestAppContext) {
 
 /// [`bare_window`] inside GPUI Kit's root, which keeps the texts that can
 /// be selected (the app's own window has it).
-fn rooted_window(
-    cx: &mut TestAppContext,
-    definition: babysit_app_core::ui::Definition,
-) -> (Entity<WindowView>, &mut VisualTestContext) {
+fn rooted_window(cx: &mut TestAppContext) -> (Entity<WindowView>, &mut VisualTestContext) {
     use gpui_kit::AppContext as _;
     cx.update(gpui_kit::init);
     let mut shown = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| WindowView::new(definition, None, window, cx));
+        let view = cx.new(|cx| WindowView::new(None, window, cx));
         shown = Some(view.clone());
         gpui_kit::base::Root::new(view, window, cx)
     });
@@ -6288,7 +6267,7 @@ fn painted_texts() -> Vec<crate::text_document::Doc> {
 /// texts nothing covers can be selected.
 #[gpui_kit::test]
 fn a_sheet_leaves_only_its_own_text_selectable(cx: &mut TestAppContext) {
-    let definition = ui_of(
+    ui_of(
         r#"ui.replace("App", function(_, ctx)
             local app = ctx.data.app
             return column { id = "root", grow = true, children = {
@@ -6299,7 +6278,7 @@ fn a_sheet_leaves_only_its_own_text_selectable(cx: &mut TestAppContext) {
             } }
         end)"#,
     );
-    let (view, cx) = rooted_window(cx, definition);
+    let (view, cx) = rooted_window(cx);
     let mut texts = |touch: bool, sheet: bool| {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
@@ -6335,7 +6314,7 @@ fn a_painted_text_reads_as_one_document(cx: &mut TestAppContext) {
     let paragraph = "one two `three` four 日本語 five six seven eight nine ten eleven twelve";
     let plain = "A plain paragraph is one run of text that wraps at the width of the page.";
     let markdown = format!("{paragraph}\n\n{plain}\n\n| a | b |\n|---|---|\n| c | d |\n");
-    let definition = ui_of(&format!(
+    ui_of(&format!(
         r#"ui.replace("App", function()
             return column {{ id = "root", width = 220, children = {{
                 markdown {{ id = "md", text = {} }},
@@ -6343,7 +6322,7 @@ fn a_painted_text_reads_as_one_document(cx: &mut TestAppContext) {
         end)"#,
         json!(markdown)
     ));
-    let (view, cx) = rooted_window(cx, definition);
+    let (view, cx) = rooted_window(cx);
     redraw(cx, &view);
     // The Markdown is parsed aside.
     redraw(cx, &view);
@@ -6475,7 +6454,7 @@ fn a_font_is_chosen_with_one_click(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_plugin_moves_the_list_to_the_right(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
-    let definition = ui_of(
+    ui_of(
         r#"
         ui.replace("Sidebar", function(props, ctx, original)
           local list = original()
@@ -6490,7 +6469,7 @@ fn a_plugin_moves_the_list_to_the_right(cx: &mut TestAppContext) {
         end)
         "#,
     );
-    let (view, cx) = bare_window(cx, Some(definition));
+    let (view, cx) = bare_window(cx);
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(800.)));
     redraw(cx, &view);
     let bounds = |cx: &mut VisualTestContext, id: &str| {
@@ -6518,7 +6497,7 @@ fn a_plugin_moves_the_list_to_the_right(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_plugin_opens_the_list_with_a_key(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
-    let definition = ui_of(
+    ui_of(
         r#"
         local open = ui.state("open", false)
         ui.replace("Sidebar", function(props, ctx, original)
@@ -6529,7 +6508,7 @@ fn a_plugin_opens_the_list_with_a_key(cx: &mut TestAppContext) {
         end }
         "#,
     );
-    let (view, cx) = bare_window(cx, Some(definition));
+    let (view, cx) = bare_window(cx);
     cx.update(|_, cx| super::bind_keys(cx));
     redraw(cx, &view);
     let shown = |cx: &mut VisualTestContext| {
@@ -6548,7 +6527,7 @@ fn a_plugin_opens_the_list_with_a_key(cx: &mut TestAppContext) {
 /// and a state of theirs changes it.
 #[gpui_kit::test]
 fn plugins_say_what_the_list_shows(cx: &mut TestAppContext) {
-    drop(ui_of(
+    ui_of(
         r#"
         local only = ui.state("only", nil)
         ui.replace("SessionFilter", function(s, ctx, original)
@@ -6562,7 +6541,7 @@ fn plugins_say_what_the_list_shows(cx: &mut TestAppContext) {
           only.set("s2")
         end }
         "#,
-    ));
+    );
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     cx.update(|_, cx| super::bind_keys(cx));
@@ -6615,7 +6594,7 @@ fn plugins_open_views_and_wait_for_work(cx: &mut TestAppContext) {
             body.len()
         );
     });
-    drop(ui_of(&format!(
+    ui_of(&format!(
         r#"
         local said = ui.state("said", "")
         local ticks = ui.state("ticks", 0)
@@ -6635,7 +6614,7 @@ fn plugins_open_views_and_wait_for_work(cx: &mut TestAppContext) {
           said.set(`{{(out.stdout:gsub("\n", ""))}} {{res.status}} {{app.json.decode(res.body).n}}`)
         end }}
         "#
-    )));
+    ));
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     cx.update(|_, cx| super::bind_keys(cx));
@@ -6671,7 +6650,7 @@ fn plugins_open_views_and_wait_for_work(cx: &mut TestAppContext) {
 /// session's transcript, its own text field and its own commands.
 #[gpui_kit::test]
 fn a_plugin_shows_two_conversations_side_by_side(cx: &mut TestAppContext) {
-    drop(ui_of(
+    ui_of(
         r#"
         local beside = ui.state("beside", "local/s2")
         ui.command { id = "swap", title = "Swap", shortcut = "cmd-shift-l", run = function()
@@ -6684,7 +6663,7 @@ fn a_plugin_shows_two_conversations_side_by_side(cx: &mut TestAppContext) {
           } }
         end)
         "#,
-    ));
+    );
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     cx.update(|_, cx| super::bind_keys(cx));
@@ -6761,7 +6740,7 @@ fn a_plugin_shows_two_conversations_side_by_side(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_plugin_keeps_a_log_beside(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::find;
-    drop(ui_of(
+    ui_of(
         r#"
         ui.replace("App", function(_, ctx)
           return row { id = "root", grow = true, children = {
@@ -6773,7 +6752,7 @@ fn a_plugin_keeps_a_log_beside(cx: &mut TestAppContext) {
           } }
         end)
         "#,
-    ));
+    );
     let fake = Fake::new();
     fake.rows.lock().unwrap().push(
         SessionInfo::from_value(json!({"id": "job", "host": "local", "state": "running",

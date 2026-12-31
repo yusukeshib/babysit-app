@@ -25,13 +25,13 @@ use babysit_app_core::link;
 use babysit_app_core::transport::{SharedTransport, TailnetTransport};
 use gpui_kit::*;
 
-use crate::definition::{self, DefinitionStore};
+use crate::plugins::{self, PluginStore};
 use crate::style;
 use crate::window::{self, WindowView};
 
 pub fn run() {
     crate::syntax::preload();
-    let store = DefinitionStore::load(definition::default_ui_path(), true);
+    let store = PluginStore::load(definition::default_ui_path(), true);
     if !store.errors.is_empty() {
         eprintln!(
             "babysit-app: {} has errors; using the built-in UI",

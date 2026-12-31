@@ -278,7 +278,7 @@ impl WindowView {
         let values = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&values);
         let mut shown = Vec::new();
-        shown_textareas(&self.layout, scope, &mut shown);
+        shown_textareas(&self.layout, &mut shown);
         let (_, props) = shown.into_iter().find(|(id, _)| id == input)?;
         if props.is_disabled(scope) {
             return None;

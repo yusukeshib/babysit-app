@@ -19,7 +19,7 @@ use babysit_app_core::ui::script::Script;
 use clap::{Parser, Subcommand};
 use gpui_kit::*;
 
-use crate::definition::{self, DefinitionStore};
+use crate::plugins::{self, PluginStore};
 use crate::window::{self, WindowView};
 use crate::{sigterm, update, window_state};
 use babysit_app_core::engine::{self, Connection, Engine, StateFile};
@@ -86,6 +86,9 @@ enum UiCommand {
     Check { file: PathBuf },
     /// Print the built-in components (Luau).
     Default,
+    /// Print the plugin API's types, a definitions file for editors
+    /// (`luau-lsp`).
+    Types,
     /// Render the UI to a PNG without a window: against a recorded
     /// session's output (`--fixture`, pi's or Claude's, see `--agent`), or against the real babysit hosts as the
     /// app would show them now (`--live`).
@@ -152,6 +155,12 @@ pub fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         Some(Command::Ui {
+            command: UiCommand::Types,
+        }) => {
+            print!("{}", ui::luau_types());
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Ui {
             command:
                 UiCommand::Render {
                     file,
@@ -165,10 +174,9 @@ pub fn main() -> ExitCode {
                     width,
                     height,
                 },
-        }) => load_definition(file.as_deref())
-            .and_then(|definition| {
-                // The data has the optional fields the definition reads.
-                let uses = definition.uses;
+        }) => install_plugins(file.as_deref())
+            .and_then(|()| {
+                let uses = ui::DataUses::ALL;
                 let (data, header) = if live {
                     live_data(session.as_deref(), Duration::from_secs(wait), uses)?
                 } else {
@@ -176,13 +184,13 @@ pub fn main() -> ExitCode {
                     let data = fixture_data(&fixture, sessions.as_deref(), &agent, uses)?;
                     (data, engine::SessionHeader::default())
                 };
-                ui_render(definition, data, header, &out, width, height)
+                ui_render(data, header, &out, width, height)
             })
             .map(|()| ExitCode::SUCCESS),
         None => {
             let preselect = cli.session.map(|id| SessionRef::new(cli.host, id));
             // One app at a time: a second start hands over to the first.
-            let path = definition::config_dir().join(control::SOCKET_NAME);
+            let path = plugins::config_dir().join(control::SOCKET_NAME);
             let listener = match control::bind_or_connect(&path) {
                 Ok(control::Bound::Running(mut app)) => {
                     // A running app that does not answer (hung) must not
@@ -250,7 +258,7 @@ fn run_window(
 ) {
     crate::syntax::preload();
     adopt_login_shell_path();
-    let store = DefinitionStore::load(ui_path.unwrap_or_else(definition::default_ui_path), true);
+    let store = PluginStore::load(ui_path.unwrap_or_else(plugins::default_ui_path), true);
     if !store.errors.is_empty() {
         eprintln!(
             "babysit-app: {} has plugins with errors (see {})",
@@ -288,11 +296,10 @@ fn run_window(
     )>();
     let control_path = control.as_ref().map(|l| l.path().to_owned());
     app.run(move |cx| {
-        let first_definition = store.definition.clone();
         gpui_kit::init(cx);
         window::bind_keys(cx);
         cx.on_action(|_: &window::Quit, cx| cx.quit());
-        // The menus, with the definition's New Session key (bound here, so
+        // The menus, with the New Session key (bound here, so
         // macOS shows it); the window sets them again on a reload.
         window::set_menus(&window::empty_window(), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -316,7 +323,6 @@ fn run_window(
         .detach();
         let transport = SharedTransport::new(cli);
 
-        let first = first_definition;
         let first_errors = store.errors.clone();
         let window_path = window_state::path();
         let saved = window_state::load(&window_path, cx);
@@ -345,7 +351,7 @@ fn run_window(
             cx,
             move |window, cx| {
                 cx.new(|cx| {
-                    let dir = definition::config_dir();
+                    let dir = plugins::config_dir();
                     let engine = Engine::spawn_with(
                         transport,
                         engine::Options {
@@ -374,7 +380,7 @@ fn run_window(
                             },
                         );
                     }
-                    let mut v = WindowView::new(first, Some(engine), window, cx);
+                    let mut v = WindowView::new(Some(engine), window, cx);
                     v.serve_platform(platform_requests, cx);
                     if !first_errors.is_empty() {
                         v.set_ui_errors(first_errors, cx);
@@ -554,11 +560,10 @@ fn run_window(
                     continue;
                 }
                 let errors = store.errors.clone();
-                let definition = store.definition.clone();
                 let view = view.clone();
                 let result = cx.update_window(handle, move |_, window, cx| {
-                    // The last good definition, with what is wrong now.
-                    view.update(cx, |v, cx| v.set_definition(definition, errors, window, cx))
+                    // The plugins that run, with what is wrong now.
+                    view.update(cx, |v, cx| v.plugins_changed(errors, window, cx))
                 });
                 if result.is_err() {
                     break; // window closed
@@ -728,7 +733,7 @@ fn live_data(
         })
         .transpose()?;
     let cli = CliTransport::new();
-    let state = definition::config_dir().join("state.json");
+    let state = plugins::config_dir().join("state.json");
     // Read-only: rendering must not change the app's saved state (e.g. the
     // last session when `--session` is given). No store: what it renders
     // is what the hosts say now, not what the app kept, and it must not
@@ -804,13 +809,13 @@ fn live_data(
 }
 
 /// The UI with the plugins at `path` (`None`: the built-in one).
-fn load_definition(path: Option<&Path>) -> Result<ui::Definition> {
+fn install_plugins(path: Option<&Path>) -> Result<()> {
     let script = load_plugins(path)?;
     if let Some(p) = script.problems().first() {
         bail!("{p}");
     }
     ui::script::install(std::rc::Rc::new(script));
-    Ok(definition::builtin())
+    Ok(())
 }
 
 fn load_plugins(path: Option<&Path>) -> Result<Script> {
@@ -822,10 +827,9 @@ fn load_plugins(path: Option<&Path>) -> Result<Script> {
     Ok(Script::load(&plugins, None))
 }
 
-/// Renders `data` (with the engine's `header` of it) with `definition`
+/// Renders `data` (with the engine's `header` of it)
 /// offscreen to `out`.
 fn ui_render(
-    definition: ui::Definition,
     data: serde_json::Value,
     header: engine::SessionHeader,
     out: &Path,
@@ -852,7 +856,7 @@ fn ui_render(
             cx,
             move |window, cx| {
                 cx.new(|cx| {
-                    let mut v = WindowView::new(definition, None, window, cx);
+                    let mut v = WindowView::new(None, window, cx);
                     v.show_data(data, header, window, cx);
                     v
                 })

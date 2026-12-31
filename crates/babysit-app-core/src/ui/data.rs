@@ -24,8 +24,8 @@ use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::check::Issue;
 use super::path::Segment;
+use super::script::Problem;
 use crate::engine::data::{CurrentData, DeckData, HiddenHostItem, ScreenData, SessionData};
 use crate::filter::FilterData;
 use crate::host_labels::HostItem;
@@ -1049,12 +1049,12 @@ pub struct UiData {
     /// `ok` or `error`.
     status: String,
     /// Errors of the last failed load.
-    errors: Vec<Issue>,
+    errors: Vec<Problem>,
 }
 
 impl UiData {
     /// The status after a load with `errors` (none: it loaded).
-    pub fn new(errors: Vec<Issue>) -> Self {
+    pub fn new(errors: Vec<Problem>) -> Self {
         UiData {
             status: if errors.is_empty() { "ok" } else { "error" }.into(),
             errors,
@@ -1520,7 +1520,7 @@ mod tests {
             "$.filter.host_items[1].checked",
             "$.input.anything",
             "$.log.lines[3].text",
-            "$.view.ui.errors[0].pointer",
+            "$.view.ui.errors[0].plugin",
             "$.actions.send_prompt.enabled",
             "$.actions.stop_session.reason",
         ] {

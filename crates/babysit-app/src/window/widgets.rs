@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use babysit_app_core::ui::path::{self, Scope};
-use babysit_app_core::ui::{ActionProp, TextareaProps, script, select_template};
+use babysit_app_core::ui::path::Scope;
+use babysit_app_core::ui::{ActionProp, TextareaProps, script, select_option};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
@@ -63,8 +63,6 @@ pub(super) struct ItemInput {
     pub(super) node: String,
     /// The list it is in.
     list: String,
-    /// A component made it, when it was first drawn.
-    scripted: bool,
     _subscription: Subscription,
 }
 
@@ -90,73 +88,14 @@ fn textarea_state(
 }
 
 impl WindowView {
-    /// Keeps a text field for every textarea of the template of every list
-    /// item: created (with its `value` from the item) when the item
-    /// appears, dropped when it goes; its props follow the definition (a
-    /// hot reload). Items without a key (`item_key`) have no text field:
-    /// they would share one (`ui check` rejects such textareas).
-    pub(super) fn sync_item_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let definition = self.definition.clone();
-        let templates = &definition.templates;
-        // The textareas of each template that has some.
-        let fields: Vec<Vec<(String, TextareaProps)>> = templates
-            .iter()
-            .map(|t| {
-                let mut textareas = Vec::new();
-                collect(&t.layout, &mut textareas, &mut Vec::new(), &mut Vec::new());
-                textareas
-            })
-            .collect();
-        let kinds: Vec<&str> = templates
-            .iter()
-            .zip(&fields)
-            .filter(|(_, f)| !f.is_empty())
-            .map(|(t, _)| t.matcher.kind.as_str())
-            .collect();
-        let mut wanted = HashSet::new();
-        if !kinds.is_empty() {
-            let data = self.data.clone();
-            let input = self.input_values(cx);
-            let lists: Vec<(String, Rc<Vec<Value>>)> = self
-                .lists
-                .iter()
-                .map(|(id, e)| (id.clone(), e.items.clone()))
-                .collect();
-            for (list, items) in lists {
-                for item in items.iter() {
-                    let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
-                    // Without a key, items would share one field.
-                    if item.get("key").is_none() || !kinds.iter().any(|k| *k == "*" || *k == kind) {
-                        continue;
-                    }
-                    let scope = Scope::new(&data).with_input(&input);
-                    let Some(t) = select_template(templates, item, scope) else {
-                        continue;
-                    };
-                    let index = templates
-                        .iter()
-                        .position(|x| std::ptr::eq(x, t))
-                        .unwrap_or_default();
-                    let key = item_key(item);
-                    for (node, props) in &fields[index] {
-                        let id = format!("{list}-{key}-{node}");
-                        if !self.item_inputs.contains_key(&id) {
-                            let field = (node.clone(), props.clone());
-                            self.add_item_input(&list, item, field, false, window, cx);
-                        }
-                        wanted.insert(id);
-                    }
-                }
-            }
-        }
-        // A component's fields stay while their item is listed.
+    /// Drops the text fields of list items that are gone. They are made as
+    /// their item is first drawn ([`Self::add_item_inputs`]).
+    pub(super) fn sync_item_inputs(&mut self) {
         let lists = &self.lists;
-        self.item_inputs.retain(|id, input| {
-            wanted.contains(id)
-                || input.scripted
-                    && lists
-                        .get(&input.list)
-                        .is_some_and(|l| l.items.iter().any(|i| item_key(i) == input.item_key))
+        self.item_inputs.retain(|_, input| {
+            lists
+                .get(&input.list)
+                .is_some_and(|l| l.items.iter().any(|i| item_key(i) == input.item_key))
         });
     }
 
@@ -177,7 +116,7 @@ impl WindowView {
         for field in fields {
             let element = format!("{list}-{}-{}", item_key(item), field.0);
             if !self.item_inputs.contains_key(&element) {
-                self.add_item_input(list, item, field, true, window, cx);
+                self.add_item_input(list, item, field, window, cx);
             }
         }
     }
@@ -187,15 +126,13 @@ impl WindowView {
         list: &str,
         item: &Value,
         (node, props): (String, TextareaProps),
-        scripted: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = item_key(item);
         let id = format!("{list}-{key}-{node}");
-        let scope = Scope::new(&self.data).with_item(item);
         let initial = props.value.as_deref();
-        let initial = initial.map(|v| path::interpolate(v, scope));
+        let initial = initial.map(|v| v.to_owned());
         let state = textarea_state(&props, initial, window, cx);
         let element = id.clone();
         let subscription = cx.subscribe_in(
@@ -214,7 +151,6 @@ impl WindowView {
                 item_key: key,
                 node,
                 list: list.to_owned(),
-                scripted,
                 _subscription: subscription,
             },
         );
@@ -222,21 +158,14 @@ impl WindowView {
 
     /// The textarea of `input` as it is drawn now, and its item; `None` when
     /// it is not shown (e.g. once the dialog it answers is over).
-    fn item_field(&self, input: &ItemInput, cx: &App) -> Option<(TextareaProps, Value)> {
+    fn item_field(&self, input: &ItemInput, _cx: &App) -> Option<(TextareaProps, Value)> {
         let mut items = self.lists.get(&input.list)?.items.iter();
         let item = items.find(|i| item_key(i) == input.item_key)?;
-        let values = self.item_input_values(self.input_values(cx), item, cx);
-        let scope = Scope::new(&self.data).with_input(&values);
         let mut shown = Vec::new();
-        match select_template(&self.definition.templates, item, scope) {
-            Some(t) => shown_textareas(&t.layout, scope.with_item(item), &mut shown),
-            None => {
-                let key = format!("{}{}-{}-", self.scope(), input.list, input.item_key);
-                let own = Rc::new(item.clone());
-                let node = script::current().draw(row_component(item)?, &key, &own, &self.data)?;
-                shown_textareas(&node, scope.with_item(item), &mut shown);
-            }
-        }
+        let key = format!("{}{}-{}-", self.scope(), input.list, input.item_key);
+        let own = Rc::new(item.clone());
+        let node = script::current().draw(row_component(item)?, &key, &own, &self.data)?;
+        shown_textareas(&node, &mut shown);
         let (_, props) = shown.into_iter().find(|(id, _)| *id == input.node)?;
         Some((props, item.clone()))
     }
@@ -324,16 +253,15 @@ impl WindowView {
     pub(super) fn reapply_widget_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (mut textareas, mut selects) = (Vec::new(), Vec::new());
         collect(&self.layout, &mut textareas, &mut selects, &mut Vec::new());
-        let scope = Scope::new(&self.data);
         for (id, props) in textareas {
             if let (Some(v), Some(state)) = (&props.value, self.inputs.get(&id)) {
-                let text = path::interpolate(v, scope);
+                let text = v.to_owned();
                 state.update(cx, |s, cx| s.set_value(text, window, cx));
             }
         }
         for (id, props) in selects {
             if let (Some(d), Some(state)) = (&props.default, self.selects.get(&id)) {
-                let value = path::interpolate(d, scope);
+                let value = d.to_owned();
                 state.update(cx, |s, cx| s.set_selected_value(&value, window, cx));
             }
         }
@@ -379,10 +307,7 @@ impl WindowView {
             if inputs.contains_key(&id) {
                 continue;
             }
-            let initial = props
-                .value
-                .as_deref()
-                .map(|v| path::interpolate(v, Scope::new(&self.data)));
+            let initial = props.value.as_deref().map(|v| v.to_owned());
             let state = textarea_state(&props, initial, window, cx);
             let input_id = id.clone();
             let subscription = cx.subscribe_in(
@@ -450,7 +375,7 @@ impl WindowView {
                 .into_iter()
                 .flatten()
                 .map(|v| {
-                    let (value, label) = props.option(v, scope);
+                    let (value, label) = select_option(v);
                     SelectOption {
                         value,
                         label: label.into(),
@@ -462,10 +387,7 @@ impl WindowView {
                 let items = SearchableVec::new(options.clone());
                 state.update(cx, |s, cx| s.set_items(items, window, cx));
             }
-            let default = props
-                .default
-                .as_deref()
-                .map(|d| path::interpolate(d, scope));
+            let default = props.default.as_deref().map(|d| d.to_owned());
             if let Some(default) = default
                 && state.read(cx).selected_value().is_none()
                 && options.iter().any(|o| o.value == default)

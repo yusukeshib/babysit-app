@@ -82,29 +82,13 @@ const NODES: &[&str] = &[
     "textarea",
 ];
 
-/// Props whose string is shown as it is (a definition interpolates them).
-const LITERALS: &[&str] = &[
-    "text", "file", "language", "label", "tooltip", "url", "header", "default",
-];
-
-/// Props that are an action.
-const ACTIONS: &[&str] = &["action", "submit", "change", "dismiss", "on_reach_start"];
-
 /// Props that show data: the node type and the prop. What a proxy given to
 /// one is in the model stays live; anything else is shown as it is.
 const BOUND: &[(&str, &str)] = &[
-    ("progress", "value"),
     ("spans", "value"),
     ("images", "value"),
     ("raw_json", "value"),
     ("select", "options"),
-    ("pressable", "level"),
-];
-
-/// Props that are a condition in a definition; a script has the value.
-const CONDITIONS: &[&str] = &[
-    "visible", "open", "disabled", "selected", "dimmed", "fill", "checked", "active", "hidden",
-    "when",
 ];
 
 thread_local! {
@@ -310,7 +294,7 @@ impl Proxy {
         self.source.root == "$" && matches!(&*self.path, [Seg::Key(k)] if &**k == "view")
     }
 
-    /// Its path in a definition's bindings, when it has one.
+    /// Its path in the data, when it has one.
     fn binding(&self) -> Option<String> {
         let mut out = self.source.root.to_owned();
         for s in &self.path {
@@ -494,7 +478,7 @@ pub struct Stats {
 }
 
 /// What went wrong in a plugin.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub struct Problem {
     pub plugin: String,
     /// The component, tool field or place that failed; `None`: the plugin
@@ -707,18 +691,6 @@ struct Timer {
 /// Shortest time between two runs of a timer.
 const SHORTEST_TIMER: Duration = Duration::from_millis(100);
 
-/// Marks the strings in an action's arguments as shown as they are.
-fn literals(v: &mut Value) {
-    match v {
-        Value::String(s) if s.contains("{{") || s.starts_with(path::LITERAL) => {
-            *s = path::literal(s);
-        }
-        Value::Array(a) => a.iter_mut().for_each(literals),
-        Value::Object(o) => o.values_mut().for_each(literals),
-        _ => {}
-    }
-}
-
 impl Script {
     /// The built-in components alone.
     pub fn builtin() -> Self {
@@ -866,10 +838,7 @@ impl Script {
                     ActionProp::Handler(id)
                 }
                 v => {
-                    let mut raw = plain(&v, 0)?;
-                    if raw.is_object() {
-                        literals(&mut raw);
-                    }
+                    let raw = plain(&v, 0)?;
                     let prop = ActionProp::parse(raw);
                     if let Some(why) = prop.invalid_reason() {
                         return Err(why.to_string());
@@ -1331,7 +1300,6 @@ impl Script {
                 }
                 raw["name"] = Value::String(name);
                 let mut queue = queue.borrow_mut();
-                literals(&mut raw);
                 let prop = ActionProp::parse(raw);
                 if let Some(why) = prop.invalid_reason() {
                     return Err(mlua::Error::runtime(why));
@@ -1656,10 +1624,7 @@ impl Script {
                     .then(|| self.tree(&slot.name, &key, Props::Slot(slot), depth + 1));
                 part.flatten().unwrap_or_else(|| {
                     Rc::new(Node {
-                        kind: NodeKind::Unsupported {
-                            type_name: slot.name.clone(),
-                            reason: "it failed".into(),
-                        },
+                        kind: NodeKind::Failed(slot.name.clone()),
                         ..nothing()
                     })
                 })
@@ -1819,7 +1784,7 @@ impl Script {
                         ..Built::default()
                     };
                     let node = to_node(&out, &mut built, 0)
-                        .and_then(|tree| super::check::check_item_node(&tree));
+                        .and_then(|tree| super::check::check_node(&tree));
                     match node {
                         Ok(node) => return Some((node, built)),
                         Err(e) => {
@@ -1906,7 +1871,7 @@ fn nothing() -> Node {
     Node {
         id: "nothing".into(),
         pointer: String::new(),
-        visible: None,
+        visible: true,
         kind: NodeKind::Row(Default::default()),
         children: Vec::new(),
     }
@@ -1938,11 +1903,10 @@ fn prefix(node: &mut Node, key: &str) {
 }
 
 /// A script's node table as a definition's JSON. Its strings are marked as
-/// shown as they are ([`path::LITERAL`]), so text with `{{` stays text.
 fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, String> {
     if depth == 0 && matches!(v, LuaValue::Nil | LuaValue::Boolean(false)) {
         return Ok(serde_json::json!({
-            "id": "nothing", "type": "row", "visible": path::NEVER
+            "id": "nothing", "type": "row", "visible": false
         }));
     }
     let LuaValue::Table(t) = v else {
@@ -1989,9 +1953,6 @@ fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, Strin
                         .collect::<Result<_, _>>()?,
                 )
             }
-            (k, LuaValue::String(s)) if matches!(&*kind, "icon" | "textarea") && k == "value" => {
-                Value::String(path::literal(&text_of(s)))
-            }
             ("session", LuaValue::Table(_) | LuaValue::UserData(_)) if kind == "session_view" => {
                 let row = plain(&v, 0)?;
                 match (row["host"].as_str(), row["id"].as_str()) {
@@ -2005,7 +1966,7 @@ fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, Strin
                 p @ Value::String(_) => p,
                 _ => return Err("virtual_list: `items` must be data of the app".into()),
             },
-            _ => built.prop(&k, &v, 0)?,
+            _ => built.prop(&v, 0)?,
         };
         out.insert(prop_name(k), json);
     }
@@ -2025,24 +1986,11 @@ fn prop_name(k: String) -> String {
 
 impl Built {
     /// A prop, or an entry of a menu.
-    fn prop(&mut self, k: &str, v: &LuaValue, depth: usize) -> Result<Value, String> {
+    fn prop(&mut self, v: &LuaValue, depth: usize) -> Result<Value, String> {
         if depth > MAX_DEPTH {
             return Err("a prop is nested too deep".into());
         }
         Ok(match v {
-            LuaValue::String(s) if LITERALS.contains(&k) => {
-                Value::String(path::literal(&text_of(s)))
-            }
-            // A definition has a path here; a script has the value.
-            LuaValue::Boolean(b) if CONDITIONS.contains(&k) => {
-                Value::from(if *b { path::ALWAYS } else { path::NEVER })
-            }
-            v if k == "group" => bound(v)?,
-            LuaValue::Table(_) if ACTIONS.contains(&k) => {
-                let mut action = plain(v, depth)?;
-                literals(&mut action);
-                action
-            }
             LuaValue::Function(f) => {
                 self.handlers.push(f.clone());
                 let id = self.first_handler + self.handlers.len() as u64 - 1;
@@ -2051,14 +1999,14 @@ impl Built {
             LuaValue::Table(t) if is_list(t) => Value::Array(
                 entries(t)?
                     .iter()
-                    .map(|v| self.prop("", v, depth + 1))
+                    .map(|v| self.prop(v, depth + 1))
                     .collect::<Result<_, _>>()?,
             ),
             LuaValue::Table(t) => {
                 let mut out = Map::new();
                 for p in t.pairs::<String, LuaValue>() {
                     let (k, v) = p.map_err(|e| e.to_string())?;
-                    let v = self.prop(&k, &v, depth + 1)?;
+                    let v = self.prop(&v, depth + 1)?;
                     out.insert(prop_name(k), v);
                 }
                 Value::Object(out)

@@ -316,20 +316,12 @@ fn hello_actions_state_and_schemas() {
     )
     .unwrap();
     assert!(data["properties"]["sessions"].is_object(), "{data:#}");
-    let ui = call(
-        &mut c,
-        Call::Schema {
-            which: SchemaKind::Ui,
-        },
-    )
-    .unwrap();
-    assert!(ui["x-actions"].is_object());
     // A line that is no request.
     assert!(
         call(
             &mut c,
             Call::Schema {
-                which: SchemaKind::Ui
+                which: SchemaKind::Data
             }
         )
         .is_ok()
