@@ -31,11 +31,10 @@ use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
 /// The top-level keys of the data model, in order (see [`Engine::key_value`]).
-pub(super) const DATA_KEYS: [&str; 22] = [
+pub(super) const DATA_KEYS: [&str; 21] = [
     "session",
     "current",
     "children",
-    "children_summary",
     "sessions",
     "all_sessions",
     "group_by",
@@ -655,7 +654,6 @@ impl Engine {
                 current
             }
             "children" => self.children_value(open),
-            "children_summary" => Value::from(self.children_summary(open)),
             "log" => log_value(open),
             "screen" => screen_value(open),
             "actions" => to_value(self.actions_data(open.map(|o| &o.session))),
@@ -857,16 +855,6 @@ impl Engine {
             )),
             None => Value::Array(Vec::new()),
         }
-    }
-
-    /// `$.children_summary`: [`Self::children_value`] counted by kind.
-    fn children_summary(&self, open: Option<&OpenSession>) -> String {
-        open.map_or_else(String::new, |open| {
-            crate::sessions::children_summary(
-                self.list.sessions.iter().map(|s| &**s),
-                &open.session,
-            )
-        })
     }
 
     /// Whether a session a client displays has a running child (see

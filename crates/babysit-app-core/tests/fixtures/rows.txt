@@ -212,7 +212,7 @@ text Some(Secondary) None trunc=false file="" lang="" "m"
 # 21 message narrow=true
 container 2
 container 2
-icon message None
+icon  None
 text Some(Secondary) None trunc=true file="" lang="" "m"
 text Some(Secondary) None trunc=false file="" lang="" "m"
 # 22 message narrow=false
@@ -224,7 +224,7 @@ text Some(Body) None trunc=false file="" lang="" "m"
 # 22 message narrow=true
 container 2
 container 2
-icon message Some(Purple)
+icon  Some(Purple)
 text Some(Body) None trunc=true file="" lang="" "m"
 text Some(Body) None trunc=false file="" lang="" "m"
 # 23 host narrow=false
@@ -810,7 +810,7 @@ text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user f
 # 56 message narrow=true
 container 2
 container 2
-icon message Some(Purple)
+icon  Some(Purple)
 text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
 text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
 # 57 notice narrow=false
@@ -938,7 +938,7 @@ text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user f
 # 68 message narrow=true
 container 2
 container 2
-icon message Some(Purple)
+icon  Some(Purple)
 text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
 text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
 # 69 notice narrow=false
@@ -1236,7 +1236,7 @@ text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user f
 # 98 message narrow=true
 container 2
 container 2
-icon message Some(Purple)
+icon  Some(Purple)
 text Some(Body) None trunc=true file="" lang="" "[Request interrupted by user for tool use]"
 text Some(Body) None trunc=false file="" lang="" "[Request interrupted by user for tool use]"
 # 99 notice narrow=false

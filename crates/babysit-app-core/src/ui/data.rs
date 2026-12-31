@@ -75,10 +75,6 @@ pub struct DataModel {
     /// `parent` is its id, on any host), oldest first; durations tick every
     /// second.
     children: Vec<crate::sessions::ChildRow<'static>>,
-    /// `children` counted by kind, e.g. `4 agents, 1 process running`
-    /// (agents: deck and pi RPC sessions; a kind with none is left out);
-    /// empty without children.
-    children_summary: String,
     /// Text of each textarea and the value of each select, by node id (set
     /// by the window).
     input: BTreeMap<String, String>,

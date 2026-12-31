@@ -6905,14 +6905,12 @@ fn children_are_the_running_sessions_started_from_the_open_one() {
     );
     let deck = Deck::new(&fake);
     assert_eq!(deck.data()["children"], json!([]));
-    assert_eq!(deck.data()["children_summary"], "");
 
     deck.open("local", "s1");
     let d = deck.data();
     let rows = d["children"].as_array().unwrap();
     let keys: Vec<&str> = rows.iter().map(|r| r["key"].as_str().unwrap()).collect();
     assert_eq!(keys, ["local/p1", "ts://h1/a1"]);
-    assert_eq!(d["children_summary"], "1 agent, 1 process running");
     // The host and id as the list keys them: what `open_session` takes.
     assert_eq!(
         (&rows[0]["host"], &rows[0]["id"]),
@@ -6945,7 +6943,6 @@ fn children_are_the_running_sessions_started_from_the_open_one() {
         .map(|r| r["key"].clone())
         .collect();
     assert_eq!(keys, [json!("local/other")]);
-    assert_eq!(deck.data()["children_summary"], "1 process running");
 }
 
 /// A deck session that runs opens from the end of its output, as a

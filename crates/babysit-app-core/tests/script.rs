@@ -188,7 +188,7 @@ fn made_items() -> Vec<Rc<Value>> {
         }
     }
     for quiet in [true, false] {
-        all.push(json!({"kind": "message", "role": "r", "role_symbol": "message", "text": "m", "model_only": quiet}));
+        all.push(json!({"kind": "message", "role": "r", "text": "m", "model_only": quiet}));
     }
     for on in ["connected", "connecting", "offline"] {
         for (i, collapsed) in [true, false].into_iter().enumerate() {

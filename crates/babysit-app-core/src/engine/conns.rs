@@ -87,15 +87,8 @@ pub(super) struct Holding {
 
 /// The fields of `$` that speak of one session: a read naming a session
 /// builds them for its connection.
-pub(super) const SESSION_KEYS: [&str; 7] = [
-    "session",
-    "current",
-    "children",
-    "children_summary",
-    "actions",
-    "log",
-    "screen",
-];
+pub(super) const SESSION_KEYS: [&str; 6] =
+    ["session", "current", "children", "actions", "log", "screen"];
 
 impl Engine {
     /// The shown session's connection.

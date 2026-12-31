@@ -215,7 +215,7 @@ end
 ui.define("ToolHeader", function(item, ctx)
   local summary, is_code, file = ui.call("ToolSummary", item, ctx)
   if not summary then
-    summary, is_code, file = item.summary, item.summary_is_code, item.file
+    summary, is_code, file = item.summary, true, nil
   end
   local status, tint = ui.call("ToolStatus", item, ctx)
   return row {
@@ -265,7 +265,8 @@ ui.define("ToolBody", function(item, ctx)
   end
   local result = item.result_text
   if result ~= "" then
-    if item.result_is_code then
+    -- edit and write say what they did; every other result is output.
+    if item.tool_name ~= "edit" and item.tool_name ~= "write" then
       table.insert(out, code("tool-result", {
         text {
           id = "tool-result-text",
@@ -366,6 +367,14 @@ ui.define("AssistantRow", function(item, ctx)
   }
 end)
 
+local ROLE_SYMBOLS = {
+  system = "info",
+  bashExecution = "terminal",
+  custom = "extension",
+  compactionSummary = "summary",
+  branchSummary = "summary",
+}
+
 -- A message of another role, or one only the model sees.
 ui.define("MessageRow", function(item, ctx)
   local quiet = item.model_only
@@ -383,7 +392,7 @@ ui.define("MessageRow", function(item, ctx)
             then icon {
               id = "message-role-icon",
               symbol = "message",
-              value = item.role_symbol,
+              value = ROLE_SYMBOLS[item.role],
               style = "secondary",
               tint = if quiet then nil else "purple",
             }
@@ -1322,13 +1331,33 @@ end)
 
 -- The composer ----------------------------------------------------------
 
+-- The running sessions by kind: `4 agents, 1 process running`.
+ui.define("ChildCount", function(list): string
+  local agents, processes = 0, 0
+  for _, c in list do
+    if c.process then
+      processes += 1
+    else
+      agents += 1
+    end
+  end
+  local parts = {}
+  if agents > 0 then
+    table.insert(parts, if agents == 1 then "1 agent" else `{agents} agents`)
+  end
+  if processes > 0 then
+    table.insert(parts, if processes == 1 then "1 process" else `{processes} processes`)
+  end
+  return table.concat(parts, ", ") .. " running"
+end)
+
 -- The running sessions the open one started.
 ui.define("ChildSessions", function(_, ctx)
   local list = ctx.data.children
   if not has(list) then
     return nil
   end
-  local children = { text { id = "children-head", text = ctx.data.children_summary or "", style = "caption" } }
+  local children = { text { id = "children-head", text = ui.call("ChildCount", list, ctx), style = "caption" } }
   for i, c in list do
     table.insert(children, component("ChildSession", { child = c }, `child-{i - 1}`))
   end
