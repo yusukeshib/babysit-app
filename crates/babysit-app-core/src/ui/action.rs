@@ -664,14 +664,19 @@ pub enum ActionProp {
         raw: Value,
         why: String,
     },
+    /// A function of a plugin (see `script::Script::press`).
+    Handler(u64),
 }
+
+/// The name [`ActionProp::Handler`] is written with.
+pub(crate) const HANDLER: &str = "__handler";
 
 impl ActionProp {
     /// The action, when it is valid.
     pub fn spec(&self) -> Option<&ActionSpec> {
         match self {
             ActionProp::Valid(s) => Some(s),
-            ActionProp::Invalid { .. } => None,
+            ActionProp::Invalid { .. } | ActionProp::Handler(_) => None,
         }
     }
 
@@ -684,6 +689,7 @@ impl ActionProp {
                 ..
             } => Some(s),
             ActionProp::Invalid { raw, .. } => raw.get("name").and_then(Value::as_str),
+            ActionProp::Handler(_) => Some(HANDLER),
         }
     }
 
@@ -708,6 +714,11 @@ impl ActionProp {
             Value::String(s) => json!({ "name": s }),
             v => v.clone(),
         };
+        if object["name"] == HANDLER
+            && let Some(id) = object["id"].as_u64()
+        {
+            return ActionProp::Handler(id);
+        }
         match serde_json::from_value(object) {
             Ok(spec) => ActionProp::Valid(spec),
             Err(e) => ActionProp::Invalid {
@@ -735,6 +746,7 @@ impl Serialize for ActionProp {
         match self {
             ActionProp::Valid(spec) => spec.serialize(s),
             ActionProp::Invalid { raw, .. } => raw.serialize(s),
+            ActionProp::Handler(id) => json!({ "name": HANDLER, "id": id }).serialize(s),
         }
     }
 }
@@ -1878,7 +1890,7 @@ mod tests {
     fn spec(v: Value) -> ActionSpec {
         match ActionProp::parse(v.clone()) {
             ActionProp::Valid(s) => s,
-            ActionProp::Invalid { .. } => panic!("invalid action {v}"),
+            _ => panic!("invalid action {v}"),
         }
     }
 

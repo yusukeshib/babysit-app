@@ -29,6 +29,7 @@ pub mod markdown;
 pub mod model;
 pub mod path;
 pub mod schema;
+pub mod script;
 pub mod shortcut;
 pub mod template;
 pub mod uses;
@@ -100,6 +101,19 @@ pub const PRIMITIVES: &[&str] = &[
     "collapsible",
     "for_each",
 ];
+
+/// The type of a [`NodeKind::Component`], which only scripts make.
+pub(crate) const COMPONENT: &str = "component";
+
+/// Which of a script result's components a node is.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentProps {
+    pub slot: usize,
+    /// Put before the ids in it, when it was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
 
 /// A checked definition (see [`check()`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -176,6 +190,10 @@ impl Node {
         }
     }
 
+    pub fn has_component(&self) -> bool {
+        matches!(self.kind, NodeKind::Component(_)) || self.children.iter().any(Node::has_component)
+    }
+
     /// The node with id `id` in this subtree, not inside a `for_each`
     /// (there it would be drawn once per element).
     pub fn find_outside_each(&self, id: &str) -> Option<&Node> {
@@ -212,6 +230,8 @@ pub enum NodeKind {
     Pressable(PressableProps),
     Collapsible(CollapsibleProps),
     ForEach(ForEachProps),
+    /// A component of a script, drawn apart (see [`script`]).
+    Component(ComponentProps),
     /// Unknown primitive or action: renders as a placeholder.
     Unsupported {
         type_name: String,

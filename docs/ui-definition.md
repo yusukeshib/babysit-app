@@ -1,26 +1,45 @@
 # UI definition
 
-The window is described by a JSON UI definition that the app loads at
-runtime, so agents can change the layout without a rebuild. The full,
-current reference is the JSON Schema printed by `babysit-app schema` (every node,
-prop, action and the data model under `x-data-model`); this page explains how
-the pieces fit.
+The UI is made of components written in Luau. Your plugins replace, wrap and
+add to them, without a rebuild; what they do not name stays as it is.
+`babysit-app schema` prints every node, prop, action and the data model
+(`x-data-model`).
+
+The move to Luau is under way: so far the transcript's tool rows are made of
+components, and the rest comes from an internal definition in the format
+below, which cannot be replaced.
 
 ## Files and commands
 
-- `~/.config/babysit-app/ui.json` (or `--ui FILE`). While it does not exist, the
-  built-in default (`crates/babysit-app-core/src/ui/default.json`) is used.
-- The file is watched. A valid edit applies at once (text, focus and scroll
-  are kept by node `id`); an invalid one keeps the last good definition. The
-  load status is written next to the file, named after it
-  (`~/.config/babysit-app/ui.status.json` for `ui.json`).
+- `~/.config/babysit-app/plugins/` (or `--ui PATH`, a folder of plugins or
+  one plugin). A plugin is a `NAME.luau`, or a folder with an `init.luau`,
+  which loads its other files with `require("./name")`. They load by name.
+- The files are watched on the Mac: an edit applies when it is saved. A
+  plugin that does not load keeps its last good version, and the others are
+  not affected. A part that fails or takes too long gives way to the one it
+  replaced; a plugin that is always too slow is off until it is saved again.
+  The app shows that there are errors;
+  `~/.config/babysit-app/plugins.status.json` says which.
+- A plugin is code that runs with your rights: only add ones you trust.
+
+```lua
+local ui = require("babysit/ui")
+
+-- Wrap a component. `original` is the one before.
+ui.replace("ToolName", function(item, ctx, original)
+  return (original():gsub("^babysit_", ""))
+end)
+
+-- Say how a tool is shown: values, or functions of the item. Fields: name,
+-- icon, summary, preview, preview_lines, body, row.
+ui.tool("babysit_wait", { name = "wait", icon = "tool" })
+```
 
 ```sh
-babysit-app schema                      # JSON Schema with the data model
-babysit-app ui default > ui.json        # the built-in definition
-babysit-app ui check ui.json --json     # {ok, errors[], warnings[]} with JSON pointers; exit 1 on errors
-babysit-app ui render ui.json --fixture records.jsonl [--sessions list.json] --out shot.png
-babysit-app ui render ui.json --live [--session ts://host/ID] --out shot.png
+babysit-app ui default                 # the built-in components
+babysit-app ui check PATH --json       # {ok, errors}; exit 1 when one does not load
+babysit-app ui render [PATH] --fixture records.jsonl [--sessions list.json] --out shot.png
+babysit-app ui render [PATH] --live [--session ts://host/ID] --out shot.png
 ```
 
 `ui render` renders offscreen, without a window. With `--fixture` it replays
@@ -589,7 +608,7 @@ refused.
   `$.app.nav.can_go_back` (`$.actions.go_back.enabled`). A definition
   with an error does not load: the app keeps the definition it shows
   (the built-in one at launch) and says why in the load status
-  (`ui.status.json`, `$.view.ui`).
+  (`plugins.status.json`, `$.view.ui`).
   `ui render` draws what the app would: its engine is a preview, whose
   `$.actions` leaves out what it refuses only for lacking a transport,
   the session's driver or the right to write (`--live` only observes),

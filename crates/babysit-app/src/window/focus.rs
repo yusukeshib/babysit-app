@@ -18,7 +18,7 @@ impl WindowView {
     pub(super) fn composer_state(&self) -> Option<Entity<TextareaState>> {
         let mut textareas = Vec::new();
         collect(
-            &self.definition.layout,
+            &self.layout,
             &mut textareas,
             &mut Vec::new(),
             &mut Vec::new(),
@@ -35,11 +35,11 @@ impl WindowView {
         }
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
-        if sheet_shown(&self.definition.layout, scope) {
+        if sheet_shown(&self.layout, scope) {
             return None;
         }
         let mut shown = Vec::new();
-        shown_textareas(&self.definition.layout, scope, &mut shown);
+        shown_textareas(&self.layout, scope, &mut shown);
         let (id, props) = shown.into_iter().find(|(_, p)| p.autofocus)?;
         let disabled = props.is_disabled(scope);
         if disabled {
@@ -69,7 +69,7 @@ impl WindowView {
         // search field of a select's list, in Settings).
         let scope = Scope::new(&self.data);
         let mut sheets = Vec::new();
-        shown_sheets(&self.definition.layout, scope, &mut sheets);
+        shown_sheets(&self.layout, scope, &mut sheets);
         if sheets.first().is_some_and(|s| sheet_focus(s).is_none()) {
             self.keyless_sheet_shown = true;
             if window.focused(cx).is_none() || self.focused_input(window, cx).is_some() {
@@ -123,20 +123,16 @@ impl WindowView {
             return !shown;
         }
         let input = self.input_values(cx);
-        // The drawer shows the list the page hides (`$.view.hide_list`):
-        // its fields (Filter) are shown while it is.
-        let drawn;
-        let data = if self.drawer_shown() {
-            let mut d = (*self.data).clone();
-            d["view"]["hide_list"] = false.into();
-            drawn = d;
-            &drawn
-        } else {
-            &self.data
-        };
-        let scope = Scope::new(data).with_input(&input);
+        let scope = Scope::new(&self.data).with_input(&input);
         let mut shown = Vec::new();
-        shown_textareas(&self.definition.layout, scope, &mut shown);
+        // The drawer shows the list the page hides, with its fields
+        // (Filter).
+        if self.drawer_shown()
+            && let Some(list) = self.drawer_page()
+        {
+            shown_textareas(&list, scope, &mut shown);
+        }
+        shown_textareas(&self.layout, scope, &mut shown);
         !shown
             .iter()
             .any(|(id, _)| self.inputs.get(id) == Some(&focused))

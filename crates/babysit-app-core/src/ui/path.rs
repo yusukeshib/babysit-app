@@ -167,6 +167,19 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+/// Starts a string that is shown as it is, whatever is in it: what a script
+/// made (a definition's strings are templates).
+pub const LITERAL: char = '\u{1}';
+
+/// Conditions that always or never hold.
+pub const ALWAYS: &str = "\u{1}1";
+pub const NEVER: &str = "\u{1}0";
+
+/// `s` as a string that is shown as it is.
+pub fn literal(s: &str) -> String {
+    format!("{LITERAL}{s}")
+}
+
 /// A condition: a path, optionally negated with a leading `!`.
 pub fn parse_condition(s: &str) -> Result<(bool, Path), String> {
     let s = s.trim();
@@ -177,6 +190,9 @@ pub fn parse_condition(s: &str) -> Result<(bool, Path), String> {
 }
 
 pub fn condition(s: &str, scope: Scope<'_>) -> bool {
+    if s.starts_with(LITERAL) {
+        return s == ALWAYS;
+    }
     match parse_condition(s) {
         Ok((neg, p)) => truthy(p.eval(scope)) != neg,
         Err(_) => false,
@@ -192,6 +208,9 @@ pub enum Piece {
 
 /// Parses `"text {{ path }} more"`. `{{` without a closing `}}` is an error.
 pub fn parse_template(s: &str) -> Result<Vec<Piece>, String> {
+    if let Some(s) = s.strip_prefix(LITERAL) {
+        return Ok(vec![Piece::Lit(s.to_owned())]);
+    }
     let mut out = Vec::new();
     let mut rest = s;
     while let Some(start) = rest.find("{{") {

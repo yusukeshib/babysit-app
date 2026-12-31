@@ -7,7 +7,7 @@
 //! ([`TailnetTransport`]); the hosts to start from are added in the app
 //! (`add_host`). There is one full-screen window, so no window bounds are
 //! kept. The definition is the built-in one unless the app's configuration
-//! directory holds a `ui.json`, read at start. Back in the foreground the
+//! directory holds a `plugins` folder, read at start. Back in the foreground the
 //! app connects again at once (`reconnect`); when the network path changes
 //! ([`crate::ios_network`]) it tries at once what waits to be tried again
 //! (`network_changed`), and the transport dials again whatever is still
@@ -31,10 +31,10 @@ use crate::window::{self, WindowView};
 
 pub fn run() {
     crate::syntax::preload();
-    let store = DefinitionStore::load(definition::default_definition_path(), true);
+    let store = DefinitionStore::load(definition::default_ui_path(), true);
     if !store.errors.is_empty() {
         eprintln!(
-            "babysit-app: {} has errors; using the built-in default",
+            "babysit-app: {} has errors; using the built-in UI",
             store.path.display()
         );
     }

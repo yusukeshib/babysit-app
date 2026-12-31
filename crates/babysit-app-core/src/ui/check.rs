@@ -150,6 +150,8 @@ enum RunBy {
 enum Ctx<'a> {
     Layout,
     Template(Item<'a>),
+    /// What a component drew: it may be drawn anywhere.
+    Script,
 }
 
 /// What `item` is in a template: one of `shapes` (unchecked when empty),
@@ -180,7 +182,7 @@ fn list_entry<'a>(list: &str, ctx: Ctx<'a>) -> Option<&'a Shape> {
     let list = match (&p.root, ctx) {
         (Root::Data, _) => data::at(&[data::shape()], &p.segments),
         (Root::Item, Ctx::Template(item)) => data::at(item.shapes, &p.segments),
-        (Root::Item, Ctx::Layout) => None,
+        (Root::Item, _) => None,
     }?;
     Some(list.items())
 }
@@ -301,13 +303,13 @@ impl Checker {
                 self.condition(&format!("{ep}/visible"), c, ectx);
             }
             if let Some(g) = &e.group {
-                if e.for_each.is_some() && e.label.is_some() {
-                    self.path(&format!("{ep}/group"), g, ectx, false);
+                if e.label.is_some() {
+                    self.bound(&format!("{ep}/group"), g, ectx, false);
                 } else {
                     self.warning(
                         &format!("{ep}/group"),
-                        "`group` applies to a `label` entry with `for_each`; ignored",
-                        Some("`group` with `for_each` and `label`".into()),
+                        "`group` applies to a `label` entry; ignored",
+                        Some("`group` with `label`".into()),
                     );
                 }
             }
@@ -387,7 +389,7 @@ impl Checker {
         }
         self.uses.note(p, whole);
         match p.root {
-            Root::Item if !ctx.in_template() => self.error(
+            Root::Item if matches!(ctx, Ctx::Layout) => self.error(
                 ptr,
                 "`item` is only available inside templates",
                 Some(format!(
@@ -475,6 +477,12 @@ impl Checker {
     /// any path, and warns when it resolves to a single value or an
     /// object: such a list shows nothing, and the `item.` paths below it go
     /// unchecked.
+    fn bound(&mut self, ptr: &str, b: &Bound, ctx: Ctx<'_>, whole: bool) {
+        if let Bound::Path(p) = b {
+            self.path(ptr, p, ctx, whole);
+        }
+    }
+
     fn list_path(&mut self, ptr: &str, s: &str, ctx: Ctx<'_>, whole: bool) {
         self.path(ptr, s, ctx, whole);
         if let Ok(p) = Path::parse(s) {
@@ -488,7 +496,7 @@ impl Checker {
         let shapes: &[&Shape] = match (&p.root, ctx) {
             (Root::Data, _) => &root,
             (Root::Item, Ctx::Template(item)) => item.shapes,
-            (Root::Item, Ctx::Layout) => return,
+            (Root::Item, _) => return,
         };
         // Paths that do not resolve are reported already.
         let found: Vec<&Shape> = shapes.iter().filter_map(|s| s.at(&p.segments)).collect();
@@ -517,6 +525,9 @@ impl Checker {
     }
 
     fn condition(&mut self, ptr: &str, s: &str, ctx: Ctx<'_>) {
+        if s.starts_with(path::LITERAL) {
+            return;
+        }
         match path::parse_condition(s) {
             Ok((_, p)) => self.check_path(ptr, &p, ctx, false),
             Err(e) => self.error(ptr, e, Some("`path` or `!path`".into())),
@@ -576,6 +587,7 @@ impl Checker {
                 true
             }
             ActionProp::Invalid { raw, .. } => self.invalid_action(ptr, raw),
+            ActionProp::Handler(_) => true,
         }
     }
 
@@ -634,6 +646,7 @@ impl Checker {
     fn context_defaults(&mut self, ptr: &str, spec: &ActionSpec, ctx: Ctx<'_>, by: RunBy) {
         if let ActionSpec::SendPrompt { input: None } = spec
             && by != RunBy::Textarea
+            && !matches!(ctx, Ctx::Script)
         {
             self.error(
                 ptr,
@@ -709,7 +722,7 @@ impl Checker {
                     Some(format!("\"{arg}\": \"...\", or items with `{key}`")),
                 )
             }
-            Ctx::Template(_) => {}
+            Ctx::Template(_) | Ctx::Script => {}
         }
     }
 
@@ -1152,7 +1165,7 @@ impl Checker {
                     for c in &children {
                         textareas_in(c, &mut textareas);
                     }
-                    if !textareas.contains(f) {
+                    if !textareas.contains(f) && !children.iter().any(Node::has_component) {
                         self.error(
                             &format!("{p}/focus"),
                             format!("no textarea with id `{f}` in this sheet"),
@@ -1183,7 +1196,7 @@ impl Checker {
             }
             "progress" => {
                 let t: ProgressProps = self.props(p, &ty, &props)?;
-                self.path(&format!("{p}/value"), &t.value, ctx, false);
+                self.bound(&format!("{p}/value"), &t.value, ctx, false);
                 NodeKind::Progress(t)
             }
             "toast" => {
@@ -1249,7 +1262,9 @@ impl Checker {
             }
             "spans" => {
                 let t: SpansProps = self.props(p, &ty, &props)?;
-                self.list_path(&format!("{p}/value"), &t.value, ctx, false);
+                if let Bound::Path(v) = &t.value {
+                    self.list_path(&format!("{p}/value"), v, ctx, false);
+                }
                 NodeKind::Spans(t)
             }
             "menu_button" => {
@@ -1297,7 +1312,10 @@ impl Checker {
                 if ctx.in_template() || ctx.in_each() {
                     self.error(p, "virtual_list cannot be used inside a template", None);
                 }
-                self.list_path(&format!("{p}/items"), &t.items, ctx, false);
+                // Without items (a script's data not there yet), it is empty.
+                if !t.items.is_empty() {
+                    self.list_path(&format!("{p}/items"), &t.items, ctx, false);
+                }
                 match &t.on_reach_start {
                     Some(a)
                         if !self.action(&format!("{p}/on_reach_start"), a, ctx, RunBy::Node) =>
@@ -1312,23 +1330,25 @@ impl Checker {
             }
             "raw_json" => {
                 let t: RawJsonProps = self.props(p, &ty, &props)?;
-                self.path(&format!("{p}/value"), &t.value, ctx, true);
+                self.bound(&format!("{p}/value"), &t.value, ctx, true);
                 NodeKind::RawJson(t)
             }
             "images" => {
                 let t: ImagesProps = self.props(p, &ty, &props)?;
                 let ptr = format!("{p}/value");
-                match Path::parse(&t.value) {
-                    Ok(path) => {
-                        // Checked like any path; what it reads is noted
-                        // as an `images` node's.
-                        let uses = self.uses;
-                        self.check_path(&ptr, &path, ctx, true);
-                        self.uses = uses;
-                        self.uses.note_images(&path);
-                        self.list_shape(&ptr, &path, ctx);
+                if let Bound::Path(value) = &t.value {
+                    match Path::parse(value) {
+                        Ok(path) => {
+                            // Checked like any path; what it reads is noted
+                            // as an `images` node's.
+                            let uses = self.uses;
+                            self.check_path(&ptr, &path, ctx, true);
+                            self.uses = uses;
+                            self.uses.note_images(&path);
+                            self.list_shape(&ptr, &path, ctx);
+                        }
+                        Err(_) => self.path(&ptr, value, ctx, true),
                     }
-                    Err(_) => self.path(&ptr, &t.value, ctx, true),
                 }
                 NodeKind::Images(t)
             }
@@ -1356,6 +1376,7 @@ impl Checker {
                 if let Some(id) = &t.toggle
                     && let Some(header) = children.first()
                     && header.find_outside_each(id).is_none()
+                    && !header.has_component()
                 {
                     self.error(
                         &format!("{p}/toggle"),
@@ -1454,6 +1475,7 @@ impl Checker {
                     None => NodeKind::Textarea(t),
                 }
             }
+            super::COMPONENT => NodeKind::Component(self.props(p, &ty, &props)?),
             "for_each" => {
                 let t: ForEachProps = self.props(p, &ty, &props)?;
                 self.list_path(&format!("{p}/items"), &t.items, ctx, false);
@@ -1477,11 +1499,17 @@ impl Checker {
                 if let Some(ph) = &t.placeholder {
                     self.static_text(&format!("{p}/placeholder"), ph);
                 }
-                self.list_path(&format!("{p}/options"), &t.options, ctx, true);
+                let options = match &t.options {
+                    Bound::Path(o) => o.as_str(),
+                    Bound::Value { .. } => "",
+                };
+                if !options.is_empty() {
+                    self.list_path(&format!("{p}/options"), options, ctx, true);
+                }
                 // `option_value` and `option_label` are templates whose
                 // `item` is an option.
-                let option = list_entry(&t.options, ctx);
-                let what = format!("an option of `{}`", t.options);
+                let option = list_entry(options, ctx);
+                let what = format!("an option of `{options}`");
                 let octx = Ctx::Template(Item {
                     shapes: option.as_slice(),
                     what: &what,
@@ -1516,7 +1544,7 @@ impl Checker {
                     }
                 }
                 if let Some(level) = &t.level {
-                    self.path(&format!("{p}/level"), level, ctx, false);
+                    self.bound(&format!("{p}/level"), level, ctx, false);
                 }
                 // Every action is checked, so that the errors of one are
                 // reported even when another is unknown.
@@ -1541,7 +1569,7 @@ impl Checker {
                         self.action(&format!("{p}/drop/{i}/action"), &d.action, ctx, RunBy::Node);
                 }
                 for (k, set) in [("drag", t.drag.is_some()), ("drop", !t.drop.is_empty())] {
-                    if set && !ctx.in_template() {
+                    if set && matches!(ctx, Ctx::Layout) {
                         self.warning(
                             &format!("{p}/{k}"),
                             format!("`{k}` applies inside templates only; ignored"),
@@ -1639,6 +1667,23 @@ pub fn prop_names<T: JsonSchema>() -> Vec<String> {
 }
 
 /// Validates a definition file's text.
+/// Checks one node tree a script made for a list item (see
+/// [`super::script`]).
+pub(crate) fn check_item_node(v: &Value) -> Result<Node, String> {
+    let mut c = Checker {
+        issues: Vec::new(),
+        uses: DataUses::NONE,
+        shortcuts: Vec::new(),
+        actions: Vec::new(),
+        in_toast_stack: false,
+    };
+    let node = c.node("", v, Ctx::Script, &mut HashSet::new());
+    if let Some(e) = c.issues.iter().find(|i| i.severity == Severity::Error) {
+        return Err(format!("{}: {}", e.pointer, e.message));
+    }
+    node.ok_or_else(|| "not a node".into())
+}
+
 pub fn check(text: &str) -> Checked {
     let mut c = Checker {
         issues: Vec::new(),
@@ -2090,43 +2135,18 @@ mod tests {
         assert!(c.ok());
     }
 
-    /// The node with id `id` in `n`, if any.
-    fn find<'a>(n: &'a Node, id: &str) -> Option<&'a Node> {
-        if n.id == id {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, id))
-    }
-
-    /// design.md: a dialog's Cancel is on its own line below the other
-    /// controls, for every kind of dialog.
-    #[test]
-    fn default_dialogs_have_cancel_on_its_own_line() {
-        let d = check(DEFAULT_DEFINITION).definition.unwrap();
-        let pending = d
-            .templates
-            .iter()
-            .find_map(|t| find(&t.layout, "ext-pending"))
-            .unwrap();
-        let last = pending.children.last().unwrap();
-        assert!(find(last, "ext-cancel").is_some());
-        assert!(matches!(&last.kind, NodeKind::Row(_)));
-        assert_eq!(last.children.len(), 1);
-        let buttons = find(pending, "ext-buttons").unwrap();
-        assert!(find(buttons, "ext-cancel").is_none());
-    }
-
     /// The optional fields a definition reads; definitions that read them
     /// are valid and get them.
     #[test]
     fn definitions_name_the_optional_fields_they_read() {
         let uses = |text: &str| check(text).definition.expect("valid").uses;
-        // The default reads tool results only for their images.
+        // The items of the lists have no template: one is shown whole,
+        // unless a component draws it.
         assert_eq!(
             uses(DEFAULT_DEFINITION),
             DataUses {
-                result_images: true,
-                ..DataUses::NONE
+                outbox: false,
+                ..DataUses::ALL
             }
         );
         let def = |tool: &str, menu: &str| {
@@ -2852,10 +2872,6 @@ mod tests {
             ]
         );
         assert!(c.issues.iter().all(|i| i.expected.is_some()));
-        // The default definition drops onto its composer.
-        let default = crate::ui::DEFAULT_DEFINITION;
-        assert!(check(default).ok());
-        assert!(default.contains(r#""drop_files": "input""#));
     }
 
     #[test]

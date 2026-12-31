@@ -214,7 +214,7 @@ struct TemplateSchema {
     layout: NodeSchema,
 }
 
-/// A babysit UI definition file (`~/.config/babysit-app/ui.json`).
+/// The nodes the UI is made of.
 #[allow(dead_code)]
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]

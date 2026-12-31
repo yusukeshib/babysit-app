@@ -32,6 +32,16 @@ pub(super) struct ListEntry {
     /// The revision the engine's answer to `on_reach_start` showed its
     /// result in, while the view has not applied it.
     reach_until: Option<u64>,
+    /// Its items were not read from the data yet.
+    fresh: bool,
+}
+
+/// The items `path` binds to in `data`.
+fn items_at(path: &str, data: &Value) -> Vec<Value> {
+    path::eval(path, Scope::new(data))
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 impl ListEntry {
@@ -53,6 +63,7 @@ impl ListEntry {
             items: Rc::new(Vec::new()),
             reach_pending: false,
             reach_until: None,
+            fresh: true,
         }
     }
 
@@ -105,6 +116,14 @@ impl ListEntry {
     /// position go. A list that does not follow its tail starts at its
     /// first item (without an anchor a long list filled at startup opened
     /// scrolled to the end); one that does, at its end.
+    /// Binds it to `path`, reading its items again when that is another.
+    pub(super) fn set_items_path(&mut self, path: String) {
+        if path != self.items_path {
+            self.items_path = path;
+            self.fresh = true;
+        }
+    }
+
     fn reset(&mut self, items: Vec<Value>) {
         self.state.reset(items.len());
         if !self.follow_tail {
@@ -114,6 +133,7 @@ impl ListEntry {
             });
         }
         self.items = Rc::new(items);
+        self.fresh = false;
     }
 
     /// Replaces all items (a resync from the data): as a splice of the
@@ -199,22 +219,29 @@ impl WindowView {
         self.sync_lists(&[], true, 0, false);
     }
 
+    /// Reads the items of the lists that are new in the layout.
+    pub(super) fn fill_new_lists(&mut self) {
+        let data = self.data.clone();
+        for entry in self.lists.values_mut().filter(|e| e.fresh) {
+            entry.reset(items_at(&entry.items_path, &data));
+        }
+    }
+
     /// Updates the list states after `ops` (all of them from the data when
     /// `full`). The items of the header's list ([`babysit_app_core::engine::SessionHeader::items`])
     /// moved down by `added` (earlier output was loaded; negative when only
     /// its earlier row went). `new_session`: the header's session changed.
     pub(super) fn sync_lists(&mut self, ops: &[Op], full: bool, added: i64, new_session: bool) {
         let data = self.data.clone();
-        let eval = |items_path: &str| {
-            path::eval(items_path, Scope::new(&data))
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        };
+        let eval = |items_path: &str| items_at(items_path, &data);
         let header_list = list_pointer(self.header.items());
         for entry in self.lists.values_mut() {
             let pointer = list_pointer(&entry.items_path);
             let is_header_list = pointer.is_some() && pointer == header_list;
+            if entry.fresh {
+                entry.reset(eval(&entry.items_path));
+                continue;
+            }
             // Another session's lists are other lists, shown anew: the
             // header's, and any that lost items with the switch (a process's
             // log). The sidebar keeps its rows (only which one is selected
@@ -293,6 +320,15 @@ impl WindowView {
         }
     }
 
+    /// Measures item `ix` of `list` again at the next draw.
+    pub(crate) fn remeasure_item(&self, list: &str, ix: usize) {
+        if let Some(entry) = self.lists.get(list)
+            && ix < entry.state.item_count()
+        {
+            entry.state.remeasure_items(ix..ix + 1);
+        }
+    }
+
     /// Opens or closes a collapsible (`key` is its element id) and remeasures
     /// its list item.
     pub fn set_expanded(
@@ -335,12 +371,7 @@ impl WindowView {
             return;
         }
         let mut lists = Vec::new();
-        collect(
-            &self.definition.layout,
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut lists,
-        );
+        collect(&self.layout, &mut Vec::new(), &mut Vec::new(), &mut lists);
         let Some(spec) = lists
             .iter()
             .find(|l| l.0 == list)

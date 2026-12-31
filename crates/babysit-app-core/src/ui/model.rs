@@ -61,6 +61,52 @@ impl MenuEntry {
     }
 }
 
+/// Data a node shows: where it is in the model, or itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Bound {
+    Path(String),
+    Value { value: serde_json::Value },
+}
+
+impl Default for Bound {
+    fn default() -> Self {
+        Self::Value {
+            value: serde_json::Value::Null,
+        }
+    }
+}
+
+impl Bound {
+    pub fn eval<'a>(&'a self, scope: Scope<'a>) -> &'a serde_json::Value {
+        match self {
+            Self::Path(p) => path::eval(p, scope),
+            Self::Value { value } => value,
+        }
+    }
+}
+
+impl SelectProps {
+    /// The value and the label of option `v`: by the props' templates, or
+    /// else its own `value` and `label`, or itself.
+    pub fn option(&self, v: &serde_json::Value, scope: Scope<'_>) -> (String, String) {
+        let text = |v: &serde_json::Value| match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let item = scope.with_item(v);
+        let value = match &self.option_value {
+            Some(t) => path::interpolate(t, item),
+            None => text(v.get("value").unwrap_or(v)),
+        };
+        let label = match &self.option_label {
+            Some(t) => path::interpolate(t, item),
+            None => v.get("label").map_or_else(|| value.clone(), text),
+        };
+        (value, label)
+    }
+}
+
 /// Spacing in logical pixels.
 pub type Px = f32;
 
@@ -324,6 +370,14 @@ pub struct ContainerProps {
     /// dragged over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drop_files: Option<String>,
+    /// In a compact window (`ctx.view.compact`), this container is the page
+    /// under the session: it is drawn there whatever its `visible` says,
+    /// and a swipe shows it. Only the first one counts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawer: bool,
+    /// The width this container is drawn with decides `ctx.view.narrow`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub measured: bool,
     /// `row` and `column`: a condition (`path` / `!path`). While it holds,
     /// the container keeps its place and size but is not drawn, and
     /// nothing in it takes clicks, keys or focus (unlike `visible`, which
@@ -417,7 +471,7 @@ pub struct PressableProps {
     /// Path to a whole number of levels the row is nested further (e.g.
     /// `item.depth`): the contents start `indent` further in for each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub level: Option<String>,
+    pub level: Option<Bound>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<Align>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -468,7 +522,7 @@ pub struct DropTarget {
 #[serde(deny_unknown_fields)]
 pub struct SpansProps {
     /// Path to the list of runs.
-    pub value: String,
+    pub value: Bound,
     /// Text role of the runs (default `caption`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<TextStyle>,
@@ -489,7 +543,7 @@ pub struct SelectProps {
     /// Path to an array of options (normally `$.hosts`). Strings are used as
     /// is; other values as their JSON text, unless `option_value` names
     /// their value.
-    pub options: String,
+    pub options: Bound,
     /// An option's value, with `item` the option (`{{ item.host }}`);
     /// default: the option itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -652,6 +706,7 @@ pub struct VirtualListProps {
     /// Path to an array (normally `$.current.items`). Each element is rendered
     /// with the first matching template; elements without one render as raw
     /// JSON.
+    #[serde(default)]
     pub items: String,
     /// Keep the view scrolled to the end while new items arrive.
     #[serde(default = "yes")]
@@ -830,7 +885,7 @@ pub struct MenuEntry {
     /// (e.g. `item.group`). Each run of elements of one group is headed by
     /// a header with the group's name (none for an empty one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group: Option<String>,
+    pub group: Option<Bound>,
 }
 
 /// A borderless button that opens a menu. It shows an `icon`, or a `text`.
@@ -910,6 +965,10 @@ pub struct SheetProps {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToastProps {
+    /// Which toast of `$.view.toasts` it shows (its `key`): that toast
+    /// stays while the pointer is on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Action run by the close button (✕); without one there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismiss: Option<ActionProp>,
@@ -939,8 +998,9 @@ pub struct ToastStackProps {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressProps {
-    /// Path to the fraction done, e.g. `item.fraction`.
-    pub value: String,
+    /// The fraction done; without one, the bar says that something runs.
+    #[serde(default)]
+    pub value: Bound,
     /// Its width in logical pixels (default: it grows to fill the row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<Px>,
@@ -950,7 +1010,7 @@ pub struct ProgressProps {
 #[serde(deny_unknown_fields)]
 pub struct RawJsonProps {
     /// Path to the value to show as pretty-printed JSON.
-    pub value: String,
+    pub value: Bound,
     /// Show at most this many lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_lines: Option<u32>,
@@ -962,7 +1022,7 @@ pub struct ImagesProps {
     /// Path to an array of pi content blocks (e.g. `item.result.content`).
     /// Each `{"type": "image", "data": <base64>, "mimeType": ...}` block is
     /// shown; other blocks are skipped.
-    pub value: String,
+    pub value: Bound,
     /// Largest height of one image in logical pixels (default 300). Images
     /// are scaled down to fit, never up.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -2,12 +2,29 @@
 //! virtual lists, which nodes are shown, and its sheets.
 
 use babysit_app_core::ui::path::Scope;
-use babysit_app_core::ui::{ActionProp, Node, NodeKind, SelectProps, TextareaProps};
+use std::rc::Rc;
+
+use babysit_app_core::ui::{ActionProp, Node, NodeKind, SelectProps, TextareaProps, script};
+use serde_json::{Value, json};
 
 /// A virtual list of a layout: id, follow tail, items, `on_reach_start`.
 type ListNode = (String, bool, String, Option<ActionProp>);
 
 /// Textareas, selects and virtual lists of a layout, in layout order.
+/// The window's tree: the component `App` drawn with `data` (`$`) and the
+/// text fields' `input`. `None` when it failed.
+pub(crate) fn draw_window(key: &str, data: &Rc<Value>, input: &Rc<Value>) -> Option<Rc<Node>> {
+    let script = script::current();
+    script.set_input(input);
+    script.draw("App", key, &Rc::new(Value::Null), data)
+}
+
+/// The window's tree without any data, for the keys it binds.
+pub fn empty_window() -> Rc<Node> {
+    let empty = Rc::new(json!({}));
+    draw_window("start", &empty, &empty).expect("the built-in window draws")
+}
+
 pub(super) fn collect(
     node: &Node,
     textareas: &mut Vec<(String, TextareaProps)>,
@@ -46,7 +63,7 @@ pub(super) fn sheet_shown(node: &Node, scope: Scope<'_>) -> bool {
 
 /// The textareas of the layout that are shown (with every ancestor), in
 /// layout order.
-pub(super) fn shown_textareas(
+pub(crate) fn shown_textareas(
     node: &Node,
     scope: Scope<'_>,
     out: &mut Vec<(String, TextareaProps)>,

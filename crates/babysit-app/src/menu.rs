@@ -133,6 +133,24 @@ impl ContextMenuState {
             })
             .collect();
         let mut separator = !rows.is_empty();
+        // Heads the first of a run of entries of one group.
+        let mut group: Option<String> = None;
+        let head = |rows: &mut Vec<Row>, group: &mut Option<String>, e: &MenuEntry, env: &Env| {
+            let Some(g) = &e.group else {
+                return;
+            };
+            let name = match g.eval(env.scope()) {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            if group.as_ref() != Some(&name) {
+                if !name.is_empty() {
+                    rows.push(Row::Header(name.clone()));
+                }
+                *group = Some(name);
+            }
+        };
         for e in &self.entries {
             // An entry with `for_each`: one item per element.
             if let Some(f) = &e.for_each {
@@ -140,7 +158,7 @@ impl ContextMenuState {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
-                let mut group: Option<String> = None;
+                group = None;
                 for el in elements {
                     let mut scoped = env.clone();
                     let el = Rc::new(el);
@@ -152,19 +170,7 @@ impl ContextMenuState {
                         if std::mem::take(&mut separator) {
                             rows.push(Row::Separator);
                         }
-                        if let Some(g) = &e.group {
-                            let name = match path::eval(g, scoped.scope()) {
-                                Value::String(s) => s.clone(),
-                                Value::Null => String::new(),
-                                other => other.to_string(),
-                            };
-                            if group.as_ref() != Some(&name) {
-                                if !name.is_empty() {
-                                    rows.push(Row::Header(name.clone()));
-                                }
-                                group = Some(name);
-                            }
-                        }
+                        head(&mut rows, &mut group, e, &scoped);
                         rows.push(Row::Item {
                             label: scoped.text(l),
                             action: e.action.clone().map(MenuCommand::Action),
@@ -189,6 +195,7 @@ impl ContextMenuState {
             if let Some(h) = &e.header {
                 rows.push(Row::Header(env.text(h)));
             } else if let Some(l) = &e.label {
+                head(&mut rows, &mut group, e, &env);
                 rows.push(Row::Item {
                     label: env.text(l),
                     action: e.action.clone().map(MenuCommand::Action),

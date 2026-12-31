@@ -1,0 +1,1316 @@
+//! The UI in Luau: components, and the plugins that replace them.
+//!
+//! A component is a function of its data to a node tree. It reads the data
+//! through read-only proxies that record each value read, so its result is
+//! kept until one of those values changes. The tree is checked like a
+//! definition's. `plugins.luau` keeps who registered what; the built-in
+//! components are a plugin too, loaded first. A component that fails gives
+//! way to the one it replaced.
+
+mod plugin;
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use mlua::{
+    Function, Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue, VmState,
+};
+use serde_json::{Map, Value};
+
+pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
+use super::action::{ActionProp, HANDLER};
+use super::{COMPONENT, Node, NodeKind, path};
+
+/// The built-in components.
+pub const DEFAULT_SCRIPT: &str = include_str!("default.luau");
+
+const REGISTRY: &str = include_str!("plugins.luau");
+/// The built-in plugin's name; no file's name has a slash.
+const BUILTIN: &str = "babysit/default";
+
+/// Longest one component may run.
+const BUDGET: Duration = Duration::from_millis(20);
+/// Longest loading a plugin may take.
+const LOAD_BUDGET: Duration = Duration::from_millis(500);
+const MEMORY_LIMIT: usize = 64 << 20;
+/// Results kept in each of two generations; the older one is dropped when
+/// the newer one is full, so what is on the screen stays.
+const CACHE_LIMIT: usize = 2000;
+const MAX_DEPTH: usize = 40;
+/// What is left, after a component took too long, to give way to the one
+/// before it.
+const GRACE: Duration = Duration::from_millis(2);
+/// How often in one budget it may use that; a plugin that catches the error
+/// and goes on is stopped for good then.
+const GRACES: u32 = 10;
+/// A plugin that takes too long this many times in a row is taken out until
+/// its files change.
+const SLOW_LIMIT: u32 = 3;
+const TOO_LONG: &str = "took too long";
+
+/// Node constructors a script calls (`text { ... }`).
+const NODES: &[&str] = &[
+    "scroll",
+    "sheet",
+    "toast",
+    "toast_stack",
+    "progress",
+    "virtual_list",
+    "menu_button",
+    "select",
+    "row",
+    "column",
+    "text",
+    "icon",
+    "spans",
+    "markdown",
+    "images",
+    "button",
+    "pressable",
+    "collapsible",
+    "raw_json",
+    "textarea",
+];
+
+/// Props whose string is shown as it is (a definition interpolates them).
+const LITERALS: &[&str] = &[
+    "text", "file", "language", "label", "tooltip", "url", "header", "default",
+];
+
+/// Props that are an action.
+const ACTIONS: &[&str] = &["action", "submit", "change", "dismiss", "on_reach_start"];
+
+/// Props that show data: the node type and the prop. What a proxy given to
+/// one is in the model stays live; anything else is shown as it is.
+const BOUND: &[(&str, &str)] = &[
+    ("progress", "value"),
+    ("spans", "value"),
+    ("images", "value"),
+    ("raw_json", "value"),
+    ("select", "options"),
+    ("pressable", "level"),
+];
+
+/// Props that are a condition in a definition; a script has the value.
+const CONDITIONS: &[&str] = &[
+    "visible", "open", "disabled", "selected", "dimmed", "fill", "checked", "active", "hidden",
+    "when",
+];
+
+thread_local! {
+    static CURRENT: RefCell<Rc<Script>> = RefCell::new(Rc::new(Script::builtin()));
+}
+
+/// Draws with `script`'s components on this thread (the UI's) from now on.
+pub fn install(script: Rc<Script>) {
+    CURRENT.with(|c| *c.borrow_mut() = script);
+}
+
+/// The script [`install`]ed on this thread; before that, the built-in one.
+pub fn current() -> Rc<Script> {
+    CURRENT.with(|c| c.borrow().clone())
+}
+
+/// Data that proxies read. It is replaced at each draw, so a proxy that a
+/// component kept (in a handler, in another's props) reads what is current.
+struct Source {
+    value: RefCell<Rc<Value>>,
+    /// Its path in a definition's bindings.
+    root: &'static str,
+}
+
+impl Source {
+    fn new(root: &'static str, v: Rc<Value>) -> Rc<Self> {
+        Rc::new(Self {
+            value: RefCell::new(v),
+            root,
+        })
+    }
+    fn set(&self, v: &Rc<Value>) {
+        if !Rc::ptr_eq(&self.value.borrow(), v) {
+            *self.value.borrow_mut() = v.clone();
+        }
+    }
+    fn get(&self) -> Rc<Value> {
+        self.value.borrow().clone()
+    }
+}
+
+/// A value of `ctx.state`.
+struct StateCell {
+    value: RefCell<LuaValue>,
+    version: Cell<u64>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Seg {
+    Key(Rc<str>),
+    Index(usize),
+}
+
+/// What reading a path gave.
+#[derive(Clone, PartialEq, Debug)]
+enum Seen {
+    /// A scalar (`Null` also when there is none).
+    Scalar(Value),
+    /// An array or object, whose own values are read apart.
+    Nested,
+    Len(usize),
+    /// All of it.
+    Whole(Value),
+}
+
+enum Read {
+    Data {
+        source: Rc<Source>,
+        path: Vec<Seg>,
+        seen: Seen,
+    },
+    State(Rc<StateCell>, u64),
+}
+
+/// What the component that runs read.
+#[derive(Default)]
+struct Recorder {
+    /// The key of the component that runs; `None` when none does.
+    key: RefCell<Option<String>>,
+    reads: RefCell<Vec<Read>>,
+    states: RefCell<HashMap<(String, String), Rc<StateCell>>>,
+}
+
+impl Recorder {
+    fn push(&self, r: impl FnOnce() -> Read) {
+        if self.key.borrow().is_some() {
+            self.reads.borrow_mut().push(r());
+        }
+    }
+}
+
+fn walk<'a>(root: &'a Value, path: &[Seg]) -> &'a Value {
+    let mut v = root;
+    for s in path {
+        let next = match s {
+            Seg::Key(k) => v.get(&**k),
+            Seg::Index(i) => v.get(*i),
+        };
+        match next {
+            Some(n) => v = n,
+            None => return &Value::Null,
+        }
+    }
+    v
+}
+
+fn len(v: &Value) -> usize {
+    match v {
+        Value::Array(a) => a.len(),
+        Value::Object(o) => o.len(),
+        _ => 0,
+    }
+}
+
+impl Read {
+    fn unchanged(&self) -> bool {
+        match self {
+            Read::State(cell, version) => cell.version.get() == *version,
+            Read::Data { source, path, seen } => {
+                let data = source.value.borrow();
+                let v = walk(&data, path);
+                match seen {
+                    Seen::Scalar(s) => s == v,
+                    Seen::Nested => v.is_array() || v.is_object(),
+                    Seen::Len(n) => len(v) == *n,
+                    Seen::Whole(s) => s == v,
+                }
+            }
+        }
+    }
+}
+
+/// An array or object of the data, read-only.
+struct Proxy {
+    source: Rc<Source>,
+    path: Vec<Seg>,
+    recorder: Rc<Recorder>,
+}
+
+impl Proxy {
+    fn read(&self, lua: &Lua, seg: Seg) -> mlua::Result<LuaValue> {
+        let mut path = self.path.clone();
+        path.push(seg);
+        let data = self.source.get();
+        let v = walk(&data, &path);
+        let (seen, out) = match v {
+            Value::Null => (Seen::Scalar(Value::Null), LuaValue::Nil),
+            Value::Bool(b) => (Seen::Scalar(v.clone()), LuaValue::Boolean(*b)),
+            Value::Number(n) => (
+                Seen::Scalar(v.clone()),
+                LuaValue::Number(n.as_f64().unwrap_or(f64::NAN)),
+            ),
+            Value::String(s) => (
+                Seen::Scalar(v.clone()),
+                LuaValue::String(lua.create_string(s)?),
+            ),
+            Value::Array(_) | Value::Object(_) => (
+                Seen::Nested,
+                LuaValue::UserData(lua.create_userdata(Proxy {
+                    source: self.source.clone(),
+                    path: path.clone(),
+                    recorder: self.recorder.clone(),
+                })?),
+            ),
+        };
+        self.recorder.push(|| Read::Data {
+            source: self.source.clone(),
+            path,
+            seen,
+        });
+        Ok(out)
+    }
+
+    /// A copy of all of it.
+    fn whole(&self) -> Value {
+        let v = walk(&self.source.value.borrow(), &self.path).clone();
+        self.recorder.push(|| Read::Data {
+            source: self.source.clone(),
+            path: self.path.clone(),
+            seen: Seen::Whole(v.clone()),
+        });
+        v
+    }
+
+    /// Its path in a definition's bindings, when it has one.
+    fn binding(&self) -> Option<String> {
+        let mut out = self.source.root.to_owned();
+        for s in &self.path {
+            match s {
+                Seg::Key(k) => out.extend([".", k]),
+                Seg::Index(i) => out.push_str(&format!("[{i}]")),
+            }
+        }
+        path::Path::parse(&out).ok()?;
+        Some(out)
+    }
+
+    fn read_len(&self) -> usize {
+        let n = len(walk(&self.source.value.borrow(), &self.path));
+        self.recorder.push(|| Read::Data {
+            source: self.source.clone(),
+            path: self.path.clone(),
+            seen: Seen::Len(n),
+        });
+        n
+    }
+}
+
+impl UserData for Proxy {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(MetaMethod::Index, |lua, this, key: LuaValue| {
+            let seg = match key {
+                LuaValue::String(s) => Seg::Key(s.to_str()?.as_ref().into()),
+                LuaValue::Integer(i) if i >= 1 => Seg::Index(i as usize - 1),
+                LuaValue::Number(n) if n >= 1. => Seg::Index(n as usize - 1),
+                _ => return Ok(LuaValue::Nil),
+            };
+            this.read(lua, seg)
+        });
+        methods.add_meta_method(MetaMethod::Len, |_, this, ()| Ok(this.read_len()));
+        // `for i, v in list do`, arrays only.
+        methods.add_meta_function(MetaMethod::Iter, |lua, ud: mlua::AnyUserData| {
+            let next = lua.create_function(|lua, (ud, i): (mlua::AnyUserData, usize)| {
+                let this = ud.borrow::<Proxy>()?;
+                if i >= this.read_len() {
+                    return Ok((LuaValue::Nil, LuaValue::Nil));
+                }
+                let v = this.read(lua, Seg::Index(i))?;
+                Ok((LuaValue::Number((i + 1) as f64), v))
+            })?;
+            Ok((next, ud, 0))
+        });
+    }
+}
+
+/// A component in a tree, drawn on its own: when what it reads changes, only
+/// it runs again.
+#[derive(Debug)]
+struct Slot {
+    /// Tells it from the others in the same component: its key or name.
+    key: String,
+    name: String,
+    props: LuaValue,
+}
+
+/// What a component is drawn with.
+enum Props<'a> {
+    Item(&'a Rc<Value>),
+    Slot(&'a Slot),
+}
+
+/// Whether two props are the same: scalars, functions and proxies, and one
+/// level of a table.
+fn same_props(a: &LuaValue, b: &LuaValue) -> bool {
+    let (LuaValue::Table(x), LuaValue::Table(y)) = (a, b) else {
+        return same_value(a, b);
+    };
+    let count = |t: &Table| t.pairs::<LuaValue, LuaValue>().count();
+    x == y
+        || (count(x) == count(y)
+            && x.pairs::<LuaValue, LuaValue>()
+                .flatten()
+                .all(|(k, v)| y.raw_get::<LuaValue>(k).is_ok_and(|w| same_value(&v, &w))))
+}
+
+fn same_value(a: &LuaValue, b: &LuaValue) -> bool {
+    if let (LuaValue::UserData(x), LuaValue::UserData(y)) = (a, b)
+        && let (Ok(x), Ok(y)) = (x.borrow::<Proxy>(), y.borrow::<Proxy>())
+    {
+        return Rc::ptr_eq(&x.source, &y.source) && x.path == y.path;
+    }
+    a == b
+}
+
+struct Cached {
+    reads: Vec<Read>,
+    /// `None`: the component failed on these values.
+    node: Option<Rc<Node>>,
+    /// `node` with the trees of its components in their places, and those
+    /// trees; made again when one of them changes.
+    whole: Option<(Rc<Node>, Vec<Rc<Node>>)>,
+    slots: Rc<Vec<Slot>>,
+    /// The item it was given, or the props.
+    source: Option<Rc<Source>>,
+    props: LuaValue,
+    handlers: Vec<u64>,
+}
+
+/// What a component returned, as a definition's node.
+#[derive(Default)]
+struct Built {
+    slots: Vec<Slot>,
+    handlers: Vec<Function>,
+    first_handler: u64,
+}
+
+/// How often components ran, and how long they took.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub hits: u64,
+    pub runs: u64,
+    pub failures: u64,
+    pub run_time: Duration,
+}
+
+/// What went wrong in a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub plugin: String,
+    /// The component, tool field or place that failed; `None`: the plugin
+    /// did not load.
+    pub what: Option<String>,
+    pub message: String,
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: ", self.plugin)?;
+        if let Some(what) = &self.what {
+            write!(f, "{what}: ")?;
+        }
+        write!(f, "{}", self.message)
+    }
+}
+
+/// What the Lua side reports to.
+struct Watch {
+    deadline: Cell<Instant>,
+    graces: Cell<u32>,
+    problems: RefCell<Vec<Problem>>,
+    /// How often in a row each plugin took too long.
+    slow: RefCell<HashMap<String, u32>>,
+    failures: Cell<u64>,
+}
+
+impl Watch {
+    fn allow(&self, time: Duration) {
+        self.deadline.set(Instant::now() + time);
+        self.graces.set(GRACES);
+    }
+
+    fn failed(&self, plugin: &str, what: &str, message: &str) {
+        self.failures.set(self.failures.get() + 1);
+        if message.contains(TOO_LONG) {
+            *self.slow.borrow_mut().entry(plugin.into()).or_default() += 1;
+        }
+        self.report(Problem {
+            plugin: plugin.into(),
+            what: Some(what.into()),
+            message: message.into(),
+        });
+    }
+
+    /// Keeps the latest problem of each part of a plugin.
+    fn report(&self, p: Problem) {
+        let mut all = self.problems.borrow_mut();
+        let same = all
+            .iter_mut()
+            .find(|o| o.plugin == p.plugin && o.what == p.what);
+        match same {
+            Some(old) if *old == p => {}
+            Some(old) => {
+                eprintln!("plugin {p}");
+                *old = p;
+            }
+            None => {
+                eprintln!("plugin {p}");
+                all.push(p);
+            }
+        }
+    }
+}
+
+pub struct Script {
+    lua: Lua,
+    registry: Table,
+    draw: Function,
+    watch: Rc<Watch>,
+    /// The version of each plugin that runs.
+    plugins: RefCell<Vec<Plugin>>,
+    cache: RefCell<[HashMap<String, Cached>; 2]>,
+    stats: Cell<Stats>,
+    recorder: Rc<Recorder>,
+    /// `$`.
+    data: Rc<Source>,
+    /// `$.input`.
+    fields: Rc<Source>,
+    ctx: Table,
+    app: Table,
+    /// The functions in the trees kept, by the id their nodes have.
+    handlers: RefCell<HashMap<u64, Function>>,
+    next_handler: Cell<u64>,
+    /// The actions a handler asked for.
+    acts: Rc<RefCell<Acts>>,
+    /// `$.input` for the handler that runs.
+    input: Rc<RefCell<Value>>,
+}
+
+/// Actions to run, in order, with `item` as the item.
+#[derive(Default, Debug)]
+pub struct Acts {
+    pub actions: Vec<ActionProp>,
+}
+
+/// Marks the strings in an action's arguments as shown as they are.
+fn literals(v: &mut Value) {
+    match v {
+        Value::String(s) if s.contains("{{") || s.starts_with(path::LITERAL) => {
+            *s = path::literal(s);
+        }
+        Value::Array(a) => a.iter_mut().for_each(literals),
+        Value::Object(o) => o.values_mut().for_each(literals),
+        _ => {}
+    }
+}
+
+impl Script {
+    /// The built-in components alone.
+    pub fn builtin() -> Self {
+        Self::load(&[], None)
+    }
+
+    /// Loads the built-in components and, over them, `plugins` in order. One
+    /// that does not load is reported ([`Self::problems`]) and leaves the
+    /// others running; the version of it in `previous` runs instead.
+    pub fn load(plugins: &[Plugin], previous: Option<&Script>) -> Self {
+        let this = Self::start().expect("the built-in UI loads");
+        this.load_plugin(&Plugin::new(BUILTIN, DEFAULT_SCRIPT))
+            .expect("the built-in UI loads");
+        for p in plugins {
+            let mut runs = Some(p.clone());
+            if let Err(message) = this.load_plugin(p) {
+                this.watch.report(Problem {
+                    plugin: p.name.clone(),
+                    what: None,
+                    message,
+                });
+                runs = previous
+                    .and_then(|s| {
+                        s.plugins
+                            .borrow()
+                            .iter()
+                            .find(|o| o.name == p.name)
+                            .cloned()
+                    })
+                    .filter(|old| this.load_plugin(old).is_ok());
+            }
+            this.plugins.borrow_mut().extend(runs);
+        }
+        this
+    }
+
+    fn load_plugin(&self, p: &Plugin) -> Result<(), String> {
+        self.watch.allow(LOAD_BUDGET);
+        let load = || -> mlua::Result<Option<String>> {
+            let own = p.clone();
+            let main = self
+                .lua
+                .create_function(move |lua, api: Table| own.run(lua, api))?;
+            self.registry
+                .get::<Function>("load")?
+                .call((p.name.as_str(), main))
+        };
+        match load() {
+            Ok(None) => Ok(()),
+            Ok(Some(e)) => Err(e),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn start() -> mlua::Result<Self> {
+        let lua = Lua::new();
+        lua.set_memory_limit(MEMORY_LIMIT)?;
+        let watch = Rc::new(Watch {
+            deadline: Cell::new(Instant::now() + LOAD_BUDGET),
+            graces: Cell::new(GRACES),
+            problems: RefCell::default(),
+            slow: RefCell::default(),
+            failures: Cell::default(),
+        });
+        let globals = lua.globals();
+        for name in NODES {
+            globals.set(
+                *name,
+                lua.create_function(move |_, t: Table| {
+                    t.raw_set("type", *name)?;
+                    Ok(t)
+                })?,
+            )?;
+        }
+        // `lines(s, max, tail)`: the first (last) `max` lines of `s`, without
+        // its final line breaks, and how many it has.
+        globals.set(
+            "lines",
+            lua.create_function(|lua, (s, max, tail): (mlua::LuaString, usize, bool)| {
+                let bytes = s.as_bytes();
+                let end = bytes
+                    .iter()
+                    .rposition(|b| !matches!(b, b'\n' | b'\r'))
+                    .map_or(0, |i| i + 1);
+                let body = &bytes[..end];
+                let out = lua.create_table()?;
+                if end == 0 {
+                    return Ok((out, 0));
+                }
+                let total = body.iter().filter(|b| **b == b'\n').count() + 1;
+                let skip = if tail { total.saturating_sub(max) } else { 0 };
+                for l in body.split(|b| *b == b'\n').skip(skip).take(max) {
+                    out.raw_push(lua.create_string(l.strip_suffix(b"\r").unwrap_or(l))?)?;
+                }
+                Ok((out, total))
+            })?,
+        )?;
+        let until = watch.clone();
+        lua.set_interrupt(move |_| {
+            let now = Instant::now();
+            if now > until.deadline.get() {
+                if let Some(left) = until.graces.get().checked_sub(1) {
+                    until.graces.set(left);
+                    until.deadline.set(now + GRACE);
+                }
+                return Err(mlua::Error::runtime(format!("it {TOO_LONG}")));
+            }
+            Ok(VmState::Continue)
+        });
+        let host = lua.create_table()?;
+        let failed = watch.clone();
+        host.set(
+            "failed",
+            lua.create_function(
+                move |lua, (plugin, what, message): (String, String, String)| {
+                    // Luau does not collect by itself when memory runs out.
+                    if message.contains("not enough memory") {
+                        lua.gc_collect()?;
+                    }
+                    failed.failed(&plugin, &what, &message);
+                    failed.allow(BUDGET);
+                    Ok(())
+                },
+            )?,
+        )?;
+        let acts: Rc<RefCell<Acts>> = Rc::default();
+        let queue = acts.clone();
+        host.set(
+            "act",
+            lua.create_function(move |_, (name, args): (String, Option<Table>)| {
+                let mut raw = match args {
+                    Some(t) => plain(&LuaValue::Table(t), 0).map_err(mlua::Error::runtime)?,
+                    None => Value::Null,
+                };
+                if !raw.is_object() {
+                    raw = Value::Object(Map::new());
+                }
+                raw["name"] = Value::String(name);
+                let mut queue = queue.borrow_mut();
+                literals(&mut raw);
+                let prop = ActionProp::parse(raw);
+                if let Some(why) = prop.invalid_reason() {
+                    return Err(mlua::Error::runtime(why));
+                }
+                queue.actions.push(prop);
+                Ok(())
+            })?,
+        )?;
+        // `ui.has` of data: a condition of a definition.
+        host.set(
+            "truthy",
+            lua.create_function(|_, v: mlua::AnyUserData| {
+                let p = v.borrow::<Proxy>()?;
+                let list = walk(&p.source.value.borrow(), &p.path).is_array();
+                Ok(!list || p.read_len() > 0)
+            })?,
+        )?;
+        let input: Rc<RefCell<Value>> = Rc::default();
+        let fields = input.clone();
+        host.set(
+            "input",
+            lua.create_function(move |_, id: String| {
+                Ok(fields.borrow()[&id].as_str().map(str::to_owned))
+            })?,
+        )?;
+        let recorder: Rc<Recorder> = Rc::default();
+        let data = Source::new("$", Rc::new(Value::Null));
+        let fields = Source::new("$.input", Rc::new(Value::Null));
+        let ctx = lua.create_table()?;
+        for (name, source, path) in [
+            ("data", &data, None),
+            ("view", &data, Some("view")),
+            ("actions", &data, Some("actions")),
+            ("input", &fields, None),
+        ] {
+            ctx.set(
+                name,
+                Proxy {
+                    source: source.clone(),
+                    path: path.map(|k| Seg::Key(k.into())).into_iter().collect(),
+                    recorder: recorder.clone(),
+                },
+            )?;
+        }
+        let states = recorder.clone();
+        ctx.set(
+            "state",
+            lua.create_function(move |lua, (name, first): (String, LuaValue)| {
+                let Some(key) = states.key.borrow().clone() else {
+                    return Err(mlua::Error::runtime("ctx.state is for drawing"));
+                };
+                let cell = states
+                    .states
+                    .borrow_mut()
+                    .entry((key, name))
+                    .or_insert_with(|| {
+                        Rc::new(StateCell {
+                            value: RefCell::new(first),
+                            version: Cell::new(0),
+                        })
+                    })
+                    .clone();
+                let value = cell.value.borrow().clone();
+                states.push(|| Read::State(cell.clone(), cell.version.get()));
+                let drawing = states.clone();
+                let set = lua.create_function(move |_, v: LuaValue| {
+                    if drawing.key.borrow().is_some() {
+                        return Err(mlua::Error::runtime(
+                            "set state in a handler, not while drawing",
+                        ));
+                    }
+                    if !same_value(&cell.value.borrow(), &v) || matches!(v, LuaValue::Table(_)) {
+                        *cell.value.borrow_mut() = v;
+                        cell.version.set(cell.version.get() + 1);
+                    }
+                    Ok(())
+                })?;
+                Ok((value, set))
+            })?,
+        )?;
+        ctx.set_readonly(true);
+        // `component("Name", props, key)`
+        globals.set(
+            COMPONENT,
+            lua.create_function(
+                |lua, (name, props, key): (String, LuaValue, Option<String>)| {
+                    let t = lua.create_table()?;
+                    t.raw_set("type", COMPONENT)?;
+                    t.raw_set("key", key)?;
+                    t.raw_set("name", name)?;
+                    t.raw_set("props", props)?;
+                    Ok(t)
+                },
+            )?,
+        )?;
+        lua.sandbox(true)?;
+        let registry: Table = lua
+            .load(REGISTRY)
+            .set_name("=plugins.luau")
+            .eval::<Function>()?
+            .call(host)?;
+        let app = registry.get("app")?;
+        Ok(Self {
+            draw: registry.get("draw")?,
+            registry,
+            lua,
+            watch,
+            plugins: RefCell::default(),
+            cache: RefCell::default(),
+            stats: Cell::default(),
+            recorder,
+            data,
+            fields,
+            ctx,
+            app,
+            handlers: RefCell::default(),
+            next_handler: Cell::new(0),
+            acts,
+            input,
+        })
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.stats.get()
+    }
+
+    /// What is wrong now: plugins that did not load, and the latest
+    /// failure of each part.
+    pub fn problems(&self) -> Vec<Problem> {
+        self.watch.problems.borrow().clone()
+    }
+
+    /// The names of the plugins that run.
+    pub fn running(&self) -> Vec<String> {
+        self.plugins
+            .borrow()
+            .iter()
+            .map(|p| p.name.clone())
+            .collect()
+    }
+
+    /// Takes out the plugins that took too long [`SLOW_LIMIT`] times in a
+    /// row. `slow`: one did in the draw that ended.
+    fn take_out_slow(&self, slow: bool) {
+        let mut counts = self.watch.slow.borrow_mut();
+        if !slow {
+            counts.clear();
+            return;
+        }
+        let out: HashSet<String> = counts
+            .iter()
+            .filter(|(p, n)| **n >= SLOW_LIMIT && *p != BUILTIN)
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in &out {
+            counts.remove(p);
+            let removed = self
+                .registry
+                .get::<Function>("remove")
+                .and_then(|f| f.call::<()>(p.as_str()));
+            self.watch.report(Problem {
+                plugin: p.clone(),
+                what: None,
+                message: match removed {
+                    Ok(()) => format!("off until it is saved again: it {TOO_LONG} too often"),
+                    Err(e) => e.to_string(),
+                },
+            });
+        }
+        if !out.is_empty() {
+            self.plugins.borrow_mut().retain(|p| !out.contains(&p.name));
+            let old = std::mem::take(&mut *self.cache.borrow_mut());
+            old.into_iter().for_each(|g| self.forget(g));
+        }
+    }
+
+    /// Drops the handlers of results no longer kept.
+    fn forget(&self, old: impl IntoIterator<Item = (String, Cached)>) {
+        let mut handlers = self.handlers.borrow_mut();
+        for id in old.into_iter().flat_map(|(_, c)| c.handlers) {
+            handlers.remove(&id);
+        }
+    }
+
+    /// What the text fields say, for the draws that follow.
+    pub fn set_input(&self, input: &Rc<Value>) {
+        self.fields.set(input);
+    }
+
+    /// The tree of `component` for an item, with those of the components in
+    /// it, kept under `key` until a value it read changes. `None` when there
+    /// is no such component, or also the built-in one failed. `data` is `$`.
+    pub fn draw(
+        &self,
+        component: &str,
+        key: &str,
+        item: &Rc<Value>,
+        data: &Rc<Value>,
+    ) -> Option<Rc<Node>> {
+        self.data.set(data);
+        self.tree(component, key, Props::Item(item), 0)
+    }
+
+    fn tree(&self, component: &str, key: &str, props: Props<'_>, depth: usize) -> Option<Rc<Node>> {
+        let (node, slots) = self.draw_one(component, key, props)?;
+        if slots.is_empty() {
+            return Some(node);
+        }
+        let parts: Vec<Rc<Node>> = slots
+            .iter()
+            .map(|slot| {
+                let key = format!("{key}/{}", slot.key);
+                let part = (depth < MAX_DEPTH)
+                    .then(|| self.tree(&slot.name, &key, Props::Slot(slot), depth + 1));
+                part.flatten().unwrap_or_else(|| {
+                    Rc::new(Node {
+                        kind: NodeKind::Unsupported {
+                            type_name: slot.name.clone(),
+                            reason: "it failed".into(),
+                        },
+                        ..nothing()
+                    })
+                })
+            })
+            .collect();
+        let mut cache = self.cache.borrow_mut();
+        let cached = cache[0].get_mut(key);
+        if let Some((whole, of)) = cached.as_ref().and_then(|c| c.whole.as_ref())
+            && of.len() == parts.len()
+            && of.iter().zip(&parts).all(|(a, b)| Rc::ptr_eq(a, b))
+        {
+            return Some(whole.clone());
+        }
+        let mut whole = (*node).clone();
+        place(&mut whole, &parts);
+        let whole = Rc::new(whole);
+        if let Some(c) = cached {
+            c.whole = Some((whole.clone(), parts));
+        }
+        Some(whole)
+    }
+
+    /// The tree of one component, and the components in it.
+    fn draw_one(
+        &self,
+        component: &str,
+        key: &str,
+        props: Props<'_>,
+    ) -> Option<(Rc<Node>, Rc<Vec<Slot>>)> {
+        let mut stats = self.stats.get();
+        let old = {
+            let mut cache = self.cache.borrow_mut();
+            let [new, old] = &mut *cache;
+            if !new.contains_key(key)
+                && let Some(c) = old.remove(key)
+            {
+                new.insert(key.to_owned(), c);
+            }
+            if let Some(c) = new.get(key) {
+                let same = match (&props, &c.source) {
+                    (Props::Item(item), Some(source)) => {
+                        source.set(item);
+                        true
+                    }
+                    (Props::Slot(slot), None) => same_props(&slot.props, &c.props),
+                    _ => false,
+                };
+                if same && c.reads.iter().all(Read::unchanged) {
+                    stats.hits += 1;
+                    self.stats.set(stats);
+                    return c.node.clone().map(|node| (node, c.slots.clone()));
+                }
+            }
+            new.get(key).and_then(|c| c.source.clone())
+        };
+        let start = Instant::now();
+        let (source, given) = match props {
+            Props::Slot(slot) => (None, slot.props.clone()),
+            Props::Item(item) => {
+                // The same source, so the props its components kept are the
+                // same too.
+                let source = old.unwrap_or_else(|| Source::new("item", item.clone()));
+                let proxy = self.lua.create_userdata(Proxy {
+                    source: source.clone(),
+                    path: Vec::new(),
+                    recorder: self.recorder.clone(),
+                });
+                (Some(source), LuaValue::UserData(proxy.ok()?))
+            }
+        };
+        *self.recorder.key.borrow_mut() = Some(key.to_owned());
+        let result = self.run(component, &given);
+        *self.recorder.key.borrow_mut() = None;
+        let reads = std::mem::take(&mut *self.recorder.reads.borrow_mut());
+        stats.runs += 1;
+        stats.run_time += start.elapsed();
+        let failures = self.watch.failures.replace(0);
+        stats.failures += failures;
+        self.stats.set(stats);
+        let slow = !self.watch.slow.borrow().is_empty();
+        if slow {
+            self.take_out_slow(failures > 0);
+        }
+        let (node, built) = match result {
+            Some((node, built)) => (Some(Rc::new(node)), built),
+            None => (None, Built::default()),
+        };
+        let mut ids = Vec::new();
+        for (i, f) in built.handlers.into_iter().enumerate() {
+            let id = built.first_handler + i as u64;
+            self.handlers.borrow_mut().insert(id, f);
+            ids.push(id);
+            self.next_handler.set(id + 1);
+        }
+        let kept = Cached {
+            reads,
+            node,
+            whole: None,
+            slots: Rc::new(built.slots),
+            source,
+            props: given,
+            handlers: ids,
+        };
+        let drawn = kept.node.clone().map(|node| (node, kept.slots.clone()));
+        let mut cache = self.cache.borrow_mut();
+        if cache[0].len() >= CACHE_LIMIT {
+            let new = std::mem::take(&mut cache[0]);
+            self.forget(std::mem::replace(&mut cache[1], new));
+        }
+        let before = cache[0].insert(key.to_owned(), kept);
+        self.forget(before.map(|c| (String::new(), c)));
+        drawn
+    }
+
+    /// Runs the function of a plugin that a node has as its action. Returns
+    /// the actions it asks for. Nothing runs when it fails, or its node is
+    /// gone. `input` is `$.input`; `arg` is what it is about: the text of
+    /// the field, the option chosen, the item dropped.
+    pub fn press(&self, handler: u64, data: &Rc<Value>, input: Value, arg: &Value) -> Acts {
+        let Some(f) = self.handlers.borrow().get(&handler).cloned() else {
+            return Acts::default();
+        };
+        self.data.set(data);
+        self.watch.allow(LOAD_BUDGET);
+        *self.input.borrow_mut() = input;
+        let result = self
+            .given(arg)
+            .and_then(|arg| f.call::<()>((&self.app, arg)));
+        let acts = std::mem::take(&mut *self.acts.borrow_mut());
+        match result {
+            Ok(()) => acts,
+            Err(e) => {
+                let plugin = f.info().short_src.unwrap_or_default();
+                self.watch.report(Problem {
+                    plugin,
+                    what: Some("handler".into()),
+                    message: e.to_string(),
+                });
+                Acts::default()
+            }
+        }
+    }
+
+    fn given(&self, v: &Value) -> mlua::Result<LuaValue> {
+        let around = Proxy {
+            source: Source::new("", Rc::new(Value::Array(vec![v.clone()]))),
+            path: Vec::new(),
+            recorder: self.recorder.clone(),
+        };
+        around.read(&self.lua, Seg::Index(0))
+    }
+
+    fn run(&self, component: &str, props: &LuaValue) -> Option<(Node, Built)> {
+        let call = |level: Option<usize>| -> mlua::Result<(usize, String, LuaValue)> {
+            self.recorder.reads.borrow_mut().clear();
+            self.watch.allow(BUDGET);
+            self.draw.call((component, level, props, &self.ctx))
+        };
+        // Down the implementations while what they return is not a node, and
+        // at last with nothing but the built-in ones.
+        let mut level = None;
+        loop {
+            let (plugin, message) = match call(level) {
+                Ok((used, plugin, out)) => {
+                    let mut built = Built {
+                        first_handler: self.next_handler.get(),
+                        ..Built::default()
+                    };
+                    let node = to_node(&out, &mut built, 0)
+                        .and_then(|tree| super::check::check_item_node(&tree));
+                    match node {
+                        Ok(node) => return Some((node, built)),
+                        Err(e) => {
+                            let next = if level == Some(0) {
+                                None
+                            } else {
+                                Some(used - 1)
+                            };
+                            self.watch.failed(&plugin, component, &e);
+                            level = Some(next?);
+                            continue;
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.watch.allow(BUDGET);
+                    let running = self
+                        .registry
+                        .get::<Function>("running")
+                        .and_then(|f| f.call::<Option<String>>(()));
+                    let plugin = running.ok().flatten();
+                    (plugin.unwrap_or_else(|| BUILTIN.into()), e.to_string())
+                }
+            };
+            let _ = self.lua.gc_collect();
+            self.watch.failed(&plugin, component, &message);
+            if level == Some(0) {
+                return None;
+            }
+            level = Some(0);
+        }
+    }
+
+    /// Bytes the Lua state uses.
+    pub fn memory(&self) -> usize {
+        self.lua.used_memory()
+    }
+}
+
+fn text_of(s: &mlua::LuaString) -> String {
+    s.to_string_lossy()
+}
+
+/// A node that is not shown.
+fn nothing() -> Node {
+    Node {
+        id: "nothing".into(),
+        pointer: String::new(),
+        visible: None,
+        kind: NodeKind::Row(Default::default()),
+        children: Vec::new(),
+    }
+}
+
+/// Puts the trees of components in their places in `node`.
+fn place(node: &mut Node, parts: &[Rc<Node>]) {
+    if let NodeKind::Component(p) = &node.kind {
+        let Some(part) = parts.get(p.slot) else {
+            return;
+        };
+        let key = p.key.clone();
+        *node = (**part).clone();
+        if let Some(key) = key {
+            prefix(node, &key);
+        }
+        return;
+    }
+    for c in &mut node.children {
+        place(c, parts);
+    }
+}
+
+fn prefix(node: &mut Node, key: &str) {
+    node.id = format!("{key}-{}", node.id);
+    for c in &mut node.children {
+        prefix(c, key);
+    }
+}
+
+/// A script's node table as a definition's JSON. Its strings are marked as
+/// shown as they are ([`path::LITERAL`]), so text with `{{` stays text.
+fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, String> {
+    if depth == 0 && matches!(v, LuaValue::Nil | LuaValue::Boolean(false)) {
+        return Ok(serde_json::json!({
+            "id": "nothing", "type": "row", "visible": path::NEVER
+        }));
+    }
+    let LuaValue::Table(t) = v else {
+        return Err(format!(
+            "a component must return a node, not {}",
+            v.type_name()
+        ));
+    };
+    if depth > MAX_DEPTH {
+        return Err("nodes are nested too deep".into());
+    }
+    let kind: String = t
+        .raw_get("type")
+        .map_err(|_| "a node needs a type: use text { ... }, row { ... }, ...".to_owned())?;
+    let mut out = Map::new();
+    if kind == COMPONENT {
+        let get = |k: &str| t.raw_get::<String>(k).map_err(|e| e.to_string());
+        out.insert("type".into(), COMPONENT.into());
+        let key = t
+            .raw_get::<Option<String>>("key")
+            .map_err(|e| e.to_string())?;
+        let name = get("name")?;
+        out.insert("id".into(), key.as_ref().unwrap_or(&name).clone().into());
+        if let Some(key) = &key {
+            out.insert("key".into(), key.clone().into());
+        }
+        out.insert("slot".into(), built.slots.len().into());
+        built.slots.push(Slot {
+            key: key.unwrap_or_else(|| name.clone()),
+            name,
+            props: t.raw_get("props").map_err(|e| e.to_string())?,
+        });
+        return Ok(Value::Object(out));
+    }
+    for pair in t.pairs::<String, LuaValue>() {
+        let (k, v) = pair.map_err(|e| format!("{kind}: {e}"))?;
+        let json = match (&*k, &v) {
+            ("children", LuaValue::Table(list)) => {
+                let items = entries(list).map_err(|e| format!("{kind}: `children` {e}"))?;
+                Value::Array(
+                    items
+                        .iter()
+                        .map(|c| to_node(c, built, depth + 1))
+                        .collect::<Result<_, _>>()?,
+                )
+            }
+            (k, LuaValue::String(s)) if matches!(&*kind, "icon" | "textarea") && k == "value" => {
+                Value::String(path::literal(&text_of(s)))
+            }
+            (k, v) if BOUND.contains(&(&*kind, k)) => bound(v)?,
+            ("items", LuaValue::UserData(_)) if kind == "virtual_list" => match bound(&v)? {
+                p @ Value::String(_) => p,
+                _ => return Err("virtual_list: `items` must be data of the app".into()),
+            },
+            _ => built.prop(&k, &v, 0)?,
+        };
+        out.insert(prop_name(k), json);
+    }
+    Ok(Value::Object(out))
+}
+
+/// What the definition calls prop `k`.
+fn prop_name(k: String) -> String {
+    match &*k {
+        "on_press" | "on_drop" => "action".into(),
+        "on_dismiss" => "dismiss".into(),
+        "on_submit" => "submit".into(),
+        "on_change" => "change".into(),
+        _ => k,
+    }
+}
+
+impl Built {
+    /// A prop, or an entry of a menu.
+    fn prop(&mut self, k: &str, v: &LuaValue, depth: usize) -> Result<Value, String> {
+        if depth > MAX_DEPTH {
+            return Err("a prop is nested too deep".into());
+        }
+        Ok(match v {
+            LuaValue::String(s) if LITERALS.contains(&k) => {
+                Value::String(path::literal(&text_of(s)))
+            }
+            // A definition has a path here; a script has the value.
+            LuaValue::Boolean(b) if CONDITIONS.contains(&k) => {
+                Value::from(if *b { path::ALWAYS } else { path::NEVER })
+            }
+            v if k == "group" => bound(v)?,
+            LuaValue::Table(_) if ACTIONS.contains(&k) => {
+                let mut action = plain(v, depth)?;
+                literals(&mut action);
+                action
+            }
+            LuaValue::Function(f) => {
+                self.handlers.push(f.clone());
+                let id = self.first_handler + self.handlers.len() as u64 - 1;
+                serde_json::json!({ "name": HANDLER, "id": id })
+            }
+            LuaValue::Table(t) if is_list(t) => Value::Array(
+                entries(t)?
+                    .iter()
+                    .map(|v| self.prop("", v, depth + 1))
+                    .collect::<Result<_, _>>()?,
+            ),
+            LuaValue::Table(t) => {
+                let mut out = Map::new();
+                for p in t.pairs::<String, LuaValue>() {
+                    let (k, v) = p.map_err(|e| e.to_string())?;
+                    let v = self.prop(&k, &v, depth + 1)?;
+                    out.insert(prop_name(k), v);
+                }
+                Value::Object(out)
+            }
+            v => plain(v, depth)?,
+        })
+    }
+}
+
+/// A prop that shows data ([`BOUND`]).
+fn bound(v: &LuaValue) -> Result<Value, String> {
+    if let LuaValue::UserData(u) = v
+        && let Ok(p) = u.borrow::<Proxy>()
+        && let Some(path) = p.binding()
+    {
+        return Ok(path.into());
+    }
+    Ok(serde_json::json!({ "value": plain(v, 0)? }))
+}
+
+fn is_list(t: &Table) -> bool {
+    t.pairs::<LuaValue, LuaValue>()
+        .next()
+        .is_some_and(|p| matches!(p, Ok((LuaValue::Integer(_) | LuaValue::Number(_), _))))
+}
+
+/// The entries of a list, in order. `cond and entry` leaves `false` or a
+/// hole: both are skipped.
+fn entries(t: &Table) -> Result<Vec<LuaValue>, String> {
+    let mut out: Vec<(i64, LuaValue)> = Vec::new();
+    for p in t.pairs::<LuaValue, LuaValue>() {
+        let (i, v) = p.map_err(|e| e.to_string())?;
+        let i = match i {
+            LuaValue::Integer(i) => i,
+            LuaValue::Number(n) => n as i64,
+            _ => return Err("must be a list".into()),
+        };
+        if !matches!(v, LuaValue::Boolean(false)) {
+            out.push((i, v));
+        }
+    }
+    out.sort_by_key(|(i, _)| *i);
+    Ok(out.into_iter().map(|(_, v)| v).collect())
+}
+
+fn plain(v: &LuaValue, depth: usize) -> Result<Value, String> {
+    if depth > MAX_DEPTH {
+        return Err("a prop is nested too deep".into());
+    }
+    Ok(match v {
+        LuaValue::Nil => Value::Null,
+        LuaValue::Boolean(b) => Value::Bool(*b),
+        LuaValue::Integer(i) => Value::from(*i),
+        LuaValue::Number(n) if n.fract() == 0. && n.abs() < 1e15 => Value::from(*n as i64),
+        LuaValue::Number(n) => Value::from(*n),
+        LuaValue::String(s) => Value::String(text_of(s)),
+        LuaValue::UserData(u) => match u.borrow::<Proxy>() {
+            Ok(p) => p.whole(),
+            Err(e) => return Err(e.to_string()),
+        },
+        LuaValue::Table(t) if is_list(t) => Value::Array(
+            entries(t)?
+                .iter()
+                .map(|v| plain(v, depth + 1))
+                .collect::<Result<_, _>>()?,
+        ),
+        LuaValue::Table(t) => Value::Object(
+            t.pairs::<String, LuaValue>()
+                .map(|p| {
+                    let (k, v) = p.map_err(|e| e.to_string())?;
+                    Ok::<_, String>((k, plain(&v, depth + 1)?))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        // e.g. a function
+        other => return Err(format!("a prop cannot be a {}", other.type_name())),
+    })
+}

@@ -102,11 +102,15 @@ impl Global for BoundKeys {}
 /// their context as well, so the definition's binding comes first there
 /// (and passes a caret key on to the field while it has text, see
 /// [`WindowView::on_definition_key`]).
-pub(super) fn bind_definition_keys(definition: &Definition, cx: &mut App) {
-    let keys: Vec<String> = definition_keys(definition)
+pub(super) fn bind_definition_keys(definition: &Definition, layout: &Node, cx: &mut App) {
+    let keys: Vec<String> = definition_keys(definition, layout)
         .into_iter()
         .filter(|k| !cx.default_global::<BoundKeys>().0.contains(k))
         .collect();
+    // Binding keys draws every window again, also when there are none.
+    if keys.is_empty() {
+        return;
+    }
     let input = KeyBindingContextPredicate::parse(INPUT_CONTEXT)
         .ok()
         .map(std::rc::Rc::new);
@@ -131,7 +135,11 @@ pub(super) fn bind_definition_keys(definition: &Definition, cx: &mut App) {
 /// The key `definition` binds to an action `matches` takes (a button's
 /// `shortcut`, else a `shortcuts` entry), in canonical form: a menu item
 /// runs that key, so the menu shows it and it does what the key does.
-fn action_key(definition: &Definition, matches: &dyn Fn(&ActionSpec) -> bool) -> Option<String> {
+fn action_key(
+    definition: &Definition,
+    layout: &Node,
+    matches: &dyn Fn(&ActionSpec) -> bool,
+) -> Option<String> {
     let takes = |a: &ActionProp| a.spec().is_some_and(matches);
     fn walk(n: &Node, f: &dyn Fn(&ActionProp) -> bool) -> Option<String> {
         if let NodeKind::Button(p) = &n.kind
@@ -142,7 +150,7 @@ fn action_key(definition: &Definition, matches: &dyn Fn(&ActionSpec) -> bool) ->
         }
         n.children.iter().find_map(|c| walk(c, f))
     }
-    walk(&definition.layout, &takes)
+    walk(layout, &takes)
         .or_else(|| {
             definition
                 .shortcuts
@@ -155,8 +163,8 @@ fn action_key(definition: &Definition, matches: &dyn Fn(&ActionSpec) -> bool) ->
 
 /// The key of `begin_new_session` (without a host) in `definition`, if it
 /// binds one: File > New Session runs that key, and shows it.
-pub(super) fn new_session_key(definition: &Definition) -> Option<String> {
-    action_key(definition, &|a| {
+pub(super) fn new_session_key(definition: &Definition, layout: &Node) -> Option<String> {
+    action_key(definition, layout, &|a| {
         matches!(a, ActionSpec::BeginNewSession { host: None })
     })
 }
@@ -166,10 +174,11 @@ pub(super) fn new_session_key(definition: &Definition) -> Option<String> {
 /// item could do nothing a key does not).
 fn key_item(
     definition: &Definition,
+    layout: &Node,
     name: &str,
     matches: &dyn Fn(&ActionSpec) -> bool,
 ) -> Option<MenuItem> {
-    action_key(definition, matches)
+    action_key(definition, layout, matches)
         .map(|key| MenuItem::action(name.to_owned(), DefinitionKey { key }))
 }
 
@@ -202,12 +211,17 @@ pub struct AppMenuState {
 impl Global for AppMenuState {}
 
 /// Sets the menus again when `state` differs from the one they show.
-pub(super) fn set_app_menu_state(state: AppMenuState, definition: &Definition, cx: &mut App) {
+pub(super) fn set_app_menu_state(
+    state: AppMenuState,
+    definition: &Definition,
+    layout: &Node,
+    cx: &mut App,
+) {
     if cx.try_global::<AppMenuState>() == Some(&state) {
         return;
     }
     cx.set_global(state);
-    set_menus(definition, cx);
+    set_menus(definition, layout, cx);
 }
 
 /// The app's menus. File > New Session runs the definition's key for
@@ -222,9 +236,9 @@ pub(super) fn set_app_menu_state(state: AppMenuState, definition: &Definition, c
 /// window's [`AppMenuState`] says which. Then Settings… (⌘,), which runs
 /// `show_settings`, and Quit. An item is enabled only while
 /// the window handles its action too (macOS asks GPUI on opening a menu).
-pub fn set_menus(definition: &Definition, cx: &mut App) {
-    bind_definition_keys(definition, cx);
-    let new_session = match new_session_key(definition) {
+pub fn set_menus(definition: &Definition, layout: &Node, cx: &mut App) {
+    bind_definition_keys(definition, layout, cx);
+    let new_session = match new_session_key(definition, layout) {
         Some(key) => MenuItem::action("New Session", DefinitionKey { key }),
         None => MenuItem::action("New Session", NewSessionSheet),
     };
@@ -271,7 +285,7 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
         Menu {
             name: "Session".into(),
             items: [
-                key_item(definition, "Interrupt", &|a| matches!(a, ActionSpec::Abort {})),
+                key_item(definition, layout, "Interrupt", &|a| matches!(a, ActionSpec::Abort {})),
             ]
             .into_iter()
             .flatten()
@@ -281,15 +295,15 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
         Menu {
             name: "Go".into(),
             items: [
-                key_item(definition, "Back", &|a| matches!(a, ActionSpec::GoBack {})),
-                key_item(definition, "Forward", &|a| {
+                key_item(definition, layout, "Back", &|a| matches!(a, ActionSpec::GoBack {})),
+                key_item(definition, layout, "Forward", &|a| {
                     matches!(a, ActionSpec::GoForward {})
                 }),
                 Some(MenuItem::separator()),
-                key_item(definition, "Previous Session", &|a| {
+                key_item(definition, layout, "Previous Session", &|a| {
                     matches!(a, ActionSpec::OpenAdjacentSession { direction } if *direction == babysit_app_core::sessions::Direction::Previous)
                 }),
-                key_item(definition, "Next Session", &|a| {
+                key_item(definition, layout, "Next Session", &|a| {
                     matches!(a, ActionSpec::OpenAdjacentSession { direction } if *direction == babysit_app_core::sessions::Direction::Next)
                 }),
             ]
@@ -324,7 +338,7 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
             ]
             .into_iter()
             .chain(
-                key_item(definition, "Show Gray Rows", &|a| {
+                key_item(definition, layout, "Show Gray Rows", &|a| {
                     matches!(a, ActionSpec::ToggleQuietRecords {})
                 })
                 .map(|item| [MenuItem::separator(), item.checked(state.quiet_shown)])
@@ -347,7 +361,7 @@ pub fn set_menus(definition: &Definition, cx: &mut App) {
 
 /// The keys a definition binds, in canonical form (`ui check` rejects
 /// invalid ones).
-pub(super) fn definition_keys(definition: &Definition) -> Vec<String> {
+pub(super) fn definition_keys(definition: &Definition, layout: &Node) -> Vec<String> {
     fn walk(n: &Node, out: &mut Vec<String>) {
         let key = match &n.kind {
             NodeKind::Button(p) => p.shortcut.as_deref(),
@@ -367,7 +381,7 @@ pub(super) fn definition_keys(definition: &Definition) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(&definition.layout, &mut out);
+    walk(layout, &mut out);
     out.extend(
         definition
             .shortcuts
@@ -463,8 +477,7 @@ impl WindowView {
         }) {
             // The app's sheet (the engine's): closed there.
             self.send_action(cancel, super::actions::Then::Nothing, cx);
-        } else if let Some(dismiss) = sheet_dismiss(&self.definition.layout, Scope::new(&self.data))
-        {
+        } else if let Some(dismiss) = sheet_dismiss(&self.layout, Scope::new(&self.data)) {
             // A sheet the data shows: its `dismiss` action closes it.
             self.run_action(&dismiss, None, None, window, cx);
         } else {
@@ -514,7 +527,7 @@ impl WindowView {
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
         let mut sheets = Vec::new();
-        shown_sheets(&self.definition.layout, scope, &mut sheets);
+        shown_sheets(&self.layout, scope, &mut sheets);
         let mut shown = Vec::new();
         shown_nodes(sheets.last()?, scope, &mut shown);
         shown.into_iter().find_map(|node| match &node.kind {
@@ -563,11 +576,11 @@ impl WindowView {
         };
         let overlay = self.context_menu.is_some() || self.preview.is_some();
         let mut sheets = Vec::new();
-        shown_sheets(&self.definition.layout, scope, &mut sheets);
+        shown_sheets(&self.layout, scope, &mut sheets);
         let mut shown = Vec::new();
         if !overlay {
             // Later sheets draw on top of earlier ones.
-            let root = sheets.last().copied().unwrap_or(&self.definition.layout);
+            let root = sheets.last().copied().unwrap_or(&self.layout);
             shown_nodes(root, scope, &mut shown);
         }
         for node in shown {
@@ -609,10 +622,7 @@ impl WindowView {
     pub(super) fn modal_shown(&self, cx: &App) -> bool {
         let input = self.input_values(cx);
         self.menu_or_preview_shown()
-            || sheet_shown(
-                &self.definition.layout,
-                Scope::new(&self.data).with_input(&input),
-            )
+            || sheet_shown(&self.layout, Scope::new(&self.data).with_input(&input))
     }
 
     /// The focused textarea and the action of its `keys` entry for `key`,
@@ -624,7 +634,7 @@ impl WindowView {
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
         let mut shown = Vec::new();
-        shown_textareas(&self.definition.layout, scope, &mut shown);
+        shown_textareas(&self.layout, scope, &mut shown);
         let (id, props) = shown.into_iter().find(|(id, _)| {
             self.inputs
                 .get(id)

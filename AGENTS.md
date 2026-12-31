@@ -36,29 +36,27 @@ proposing any babysit change for the app.
 ## Seeing what the app shows
 
 An agent cannot capture the screen (`screencapture` has no permission), so
-check the UI with `babysit-app ui render`, which draws a UI definition to a
+check the UI with `babysit-app ui render`, which draws the UI to a
 PNG without a window. Read the PNG to see the result.
 
 ```sh
 B=/Applications/Babysit.app/Contents/MacOS/babysit-app   # the installed release
 mkdir -p ../tmp
-$B ui default > ../tmp/default.json
 
 # Against the real hosts, as the app would show them now:
-$B ui render ../tmp/default.json --live --session local/<babysit-id> \
+$B ui render --live --session local/<babysit-id> \
   --out ../tmp/live.png --width 1400 --height 900
 
 # Against recorded output, reproducibly:
 babysit log --raw -s <babysit-id> > ../tmp/session.jsonl
-$B ui render ../tmp/default.json --fixture ../tmp/session.jsonl \
+$B ui render --fixture ../tmp/session.jsonl \
   --out ../tmp/fixture.png
 ```
 
 - `--session` takes `HOST/ID` (`local/ID`, `ts://name/ID`). The output is
   twice `--width` x `--height` in pixels.
 - To check a change before it is released, render with the working tree's
-  build instead: `cargo run -p babysit-app -- ui render ...`, and pass the
-  edited `crates/babysit-app-core/src/ui/default.json` as the file.
+  build instead: `cargo run -p babysit-app -- ui render ...`.
 - `--live` is always read-only: a deck session renders as a read-only one.
   Parts that only a session with full control shows (the model and
   thinking menus in the status line, the prompt controls) are not drawn as

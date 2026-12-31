@@ -43,7 +43,7 @@ mod drawer;
 mod editing;
 mod focus;
 mod keys;
-mod layout;
+pub(crate) mod layout;
 mod lists;
 mod overlays;
 mod preview;
@@ -61,7 +61,7 @@ use babysit_app_core::engine::{
 };
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{AppSettings, UiData, ViewData, ViewNotice};
-use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Resizable};
+use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Node, Resizable};
 use futures::StreamExt as _;
 use gpui_kit::component::input::{Enter, TextareaState};
 use gpui_kit::*;
@@ -90,12 +90,16 @@ pub use downloads::Download;
 #[cfg_attr(not(target_os = "ios"), allow(unused_imports))]
 pub(crate) use drawer::ListSwipe;
 pub use keys::{CheckForUpdates, Quit, bind_keys, set_menus};
+pub use layout::empty_window;
 use widgets::ItemInput;
 pub use widgets::OptionSelect;
 
 /// The view that fills the window: renders the definition against `$`.
 pub struct WindowView {
     definition: Rc<Definition>,
+    /// What the window shows: `App`, drawn again when what it read changes
+    /// (see `refresh_layout`).
+    layout: Rc<Node>,
     ui_errors: Vec<Issue>,
     /// `None` in `ui render`: data is set directly.
     engine: Option<EngineHandle>,
@@ -283,6 +287,7 @@ impl WindowView {
         });
         let mut view = Self {
             definition: Rc::new(definition),
+            layout: layout::empty_window(),
             ui_errors: Vec::new(),
             engine: engine.clone(),
             window_handle: window.window_handle(),
@@ -367,7 +372,7 @@ impl WindowView {
         .detach();
         cx.on_release(|v: &mut Self, _| v.flush_window_state())
             .detach();
-        bind_definition_keys(&view.definition, cx);
+        bind_definition_keys(&view.definition, &view.layout, cx);
         if let Some(engine) = engine {
             // Before subscribing: the snapshot has only the fields in use.
             engine.set_uses(view.definition.uses);
@@ -387,6 +392,8 @@ impl WindowView {
             view.follow_events(rx, window, cx);
         }
         view.compose();
+        view.refresh_layout(window, cx);
+        // Also when it is the same as without data.
         view.sync_widgets(window, cx);
         view.sync_all_lists();
         view.sync_item_inputs(window, cx);
@@ -485,6 +492,7 @@ impl WindowView {
     ) {
         self.set_engine_data(0, data, header);
         self.compose();
+        self.refresh_layout(window, cx);
         self.sync_all_lists();
         self.sync_item_inputs(window, cx);
         cx.notify();
@@ -503,11 +511,11 @@ impl WindowView {
         {
             engine.set_uses(definition.uses);
         }
-        set_menus(&definition, cx);
         self.definition = Rc::new(definition);
         self.ui_errors = errors;
         self.compose();
-        self.sync_widgets(window, cx);
+        self.refresh_layout(window, cx);
+        set_menus(&self.definition, &self.layout, cx);
         self.sync_all_lists();
         self.sync_item_inputs(window, cx);
         cx.notify();
@@ -629,6 +637,7 @@ impl WindowView {
             0
         };
         self.compose();
+        self.refresh_layout(window, cx);
         self.sync_lists(&ops, full, added, session != session_before);
         self.sync_item_inputs(window, cx);
         if diverged {
@@ -714,6 +723,24 @@ impl WindowView {
         };
         Rc::make_mut(&mut self.data)["view"] =
             serde_json::to_value(view).expect("`$.view` serializes");
+    }
+
+    /// Draws `App` with the data and the text fields as they are; when it
+    /// changed, makes the states its new nodes need. A new field's value
+    /// can change it again.
+    fn refresh_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for _ in 0..3 {
+            let input = Rc::new(self.input_values(cx));
+            match layout::draw_window("app", &self.data, &input) {
+                Some(drawn) if !Rc::ptr_eq(&drawn, &self.layout) && drawn != self.layout => {
+                    self.layout = drawn
+                }
+                _ => return,
+            }
+            bind_definition_keys(&self.definition, &self.layout, cx);
+            self.sync_widgets(window, cx);
+            self.sync_selects(window, cx);
+        }
     }
 
     /// After a change of the toasts: dismisses the engine notices pushed
@@ -1133,6 +1160,13 @@ impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick_preview(window, cx);
         self.settle_toasts(cx);
+        let compact = self.touch && window.viewport_size().width < px(COMPACT_WIDTH);
+        if compact != self.compact {
+            self.compact = compact;
+            self.compose();
+        }
+        self.refresh_layout(window, cx);
+        self.fill_new_lists();
         self.sync_selects(window, cx);
         self.focus_shown_sheets(window, cx);
         self.keep_composer_focus(window, cx);
@@ -1145,11 +1179,6 @@ impl Render for WindowView {
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
-        }
-        let compact = self.touch && window.viewport_size().width < px(COMPACT_WIDTH);
-        if compact != self.compact {
-            self.compact = compact;
-            self.compose();
         }
         let mut env = self.env(cx);
         env.view = Some(cx.entity().downgrade());
@@ -1283,7 +1312,7 @@ impl Render for WindowView {
             // page slides over it, and over it while it rests shown.
             .children(self.render_drawer(&page_env, bottom, window, cx))
             .child({
-                let page = render_node(&self.definition.layout, &page_env, cx);
+                let page = render_node(&self.layout, &page_env, cx);
                 let page = self.render_page(page, &page_env, window, cx);
                 self.render_page_layer(page, band, bottom, window, cx)
             })
@@ -1291,7 +1320,7 @@ impl Render for WindowView {
             // Over the pages and the list (drawn after the resting list,
             // at its priority), under sheets (priority 1) and menus (2).
             .children(
-                crate::interpret::find_toast_stack(&self.definition.layout).map(|stack| {
+                crate::interpret::find_toast_stack(&self.layout).map(|stack| {
                     deferred(
                         div()
                             .absolute()

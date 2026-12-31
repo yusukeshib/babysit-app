@@ -25,7 +25,7 @@ impl WindowView {
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
         let mut shown = Vec::new();
-        shown_sheets(&self.definition.layout, scope, &mut shown);
+        shown_sheets(&self.layout, scope, &mut shown);
         for sheet in &shown {
             if self.shown_sheets.contains(&sheet.id) {
                 continue;

@@ -27,6 +27,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::WindowView;
+use super::layout::draw_window;
 use crate::interpret::{Env, ListSnapshot, render_node};
 use crate::style::Palette;
 
@@ -425,6 +426,8 @@ impl WindowView {
         env.inert = true;
         // Not what the window shows now.
         env.record = None;
+        let layout =
+            draw_window("page", &env.data, &env.input).unwrap_or_else(|| self.layout.clone());
         div()
             .absolute()
             .top_0()
@@ -442,7 +445,7 @@ impl WindowView {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(render_node(&self.definition.layout, &env, cx)),
+                    .child(render_node(&layout, &env, cx)),
             )
     }
 }

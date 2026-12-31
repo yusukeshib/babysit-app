@@ -96,8 +96,7 @@ Decide details from these.
 
 ## Keys
 
-The default UI definition binds these (a custom `ui.json` can change
-them; see [docs/ui-definition.md](docs/ui-definition.md)):
+The built-in UI binds these (see [docs/ui-definition.md](docs/ui-definition.md)):
 
 | Key | Does |
 |---|---|

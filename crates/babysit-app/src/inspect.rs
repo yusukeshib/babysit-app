@@ -23,7 +23,7 @@ use std::rc::Rc;
 use babysit_app_core::control::protocol::WindowQuery;
 use babysit_app_core::engine::SessionHeader;
 use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
-use babysit_app_core::ui::path::{self, Scope};
+use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::{ActionProp, MenuEntry, Node, NodeKind};
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
@@ -322,7 +322,7 @@ impl Recorder {
                 "icon"
             }
             NodeKind::Progress(p) => {
-                prop("value", path::eval(&p.value, env.scope()).clone());
+                prop("value", p.value.eval(env.scope()).clone());
                 "progress"
             }
             NodeKind::Markdown(p) => {
@@ -336,12 +336,14 @@ impl Recorder {
             NodeKind::RawJson(p) => {
                 prop(
                     "text",
-                    json!(pretty_json(path::eval(&p.value, env.scope()), p.max_lines)),
+                    json!(pretty_json(p.value.eval(env.scope()), p.max_lines)),
                 );
                 "raw_json"
             }
             NodeKind::Images(p) => {
-                let n = path::eval(&p.value, env.scope())
+                let n = p
+                    .value
+                    .eval(env.scope())
                     .as_array()
                     .map_or(0, |a| a.iter().filter(|b| b["type"] == "image").count());
                 prop("images", json!(n));
@@ -425,7 +427,9 @@ impl Recorder {
                 "menu_button"
             }
             NodeKind::Spans(p) => {
-                let runs = path::eval(&p.value, env.scope())
+                let runs = p
+                    .value
+                    .eval(env.scope())
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
@@ -452,6 +456,7 @@ impl Recorder {
                 "virtual_list"
             }
             NodeKind::ForEach(_) => "for_each",
+            NodeKind::Component(_) => "component",
             NodeKind::Unsupported { type_name, reason } => {
                 prop("unsupported", json!(format!("{type_name}: {reason}")));
                 "unsupported"

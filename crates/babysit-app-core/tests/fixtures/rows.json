@@ -1,0 +1,1412 @@
+{
+ "version": 1,
+ "layout": {
+  "id": "root",
+  "type": "column",
+  "children": []
+ },
+ "templates": [
+  {
+   "name": "tool",
+   "match": {
+    "kind": "tool"
+   },
+   "layout": {
+    "id": "tool",
+    "type": "column",
+    "gap": 6,
+    "children": [
+     {
+      "id": "tool-block",
+      "type": "collapsible",
+      "gap": 6,
+      "open": "item.has_diff",
+      "preview": 1,
+      "toggle": "tool-name",
+      "children": [
+       {
+        "id": "tool-head",
+        "type": "row",
+        "gap": 8,
+        "align": "center",
+        "children": [
+         {
+          "id": "tool-name",
+          "type": "row",
+          "align": "center",
+          "children": [
+           {
+            "id": "tool-name-text",
+            "type": "text",
+            "text": "{{ item.tool_display_name }}",
+            "style": "code",
+            "tint": "purple",
+            "visible": "!$.view.narrow"
+           },
+           {
+            "id": "tool-name-icon",
+            "type": "icon",
+            "symbol": "tool",
+            "value": "{{ item.tool_symbol }}",
+            "style": "secondary",
+            "tint": "purple",
+            "visible": "$.view.narrow"
+           }
+          ]
+         },
+         {
+          "id": "tool-summary",
+          "type": "text",
+          "text": "{{ item.summary }}",
+          "style": "code",
+          "truncate": true,
+          "grow": true,
+          "visible": "item.summary_is_code"
+         },
+         {
+          "id": "tool-summary-prose",
+          "type": "text",
+          "text": "{{ item.summary }}",
+          "style": "body",
+          "truncate": true,
+          "grow": true,
+          "file": "{{ item.file }}",
+          "visible": "!item.summary_is_code"
+         },
+         {
+          "id": "tool-links",
+          "type": "spans",
+          "value": "item.links",
+          "separator": " · ",
+          "style": "caption",
+          "visible": "item.has_links"
+         },
+         {
+          "id": "tool-status-running",
+          "type": "text",
+          "text": "{{ item.status_text }}",
+          "style": "tertiary",
+          "tint": "accent",
+          "visible": "item.running"
+         },
+         {
+          "id": "tool-status",
+          "type": "text",
+          "text": "{{ item.status_text }}",
+          "style": "tertiary",
+          "visible": "item.succeeded"
+         },
+         {
+          "id": "tool-status-interrupted",
+          "type": "text",
+          "text": "{{ item.status_text }}",
+          "style": "tertiary",
+          "tint": "orange",
+          "visible": "item.interrupted"
+         },
+         {
+          "id": "tool-status-error",
+          "type": "text",
+          "text": "{{ item.status_text }}",
+          "style": "tertiary",
+          "tint": "red",
+          "visible": "item.is_error"
+         }
+        ]
+       },
+       {
+        "id": "tool-preview-slot",
+        "type": "column",
+        "visible": "item.has_preview",
+        "children": [
+         {
+          "id": "tool-preview",
+          "type": "column",
+          "surface": "code",
+          "padding_x": 10,
+          "padding_y": 8,
+          "visible": "!$.view.touch",
+          "children": [
+           {
+            "id": "tool-preview-hint-above",
+            "type": "text",
+            "text": "{{ item.preview_hint_above }}",
+            "style": "code_tertiary",
+            "visible": "item.preview_hint_above"
+           },
+           {
+            "id": "tool-preview-text",
+            "type": "text",
+            "text": "{{ item.preview_text }}",
+            "style": "code",
+            "language": "{{ item.preview_file }}",
+            "visible": "!item.is_error"
+           },
+           {
+            "id": "tool-preview-error",
+            "type": "text",
+            "text": "{{ item.preview_text }}",
+            "style": "code_error",
+            "visible": "item.is_error"
+           },
+           {
+            "id": "tool-preview-hint",
+            "type": "text",
+            "text": "{{ item.preview_hint_below }}",
+            "style": "code_tertiary",
+            "visible": "item.preview_hint_below"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "id": "tool-diff",
+        "type": "column",
+        "surface": "code",
+        "padding_x": 10,
+        "padding_y": 8,
+        "visible": "item.has_diff",
+        "children": [
+         {
+          "id": "tool-diff-text",
+          "type": "text",
+          "text": "{{ item.diff_text }}",
+          "style": "diff",
+          "language": "{{ item.file }}"
+         }
+        ]
+       },
+       {
+        "id": "tool-args",
+        "type": "column",
+        "surface": "code",
+        "padding_x": 10,
+        "padding_y": 8,
+        "visible": "!item.has_diff",
+        "children": [
+         {
+          "id": "tool-args-text",
+          "type": "text",
+          "text": "{{ item.args_text }}",
+          "style": "code_secondary",
+          "language": "args.json"
+         }
+        ]
+       },
+       {
+        "id": "tool-result-slot",
+        "type": "column",
+        "visible": "item.result_text",
+        "children": [
+         {
+          "id": "tool-result",
+          "type": "column",
+          "surface": "code",
+          "padding_x": 10,
+          "padding_y": 8,
+          "visible": "item.result_is_code",
+          "children": [
+           {
+            "id": "tool-result-text",
+            "type": "text",
+            "text": "{{ item.result_text }}",
+            "style": "code",
+            "language": "{{ item.result_file }}",
+            "visible": "!item.is_error"
+           },
+           {
+            "id": "tool-error-text",
+            "type": "text",
+            "text": "{{ item.result_text }}",
+            "style": "code_error",
+            "visible": "item.is_error"
+           }
+          ]
+         },
+         {
+          "id": "tool-result-prose",
+          "type": "column",
+          "visible": "!item.result_is_code",
+          "children": [
+           {
+            "id": "tool-result-prose-text",
+            "type": "text",
+            "text": "{{ item.result_text }}",
+            "style": "secondary",
+            "visible": "!item.is_error"
+           },
+           {
+            "id": "tool-error-prose-text",
+            "type": "text",
+            "text": "{{ item.result_text }}",
+            "style": "error",
+            "visible": "item.is_error"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "tool-images",
+      "type": "column",
+      "padding_x": 16,
+      "visible": "item.has_images",
+      "children": [
+       {
+        "id": "tool-images-list",
+        "type": "images",
+        "value": "item.result.content"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "earlier",
+   "match": {
+    "kind": "earlier"
+   },
+   "layout": {
+    "id": "earlier",
+    "type": "row",
+    "justify": "center",
+    "padding_y": 4,
+    "children": [
+     {
+      "id": "earlier-loading",
+      "type": "text",
+      "text": "Loading earlier messages…",
+      "style": "tertiary",
+      "visible": "item.loading"
+     },
+     {
+      "id": "earlier-more",
+      "type": "text",
+      "text": "Earlier messages load as you scroll up",
+      "style": "tertiary",
+      "visible": "!item.loading"
+     }
+    ]
+   }
+  },
+  {
+   "name": "log-earlier",
+   "match": {
+    "kind": "log_earlier"
+   },
+   "layout": {
+    "id": "log-earlier",
+    "type": "row",
+    "justify": "center",
+    "padding_y": 4,
+    "children": [
+     {
+      "id": "log-earlier-loading",
+      "type": "text",
+      "text": "Loading earlier output…",
+      "style": "tertiary",
+      "visible": "item.loading"
+     },
+     {
+      "id": "log-earlier-more",
+      "type": "text",
+      "text": "Earlier output loads as you scroll up",
+      "style": "tertiary",
+      "visible": "item.more"
+     },
+     {
+      "id": "log-earlier-kept",
+      "type": "text",
+      "text": "Earlier output not shown (the log keeps the last 8 MiB)",
+      "style": "tertiary",
+      "visible": "item.kept_all"
+     }
+    ]
+   }
+  },
+  {
+   "name": "user",
+   "match": {
+    "kind": "user"
+   },
+   "layout": {
+    "id": "user",
+    "type": "column",
+    "surface": "accent_band",
+    "padding_x": 12,
+    "padding_y": 8,
+    "children": [
+     {
+      "id": "user-text",
+      "type": "markdown",
+      "text": "{{ item.text }}",
+      "breaks": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "assistant",
+   "match": {
+    "kind": "assistant"
+   },
+   "layout": {
+    "id": "assistant",
+    "type": "column",
+    "gap": 6,
+    "visible": "item.has_content",
+    "children": [
+     {
+      "id": "assistant-thinking",
+      "type": "text",
+      "text": "{{ item.thinking }}",
+      "style": "secondary",
+      "italic": true,
+      "visible": "item.thinking"
+     },
+     {
+      "id": "assistant-text",
+      "type": "markdown",
+      "text": "{{ item.text }}",
+      "breaks": true,
+      "visible": "item.text"
+     },
+     {
+      "id": "assistant-streaming",
+      "type": "text",
+      "text": "…",
+      "style": "code_tertiary",
+      "visible": "item.streaming"
+     },
+     {
+      "id": "assistant-error",
+      "type": "text",
+      "text": "{{ item.stop_reason }}: {{ item.error }}",
+      "style": "code_error",
+      "visible": "item.error"
+     }
+    ]
+   }
+  },
+  {
+   "name": "message",
+   "match": {
+    "kind": "message"
+   },
+   "layout": {
+    "id": "message",
+    "type": "collapsible",
+    "gap": 6,
+    "children": [
+     {
+      "id": "message-head",
+      "type": "row",
+      "gap": 8,
+      "children": [
+       {
+        "id": "message-role-wide",
+        "type": "row",
+        "visible": "!$.view.narrow",
+        "children": [
+         {
+          "id": "message-role",
+          "type": "text",
+          "text": "{{ item.role }}",
+          "style": "code",
+          "tint": "purple",
+          "visible": "!item.model_only"
+         },
+         {
+          "id": "message-role-model-only",
+          "type": "text",
+          "text": "{{ item.role }}",
+          "style": "code_secondary",
+          "visible": "item.model_only"
+         }
+        ]
+       },
+       {
+        "id": "message-role-narrow",
+        "type": "row",
+        "visible": "$.view.narrow",
+        "children": [
+         {
+          "id": "message-role-icon",
+          "type": "icon",
+          "symbol": "message",
+          "value": "{{ item.role_symbol }}",
+          "style": "secondary",
+          "tint": "purple",
+          "visible": "!item.model_only"
+         },
+         {
+          "id": "message-role-icon-model-only",
+          "type": "icon",
+          "symbol": "message",
+          "value": "{{ item.role_symbol }}",
+          "style": "secondary",
+          "visible": "item.model_only"
+         }
+        ]
+       },
+       {
+        "id": "message-preview",
+        "type": "text",
+        "text": "{{ item.text }}",
+        "style": "body",
+        "truncate": true,
+        "grow": true,
+        "visible": "!item.model_only"
+       },
+       {
+        "id": "message-preview-model-only",
+        "type": "text",
+        "text": "{{ item.text }}",
+        "style": "secondary",
+        "truncate": true,
+        "grow": true,
+        "visible": "item.model_only"
+       }
+      ]
+     },
+     {
+      "id": "message-text",
+      "type": "text",
+      "text": "{{ item.text }}",
+      "style": "body",
+      "visible": "!item.model_only"
+     },
+     {
+      "id": "message-text-model-only",
+      "type": "text",
+      "text": "{{ item.text }}",
+      "style": "secondary",
+      "visible": "item.model_only"
+     }
+    ]
+   }
+  },
+  {
+   "name": "notice",
+   "match": {
+    "kind": "notice"
+   },
+   "layout": {
+    "id": "notice",
+    "type": "row",
+    "children": [
+     {
+      "id": "notice-error",
+      "type": "text",
+      "text": "{{ item.text }}",
+      "style": "error",
+      "grow": true,
+      "visible": "item.is_error"
+     },
+     {
+      "id": "notice-warning",
+      "type": "text",
+      "text": "{{ item.text }}",
+      "style": "body",
+      "tint": "orange",
+      "grow": true,
+      "visible": "item.is_warning"
+     },
+     {
+      "id": "notice-info",
+      "type": "text",
+      "text": "{{ item.text }}",
+      "style": "secondary",
+      "grow": true,
+      "visible": "item.is_info"
+     }
+    ]
+   }
+  },
+  {
+   "name": "log-line",
+   "match": {
+    "kind": "log_line"
+   },
+   "layout": {
+    "id": "log-line",
+    "type": "text",
+    "text": "{{ item.text }}",
+    "style": "code"
+   }
+  },
+  {
+   "name": "text-line",
+   "match": {
+    "kind": "text"
+   },
+   "layout": {
+    "id": "text-line",
+    "type": "text",
+    "text": "{{ item.text }}",
+    "style": "code_tertiary"
+   }
+  },
+  {
+   "name": "raw",
+   "match": {
+    "kind": "raw"
+   },
+   "layout": {
+    "id": "raw",
+    "type": "collapsible",
+    "gap": 4,
+    "children": [
+     {
+      "id": "raw-head",
+      "type": "row",
+      "gap": 8,
+      "children": [
+       {
+        "id": "raw-type",
+        "type": "text",
+        "text": "{{ item.label }}",
+        "style": "code_secondary"
+       },
+       {
+        "id": "raw-count",
+        "type": "text",
+        "text": "× {{ item.count }}",
+        "style": "code_secondary",
+        "visible": "item.grouped"
+       },
+       {
+        "id": "raw-preview",
+        "type": "text",
+        "text": "{{ item.preview }}",
+        "style": "secondary",
+        "truncate": true,
+        "grow": true
+       }
+      ]
+     },
+     {
+      "id": "raw-json",
+      "type": "raw_json",
+      "value": "item.record",
+      "max_lines": 40,
+      "visible": "!item.grouped"
+     },
+     {
+      "id": "raw-json-all",
+      "type": "raw_json",
+      "value": "item.records",
+      "max_lines": 80,
+      "visible": "item.grouped"
+     }
+    ]
+   }
+  },
+  {
+   "name": "dialog",
+   "match": {
+    "kind": "request"
+   },
+   "layout": {
+    "id": "ext",
+    "type": "column",
+    "gap": 6,
+    "children": [
+     {
+      "id": "ext-head",
+      "type": "row",
+      "gap": 6,
+      "align": "center",
+      "children": [
+       {
+        "id": "ext-attention",
+        "type": "icon",
+        "symbol": "warning",
+        "tint": "orange",
+        "visible": "item.pending"
+       },
+       {
+        "id": "ext-title",
+        "type": "text",
+        "text": "{{ item.title }}",
+        "style": "title",
+        "grow": true
+       }
+      ]
+     },
+     {
+      "id": "ext-message",
+      "type": "text",
+      "text": "{{ item.message }}",
+      "style": "body",
+      "visible": "item.message"
+     },
+     {
+      "id": "ext-placeholder",
+      "type": "text",
+      "text": "{{ item.input_placeholder }}",
+      "style": "secondary",
+      "visible": "item.input_placeholder"
+     },
+     {
+      "id": "ext-request",
+      "type": "column",
+      "gap": 6,
+      "visible": "!$.session.writable",
+      "children": [
+       {
+        "id": "ext-options",
+        "type": "text",
+        "text": "Options: {{ item.options_text }}",
+        "style": "secondary",
+        "visible": "item.options_text"
+       },
+       {
+        "id": "ext-prefill",
+        "type": "text",
+        "text": "{{ item.prefill }}",
+        "style": "code_secondary",
+        "visible": "item.prefill"
+       },
+       {
+        "id": "ext-read-only",
+        "type": "text",
+        "text": "The session's owner answers this request.",
+        "style": "tertiary",
+        "visible": "$.session.read_only"
+       }
+      ]
+     },
+     {
+      "id": "ext-answer",
+      "type": "column",
+      "gap": 8,
+      "visible": "$.session.writable",
+      "children": [
+       {
+        "id": "ext-pending",
+        "type": "column",
+        "gap": 10,
+        "visible": "item.pending",
+        "children": [
+         {
+          "id": "ext-choices",
+          "type": "row",
+          "gap": 8,
+          "wrap": true,
+          "align": "center",
+          "visible": "item.is_select",
+          "children": [
+           {
+            "id": "ext-choice",
+            "type": "for_each",
+            "items": "item.choices",
+            "children": [
+             {
+              "id": "ext-choice-button",
+              "type": "button",
+              "label": "{{ item.value }}",
+              "action": {
+               "name": "answer_dialog",
+               "value": "{{ item.value }}"
+              },
+              "disabled": "!$.actions.answer_dialog.enabled"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "id": "ext-text",
+          "type": "textarea",
+          "placeholder": "Your answer",
+          "value": "{{ item.prefill }}",
+          "max_rows": 12,
+          "visible": "item.is_text",
+          "disabled": "!$.actions.answer_dialog.enabled",
+          "submit": {
+           "name": "answer_dialog",
+           "value": "{{ $.input.ext-text }}"
+          }
+         },
+         {
+          "id": "ext-buttons",
+          "type": "row",
+          "gap": 8,
+          "align": "center",
+          "visible": "!item.is_select",
+          "children": [
+           {
+            "id": "ext-submit",
+            "type": "button",
+            "label": "Submit",
+            "variant": "default",
+            "visible": "item.is_text",
+            "action": {
+             "name": "answer_dialog",
+             "value": "{{ $.input.ext-text }}"
+            },
+            "disabled": "!$.actions.answer_dialog.enabled"
+           },
+           {
+            "id": "ext-confirm",
+            "type": "button",
+            "label": "Confirm",
+            "variant": "default",
+            "visible": "item.is_confirm",
+            "action": {
+             "name": "answer_dialog",
+             "confirmed": true
+            },
+            "disabled": "!$.actions.answer_dialog.enabled"
+           },
+           {
+            "id": "ext-deny",
+            "type": "button",
+            "label": "Deny",
+            "visible": "item.is_confirm",
+            "action": {
+             "name": "answer_dialog",
+             "confirmed": false
+            },
+            "disabled": "!$.actions.answer_dialog.enabled"
+           }
+          ]
+         },
+         {
+          "id": "ext-cancel-row",
+          "type": "row",
+          "align": "center",
+          "children": [
+           {
+            "id": "ext-cancel",
+            "type": "button",
+            "label": "Cancel",
+            "action": {
+             "name": "answer_dialog",
+             "cancelled": true
+            },
+            "disabled": "!$.actions.answer_dialog.enabled"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "ext-response",
+      "type": "text",
+      "text": "{{ item.response }}",
+      "style": "tertiary",
+      "visible": "item.response"
+     }
+    ]
+   }
+  },
+  {
+   "name": "host",
+   "match": {
+    "kind": "host"
+   },
+   "layout": {
+    "id": "host",
+    "type": "column",
+    "padding_y": 2,
+    "children": [
+     {
+      "id": "host-space",
+      "type": "row",
+      "padding_y": 5,
+      "visible": "!item.first"
+     },
+     {
+      "id": "host-row",
+      "type": "pressable",
+      "style": "plain",
+      "action": "toggle_host",
+      "padding_x": 4,
+      "gap": 6,
+      "drop": [
+       {
+        "accepts": "session",
+        "action": {
+         "name": "move_to_section",
+         "host": "{{ $.drag.host }}",
+         "session": "{{ $.drag.id }}",
+         "section": ""
+        }
+       }
+      ],
+      "context_menu": [
+       {
+        "label": "Rename…",
+        "action": "begin_rename_host"
+       },
+       {
+        "label": "New Section…",
+        "action": {
+         "name": "begin_new_section"
+        }
+       },
+       {
+        "label": "Hide While Offline",
+        "action": "hide_host",
+        "visible": "item.can_hide"
+       },
+       {
+        "label": "Show While Offline",
+        "action": "show_host",
+        "visible": "item.hidden"
+       }
+      ],
+      "children": [
+       {
+        "id": "host-open",
+        "type": "icon",
+        "symbol": "chevron_down",
+        "style": "tertiary",
+        "visible": "!item.collapsed"
+       },
+       {
+        "id": "host-closed",
+        "type": "icon",
+        "symbol": "chevron_right",
+        "style": "tertiary",
+        "visible": "item.collapsed"
+       },
+       {
+        "id": "host-label",
+        "type": "text",
+        "text": "{{ item.label }}",
+        "truncate": true
+       },
+       {
+        "id": "host-connected",
+        "type": "icon",
+        "symbol": "dot",
+        "style": "caption",
+        "tint": "green",
+        "visible": "item.connected"
+       },
+       {
+        "id": "host-connecting",
+        "type": "icon",
+        "symbol": "dot",
+        "style": "caption",
+        "tint": "orange",
+        "pulse": true,
+        "visible": "item.connecting"
+       },
+       {
+        "id": "host-offline",
+        "type": "icon",
+        "symbol": "dot",
+        "style": "caption",
+        "tint": "red",
+        "visible": "item.offline"
+       },
+       {
+        "id": "host-name",
+        "type": "text",
+        "text": "{{ item.name }}",
+        "style": "tertiary",
+        "truncate": true,
+        "visible": "item.custom_label"
+       },
+       {
+        "id": "host-gap",
+        "type": "row",
+        "grow": true
+       },
+       {
+        "id": "host-count",
+        "type": "text",
+        "text": "{{ item.count }}",
+        "style": "tertiary"
+       },
+       {
+        "id": "host-new-slot",
+        "type": "row",
+        "visible": "!$.view.touch",
+        "children": [
+         {
+          "id": "host-new",
+          "type": "button",
+          "icon": "plus",
+          "variant": "borderless",
+          "hover_only": true,
+          "tooltip": "New Session on {{ item.label }}",
+          "action": {
+           "name": "new_session",
+           "host": "{{ item.host }}"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "group",
+   "match": {
+    "kind": "group"
+   },
+   "layout": {
+    "id": "group",
+    "type": "column",
+    "padding_y": 2,
+    "children": [
+     {
+      "id": "group-space",
+      "type": "row",
+      "padding_y": 5,
+      "visible": "!item.first"
+     },
+     {
+      "id": "group-row",
+      "type": "pressable",
+      "style": "plain",
+      "action": "toggle_group",
+      "padding_x": 4,
+      "gap": 6,
+      "drop": [
+       {
+        "accepts": "session",
+        "action": {
+         "name": "move_to_section",
+         "host": "{{ $.drag.host }}",
+         "session": "{{ $.drag.id }}",
+         "section": ""
+        }
+       }
+      ],
+      "context_menu": [
+       {
+        "label": "New Section…",
+        "action": {
+         "name": "begin_new_section"
+        }
+       }
+      ],
+      "children": [
+       {
+        "id": "group-open",
+        "type": "icon",
+        "symbol": "chevron_down",
+        "style": "tertiary",
+        "visible": "!item.collapsed"
+       },
+       {
+        "id": "group-closed",
+        "type": "icon",
+        "symbol": "chevron_right",
+        "style": "tertiary",
+        "visible": "item.collapsed"
+       },
+       {
+        "id": "group-label",
+        "type": "text",
+        "text": "{{ item.label }}",
+        "truncate": true
+       },
+       {
+        "id": "group-gap",
+        "type": "row",
+        "grow": true
+       },
+       {
+        "id": "group-count",
+        "type": "text",
+        "text": "{{ item.count }}",
+        "style": "tertiary"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "section",
+   "match": {
+    "kind": "section"
+   },
+   "layout": {
+    "id": "section",
+    "type": "column",
+    "padding_y": 2,
+    "children": [
+     {
+      "id": "section-space",
+      "type": "row",
+      "padding_y": 5,
+      "visible": "!item.first"
+     },
+     {
+      "id": "section-row",
+      "type": "pressable",
+      "style": "plain",
+      "action": "toggle_section",
+      "padding_x": 4,
+      "gap": 6,
+      "drag": "section",
+      "drop": [
+       {
+        "accepts": "session",
+        "action": {
+         "name": "move_to_section",
+         "host": "{{ $.drag.host }}",
+         "session": "{{ $.drag.id }}",
+         "section": "{{ item.section }}"
+        }
+       },
+       {
+        "accepts": "section",
+        "action": {
+         "name": "move_section",
+         "section": "{{ $.drag.section }}",
+         "to": "{{ item.section }}"
+        }
+       }
+      ],
+      "context_menu": [
+       {
+        "label": "Rename…",
+        "action": "begin_rename_section"
+       },
+       {
+        "label": "Move Up",
+        "action": {
+         "name": "move_section",
+         "to": "{{ item.prev }}"
+        },
+        "visible": "item.prev"
+       },
+       {
+        "label": "Move Down",
+        "action": {
+         "name": "move_section",
+         "to": "{{ item.next }}"
+        },
+        "visible": "item.next"
+       },
+       {
+        "separator": true
+       },
+       {
+        "label": "New Section…",
+        "action": {
+         "name": "begin_new_section"
+        }
+       },
+       {
+        "label": "Delete Section",
+        "action": "delete_section"
+       }
+      ],
+      "children": [
+       {
+        "id": "section-open",
+        "type": "icon",
+        "symbol": "chevron_down",
+        "style": "tertiary",
+        "visible": "!item.collapsed"
+       },
+       {
+        "id": "section-closed",
+        "type": "icon",
+        "symbol": "chevron_right",
+        "style": "tertiary",
+        "visible": "item.collapsed"
+       },
+       {
+        "id": "section-label",
+        "type": "text",
+        "text": "{{ item.label }}",
+        "truncate": true
+       },
+       {
+        "id": "section-gap",
+        "type": "row",
+        "grow": true
+       },
+       {
+        "id": "section-count",
+        "type": "text",
+        "text": "{{ item.count }}",
+        "style": "tertiary"
+       }
+      ]
+     },
+     {
+      "id": "section-empty",
+      "type": "pressable",
+      "style": "plain",
+      "direction": "column",
+      "padding_x": 23,
+      "visible": "item.empty",
+      "drop": [
+       {
+        "accepts": "session",
+        "action": {
+         "name": "move_to_section",
+         "host": "{{ $.drag.host }}",
+         "session": "{{ $.drag.id }}",
+         "section": "{{ item.section }}"
+        }
+       }
+      ],
+      "children": [
+       {
+        "id": "section-empty-open",
+        "type": "column",
+        "visible": "!item.collapsed",
+        "children": [
+         {
+          "id": "section-empty-mouse",
+          "type": "text",
+          "text": "Drag sessions here",
+          "style": "tertiary",
+          "visible": "!$.view.touch"
+         },
+         {
+          "id": "section-empty-touch",
+          "type": "text",
+          "text": "Use Move to Section in a session's menu",
+          "style": "tertiary",
+          "visible": "$.view.touch"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "space",
+   "match": {
+    "kind": "space"
+   },
+   "layout": {
+    "id": "space",
+    "type": "row",
+    "padding_y": 7
+   }
+  },
+  {
+   "name": "session",
+   "match": {
+    "kind": "session"
+   },
+   "layout": {
+    "id": "session-row",
+    "type": "pressable",
+    "action": "open_session",
+    "selected": "item.selected",
+    "dimmed": "!item.running",
+    "padding_x": 4,
+    "indent": 19,
+    "level": "item.depth",
+    "gap": 6,
+    "drag": "session",
+    "drop": [
+     {
+      "accepts": "session",
+      "action": {
+       "name": "move_to_section",
+       "host": "{{ $.drag.host }}",
+       "session": "{{ $.drag.id }}",
+       "section": "{{ item.section }}"
+      }
+     }
+    ],
+    "context_menu": [
+     {
+      "label": "Rename…",
+      "action": "begin_rename"
+     },
+     {
+      "header": "Move to Section",
+      "visible": "item.section_choices"
+     },
+     {
+      "label": "{{ item.label }}",
+      "for_each": "item.section_choices",
+      "checked": "item.current",
+      "action": {
+       "name": "move_to_section",
+       "host": "{{ item.host }}",
+       "session": "{{ item.id }}",
+       "section": "{{ item.section }}"
+      }
+     },
+     {
+      "label": "Remove from Section",
+      "action": {
+       "name": "move_to_section",
+       "section": ""
+      },
+      "visible": "item.section"
+     },
+     {
+      "label": "New Section…",
+      "action": {
+       "name": "begin_new_section",
+       "host": "{{ item.host }}",
+       "session": "{{ item.id }}"
+      }
+     },
+     {
+      "separator": true
+     },
+     {
+      "label": "Copy Session Info",
+      "action": {
+       "name": "copy_text",
+       "text": "{{ item.info }}"
+      },
+      "visible": "item.info"
+     },
+     {
+      "label": "Stop",
+      "action": "stop_session",
+      "visible": "item.can_stop"
+     }
+    ],
+    "children": [
+     {
+      "id": "session-icon",
+      "type": "row",
+      "align": "center",
+      "children": [
+       {
+        "id": "session-agent",
+        "type": "icon",
+        "symbol": "agent",
+        "style": "secondary",
+        "visible": "item.agent"
+       },
+       {
+        "id": "session-subagent",
+        "type": "icon",
+        "symbol": "subagent",
+        "style": "secondary",
+        "visible": "item.subagent"
+       },
+       {
+        "id": "session-process",
+        "type": "icon",
+        "symbol": "terminal",
+        "style": "secondary",
+        "visible": "item.process"
+       }
+      ]
+     },
+     {
+      "id": "session-label",
+      "type": "text",
+      "text": "{{ item.label }}",
+      "truncate": true,
+      "grow": true
+     },
+     {
+      "id": "session-host",
+      "type": "text",
+      "text": "{{ item.host_label }}",
+      "style": "tertiary",
+      "truncate": true,
+      "visible": "item.mixed_hosts"
+     },
+     {
+      "id": "session-busy",
+      "type": "icon",
+      "symbol": "busy",
+      "style": "secondary",
+      "visible": "item.busy"
+     },
+     {
+      "id": "session-attention",
+      "type": "icon",
+      "symbol": "dot",
+      "tint": "orange",
+      "visible": "item.needs_attention"
+     },
+     {
+      "id": "session-failed",
+      "type": "icon",
+      "symbol": "dot",
+      "tint": "red",
+      "visible": "item.failed"
+     }
+    ]
+   }
+  },
+  {
+   "name": "section_parent",
+   "match": {
+    "kind": "section_parent"
+   },
+   "layout": {
+    "id": "section-parent-row",
+    "type": "pressable",
+    "dimmed": "item.section",
+    "padding_x": 4,
+    "indent": 19,
+    "level": "item.depth",
+    "gap": 6,
+    "children": [
+     {
+      "id": "section-parent-icon",
+      "type": "row",
+      "align": "center",
+      "children": [
+       {
+        "id": "section-parent-agent",
+        "type": "icon",
+        "symbol": "agent",
+        "style": "tertiary",
+        "visible": "item.agent"
+       },
+       {
+        "id": "section-parent-subagent",
+        "type": "icon",
+        "symbol": "subagent",
+        "style": "tertiary",
+        "visible": "item.subagent"
+       },
+       {
+        "id": "section-parent-process",
+        "type": "icon",
+        "symbol": "terminal",
+        "style": "tertiary",
+        "visible": "item.process"
+       }
+      ]
+     },
+     {
+      "id": "section-parent-label",
+      "type": "text",
+      "text": "{{ item.label }}",
+      "style": "tertiary",
+      "truncate": true,
+      "grow": true
+     },
+     {
+      "id": "section-parent-note",
+      "type": "text",
+      "text": "In {{ item.section_label }}",
+      "style": "tertiary",
+      "truncate": true
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use babysit_app_core::ui::path::{self, Scope};
+use babysit_app_core::ui::script;
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, CollapsibleProps, ContainerProps, Direction, Edge, Justify,
     MenuButtonProps, Node, NodeKind, PressStyle, Resizable, SelectProps, SheetProps, Surface,
@@ -208,8 +209,13 @@ impl Env {
     ) -> Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static> {
         let view = self.view.clone()?;
         let action = action.clone();
+        let list_item = self.list_item.clone();
         Some(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |v, cx| {
+                if let (ActionProp::Handler(_), Some((list, ix))) = (&action, &list_item) {
+                    // Its state may change the row's height.
+                    v.remeasure_item(list, *ix);
+                }
                 v.run_action(&action, None, item.as_deref(), window, cx)
             });
         })
@@ -595,8 +601,8 @@ fn container_node(
             .clone()
             .map(|view| resize_handle(node, width, limits, view, env));
     }
-    // The session column's drawn width decides `$.view.narrow`.
-    let measure = (node.id == MAIN)
+    let measure = props
+        .measured
         .then(|| env.view.clone())
         .flatten()
         .map(|view| {
@@ -622,10 +628,6 @@ fn container_node(
     let d = d.id(env.element_id(&node.id)).test_support();
     d.into_any_element()
 }
-
-/// The node id of the column that shows the session (the transcript and
-/// the composer), measured for `$.view.narrow`.
-pub const MAIN: &str = "main";
 
 fn resize_handle(
     node: &Node,
@@ -1671,18 +1673,10 @@ fn popup_row(
         .read(cx)
         .selected_value()
         .and_then(|chosen| {
-            let options = path::eval(&p.options, env.scope());
-            options.as_array()?.iter().find_map(|o| {
-                let mut e = env.clone();
-                e.item = Some(Rc::new(o.clone()));
-                let text = |t: &Option<String>| match t {
-                    Some(t) => e.text(t),
-                    None => o
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| o.to_string()),
-                };
-                (text(&p.option_value) == *chosen).then(|| text(&p.option_label))
+            let options = p.options.eval(env.scope()).as_array()?;
+            options.iter().find_map(|o| {
+                let (value, label) = p.option(o, env.scope());
+                (value == *chosen).then_some(label)
             })
         })
         .unwrap_or_default();
@@ -1943,7 +1937,9 @@ fn spans(node: &Node, p: &babysit_app_core::ui::SpansProps, env: &Env, cx: &App)
     let (size, weight, mono) = text_metrics(style);
     let size = size * env.scale;
     let pal = Palette::global(cx);
-    let runs = path::eval(&p.value, env.scope())
+    let runs = p
+        .value
+        .eval(env.scope())
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -2419,14 +2415,8 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
         pill = pill.child(close.test_support());
     }
     if env.in_toast_stack {
-        // Its timer pauses while the pointer is on it (by the element's
-        // `key`, the toast's in `$.view.toasts`).
-        let key = env
-            .item
-            .as_ref()
-            .and_then(|i| i.get("key"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        // Its timer pauses while the pointer is on it.
+        let key = p.key.as_ref().map(|k| env.text(k));
         if let (Some(key), Some(view)) = (key, env.view.clone()) {
             pill = pill.on_hover(move |hovered: &bool, _window: &mut Window, cx: &mut App| {
                 let _ = view.update(cx, |v, cx| v.set_toast_hovered(&key, *hovered, cx));
@@ -2542,7 +2532,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             let levels = p
                 .level
                 .as_ref()
-                .and_then(|l| path::eval(l, env.scope()).as_u64())
+                .and_then(|l| l.eval(env.scope()).as_u64())
                 .map_or(1., |l| 1. + l as f32);
             let mut d = match p.direction {
                 Some(Direction::Column) => div().flex().flex_col(),
@@ -2782,7 +2772,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             }
         }
         NodeKind::Progress(p) => {
-            let value = path::eval(&p.value, env.scope()).as_f64();
+            let value = p.value.eval(env.scope()).as_f64();
             let bar = gpui_kit::component::progress::Progress::new(env.element_id(&node.id))
                 .color(pal.accent)
                 .loading(value.is_none())
@@ -2878,14 +2868,14 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
         }
         NodeKind::RawJson(p) => raw_json(
             env.element_id(&format!("{}-json", node.id)),
-            path::eval(&p.value, env.scope()),
+            p.value.eval(env.scope()),
             p.max_lines,
             env,
             cx,
         ),
         NodeKind::Images(p) => images(
             node,
-            path::eval(&p.value, env.scope()),
+            p.value.eval(env.scope()),
             p.max_height.unwrap_or(300.),
             env,
         ),
@@ -3036,19 +3026,41 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         });
                     });
                 }
+                let start = std::time::Instant::now();
                 let mut env = item_env.clone();
                 env.prefix = format!("{list_id}-{}-", item_key(item)).into();
                 env.item = Some(Rc::new(item.clone()));
                 env.list_item = Some((list_id.clone(), ix));
-                let body = match select_template(&env.templates, item, env.scope()) {
+                let template = select_template(&env.templates, item, env.scope());
+                let body = match (template, row_component(item)) {
+                    (None, Some(component)) => match scripted(component, &env) {
+                        // A hidden item takes no space, not even the gap.
+                        Some(node) if !shown(&node, &env) => return div().into_any_element(),
+                        Some(node) => {
+                            let mut fields = Vec::new();
+                            crate::window::layout::shown_textareas(&node, env.scope(), &mut fields);
+                            if !fields.is_empty()
+                                && let Some(view) = &env.view
+                                && let Ok(states) = view.update(cx, |v, cx| {
+                                    v.add_item_inputs(&list_id, item, fields, window, cx);
+                                    v.item_input_states()
+                                })
+                            {
+                                env.item_inputs = states;
+                            }
+                            render_node(&node, &env, cx)
+                        }
+                        None => untemplated(item, &env, cx),
+                    },
                     // A hidden item takes no space, not even the gap.
-                    Some(t) if !shown(&t.layout, &env) => return div().into_any_element(),
-                    Some(t) => render_node(&t.layout, &env, cx),
-                    None => match env.record.clone() {
+                    (Some(t), _) if !shown(&t.layout, &env) => return div().into_any_element(),
+                    (Some(t), _) => render_node(&t.layout, &env, cx),
+                    (None, None) => match env.record.clone() {
                         Some(rec) => rec.untemplated(item, &env, untemplated(item, &env, cx)),
                         None => untemplated(item, &env, cx),
                     },
                 };
+                row_time(start.elapsed());
                 // The gap goes above every item but the first. Only being
                 // first changes an item's spacing, so the list remeasures
                 // just the old and new first item when that changes, not
@@ -3084,8 +3096,70 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .flex_col()
             .children(for_each(node, &p.items, env, cx))
             .into_any_element(),
+        // Its tree is in its place by now.
+        NodeKind::Component(_) => unsupported("component", "not drawn", cx),
         NodeKind::Unsupported { type_name, reason } => unsupported(type_name, reason, cx),
     }
+}
+
+/// Prints how long building list rows takes, with `BABYSIT_APP_ROW_TIMES`.
+fn row_time(t: std::time::Duration) {
+    thread_local! {
+        static TIMES: Option<std::cell::RefCell<Vec<std::time::Duration>>> =
+            std::env::var_os("BABYSIT_APP_ROW_TIMES").map(|_| Default::default());
+    }
+    TIMES.with(|times| {
+        let Some(times) = times else { return };
+        let mut times = times.borrow_mut();
+        times.push(t);
+        if times.len().is_multiple_of(50) {
+            let mut sorted = times.clone();
+            sorted.sort();
+            let at = |q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize];
+            eprintln!(
+                "rows n={} p50={:.1?} p99={:.1?} max={:.1?} total={:.1?}",
+                sorted.len(),
+                at(0.5),
+                at(0.99),
+                at(1.),
+                sorted.iter().sum::<std::time::Duration>()
+            );
+        }
+    });
+}
+
+/// The component that draws list item `item`; the rest have a template.
+pub(crate) fn row_component(item: &Value) -> Option<&'static str> {
+    match item["kind"].as_str()? {
+        "tool" => Some("ToolRow"),
+        "request" => Some("DialogRow"),
+        "user" => Some("UserRow"),
+        "assistant" => Some("AssistantRow"),
+        "message" => Some("MessageRow"),
+        "notice" => Some("NoticeRow"),
+        "raw" => Some("RawRow"),
+        "log_line" => Some("LogRow"),
+        "text" => Some("TextRow"),
+        "earlier" => Some("EarlierRow"),
+        "log_earlier" => Some("LogEarlierRow"),
+        "host" => Some("HostRow"),
+        "group" => Some("GroupRow"),
+        "section" => Some("SectionRow"),
+        "space" => Some("SpaceRow"),
+        "session" => Some("SessionRow"),
+        "section_parent" => Some("SectionParentRow"),
+        _ => None,
+    }
+}
+
+/// The tree the Luau `component` gives for the item being drawn (see
+/// `babysit_app_core::ui::script`): `None` without a script,
+/// and when it failed.
+fn scripted(component: &str, env: &Env) -> Option<Rc<Node>> {
+    let item = env.item.as_ref()?;
+    let script = script::current();
+    script.set_input(&env.input);
+    script.draw(component, &env.prefix, item, &env.data)
 }
 
 /// The button over a `follow_tail` list that scrolls it to its end and

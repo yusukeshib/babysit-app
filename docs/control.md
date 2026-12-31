@@ -15,7 +15,7 @@ socket, as its tests do.
 
 ## Where, and who may connect
 
-- `~/.config/babysit-app/control.sock`, next to `ui.json`.
+- `~/.config/babysit-app/control.sock`, next to `plugins/`.
 - The folder is made 0700 and the socket 0600; a peer whose uid is not the
   app's (`getpeereid` on macOS, `SO_PEERCRED` on Linux) is disconnected at
   once. There is no TCP.

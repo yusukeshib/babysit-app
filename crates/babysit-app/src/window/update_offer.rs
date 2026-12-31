@@ -197,7 +197,7 @@ impl WindowView {
     /// and the window.
     pub(super) fn update_changed(&mut self, cx: &mut Context<Self>) {
         self.compose();
-        keys::set_app_menu_state(self.app_menu_state(), &self.definition, cx);
+        keys::set_app_menu_state(self.app_menu_state(), &self.definition, &self.layout, cx);
         cx.notify();
     }
 }

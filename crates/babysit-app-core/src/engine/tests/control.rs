@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
-use super::{Deck, Fake, builtin, wait_for};
+use super::{Deck, Fake, wait_for};
 use crate::control::protocol::{Call, SchemaKind};
 use crate::control::{Bound, Client, Hooks, bind_or_connect};
 use crate::engine::{Actor, Event, Method, patch};
@@ -440,7 +440,10 @@ fn each_client_gets_its_own_fields() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.show_all();
-    let window = builtin().uses;
+    let window = crate::ui::DataUses {
+        session_raw: false,
+        ..crate::ui::DataUses::ALL
+    };
     futures::executor::block_on(deck.h.call(Method::Uses(window))).unwrap();
     let mut win_rx = deck.h.subscribe();
     let other = deck.h.client();

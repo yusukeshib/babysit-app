@@ -1,10 +1,13 @@
-//! Loading the UI definition: built-in default or `~/.config/babysit-app/ui.json`
-//! (or `--ui FILE`), keeping the last good definition when a reload fails,
-//! and writing the load status next to the file (`ui.status.json`).
+//! Loading the UI: the built-in one, with the plugins of
+//! `~/.config/babysit-app/plugins` (or `--ui PATH`) over it. Keeps the last
+//! good version of a plugin when it does not load, and writes the status
+//! next to the folder (`plugins.status.json`).
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::SystemTime;
 
+use babysit_app_core::ui::script::{self, Problem, Script, Stamp};
 use babysit_app_core::ui::{self, Definition, Issue};
 use serde_json::{Value, json};
 
@@ -21,13 +24,13 @@ pub fn config_dir() -> PathBuf {
     }
 }
 
-pub fn default_definition_path() -> PathBuf {
-    config_dir().join("ui.json")
+pub fn default_ui_path() -> PathBuf {
+    config_dir().join("plugins")
 }
 
-/// Where the load status of the definition file `path` is written: next
-/// to it, named after it (`ui.json`: `ui.status.json`), so two app
-/// windows on different files do not overwrite each other's status.
+/// Where the status of the plugins at `path` is written: next to it, named
+/// after it (`plugins`: `plugins.status.json`), so two app windows on
+/// different plugins do not overwrite each other's status.
 pub fn status_path_for(path: &Path) -> PathBuf {
     let mut name = path.file_stem().unwrap_or_default().to_os_string();
     name.push(".status.json");
@@ -35,92 +38,84 @@ pub fn status_path_for(path: &Path) -> PathBuf {
 }
 
 pub fn builtin() -> Definition {
-    ui::check(ui::DEFAULT_DEFINITION)
+    let mut d = ui::check(ui::DEFAULT_DEFINITION)
         .definition
-        .expect("the built-in definition is valid")
+        .expect("the built-in definition is valid");
+    // A plugin may read any of them.
+    d.uses = ui::DataUses::ALL;
+    d
 }
 
-/// Tracks the definition file and the last good definition.
+/// Tracks the plugins' files and what runs of them.
 pub struct DefinitionStore {
     pub path: PathBuf,
     pub definition: Definition,
-    /// Errors of the most recent load (empty when it succeeded).
+    /// What is wrong now: plugins that did not load, and parts that failed
+    /// (empty when all is well).
     pub errors: Vec<Issue>,
-    pub warnings: Vec<Issue>,
-    /// `file` or `builtin`.
-    pub source: &'static str,
-    stamp: Option<(SystemTime, u64)>,
+    script: Rc<Script>,
+    problems: Vec<Problem>,
+    stamp: Stamp,
     write_status: bool,
 }
 
-fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
-}
-
 impl DefinitionStore {
-    /// Loads `path` (or the built-in default when it does not exist).
+    /// Loads the plugins at `path` (the built-in UI alone when there are
+    /// none).
     pub fn load(path: PathBuf, write_status: bool) -> Self {
         let mut s = Self {
             path,
             definition: builtin(),
             errors: Vec::new(),
-            warnings: Vec::new(),
-            source: "builtin",
-            stamp: None,
+            script: Rc::new(Script::builtin()),
+            problems: Vec::new(),
+            stamp: Stamp::new(),
             write_status,
         };
         s.reload();
         s
     }
 
-    /// Reloads when the file changed. Returns true when anything changed.
+    /// Reloads when a file changed. Returns true when anything changed,
+    /// also when a part failed since.
     pub fn poll(&mut self) -> bool {
-        if stamp(&self.path) == self.stamp {
-            return false;
+        if script::stamp(&self.path) != self.stamp {
+            self.reload();
+            return true;
         }
-        self.reload();
-        true
+        if self.script.problems() != self.problems {
+            self.report();
+            return true;
+        }
+        false
     }
 
-    pub fn reload(&mut self) {
-        self.stamp = stamp(&self.path);
-        match std::fs::read_to_string(&self.path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.definition = builtin();
-                self.source = "builtin";
-                self.errors.clear();
-                self.warnings.clear();
-            }
-            Err(e) => {
-                self.errors = vec![Issue {
-                    severity: ui::Severity::Error,
-                    pointer: String::new(),
-                    message: format!("cannot read {}: {e}", self.path.display()),
-                    expected: None,
-                }];
-            }
-            Ok(text) => {
-                let checked = ui::check(&text);
-                self.warnings = checked
-                    .issues
-                    .iter()
-                    .filter(|i| i.severity == ui::Severity::Warning)
-                    .cloned()
-                    .collect();
-                self.errors = checked.errors().cloned().collect();
-                if let Some(d) = checked.definition {
-                    self.definition = d;
-                    self.source = "file";
-                }
-            }
-        }
+    fn reload(&mut self) {
+        self.stamp = script::stamp(&self.path);
+        let plugins = script::read_plugins(&self.path);
+        self.script = Rc::new(Script::load(&plugins, Some(&self.script)));
+        script::install(self.script.clone());
+        self.report();
+    }
+
+    fn report(&mut self) {
+        self.problems = self.script.problems();
+        self.errors = self
+            .problems
+            .iter()
+            .map(|p| Issue {
+                severity: ui::Severity::Error,
+                pointer: String::new(),
+                message: p.to_string(),
+                expected: None,
+            })
+            .collect();
         if self.write_status {
             self.write_status_file();
         }
     }
 
-    /// Where this definition's load status is written.
+    /// Where the plugins' status is written.
     pub fn status_path(&self) -> PathBuf {
         status_path_for(&self.path)
     }
@@ -129,9 +124,12 @@ impl DefinitionStore {
         json!({
             "status": if self.errors.is_empty() { "ok" } else { "error" },
             "path": self.path.display().to_string(),
-            "in_use": self.source,
-            "errors": self.errors,
-            "warnings": self.warnings,
+            "running": self.script.running(),
+            "errors": self
+                .problems
+                .iter()
+                .map(|p| json!({"plugin": p.plugin, "part": p.what, "message": p.message}))
+                .collect::<Vec<_>>(),
             "updated_at_unix_ms": SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
@@ -155,16 +153,56 @@ impl DefinitionStore {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::status_path_for;
+    use super::{DefinitionStore, status_path_for};
 
     #[test]
-    fn the_status_file_is_named_after_the_definition() {
+    fn the_plugins_load_reload_and_report() {
+        let dir = std::env::temp_dir().join(format!("babysit-app-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = DefinitionStore::load(dir.clone(), false);
+        assert!(store.script.running().is_empty() && store.errors.is_empty());
+        assert!(!store.poll());
+
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write("a.luau", "local ui = require('babysit/ui')");
+        write("b.luau", "");
+        assert!(store.poll());
+        assert_eq!(store.script.running(), ["a.luau", "b.luau"]);
+        assert_eq!(store.errors, []);
+
+        // One that does not load is reported; its last good version stays.
+        write("a.luau", "local ui = = 1");
+        assert!(store.poll());
+        assert!(store.errors[0].message.contains("a.luau"));
+        assert_eq!(store.script.running(), ["a.luau", "b.luau"]);
+
+        // So is a part that fails as it draws, once.
+        write(
+            "a.luau",
+            "require('babysit/ui').replace('ToolRow', function() error('boom') end)",
+        );
+        assert!(store.poll());
+        assert_eq!(store.errors, []);
+        let null = std::rc::Rc::new(serde_json::Value::Null);
+        store.script.draw("ToolRow", "k", &null, &null);
+        assert!(store.poll());
+        assert!(store.errors.iter().any(|e| e.message.contains("boom")));
+        assert!(!store.poll());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(store.poll());
+        assert!(store.script.running().is_empty() && store.errors.is_empty());
+    }
+
+    #[test]
+    fn the_status_file_is_named_after_the_plugins() {
         assert_eq!(
-            status_path_for(Path::new("/home/u/.config/babysit-app/ui.json")),
-            PathBuf::from("/home/u/.config/babysit-app/ui.status.json")
+            status_path_for(Path::new("/home/u/.config/babysit-app/plugins")),
+            PathBuf::from("/home/u/.config/babysit-app/plugins.status.json")
         );
         assert_eq!(
-            status_path_for(Path::new("/tmp/other.json")),
+            status_path_for(Path::new("/tmp/other.luau")),
             PathBuf::from("/tmp/other.status.json")
         );
         assert_eq!(

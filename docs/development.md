@@ -20,8 +20,8 @@ cargo run --release -p babysit-app -- --host ts://yusuke-t4-3 --session 084946d1
 filter, collapsed hosts, collapsibles toggled per session and the session opened last, which reopens at the
 next start unless `--session` is given; `window.json` for the window's
 position and size and the sidebar's width; `settings.json` for what babysit > Settings… (⌘,) changes: the
-text size (⌘+ / ⌘-) and the fonts; `ui.json` for a custom UI
-definition; `store/` for what the app keeps between runs: the session
+text size (⌘+ / ⌘-) and the fonts; `plugins/` for your own UI
+components; `store/` for what the app keeps between runs: the session
 list, prompts not sent yet, the dialogs' state and the transcripts of
 the sessions opened last (at most 20 sessions and 200 MB, in
 `store/mirrors/`), see [architecture.md](architecture.md), The store and

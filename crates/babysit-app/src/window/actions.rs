@@ -297,6 +297,23 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let ActionProp::Handler(id) = prop {
+            let mut input = self.input_values(cx);
+            if let Some(item) = item {
+                input = self.item_input_values(input, item, cx);
+            }
+            let arg = drag
+                .cloned()
+                .unwrap_or_else(|| default_input.map_or(Value::Null, |id| input[id].clone()));
+            let script = babysit_app_core::ui::script::current();
+            let acts = script.press(*id, &self.data, input, &arg);
+            // Its state may have changed.
+            cx.notify();
+            for action in &acts.actions {
+                self.run_action(action, None, item, window, cx);
+            }
+            return;
+        }
         let Some(spec) = prop.spec() else {
             let reason = prop.invalid_reason().unwrap_or_default();
             return self.set_local_notice(reason, cx);

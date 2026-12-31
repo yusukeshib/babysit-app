@@ -28,7 +28,8 @@ use crate::transport::{
     SessionStatus, SharedTransport, Transport, parse_list,
 };
 use crate::ui::action::{self as ui_action, Resolved};
-use crate::ui::path::{self, Scope};
+use crate::ui::path::Scope;
+use crate::ui::script::Script;
 use crate::ui::{ActionProp, Definition, Node, NodeKind};
 use crate::update::Update;
 
@@ -1043,18 +1044,22 @@ fn find_node<'a>(n: &'a Node, id: &str) -> Option<&'a Node> {
     n.children.iter().find_map(|c| find_node(c, id))
 }
 
-/// A node of the built-in definition (layout or templates).
-fn builtin_node(id: &str) -> Node {
-    let def = builtin();
-    find_node(&def.layout, id)
-        .or_else(|| def.templates.iter().find_map(|t| find_node(&t.layout, id)))
-        .cloned()
-        .unwrap_or_else(|| panic!("no node {id}"))
+/// The built-in window (`App`) drawn with `data`.
+fn window(data: &Value) -> Rc<Node> {
+    thread_local! {
+        static SCRIPT: Script = Script::builtin();
+    }
+    SCRIPT.with(|script| {
+        let drawn = script.draw("App", "app", &Rc::new(Value::Null), &Rc::new(data.clone()));
+        assert_eq!(script.problems(), []);
+        drawn.expect("the built-in window draws")
+    })
 }
 
 /// Evaluates a `disabled` condition of the built-in layout against `data`.
 fn disabled(data: &Value, id: &str) -> bool {
-    let node = builtin_node(id);
+    let window = window(data);
+    let node = find_node(&window, id).unwrap_or_else(|| panic!("no node {id}"));
     let scope = Scope::new(data);
     match &node.kind {
         NodeKind::Textarea(p) => p.is_disabled(scope),
@@ -1064,7 +1069,8 @@ fn disabled(data: &Value, id: &str) -> bool {
 }
 
 /// A node of the built-in layout is shown with `data`: its `visible`
-/// condition and its ancestors' hold, and none of them is `hidden`.
+/// condition and its ancestors' hold, and none of them is `hidden`. One not
+/// in the tree is not shown.
 fn shown(data: &Value, id: &str) -> bool {
     fn walk(n: &Node, id: &str, scope: Scope<'_>) -> Option<bool> {
         let visible = n.shown_in(scope);
@@ -1074,7 +1080,7 @@ fn shown(data: &Value, id: &str) -> bool {
         let found = n.children.iter().find_map(|c| walk(c, id, scope))?;
         Some(visible && found)
     }
-    walk(&builtin().layout, id, Scope::new(data)).unwrap_or_else(|| panic!("no node {id}"))
+    walk(&window(data), id, Scope::new(data)).unwrap_or(false)
 }
 
 /// The composer of a deck session shows while it runs (disabled while not
@@ -1562,15 +1568,6 @@ fn dialog_request(id: &str, method: &str, extra: Value) -> Update {
     line(v)
 }
 
-/// The action of the built-in button (or textarea `submit`) `id`.
-fn builtin_action(id: &str) -> ActionProp {
-    match builtin_node(id).kind {
-        NodeKind::Button(b) => b.action,
-        NodeKind::Textarea(t) => t.submit.unwrap(),
-        other => panic!("{id} is {other:?}"),
-    }
-}
-
 /// The built-in dialog template answers each method with the response
 /// pi's RPC documents, with the request's id (not an id of ours); the
 /// dialog then shows how it was answered, and its controls go.
@@ -1606,32 +1603,39 @@ fn the_default_dialog_answers_each_method() {
     assert_eq!(dialog_item(&d, "e1")["is_text"], true);
     assert_eq!(dialog_item(&d, "c1")["is_text"], false);
     // Its controls show while it is pending in a connected session.
-    let pending = builtin_node("ext-pending").visible.unwrap();
-    let disabled = match builtin_node("ext-confirm").kind {
-        NodeKind::Button(b) => b.disabled.unwrap(),
+    let script = Script::builtin();
+    let draw = |d: &Value, id: &str| {
+        let item = Rc::new(dialog_item(d, id));
+        let d = Rc::new(d.clone());
+        script.draw("DialogRow", id, &item, &d).unwrap()
+    };
+    let confirm = draw(&d, "c1");
+    match &find_node(&confirm, "ext-confirm").unwrap().kind {
+        NodeKind::Button(b) => assert!(!b.is_disabled(Scope::new(&d))),
         _ => unreachable!(),
-    };
-    let scope = Scope::new(&d).with_item(&item);
-    assert!(path::condition(&pending, scope));
-    assert!(!path::condition(&disabled, scope));
+    }
 
-    let answer = |button: &str, id: &str, input: Value, item: Option<Value>| {
+    let answer = |button: &str, id: &str, input: Value| {
         let d = deck.data();
-        let item = item.unwrap_or_else(|| dialog_item(&d, id));
-        run_builtin_with(&deck, &builtin_action(button), &d, &input, &item).unwrap();
+        let node = draw(&d, id);
+        let action = match &find_node(&node, button).unwrap().kind {
+            NodeKind::Button(b) => b.action.clone(),
+            NodeKind::Textarea(t) => t.submit.clone().unwrap(),
+            other => panic!("{button} is {other:?}"),
+        };
+        let ActionProp::Handler(handler) = action else {
+            panic!("{button}: {action:?}");
+        };
+        let acts = script.press(handler, &Rc::new(d.clone()), input.clone(), &Value::Null);
+        assert_eq!(acts.actions.len(), 1, "{button}");
+        run_builtin_with(&deck, &acts.actions[0], &d, &input, &dialog_item(&d, id)).unwrap();
     };
-    answer("ext-confirm", "c1", json!({}), None);
-    answer("ext-deny", "c2", json!({}), None);
-    // A choice runs with the `for_each` element as its item.
-    answer(
-        "ext-choice-button",
-        "s1",
-        json!({}),
-        Some(item["choices"][1].clone()),
-    );
-    answer("ext-submit", "i1", json!({"ext-text": "Ada"}), None);
-    answer("ext-text", "e1", json!({"ext-text": "a\nb\nc"}), None);
-    answer("ext-cancel", "x1", json!({}), None);
+    answer("ext-confirm", "c1", json!({}));
+    answer("ext-deny", "c2", json!({}));
+    answer("ext-choice-2", "s1", json!({}));
+    answer("ext-submit", "i1", json!({"ext-text": "Ada"}));
+    answer("ext-text", "e1", json!({"ext-text": "a\nb\nc"}));
+    answer("ext-cancel", "x1", json!({}));
     deck.wait("the responses", |f| {
         writes_of(f, "extension_ui_response").len() == 6
     });
@@ -1672,10 +1676,7 @@ fn the_default_dialog_answers_each_method() {
             (json!(false), json!("cancelled")),
         ]
     );
-    assert!(!path::condition(
-        &pending,
-        Scope::new(&d).with_item(&dialog_item(&d, "s1"))
-    ));
+    assert!(find_node(&draw(&d, "s1"), "ext-pending").is_none());
     assert_eq!(d["session"]["needs_attention"], false);
     assert_eq!(row(&d, "local", "s1")["needs_attention"], false);
 
@@ -2362,7 +2363,7 @@ fn prompts_go_through_the_outbox_connected_or_not() {
     let item = &d["session"]["outbox"][0];
     assert_eq!(item["text"], "hello");
     assert_eq!(item["can_cancel"], false);
-    assert!(shown(&d, "outbox-state"));
+    assert!(shown(&d, "outbox-entry-0-outbox-state"));
     deck.inject(vec![
         Update::Synced,
         line(json!({"type": "response", "id": id, "command": "prompt", "success": true})),
@@ -6269,8 +6270,8 @@ fn switching_back_starts_over_when_the_kept_transcript_cannot_resume() {
     }
 }
 
-/// Every node id of the built-in layout (not the templates).
-fn layout_ids() -> Vec<String> {
+/// Every node id of the built-in window drawn with `data`.
+fn window_ids(data: &Value) -> Vec<String> {
     fn walk(n: &Node, out: &mut Vec<String>) {
         out.push(n.id.clone());
         for c in &n.children {
@@ -6278,7 +6279,7 @@ fn layout_ids() -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(&builtin().layout, &mut out);
+    walk(&window(data), &mut out);
     out
 }
 
@@ -6409,7 +6410,13 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
     assert_eq!(unkeyed(&controlled), unkeyed(&read_only));
 
     // Only the composer's nodes and the note's differ.
-    let differ: Vec<String> = layout_ids()
+    let mut ids = window_ids(&controlled);
+    for id in window_ids(&read_only) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let differ: Vec<String> = ids
         .into_iter()
         .filter(|id| shown(&controlled, id) != shown(&read_only, id))
         .collect();
@@ -6420,8 +6427,6 @@ fn a_read_only_session_has_the_data_of_a_deck_session() {
             "composer",
             "input",
             "read-only-note",
-            "read-only-kind",
-            "pi-read-only-slot",
             "pi-read-only",
         ]
     );
