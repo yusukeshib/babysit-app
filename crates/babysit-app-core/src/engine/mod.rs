@@ -584,6 +584,8 @@ impl Engine {
             if let Some(r) = self.refusal(kind, Some(&target)) {
                 return self.refuse(reply, r);
             }
+            // A client displays it beside the shown one.
+            return self.run_action(action, actor, Some(&target), reply);
         }
         // An action on a session that is not shown runs against that
         // session's connection (made in the background if need be), with
@@ -761,8 +763,8 @@ impl Engine {
                 *f = Filter::default();
                 Ok(())
             }),
-            Action::SetView { view, .. } => self.set_view(view),
-            Action::LoadEarlier { .. } => return self.load_earlier(reply),
+            Action::SetView { view, .. } => self.set_view(&on(target), view),
+            Action::LoadEarlier { .. } => return self.load_earlier(&on(target), reply),
             Action::GoBack { .. } => {
                 self.go(history::Step::Back);
                 Ok(())

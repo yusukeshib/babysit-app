@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use super::data::RowId;
 use super::handle::ClientId;
+use super::open::OpenSession;
 use super::{Actor, Engine, Event, Op, Reply, SessionHeader, patch};
 use crate::filter::Filter;
 use crate::host_labels::HostLabels;
@@ -65,6 +66,9 @@ pub(super) struct Publishing {
 /// The data model as published with the optional fields in `uses`.
 struct View {
     uses: DataUses,
+    /// The session its keys that speak of one session speak of (`None`:
+    /// the shown one).
+    session: Option<SessionRef>,
     value: Value,
     /// What `value` was built from (see [`Engine::changes`]).
     cache: PublishCache,
@@ -74,6 +78,7 @@ impl View {
     fn new(uses: DataUses, value: Value) -> Self {
         Self {
             uses,
+            session: None,
             value,
             cache: PublishCache::default(),
         }
@@ -88,9 +93,10 @@ pub(super) struct Subscriber {
     uses: DataUses,
     tx: mpsc::UnboundedSender<Event>,
     /// The session it names (shown or not), and what it got last:
-    /// its `$` speaks of that session (see [`Engine::data_for`]), built
-    /// whole for it each revision.
-    session: Option<(SessionRef, Value)>,
+    /// its `$` speaks of that session (see [`Engine::data_for`]).
+    session: Option<SessionRef>,
+    /// What it got last, when it names a session.
+    view: Option<View>,
 }
 
 impl Publishing {
@@ -128,6 +134,13 @@ impl Publishing {
     #[cfg(test)]
     pub(super) fn published(&self, uses: DataUses) -> Option<&Value> {
         self.views.iter().find(|v| v.uses == uses).map(|v| &v.value)
+    }
+
+    /// Whether a subscription that has not ended names `session`.
+    pub(super) fn names(&self, session: &SessionRef) -> bool {
+        self.subscribers
+            .iter()
+            .any(|s| !s.tx.is_closed() && s.session.as_ref() == Some(session))
     }
 
     fn view(&self, uses: DataUses) -> Option<usize> {
@@ -231,7 +244,7 @@ impl Engine {
             .subscribers
             .iter()
             .filter(|s| s.tx.is_closed())
-            .filter_map(|s| s.session.as_ref().map(|(r, _)| r.clone()))
+            .filter_map(|s| s.session.clone())
             .collect();
         for s in &gone {
             self.hold_connection(s, false);
@@ -284,35 +297,42 @@ impl Engine {
             }
         }
         self.publishing.views = views;
+        let header = self.header();
         // And the header against the `$` it comes with.
         #[cfg(test)]
         assert_eq!(
-            self.header(),
+            header,
             header_of(&self.data(), &self.list.sessions),
             "session header"
         );
-        // The header can change alone: `listed` is not in `$`.
-        let header = self.header();
-        // Those naming a session: their `$` built for it.
-        let mut named: Vec<Option<Value>> = Vec::new();
+        // Those naming a session: their `$` speaks of it. The changes, and
+        // the header, for each such subscriber.
+        let mut named: Vec<Option<(Vec<Op>, SessionHeader)>> = Vec::new();
         for i in 0..self.publishing.subscribers.len() {
-            let s = &self.publishing.subscribers[i];
-            let Some((r, _)) = &s.session else {
-                named.push(None);
-                continue;
-            };
-            let (r, uses) = (r.clone(), self.client_uses(s.client));
-            named.push(Some(self.data_for(uses, Some(&r))));
+            let s = &mut self.publishing.subscribers[i];
+            let (client, mut view) = (s.client, s.view.take());
+            let uses = self.client_uses(client);
+            named.push(view.as_mut().map(|view| {
+                let header = self.header_of(self.viewed_conn(view.session.as_ref()));
+                if view.uses == uses {
+                    return (self.changes(view), header);
+                }
+                // Its client reads other fields now.
+                let value = self.data_for(uses, view.session.as_ref());
+                let ops = patch::diff(&view.value, &value);
+                let session = view.session.take();
+                *view = View::new(uses, value);
+                view.session = session;
+                (ops, header)
+            }));
+            #[cfg(test)]
+            if let Some(view) = &view {
+                let full = self.data_for(uses, view.session.as_ref());
+                assert_eq!(view.value, full, "published data model of a session");
+            }
+            self.publishing.subscribers[i].view = view;
         }
-        let named_changed = self
-            .publishing
-            .subscribers
-            .iter()
-            .zip(&named)
-            .any(|(s, full)| match (&s.session, full) {
-                (Some((_, last)), Some(full)) => last != full,
-                _ => false,
-            });
+        let named_changed = named.iter().flatten().any(|(ops, _)| !ops.is_empty());
         if switched.is_empty()
             && ops.iter().all(Vec::is_empty)
             && header == self.publishing.header
@@ -330,9 +350,7 @@ impl Engine {
         let mut subscribers = std::mem::take(&mut p.subscribers);
         let mut named = named.into_iter();
         subscribers.retain_mut(|s| {
-            if let (Some(full), Some((_, last))) = (named.next().flatten(), s.session.as_mut()) {
-                let ops = patch::diff(last, &full);
-                *last = full;
+            if let Some((ops, header)) = named.next().flatten() {
                 s.uses = self.client_uses(s.client);
                 return s
                     .tx
@@ -381,6 +399,18 @@ impl Engine {
     ) {
         self.publish();
         let uses = self.client_uses(client);
+        // Registered first: what a client can do with a session it names
+        // (`$.actions`) follows from its subscription.
+        self.publishing.subscribers.push(Subscriber {
+            client,
+            uses,
+            tx,
+            session: session.clone(),
+            view: None,
+        });
+        if let Some(s) = &session {
+            self.hold_connection(s, true);
+        }
         let data = match (&session, self.publishing.view(uses)) {
             (Some(s), _) => {
                 let s = s.clone();
@@ -398,23 +428,23 @@ impl Engine {
             let data = self.data_with(uses);
             self.publishing.views.push(View::new(uses, data));
         }
-        let session = session.map(|s| (s, data.clone()));
+        let view = session.as_ref().map(|s| View {
+            session: Some(s.clone()),
+            ..View::new(uses, data.clone())
+        });
         let snapshot = Event::Snapshot {
             rev: self.publishing.rev,
             data,
-            header: self.header(),
+            header: self.header_of(self.viewed_conn(session.as_ref())),
             actors: self.publishing.actors.clone(),
         };
-        if tx.unbounded_send(snapshot).is_ok() {
-            if let Some((s, _)) = &session {
-                self.hold_connection(s, true);
+        let s = self.publishing.subscribers.last_mut().expect("just added");
+        s.view = view;
+        if s.tx.unbounded_send(snapshot).is_err() {
+            self.publishing.subscribers.pop();
+            if let Some(s) = &session {
+                self.hold_connection(s, false);
             }
-            self.publishing.subscribers.push(Subscriber {
-                client,
-                uses,
-                tx,
-                session,
-            });
         }
     }
 
@@ -479,6 +509,7 @@ impl Engine {
     /// The other keys are small and are built and compared every time.
     fn changes(&self, view: &mut View) -> Vec<Op> {
         let uses = view.uses;
+        let open = self.viewed_conn(view.session.as_ref());
         let cache = &mut view.cache;
         let Value::Object(top) = &mut view.value else {
             unreachable!("the data model is an object")
@@ -513,13 +544,10 @@ impl Engine {
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),
         };
-        let log = (
-            self.log_revision(),
-            super::data::replaying(self.shown_conn()),
-        );
+        let log = (Self::log_revision(open), super::data::replaying(open));
         let children = (
             self.list.list_rev,
-            self.shown.clone(),
+            open.map(|o| o.session.clone()),
             self.clock,
             self.list.host_labels.clone(),
         );
@@ -529,7 +557,7 @@ impl Engine {
         for (key, old) in top.iter_mut() {
             match key.as_str() {
                 "current" => {
-                    self.current_changes(old, &mut cache.rows, uses, &mut ops);
+                    self.current_changes(open, old, &mut cache.rows, uses, &mut ops);
                     continue;
                 }
                 "sessions" | "all_sessions" if cache.sidebar.as_ref() == Some(&sidebar) => continue,
@@ -538,7 +566,7 @@ impl Engine {
                 "children" if cache.children.as_ref() == Some(&children) => continue,
                 _ => {}
             }
-            let new = self.key_value(key, &mut shown, uses);
+            let new = self.key_value(key, open, &mut shown, uses);
             patch::diff_at(&format!("/{key}"), old, &new, &mut ops);
             *old = new;
         }
@@ -554,13 +582,13 @@ impl Engine {
     /// builds only the rows whose ids differ from `ids`.
     fn current_changes(
         &self,
+        open: Option<&OpenSession>,
         old: &mut Value,
         ids: &mut Vec<Option<RowId>>,
         uses: DataUses,
         ops: &mut Vec<Op>,
     ) {
-        let (Value::Object(old), Value::Object(new)) = (old, self.current_meta(self.shown_conn()))
-        else {
+        let (Value::Object(old), Value::Object(new)) = (old, self.current_meta(open)) else {
             unreachable!("`current` is an object")
         };
         let gone: Vec<String> = old
@@ -575,7 +603,6 @@ impl Engine {
                     .get_mut("items")
                     .and_then(Value::as_array_mut)
                     .expect("`current.items` is a list");
-                let open = self.shown_conn();
                 let new_ids = super::data::row_ids(open, self.list.quiet_shown);
                 ops.extend(patch::splice_rows(&path, rows, ids, &new_ids, |i| {
                     super::data::row_value(open, new_ids[i], i, uses)

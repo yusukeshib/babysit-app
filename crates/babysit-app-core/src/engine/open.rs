@@ -1819,12 +1819,12 @@ impl Engine {
     /// session's) and rebuilds the transcript with it: the shown
     /// session's (scrolling up is the display's).
     /// The reply comes when it is shown (or failed, or not possible).
-    pub(super) fn load_earlier(&mut self, reply: Reply) {
-        let (Some(transport), Some(open)) = (self.transport.clone(), self.shown_conn()) else {
+    pub(super) fn load_earlier(&mut self, session: &SessionRef, reply: Reply) {
+        let (Some(transport), Some(open)) = (self.transport.clone(), self.conn(session)) else {
             return self.done(reply, Ok(json!({})));
         };
         if open.process().is_some() {
-            return self.load_earlier_log(reply);
+            return self.load_earlier_log(session, reply);
         }
         let (Some(until), None) = (
             open.replay().and_then(|r| r.from),
@@ -1835,6 +1835,7 @@ impl Engine {
         if open.conn.catch_up.is_some() {
             return self.done(reply, Ok(json!({})));
         }
+        let target = session;
         let session = open.session.clone();
         // Only the records a transcript omits are left out, as its live
         // lines leave them out.
@@ -1872,7 +1873,7 @@ impl Engine {
             };
             e.done(reply, result);
         });
-        if let Some(replay) = self.shown_conn_mut().and_then(OpenSession::replay_mut) {
+        if let Some(replay) = self.conn_mut(target).and_then(OpenSession::replay_mut) {
             replay.loading = Some((task, slot));
         }
         self.mark();
@@ -1883,8 +1884,8 @@ impl Engine {
     /// they are (`$.log.prepended`). Nothing while the log holds all it can
     /// keep ([`LogBuffer::kept_all`]). The reply comes when they are shown
     /// (or failed, or not possible).
-    fn load_earlier_log(&mut self, reply: Reply) {
-        let (Some(transport), Some(open)) = (self.transport.clone(), self.shown_conn()) else {
+    fn load_earlier_log(&mut self, session: &SessionRef, reply: Reply) {
+        let (Some(transport), Some(open)) = (self.transport.clone(), self.conn(session)) else {
             return self.done(reply, Ok(json!({})));
         };
         let Some(p) = open.process() else {
@@ -1898,6 +1899,7 @@ impl Engine {
         ) else {
             return self.done(reply, Ok(json!({})));
         };
+        let target = session;
         let session = open.session.clone();
         let from = until.saturating_sub(LOG_STEP_BYTES);
         let task = self.spawn_task(|weak| async move {
@@ -1944,7 +1946,7 @@ impl Engine {
             };
             e.done(reply, result);
         });
-        if let Some(p) = self.shown_conn_mut().and_then(OpenSession::process_mut) {
+        if let Some(p) = self.conn_mut(target).and_then(OpenSession::process_mut) {
             p.log_loading = Some(task);
         }
         self.mark();
@@ -2527,8 +2529,8 @@ impl Engine {
     /// only; the Screen view polls screenshots while shown. The process
     /// view chosen is the one every process opens with from then on
     /// (`process_view` in `state.json`).
-    pub(super) fn set_view(&mut self, view: View) -> Result<(), String> {
-        let Some(open) = self.shown_conn_mut() else {
+    pub(super) fn set_view(&mut self, session: &SessionRef, view: View) -> Result<(), String> {
+        let Some(open) = self.conn_mut(session) else {
             return self.fail("set_view: no session is open");
         };
         let kind = open.conn.kind();
@@ -2547,7 +2549,7 @@ impl Engine {
                 return self.fail(format!("set_view: no `{v}` view for {kind} sessions"));
             }
         };
-        if self.list.process_view != chosen {
+        if self.is_shown(session) && self.list.process_view != chosen {
             self.list.process_view = chosen;
             self.save_state();
         }
@@ -2555,14 +2557,21 @@ impl Engine {
         Ok(())
     }
 
-    /// Polls screenshots while the open process (one with a driver) shows
-    /// its Screen view, and stops otherwise. Only the shown session's: the
-    /// display's.
+    /// Polls screenshots of each process a client displays (one with a
+    /// driver) in its Screen view, and stops the others.
     pub(super) fn sync_screen_poller(&mut self) {
-        let Some(open) = self.shown.as_ref().and_then(|s| self.conns.get_mut(s)) else {
+        for session in self.conn_refs() {
+            self.sync_poller_of(&session);
+        }
+    }
+
+    fn sync_poller_of(&mut self, session: &SessionRef) {
+        let displayed = self.is_displayed(session);
+        let Some(open) = self.conns.get_mut(session) else {
             return;
         };
         let has_driver = open.driver.is_some();
+        let target = session;
         let session = open.session.clone();
         let Body::Process(p) = &mut open.body else {
             return;
@@ -2570,7 +2579,7 @@ impl Engine {
         let Some(transport) = self.transport.clone().filter(|_| has_driver) else {
             return;
         };
-        if p.view != ProcessView::Screen {
+        if !displayed || p.view != ProcessView::Screen {
             p.poller = None;
             return;
         }
@@ -2619,7 +2628,7 @@ impl Engine {
                 Timer::after(delay).await;
             }
         });
-        if let Some(p) = self.shown_conn_mut().and_then(OpenSession::process_mut) {
+        if let Some(p) = self.conn_mut(target).and_then(OpenSession::process_mut) {
             p.poller = Some(poller);
         }
     }

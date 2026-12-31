@@ -4189,7 +4189,8 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
     });
     assert_eq!(deck.data()["log"]["count"], 2);
     step(&deck, &mut rx, &mut client, |e| {
-        e.set_view(View::Screen).unwrap()
+        let s = e.shown.clone().unwrap();
+        e.set_view(&s, View::Screen).unwrap()
     });
     let screenshot = parse_screenshot(
         br#"{"cols":4,"rows":1,"screen_seq":1,"cells":[{"char":"$","col":0,"row":0}]}"#,
@@ -4207,7 +4208,8 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
         }
     });
     step(&deck, &mut rx, &mut client, |e| {
-        e.set_view(View::Log).unwrap()
+        let s = e.shown.clone().unwrap();
+        e.set_view(&s, View::Log).unwrap()
     });
     step(&deck, &mut rx, &mut client, |e| {
         e.apply_shown(vec![Update::State(ConnState::Exited(SessionStatus {
@@ -10729,6 +10731,52 @@ fn idle_background_connections_go() {
     deck.inject(vec![line(json!({"type": "agent_start"}))]);
     wait_for("the idle connection to go", || deck.background().is_empty());
     assert_eq!(deck.data()["session"]["id"], "s1");
+}
+
+/// A subscription naming a session is a display of its own beside the
+/// shown one: patches, its header, and the actions of a display.
+#[test]
+fn a_named_subscription_displays_its_session() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let view = |host: &str, id: &str, view: &str| json!({"name": "set_view", "host": host, "id": id, "view": view});
+    // Not displayed: refused.
+    deck.data_of("local", "s2").unwrap();
+    assert!(deck.act(view("local", "s2", "transcript")).is_err());
+    let mut rx = deck.h.subscribe_to(Some(SessionRef::new("local", "s2")));
+    let Some(Event::Snapshot {
+        mut data, header, ..
+    }) = futures::executor::block_on(futures::StreamExt::next(&mut rx))
+    else {
+        panic!("a snapshot first")
+    };
+    assert_eq!(header.session, Some(SessionRef::new("local", "s2")));
+    assert_eq!(data["session"]["id"], "s2");
+    assert_ne!(data["actions"]["set_view"]["enabled"], false);
+    deck.act(view("local", "s2", "transcript")).unwrap();
+    // Every line comes as a patch of its rows.
+    deck.inject_to(
+        "local",
+        "s2",
+        vec![line(json!({"type": "message_end", "message":
+            {"role": "user", "content": "only in s2"}}))],
+    );
+    wait_for("the row", || {
+        while let Ok(e) = rx.try_recv() {
+            let Event::Patch { ops, header, .. } = e else {
+                panic!("one snapshot")
+            };
+            assert_eq!(header.session, Some(SessionRef::new("local", "s2")));
+            for op in &ops {
+                patch::apply(&mut data, op).unwrap();
+            }
+        }
+        data["current"]["items"].to_string().contains("only in s2")
+    });
+    let shown = deck.data();
+    assert_eq!(shown["session"]["id"], "s1");
+    assert!(!shown.to_string().contains("only in s2"));
 }
 
 /// At most `MAX_BACKGROUND` background connections: the least recently

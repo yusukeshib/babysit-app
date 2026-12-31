@@ -500,7 +500,11 @@ impl Engine {
                 (!self.outbox.has_entries(&open.session))
                     .then(|| Refusal::quiet("cancel_outbox: the outbox is empty"))
             }),
-            K::SetView | K::LoadEarlier => self.not_shown(target).or_else(|| no_session(open)),
+            // Also for a session a client displays beside the shown one.
+            K::SetView | K::LoadEarlier => match target {
+                Some(t) if self.is_displayed(t) => no_session(open),
+                _ => self.not_shown(target).or_else(|| no_session(open)),
+            },
             K::GoBack => self
                 .not_shown(target)
                 .or_else(|| no_session(open))
