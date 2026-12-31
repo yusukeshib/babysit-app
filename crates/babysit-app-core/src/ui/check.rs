@@ -2913,6 +2913,7 @@ mod tests {
             min: 200.,
             max: Some(480.),
             leave: None,
+            edge: Default::default(),
         };
         assert_eq!(r.clamp(100., 1000.), 200.);
         assert_eq!(r.clamp(300., 1000.), 300.);
@@ -2923,6 +2924,7 @@ mod tests {
             min: 200.,
             max: None,
             leave: Some(400.),
+            edge: Default::default(),
         };
         assert_eq!(r.clamp(900., 1600.), 900.);
         assert_eq!(r.clamp(900., 1000.), 600.);

@@ -61,7 +61,9 @@ use babysit_app_core::engine::{
 };
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{AppSettings, UiData, ViewData, ViewNotice};
-use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Node, Resizable};
+use babysit_app_core::ui::{
+    ActionProp, ActionSpec, Definition, Issue, Node, Resizable, ResizeEdge,
+};
 use futures::StreamExt as _;
 use gpui_kit::component::input::{Enter, TextareaState};
 use gpui_kit::*;
@@ -246,7 +248,7 @@ const NARROW_WIDTH: f32 = 600.;
 /// How long the window's bounds stay unchanged before they are saved.
 const SAVE_BOUNDS_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// A drag on the right edge of a `resizable` container.
+/// A drag on the edge of a `resizable` container.
 struct Resize {
     /// Its node id.
     id: String,
@@ -950,8 +952,6 @@ impl WindowView {
         }
     }
 
-    /// The pointer went down at `x` on the right edge of the resizable
-    /// container `id`, which is `width` wide.
     /// The session column was drawn `width` wide: `$.view.narrow`
     /// follows it, redrawing when it changes.
     pub fn measure_main(&mut self, width: f32, cx: &mut Context<Self>) {
@@ -963,6 +963,8 @@ impl WindowView {
         }
     }
 
+    /// The pointer went down at `x` on the edge of the resizable container
+    /// `id`, which is `width` wide.
     pub fn press_resize_edge(&mut self, id: String, x: Pixels, width: f32) {
         self.resizing = Some(Resize {
             id,
@@ -985,7 +987,12 @@ impl WindowView {
         let Some(r) = self.resizing.as_mut().filter(|r| r.id == id) else {
             return;
         };
-        let width = limits.clamp(r.start + f32::from(x - r.down_x), window_width);
+        let moved = f32::from(x - r.down_x);
+        let wider = match limits.edge {
+            ResizeEdge::Left => -moved,
+            ResizeEdge::Right => moved,
+        };
+        let width = limits.clamp(r.start + wider, window_width);
         if self.widths.get(id) != Some(&width) {
             r.changed = true;
             Rc::make_mut(&mut self.widths).insert(id.to_owned(), width);

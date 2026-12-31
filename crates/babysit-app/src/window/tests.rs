@@ -6407,3 +6407,47 @@ fn a_font_is_chosen_with_one_click(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// A plugin alone puts the session list on the right; its left edge is
+/// dragged then, and dragging it left makes it wider.
+#[gpui_kit::test]
+fn a_plugin_moves_the_list_to_the_right(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let definition = ui_of(
+        r#"
+        ui.replace("Sidebar", function(props, ctx, original)
+          local list = original()
+          list.separator = { "left" }
+          list.resizable = { min = 200, leave = 400, edge = "left" }
+          return list
+        end)
+        ui.replace("App", function()
+          return row { id = "root", grow = true, children = {
+            component("Main"), component("Sidebar"), component("Toasts"), component("Sheets"),
+          } }
+        end)
+        "#,
+    );
+    let (view, cx) = bare_window(cx, Some(definition));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(800.)));
+    redraw(cx, &view);
+    let bounds = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|window, _| find(window, &[], &id.to_owned().into()).expect(id).bounds())
+    };
+    let main = bounds(cx, "main");
+    let list = bounds(cx, "sidebar");
+    assert_eq!(main.right(), list.left());
+    assert_eq!(f32::from(list.right()), 1200.);
+    let edge = gpui_kit::point(list.left() + gpui_kit::px(1.), list.center().y);
+    let to = gpui_kit::point(edge.x - gpui_kit::px(60.), edge.y);
+    cx.simulate_mouse_down(edge, gpui_kit::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, Some(gpui_kit::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_move(to, Some(gpui_kit::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(to, gpui_kit::MouseButton::Left, Modifiers::default());
+    redraw(cx, &view);
+    let wider = bounds(cx, "sidebar");
+    assert_eq!(
+        f32::from(wider.size.width),
+        f32::from(list.size.width) + 60.
+    );
+}

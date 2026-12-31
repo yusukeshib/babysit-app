@@ -404,6 +404,24 @@ pub struct Resizable {
     /// wider than the window less this (but never under `min`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leave: Option<Px>,
+    /// The edge that is dragged: the one towards the rest of the window
+    /// (`left` for a container on the right).
+    #[serde(default, skip_serializing_if = "ResizeEdge::is_right")]
+    pub edge: ResizeEdge,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResizeEdge {
+    Left,
+    #[default]
+    Right,
+}
+
+impl ResizeEdge {
+    fn is_right(&self) -> bool {
+        *self == Self::Right
+    }
 }
 
 impl Resizable {

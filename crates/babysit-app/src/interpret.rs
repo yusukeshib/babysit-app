@@ -13,9 +13,9 @@ use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::script;
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, CollapsibleProps, ContainerProps, Direction, Edge, Justify,
-    MenuButtonProps, Node, NodeKind, PressStyle, Resizable, SelectProps, SheetProps, Surface,
-    Symbol, Template, TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps, markdown,
-    select_template,
+    MenuButtonProps, Node, NodeKind, PressStyle, Resizable, ResizeEdge, SelectProps, SheetProps,
+    Surface, Symbol, Template, TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps,
+    markdown, select_template,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
@@ -529,7 +529,7 @@ fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
     d
 }
 
-/// Width of the drag handle on the right edge of a `resizable` container.
+/// Width of the drag handle on the edge of a `resizable` container.
 const RESIZE_HANDLE: f32 = 6.;
 
 /// The value of an edge drag: the node id of the container.
@@ -663,12 +663,15 @@ fn resize_handle(
     let release = move |_: &MouseUpEvent, window: &mut Window, cx: &mut App| {
         let _ = view.update(cx, |v, cx| v.release_resize_edge(window, cx));
     };
-    div()
+    let at_edge = match limits.edge {
+        ResizeEdge::Left => div().left_0(),
+        ResizeEdge::Right => div().right_0(),
+    };
+    at_edge
         .id(env.element_id(&format!("{}-resize-edge", node.id)))
         .absolute()
         .top_0()
         .bottom_0()
-        .right_0()
         .w(px(RESIZE_HANDLE))
         .cursor_col_resize()
         // What is under the edge is not hovered (rows under it do not
