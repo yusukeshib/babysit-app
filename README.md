@@ -9,6 +9,10 @@ because it looks redundant, internal or unknown; presentation may change
 how something reads, never whether it can be seen. See
 [Design](docs/design.md#principles).
 
+The UI is yours to change: every screen is a component in Luau, and
+[plugins](docs/plugins.md) replace, add to or rearrange them while the app
+runs.
+
 babysit itself is generic (it runs and records any command); all
 knowledge of pi and other agents lives in this app.
 
@@ -47,11 +51,11 @@ naming the agent.
   `{rev, actors, value}` each time the value there changes.
 - `wait --path P (--equals JSON | --changed | --truthy) [--timeout 30s]`:
   waits until the value holds and prints `{rev, value}`.
-- `schema [--ui | --data | --actions] [--offline]`: a JSON Schema: of UI
-  definitions (the default), of `$` or of the actions.
+- `schema [--data | --actions] [--offline]`: a JSON Schema: of `$` (the
+  default) or of the actions.
 - `view [--node ID] [--all] [--json]`: what the window shows now, one
   node a line (`button#id "Label" [disabled] -> action(arg=value)`):
-  the UI definition as the window drew it, with the text shown, whether
+  the UI as the window drew it, with the text shown, whether
   each node is disabled, and its actions resolved as a click would run
   them (`[window]` marks one only the window carries out). A list has
   only the rows it drew. `--all` adds the nodes whose `visible` is false.
@@ -124,5 +128,5 @@ people, or JSON with `--json`.
 - [Design](docs/design.md)
 - [Architecture](docs/architecture.md)
 - [Control socket](docs/control.md): the protocol the command line speaks
-- [UI definition](docs/ui-definition.md)
+- [Plugins](docs/plugins.md): the UI in Luau
 - [Development](docs/development.md): tests, iOS builds, releases, updates, GPUI Kit

@@ -562,7 +562,7 @@ pub struct SessionRow<'a> {
     /// destination stays as this machine names it.
     info: Option<String>,
     /// The babysit list row as is. Only when the UI reads it
-    /// (see ui-definition.md).
+    /// (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     raw: Option<&'a Value>,
 }

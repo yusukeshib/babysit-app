@@ -1074,3 +1074,40 @@ fn plugins_choose_colors_icons_and_marks() {
     assert!(theme.light.is_empty());
     assert_eq!(s.problems().len(), 2, "{:?}", s.problems());
 }
+
+/// The examples of docs/plugins.md load, and it names every component.
+#[test]
+fn the_documentation_is_right() {
+    let doc = include_str!("../../../docs/plugins.md");
+    let mut examples = 0;
+    for (n, block) in doc.split("```lua\n").skip(1).enumerate() {
+        let code = block.split("```").next().unwrap().replace("...", "");
+        if !code.contains("ui.") {
+            continue;
+        }
+        examples += 1;
+        let code = format!("local ui = require('babysit/ui')\n{code}");
+        let script = Script::load(&[Plugin::new("doc.luau", &code)], None);
+        assert_eq!(script.problems(), [], "example {n}:\n{code}");
+    }
+    assert!(examples > 8, "{examples} examples");
+    let table = doc.split("| Part | Components |").nth(1).unwrap();
+    let table = table.split("\n\n").next().unwrap();
+    let mut named: Vec<&str> = table.split('`').skip(1).step_by(2).collect();
+    let source = babysit_app_core::ui::script::DEFAULT_SCRIPT;
+    let mut there: Vec<&str> = source
+        .split("\nui.define(\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    named.sort();
+    there.sort();
+    assert_eq!(named, there);
+    for place in source.split("place(\"").skip(1) {
+        let place = place.split('"').next().unwrap();
+        assert!(doc.contains(&format!("`{place}`")), "{place}");
+    }
+    for color in babysit_app_core::ui::script::COLORS {
+        assert!(doc.contains(&format!("`{color}`")), "{color}");
+    }
+}

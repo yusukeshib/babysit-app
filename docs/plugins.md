@@ -1,0 +1,451 @@
+# Plugins
+
+The whole UI is written in Luau: every screen is a component in
+[`default.luau`](../crates/babysit-app-core/src/ui/default.luau), a plugin
+like any other that loads first. Your plugins replace, wrap and add to these
+components with the same API, without a rebuild. What a plugin does not name
+stays as it is, also when the app changes it later.
+
+```lua
+local ui = require("babysit/ui")
+
+-- Show `babysit_run` as `run`, for every babysit tool.
+ui.replace("ToolName", function(item, ctx, original)
+  return (original():gsub("^babysit_", ""))
+end)
+```
+
+## Files and commands
+
+- `~/.config/babysit-app/plugins/` holds the plugins (`--ui PATH` names
+  another folder, or one plugin). A plugin is a `NAME.luau`, or a folder
+  with an `init.luau`, which loads its other files with `require("./name")`.
+  They load in the order of their names; a later one goes over an earlier
+  one.
+- An edit applies when it is saved. A plugin that does not load keeps its
+  last good version, and the others are not affected. A part that fails or
+  takes too long gives way to the one it replaced, up to the built-in one; a
+  plugin that is too slow three times in a row is off until it is saved
+  again. The app shows that there are errors, and
+  `~/.config/babysit-app/plugins.status.json` says which.
+- **A plugin is code that runs with your rights**: it can read files, run
+  commands and send messages. Only add ones you trust.
+
+```sh
+babysit-app ui default                 # the built-in components: read, copy
+babysit-app ui types > babysit.d.luau  # the types of everything below
+babysit-app ui check PATH --json       # {ok, errors}; exit 1 when one does not load
+babysit-app ui render [PATH] --fixture records.jsonl [--sessions list.json] --out shot.png
+babysit-app ui render [PATH] --live [--session ts://host/ID] --out shot.png
+```
+
+`ui types` is the full reference: every node with its props, every action
+with its arguments, and the data model, each with its description. Give it
+to [`luau-lsp`](https://github.com/JohnnyMorganz/luau-lsp) as a definitions
+file for completion and checks in your editor, and name the type of `ui`:
+
+```lua
+local ui: Ui = require("babysit/ui")
+```
+
+```sh
+luau-lsp analyze --platform standard --definitions=@babysit=babysit.d.luau my-plugin.luau
+```
+
+`ui render` draws offscreen, without a window. With `--fixture` it replays
+recorded session output (examples are in
+`crates/babysit-app-core/tests/fixtures/`). With `--live` it reads the real
+hosts with the app's saved filter, opens `--session` and draws once
+everything has loaded. It never writes to a session: actions that would
+write to, start, stop or rename one are refused.
+
+## Components
+
+A component is a function `(props, ctx)` that returns a node, or nil for
+nothing. For a list row, `props` is the item.
+
+```lua
+ui.define("Hello", function(props, ctx)
+  return text { id = "hello", text = `Hello from {ctx.data.session.host_label}` }
+end)
+```
+
+- `ui.define(name, draw)` makes a new one. A name that exists is an error.
+- `ui.replace(name, draw)` puts yours in the place of the one before, which
+  is `original` in `draw(props, ctx, original)`. `original()` gives its node
+  with the same props, `original(props)` with others. A node is a plain
+  table: change it, wrap it, or leave it out.
+- `component(name, props, key)` puts a component in a tree. It is drawn on
+  its own: it runs again only when a value it read, or its props, changed.
+  The ids of its nodes are its own. Two of one name under one parent need a
+  `key`.
+- `ui.call(name, props, ctx)` runs one in place, as part of yours. Some
+  components give values and not a node (`ToolName` a string, `ToolStatus`
+  a string and a tint): call them so.
+
+Returning nil hides a thing. Nothing is put in its place: what a plugin
+hides, the window does not show, transcript records included.
+
+The components (`babysit-app ui default` shows what each does):
+
+| Part | Components |
+|---|---|
+| Window | `App`, `Sidebar`, `Main`, `View`, `Toasts`, `Toast`, `Sheets` |
+| Tool row | `ToolRow`, `ToolHeader`, `ToolBody`, `ToolName`, `ToolSymbol`, `ToolStatus`, `ToolSummary`, `ToolPreview`, `Code`, `Duration` |
+| Transcript | `Transcript`, `UserRow`, `AssistantRow`, `MessageRow`, `NoticeRow`, `RawRow`, `TextRow`, `DialogRow`, `DialogAnswer`, `EarlierRow` |
+| Session list | `SessionList`, `SessionRow`, `SessionMenu`, `HostRow`, `GroupRow`, `SectionRow`, `SectionParentRow`, `SpaceRow`, `ListHeading`, `SidebarActions`, `FilterBar`, `FilterMenu`, `NoHosts`, `ListState`, `ListBusy` |
+| Which sessions show | `SessionFilter`, `SessionOrder`, `SessionGroup` |
+| Header | `Header`, `NavBar`, `ViewSwitch` |
+| Process views | `ProcessCommand`, `LogView`, `LogRow`, `LogEarlierRow`, `ScreenView` |
+| Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
+| Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
+| Sheets | `RenameSheet`, `RenameHostSheet`, `NewSectionSheet`, `RenameSectionSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar` |
+| Added parts | `Place` |
+
+A list row's component goes by its item's `kind`; an item of a kind the app
+does not know shows as raw JSON.
+
+## `ctx`
+
+- `ctx.data`: everything the app knows (`Data` in `ui types`): `session`
+  (the open one), `current` (its transcript: `items`, `streaming`, `footer`,
+  `model_settings`, the agent's own section `pi` or `claude`), `children`,
+  `log`, `screen`, `sessions` (the rows of the list), `all_sessions` (every
+  session, whatever the filter), `filter`, `hosts`, `host_items`, `deck`
+  (list errors, notices, a Stop that waits for its answer), `app` (open
+  sheets, settings, updates).
+- `ctx.view`: the window: `narrow`, `compact`, `touch`, `width`, `toasts`.
+  `ctx.view.at_least(600)` says whether the session's column is that wide,
+  and draws again only when that answer changes (`width` at every change).
+- `ctx.actions.NAME`: `{ enabled, reason }`: whether the app takes an action
+  now, and why not.
+- `ctx.input.ID`: the text of a text field, or the value of a select.
+- `local n, set_n = ctx.state("n", 0)`: a value of this component, kept
+  while it shows. Call `set_n` in a handler.
+
+The data is read-only and read lazily; what a component reads decides when
+it runs again. `ui.has(v)` is false for nil, false, `""`, 0 and an empty
+list. Lists are iterated with `for i, v in list do`, and `#list` is their
+length.
+
+## Nodes
+
+A node is made by calling its function with a table: `row`, `column`,
+`scroll`, `pressable`, `collapsible`, `sheet`, `toast`, `toast_stack`,
+`text`, `spans`, `markdown`, `icon`, `raw_json`, `images`, `progress`,
+`virtual_list`, `textarea`, `select`, `button`, `menu_button` and
+`session_view`. `ui types` lists the props of each.
+
+```lua
+row {
+  id = "bar",
+  gap = 8,
+  children = {
+    text { id = "name", text = "Name", grow = true },
+    ctx.view.narrow and icon { id = "more", symbol = "ellipsis" },
+    button { id = "go", label = "Go", on_press = function(app) app.reconnect() end },
+  },
+}
+```
+
+- Every node needs an `id` that is unique in its component: focus, typed
+  text, scroll positions and open blocks are kept by it.
+- `false` and nil in a list of children are left out, so `condition and
+  node` works. `visible = false` leaves a node out too, but keeps what
+  counts children right (`collapsible.preview`).
+- Text is shown as it is.
+- `style`, `surface` and `tint` are names of the app's look (`style =
+  "secondary"`, `tint = "accent"`). A `tint` can also be `"#rrggbb"` or
+  `"#rrggbbaa"`, and an icon's name an `<svg ...>` text, drawn in its tint.
+- `text { marks = { { from = 1, to = 4, tint = "red", bold = true } } }`
+  gives ranges of a text their own look (`tint`, `background`, `bold`,
+  `italic`). The positions are those `string.find` returns.
+- `virtual_list.items` takes a list of the data (`ctx.data.current.items`),
+  not one made by the plugin.
+- `lines(text, max, tail)` gives the first (or last) `max` lines and how
+  many there are, without reading a long text line by line.
+
+A node that is wrong (an unknown prop, a missing id) fails its component,
+with the reason in the status.
+
+## Handlers
+
+`on_press`, `on_submit`, `on_change`, `on_dismiss`, `on_drop` and a
+command's `run` take a function of `app`, an action's name (`"abort"`), or a
+table (`{ name = "set_view", value = "log" }`).
+
+```lua
+on_press = function(app)
+  app.send_prompt { input = "composer" }
+end
+```
+
+- `app.ACTION { ... }` runs an action. In a list row, what is left out comes
+  from the item (its `host` and `id`, for example). One the app refuses now
+  does nothing, and says why.
+- `app.data`, `app.view`, `app.actions`: as in `ctx`, as they are now.
+- `app.input(id)`: the text in a field of the same item, or of the window.
+- `app.exec(command, options)`: runs a program, `{ "git", "status" }`, or a
+  line of `/bin/sh`. Options: `cwd`, `env`, `stdin`, `timeout` (60 s).
+  Gives `{ ok, code, stdout, stderr }`.
+- `app.fetch(url, options)`: an HTTP request. Options: `method`, `headers`,
+  `body`, `timeout`. Gives `{ ok, status, headers, body }`.
+- `app.fs`: `read` (nil when there is no such file), `write`, `append`,
+  `list` (`{ name, folder }` each), `remove`. `~` is the home directory.
+- `app.sleep(seconds)`, `app.json.encode` / `decode`.
+- `app.open_view(id)` / `app.close_view()`: a page of `ui.view`.
+
+What takes time stops the handler and never the window. What fails is an
+error, which `pcall` catches; otherwise the status shows it. When the
+plugins load again, a handler that waits does not go on.
+
+A button, menu entry or key that names an action is disabled while the app
+refuses that action. With a function the app cannot know: set `disabled`
+(`disabled = not ctx.actions.abort.enabled`).
+
+A drop handler gets `(app, dragged)`, the item that was dropped:
+
+```lua
+pressable {
+  id = "target",
+  drop = { { accepts = "session", on_drop = function(app, dragged) ... end } },
+}
+```
+
+## Tools
+
+`ui.tool(name, display)` says how one tool shows. Each field is a value or a
+function `(item, ctx)`; what you leave out stays as it is.
+
+```lua
+ui.tool("babysit_wait", {
+  name = "wait",
+  icon = "terminal",
+  summary = function(item) return item.args.id, true end,
+})
+```
+
+| Field | What it is |
+|---|---|
+| `name`, `icon` | The name, and the symbol that stands for it in a narrow window |
+| `summary` | The line after the name; then whether it is code, and the file it names |
+| `preview` | What shows while the row is closed: `{ text, above, below, file }`, or `false` |
+| `preview_lines` | How many lines of output that is |
+| `body` | A list of nodes that shows while it is open |
+| `row` | The whole row |
+
+An item has what the agent sent: `tool_name`, `args`, `partial`, `result`,
+`status`, `duration_ms`.
+
+## Adding to places
+
+`ui.add(place, { id, order, view })` adds a node without replacing a
+component, next to what other plugins add. `view(ctx, item)` returns a node
+or nil; `order` (100) sorts them.
+
+```lua
+ui.add("status.right", {
+  id = "clock",
+  view = function(ctx)
+    return text { id = "clock", text = now.get(), style = "tertiary" }
+  end,
+})
+```
+
+Places: `sidebar.top`, `sidebar.bottom`, `session.header`, `tool.actions` and
+`message.actions` (with the `item`), `composer.above`, `composer.buttons`,
+`status.left`, `status.right`, `settings.sections`.
+
+## Commands and keys
+
+```lua
+ui.command {
+  id = "deploy",
+  title = "Deploy",
+  menu = "Session",
+  shortcut = "cmd-shift-d",
+  enabled = function(ctx) return ctx.data.session.writable end,
+  run = function(app) app.exec("cd ~/app && ./deploy") end,
+}
+```
+
+- `menu` is one of the app's menus or a new one; without it the command has
+  only its key. `shortcut` takes one key or a list. `checked(ctx)` gives it a
+  checkmark, `line_above` a line before it.
+- With an `id` that exists, only the fields given change: `ui.command { id =
+  "interrupt", shortcut = "cmd-k" }`. `run = false` takes a command out. The
+  built-in ones: `new-session`, `interrupt`, `quiet-records`, `back`,
+  `forward`, `previous-session`, `next-session`.
+- A key is written `cmd-shift-k`, `cmd-.`, `ctrl-enter`, `f5`. It needs `cmd`
+  or `ctrl` unless it is an F key. Of two commands with the same key, the
+  later one that is enabled runs. The window keeps the keys that edit text,
+  the text size (⌘+ ⌘- ⌘0), ⌘Q, ⌘H, ⌘M, Esc, Return and the arrows. ⌘ with an
+  arrow can be bound: it moves the caret while a field has text.
+- A button or textarea can have a `shortcut` of its own; a textarea's `keys`
+  work while it has focus, and may be `escape` or `alt-up`.
+- While a sheet shows, only its own buttons and fields take keys.
+
+## State, events and timers
+
+```lua
+local count = ui.state("count", 0)         -- until the app quits
+local notes = ui.saved("notes", {})        -- kept in plugins.saved/NAME.json
+
+ui.on("run_finished", function(app, event)
+  count.set(count.get() + 1)
+  app.exec { "say", `{event.session.label} is done` }
+end)
+
+ui.watch(
+  function(ctx) return ctx.data.session.id end,
+  function(app, now, before) ... end
+)
+
+ui.every(60, function(app) ... end)
+```
+
+- A component that reads `count.get()` is drawn again after `count.set`.
+  Set values in handlers, not while drawing. A saved value is what JSON can
+  hold, at most 1 MB. State stays when the plugins load again.
+- Events: `run_started`, `run_finished`, `needs_attention`, `session_ended`
+  (of any session) and `session_opened`.
+- `ui.every` runs at least 0.1 s apart.
+
+## Pages
+
+```lua
+ui.view {
+  id = "notes",
+  title = "Notes",
+  view = function(ctx) return column { id = "notes", children = { ... } } end,
+}
+ui.command { id = "notes", title = "Notes", menu = "View", run = function(app)
+  app.open_view("notes")
+end }
+```
+
+A page shows in the place of the session, with a Close button.
+
+## Which sessions show
+
+Three components say it, of each of `ctx.data.all_sessions`:
+
+- `SessionFilter(session, ctx)`: whether the list shows it. The built-in one
+  returns `session.shown`, what the Filter says.
+- `SessionOrder`: a number, a string or a list of them, the smallest first;
+  nil leaves the order chosen in the Filter.
+- `SessionGroup`: a section's title, or `{ id, title, order }`; nil leaves
+  the grouping chosen.
+
+```lua
+ui.replace("SessionFilter", function(session, ctx, original)
+  return original() and not session.label:find("^tmp")
+end)
+```
+
+## Layout
+
+`App` is the root. Put its parts where you like, or leave them out:
+
+```lua
+-- The session list on the right.
+ui.replace("App", function()
+  return row { id = "root", grow = true, children = {
+    component("Main"), component("Sidebar"), component("Toasts"), component("Sheets"),
+  } }
+end)
+```
+
+- `session_view { id, session, view, props }` draws a component (`"Main"`
+  when none is named) for another session, a row of `all_sessions` or
+  `"host/id"`. It is a whole conversation of its own: two next to each other
+  work. `component("LogView")` next to `component("Main")` keeps the log in
+  view.
+- `resizable = { min = 200, max = 480 }` (or `leave`, the room left for the
+  rest) lets the user drag a container's edge; `edge = "left"` the left one.
+  The app keeps the width by the node's id.
+- `drawer = true` marks the container that a compact window shows in a
+  drawer, and `measured = true` the one whose width `ctx.view.narrow`,
+  `width` and `at_least` are about.
+- Put `Toasts` and `Sheets` last: later nodes are drawn on top.
+
+## Colors
+
+```lua
+ui.theme {
+  light = { accent = "#0a7d4f" },
+  dark = { accent = "#35c98b", content = "#101214" },
+}
+```
+
+The names: `label`, `secondary`, `tertiary`, `quaternary`, `separator`,
+`accent`, `on_accent`, `red`, `orange`, `green`, `blue`, `purple`, `menu`,
+`menu_border`, `menu_separator`, `window`, `content`, `sidebar`, `band`,
+`card`, `sheet`, `sheet_row`, `code`, `hover`, `inactive_selection`,
+`control`, `control_border`, `backdrop`, `toast`, `toast_border`, and for
+code `syntax_keyword`, `syntax_string`, `syntax_comment`, `syntax_number`,
+`syntax_type`, `syntax_function`, `syntax_link`. The two fonts are chosen in
+Settings.
+
+## Limits
+
+They only keep the window from freezing. A plugin can raise them.
+
+```lua
+ui.limits { draw = 50, load = 2000, memory = 256 }  -- ms, ms, MB
+```
+
+Without it a component may take 20 ms, loading 500 ms, and all plugins
+together 64 MB. A component that a list shows a thousand times should take
+far less: read only what it shows, and leave long work to a handler.
+
+## How nodes behave
+
+What the props in `ui types` do not say:
+
+- **Focus.** The first textarea with `autofocus` is the composer: it has
+  focus whenever it is shown and enabled, no sheet is open and no other field
+  has it; keys typed elsewhere go into it. Return runs its `submit`; ⇧Return
+  and ⌥Return break the line.
+- **Text fields in list rows** are one per item, made when the item is
+  first drawn. They take no `autofocus`, `keys`, `change` or `shortcut`.
+- **Collapsibles** open and close on the chevron and on the `toggle` node (by
+  default the header's first), so text in the rest of the header can be
+  selected. What the user opened stays open. On a touch screen those in a
+  list start closed. `remember` keeps the choice per session in `state.json`.
+- **Containers.** `hidden` keeps the room of a container and draws nothing;
+  `visible = false` takes no room. `overlay` draws it over its parent. `wrap`
+  puts what does not fit in a row on further lines. `fill` takes the
+  remaining room instead of `width`.
+- **Files.** A `text` with a `file` names a file on the session's host: a
+  click downloads and opens it, and it can be dragged out of the window. A
+  container's `drop_files` names the textarea that takes the paths of files
+  dropped on it; for a session on another host they are uploaded first.
+- **Links.** `text.url` and the runs of `spans` open on a click:
+  `babysit://open` in this window, `http(s)` in the browser, a file path as a
+  `file` does.
+- **Code.** A `language` is a file's name; it decides how code is
+  highlighted. Text over 256 KB, or with a line over 4096 bytes, is plain.
+- **Lists.** A `virtual_list` with `follow_tail` stays at its end, and shows
+  a button to go back there. `on_reach_start` runs when the first item comes
+  into view.
+- **Drag and context menus** work with the mouse; on a touch screen a long
+  press opens the `context_menu`.
+- **Toasts.** `ctx.view.toasts` has at most three, newest first. Info and
+  success go after about 4 s, warnings and errors stay until closed.
+- **Sheets** are modal. The `focus` field (else the first) has focus when one
+  opens, with its `value` selected; Esc or a click outside runs `dismiss`.
+
+## Sending and stopping
+
+- `send_prompt` and `answer_dialog` go through an outbox: they are taken
+  while the session runs, connected or not, and sent when the network lets
+  them (`ctx.data.session.outbox`; `cancel_outbox` takes one back). The other
+  live actions (`abort`, `dequeue`, `send_rpc`, `set_model`, `set_thinking`)
+  need a connected session.
+- `stop_session` asks first: it sets `ctx.data.deck.confirm_stop`, and a
+  second one stops the session. `stop_session { confirmed = true }` stops it
+  at once.
+- `load_earlier` reads the output before the transcript's start.
+- `show_quiet_records` shows the records the agent's own interface hides, in
+  gray.

@@ -49,17 +49,16 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   `{"rev": n, ...}`: revision `n` shows the action's effect.
 - `state {path?: string, min_rev?: n, session?: {host, id}}`: the data
   model `$` with every field, or the value at `path` (`$`, then `.key` and
-  `[index]` segments, as in UI definitions; a missing value is `null`).
+  `[index]` segments; a missing value is `null`).
   With `min_rev`, the answer waits until revision `min_rev` is published.
   The result is `{rev, value}`: the state now, which shows revision `rev`.
   With `session`, `$.session`, `$.current`, `$.actions`, `$.log` and
   `$.screen` speak of that session, shown or not (see Sessions that are
   not shown); `min_rev` does not apply then.
-- `schema {which: "data" | "actions" | "ui"}`: the data model's JSON Schema,
+- `schema {which: "data" | "actions"}`: the data model's JSON Schema,
   the actions (`{"schema": <JSON Schema of an action>, "actions": [{name,
   description, args: [{name, required, description, kind}]}]}`, built from
-  the engine's actions as `x-actions` is from the definition's), or the UI
-  definition schema (`babysit-app schema`).
+  the engine's actions).
 - `subscribe {uses?: {...}, session?: {host, id}}`: makes the connection a
   subscription; with `session`, its `$` speaks of that session as
   `state`'s does (whichever session the window shows, then or later),
@@ -77,13 +76,13 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   `{"agent": name}`); patches are coalesced, so it can name several, and it
   is empty when only the hosts changed it. Every revision comes, with empty
   `ops` when nothing the subscription reads changed. `uses` leaves out the
-  large raw fields it does not read (the definition's `DataUses`; each one
+  large raw fields it does not read (`DataUses`; each one
   missing is `true`); by default it gets every field. A subscribed
   connection takes no other request (each gets an error); open another
   connection for them.
 - `view {node?: string, all?: bool}`: what the window shows now. The
   window draws one frame for the request and records each node of the UI
-  definition as it draws it (the same evaluation as the pixels; nothing
+  as it draws it (the same evaluation as the pixels; nothing
   is recorded between requests). The result:
 
   ```json
@@ -93,8 +92,8 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
    "shortcuts": [...], "context_menu": {"actions": [...]}}
   ```
 
-  A node has `id`, `type`, `element_id` (its id made unique in a list
-  row or `for_each`, when it differs), `visible`, `disabled`, what it
+  A node has `id`, `type`, `element_id` (its id made unique in a component
+  or a list row, when it differs), `visible`, `disabled`, what it
   shows (`text`, `label`, `tooltip`, `value` of a text field or select,
   `placeholder`, `symbol`, `open` of a collapsible, `selected`, ...),
   `bounds` (`[x, y, width, height]` in points, in the window;
@@ -111,10 +110,10 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   engine action it comes to (a text field's `send_prompt` is the
   engine's), as the window applies it: while it is not enabled the
   window runs nothing for it, and draws its node disabled (`disabled`)
-  whatever the definition says (see Whether an action can run in
-  [ui-definition.md](ui-definition.md)). A `virtual_list` has the rows drawn on screen only, each
+  whatever the component says (see Handlers in
+  [plugins.md](plugins.md)). A `virtual_list` has the rows drawn on screen only, each
   with its `index`, and `rows: {first, last, count}`. `shortcuts` are the
-  definition's keys, `context_menu` an open context menu. With `node`
+  commands' keys, `context_menu` an open context menu. With `node`
   (an id, else an element id), the result's `root` is that node's
   subtree (an error when no such node is drawn); with `all`, the nodes
   whose `visible` is false come too (`"visible": false`, no bounds).
@@ -177,7 +176,7 @@ then a call's result does not depend on what the human has open.
   `$.session.outbox` (`key`, `kind`, `state`, `text`,
   `can_cancel`, ...). It is built only for clients that read it: the
   socket's clients get it (as every field) unless their `uses` leave it
-  out (`{"outbox": false}`); the window's definition does not read it.
+  out (`{"outbox": false}`).
 
 ### Notices
 

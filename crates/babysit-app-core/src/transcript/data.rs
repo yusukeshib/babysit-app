@@ -70,7 +70,7 @@ pub struct AssistantItem<'a> {
     text: String,
     thinking: String,
     /// The content blocks (`{type: text|thinking|toolCall, ...}`).
-    /// Only when the UI reads them (see ui-definition.md).
+    /// Only when the UI reads them (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     blocks: Option<Vec<BlockData<'a>>>,
     /// Still streaming.
@@ -128,7 +128,7 @@ pub struct ToolItemData<'a> {
     tool_call_id: &'a str,
     tool_name: &'a str,
     /// The arguments (`Null` while they stream). Only when the
-    /// definition reads them (see ui-definition.md).
+    /// definition reads them (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     args: Option<&'a Value>,
     /// The arguments as pretty JSON, or the streamed argument text.
@@ -139,7 +139,7 @@ pub struct ToolItemData<'a> {
     summary: String,
     /// The path of the file the summary names (a `path` or `file_path`
     /// argument, in full; empty when the summary is something else). A
-    /// `text` node's `file` makes it downloadable (see ui-definition.md).
+    /// `text` node's `file` makes it downloadable (see plugins.md).
     file: &'a str,
     /// The purpose the call states in a `description` argument (any
     /// tool's), trimmed; empty when none. A described call has no
@@ -161,13 +161,13 @@ pub struct ToolItemData<'a> {
     /// Finished without an error.
     succeeded: bool,
     /// The latest partial result as sent by pi. Only when the
-    /// definition reads it (see ui-definition.md).
+    /// definition reads it (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     partial: Option<&'a Value>,
     /// The final result as sent by pi, when the UI reads
     /// `result`. When it reads only `result.content` with an `images`
     /// node, `{"content": [...]}` with just the image blocks, and absent
-    /// without images (see ui-definition.md).
+    /// without images (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<ToolResultData<'a>>,
     /// Text of the result (or partial result), at most 200 lines.

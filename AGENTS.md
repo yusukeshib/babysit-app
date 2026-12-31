@@ -1,8 +1,11 @@
 # AGENTS.md
 
 Guidance for coding agents working on babysit-app. Build, test and release
-steps are in [docs/development.md](docs/development.md); the UI definition
-format is in [docs/ui-definition.md](docs/ui-definition.md).
+steps are in [docs/development.md](docs/development.md). The UI is written
+in Luau (`crates/babysit-app-core/src/ui/default.luau`) with the API users'
+plugins have: [docs/plugins.md](docs/plugins.md). What it lacks goes in
+that API, never in a way only the built-in UI can use, and wording,
+symbols and layout go in Luau, not in Rust.
 
 ## Transparency above all
 
@@ -22,6 +25,8 @@ messages sent for the model only (`display: false`), extension entries
   rows (`Item::quiet`) are hidden by default behind a Settings choice
   ([docs/design.md](docs/design.md#principles)). Do not widen it: unknown
   records and anything the agent displays always show.
+- This is about the app and its built-in UI. A user's plugin may show and
+  hide what it wants: it is their choice, and nothing marks what is gone.
 
 ## babysit is not pi's
 

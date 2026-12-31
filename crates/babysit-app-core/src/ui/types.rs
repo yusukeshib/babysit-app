@@ -248,6 +248,11 @@ impl Writer {
             };
             let _ = writeln!(out, "{pad}{key}: {ty},");
             if let Some((_, alias)) = alias {
+                // What takes a drop says what it `accepts`.
+                let alias = match props.contains_key("accepts") {
+                    true => "on_drop",
+                    false => alias,
+                };
                 let _ = writeln!(out, "{pad}{alias}: Action?,");
             }
         }
