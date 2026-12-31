@@ -3,9 +3,8 @@
 //! a textarea's `keys`, `shortcuts`) with what they run.
 
 use babysit_app_core::ui::path::Scope;
-use babysit_app_core::ui::{
-    ActionProp, ActionSpec, ButtonVariant, Definition, Node, NodeKind, shortcut,
-};
+use babysit_app_core::ui::script;
+use babysit_app_core::ui::{ActionProp, ActionSpec, ButtonVariant, Node, NodeKind, shortcut};
 use gpui_kit::component::input::{
     Copy as CopyText, Cut, Delete, Enter, MoveToNextWord, MoveToPreviousWord, Paste, Redo,
     SelectAll, Undo,
@@ -75,8 +74,8 @@ actions!(
     ]
 );
 
-/// A key the definition binds (a button's or textarea's `shortcut`, or a
-/// `shortcuts` entry), in its canonical form.
+/// A key the UI binds (a button's or textarea's `shortcut`, or a
+/// command's), in its canonical form.
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(namespace = babysit_app, no_json)]
 pub struct DefinitionKey {
@@ -90,6 +89,16 @@ impl DefinitionKey {
     }
 }
 
+/// A menu item of a command without a key.
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(namespace = babysit_app, no_json)]
+pub struct RunCommand {
+    id: String,
+}
+
+/// The menus the app has; a plugin's command can go in one, or in another.
+const BUILTIN_MENUS: &[&str] = &["Babysit", "File", "Session", "Go", "Edit", "View", "Window"];
+
 /// The keys bound to [`DefinitionKey`] so far (bindings stay for the
 /// app's life; a key a later definition dropped does nothing).
 #[derive(Default)]
@@ -102,8 +111,8 @@ impl Global for BoundKeys {}
 /// their context as well, so the definition's binding comes first there
 /// (and passes a caret key on to the field while it has text, see
 /// [`WindowView::on_definition_key`]).
-pub(super) fn bind_definition_keys(definition: &Definition, layout: &Node, cx: &mut App) {
-    let keys: Vec<String> = definition_keys(definition, layout)
+pub(super) fn bind_definition_keys(layout: &Node, cx: &mut App) {
+    let keys: Vec<String> = definition_keys(layout)
         .into_iter()
         .filter(|k| !cx.default_global::<BoundKeys>().0.contains(k))
         .collect();
@@ -135,11 +144,7 @@ pub(super) fn bind_definition_keys(definition: &Definition, layout: &Node, cx: &
 /// The key `definition` binds to an action `matches` takes (a button's
 /// `shortcut`, else a `shortcuts` entry), in canonical form: a menu item
 /// runs that key, so the menu shows it and it does what the key does.
-fn action_key(
-    definition: &Definition,
-    layout: &Node,
-    matches: &dyn Fn(&ActionSpec) -> bool,
-) -> Option<String> {
+fn action_key(layout: &Node, matches: &dyn Fn(&ActionSpec) -> bool) -> Option<String> {
     let takes = |a: &ActionProp| a.spec().is_some_and(matches);
     fn walk(n: &Node, f: &dyn Fn(&ActionProp) -> bool) -> Option<String> {
         if let NodeKind::Button(p) = &n.kind
@@ -152,34 +157,38 @@ fn action_key(
     }
     walk(layout, &takes)
         .or_else(|| {
-            definition
-                .shortcuts
-                .iter()
-                .find(|s| takes(&s.action))
-                .map(|s| s.key.clone())
+            let commands = script::current().commands();
+            let command = commands.iter().find(|c| takes(&c.run))?;
+            command.keys.first().cloned()
         })
         .and_then(|k| shortcut::parse(&k).ok())
 }
 
 /// The key of `begin_new_session` (without a host) in `definition`, if it
 /// binds one: File > New Session runs that key, and shows it.
-pub(super) fn new_session_key(definition: &Definition, layout: &Node) -> Option<String> {
-    action_key(definition, layout, &|a| {
+pub(super) fn new_session_key(layout: &Node) -> Option<String> {
+    action_key(layout, &|a| {
         matches!(a, ActionSpec::BeginNewSession { host: None })
     })
 }
 
-/// A menu item running the key `definition` binds to an action `matches`
-/// takes; none when it binds none (the menu would show no key and the
-/// item could do nothing a key does not).
-fn key_item(
-    definition: &Definition,
-    layout: &Node,
-    name: &str,
-    matches: &dyn Fn(&ActionSpec) -> bool,
-) -> Option<MenuItem> {
-    action_key(definition, layout, matches)
-        .map(|key| MenuItem::action(name.to_owned(), DefinitionKey { key }))
+/// The items of the commands in `menu`. One with a key runs that key, so
+/// the menu shows it.
+fn command_items(menu: &str, checked: &[String]) -> Vec<MenuItem> {
+    let commands = script::current().commands();
+    let mut out = Vec::new();
+    for c in commands.iter().filter(|c| c.menu() == Some(menu)) {
+        let title = c.title.clone().unwrap_or_else(|| c.id.clone());
+        if c.line_above && !out.is_empty() {
+            out.push(MenuItem::separator());
+        }
+        let item = match c.keys.first() {
+            Some(key) => MenuItem::action(title, DefinitionKey { key: key.clone() }),
+            None => MenuItem::action(title, RunCommand { id: c.id.clone() }),
+        };
+        out.push(item.checked(checked.contains(&c.id)));
+    }
+    out
 }
 
 /// The update offered, as the app menu shows it.
@@ -203,25 +212,19 @@ pub struct AppMenuState {
     pub can_check: bool,
     /// A check asked for with Check for Updates… is running.
     pub checking: bool,
-    /// The gray rows are shown (`$.current.quiet_shown`): View > Show
-    /// Gray Rows is checked.
-    pub quiet_shown: bool,
+    /// The ids of the commands with a check mark.
+    pub checked: Vec<String>,
 }
 
 impl Global for AppMenuState {}
 
 /// Sets the menus again when `state` differs from the one they show.
-pub(super) fn set_app_menu_state(
-    state: AppMenuState,
-    definition: &Definition,
-    layout: &Node,
-    cx: &mut App,
-) {
+pub(super) fn set_app_menu_state(state: AppMenuState, layout: &Node, cx: &mut App) {
     if cx.try_global::<AppMenuState>() == Some(&state) {
         return;
     }
     cx.set_global(state);
-    set_menus(definition, layout, cx);
+    set_menus(layout, cx);
 }
 
 /// The app's menus. File > New Session runs the definition's key for
@@ -236,9 +239,13 @@ pub(super) fn set_app_menu_state(
 /// window's [`AppMenuState`] says which. Then Settings… (⌘,), which runs
 /// `show_settings`, and Quit. An item is enabled only while
 /// the window handles its action too (macOS asks GPUI on opening a menu).
-pub fn set_menus(definition: &Definition, layout: &Node, cx: &mut App) {
-    bind_definition_keys(definition, layout, cx);
-    let new_session = match new_session_key(definition, layout) {
+pub fn set_menus(layout: &Node, cx: &mut App) {
+    let checked = cx
+        .try_global::<AppMenuState>()
+        .map(|s| s.checked.clone())
+        .unwrap_or_default();
+    bind_definition_keys(layout, cx);
+    let new_session = match new_session_key(layout) {
         Some(key) => MenuItem::action("New Session", DefinitionKey { key }),
         None => MenuItem::action("New Session", NewSessionSheet),
     };
@@ -269,7 +276,23 @@ pub fn set_menus(definition: &Definition, layout: &Node, cx: &mut App) {
         MenuItem::separator(),
         MenuItem::action("Quit Babysit", Quit),
     ]);
-    cx.set_menus(vec![
+    // Menus of plugins, before Window.
+    let commands = script::current().commands();
+    let mut names: Vec<&str> = Vec::new();
+    for name in commands.iter().filter_map(|c| c.menu()) {
+        if !BUILTIN_MENUS.contains(&name) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let own: Vec<Menu> = names
+        .into_iter()
+        .map(|name| Menu {
+            name: name.to_owned().into(),
+            items: command_items(name, &checked),
+            disabled: false,
+        })
+        .collect();
+    let mut menus = vec![
         Menu {
             name: "Babysit".into(),
             items: app_items,
@@ -277,39 +300,19 @@ pub fn set_menus(definition: &Definition, layout: &Node, cx: &mut App) {
         },
         Menu {
             name: "File".into(),
-            items: vec![new_session],
+            items: std::iter::once(new_session)
+                .chain(command_items("File", &checked))
+                .collect(),
             disabled: false,
         },
-        // The definition's own keys, each as the item that runs it, so
-        // the menus list every key (macOS shows a key next to its item).
         Menu {
             name: "Session".into(),
-            items: [
-                key_item(definition, layout, "Interrupt", &|a| matches!(a, ActionSpec::Abort {})),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            items: command_items("Session", &checked),
             disabled: false,
         },
         Menu {
             name: "Go".into(),
-            items: [
-                key_item(definition, layout, "Back", &|a| matches!(a, ActionSpec::GoBack {})),
-                key_item(definition, layout, "Forward", &|a| {
-                    matches!(a, ActionSpec::GoForward {})
-                }),
-                Some(MenuItem::separator()),
-                key_item(definition, layout, "Previous Session", &|a| {
-                    matches!(a, ActionSpec::OpenAdjacentSession { direction } if *direction == babysit_app_core::sessions::Direction::Previous)
-                }),
-                key_item(definition, layout, "Next Session", &|a| {
-                    matches!(a, ActionSpec::OpenAdjacentSession { direction } if *direction == babysit_app_core::sessions::Direction::Next)
-                }),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            items: command_items("Go", &checked),
             disabled: false,
         },
         // The standard Edit items: they act on the focused text field or
@@ -337,14 +340,11 @@ pub fn set_menus(definition: &Definition, layout: &Node, cx: &mut App) {
                 MenuItem::action("Make Text Normal Size", MakeTextNormalSize),
             ]
             .into_iter()
-            .chain(
-                key_item(definition, layout, "Show Gray Rows", &|a| {
-                    matches!(a, ActionSpec::ToggleQuietRecords {})
-                })
-                .map(|item| [MenuItem::separator(), item.checked(state.quiet_shown)])
-                .into_iter()
-                .flatten(),
-            )
+            .chain({
+                let own = command_items("View", &checked);
+                let line = (!own.is_empty()).then(MenuItem::separator);
+                line.into_iter().chain(own)
+            })
             .collect(),
             disabled: false,
         },
@@ -356,12 +356,15 @@ pub fn set_menus(definition: &Definition, layout: &Node, cx: &mut App) {
             ],
             disabled: false,
         },
-    ]);
+    ];
+    let last = menus.len() - 1;
+    menus.splice(last..last, own);
+    cx.set_menus(menus);
 }
 
 /// The keys a definition binds, in canonical form (`ui check` rejects
 /// invalid ones).
-pub(super) fn definition_keys(definition: &Definition, layout: &Node) -> Vec<String> {
+pub(super) fn definition_keys(layout: &Node) -> Vec<String> {
     fn walk(n: &Node, out: &mut Vec<String>) {
         let key = match &n.kind {
             NodeKind::Button(p) => p.shortcut.as_deref(),
@@ -382,12 +385,9 @@ pub(super) fn definition_keys(definition: &Definition, layout: &Node) -> Vec<Str
     }
     let mut out = Vec::new();
     walk(layout, &mut out);
-    out.extend(
-        definition
-            .shortcuts
-            .iter()
-            .filter_map(|s| shortcut::parse(&s.key).ok()),
-    );
+    for c in script::current().commands().iter() {
+        out.extend(c.keys.iter().cloned());
+    }
     out
 }
 
@@ -601,14 +601,35 @@ impl WindowView {
         if overlay || !sheets.is_empty() {
             return cx.propagate();
         }
-        let entry = self
-            .definition
-            .shortcuts
+        let script = script::current();
+        let commands = script.commands();
+        // Of two with the same key, the later one goes first.
+        let command = commands
             .iter()
-            .find(|s| binds(&Some(s.key.clone())) && s.is_active(scope));
-        match entry.map(|s| s.action.clone()) {
-            Some(action) => self.run_action(&action, None, None, window, cx),
+            .rev()
+            .find(|c| c.keys.contains(&key.key) && script.enabled(c, &self.data));
+        match command {
+            Some(c) => self.run_action(&c.run, None, None, window, cx),
             None => cx.propagate(),
+        }
+    }
+
+    pub(super) fn on_run_command(
+        &mut self,
+        command: &RunCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // As a key: nothing while a sheet is shown.
+        if self.modal_shown(cx) {
+            return;
+        }
+        let script = script::current();
+        let commands = script.commands();
+        if let Some(c) = commands.iter().find(|c| c.id == command.id)
+            && script.enabled(c, &self.data)
+        {
+            self.run_action(&c.run, None, None, window, cx);
         }
     }
 

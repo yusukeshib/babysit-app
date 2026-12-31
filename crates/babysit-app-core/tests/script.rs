@@ -8,7 +8,7 @@ use babysit_app_core::agent::AgentId;
 use babysit_app_core::framing::Framer;
 use babysit_app_core::transcript::Transcript;
 use babysit_app_core::ui::path::{self, Scope, interpolate};
-use babysit_app_core::ui::script::{Plugin, Script, read_plugins};
+use babysit_app_core::ui::script::{Acts, Plugin, Script, read_plugins};
 use babysit_app_core::ui::{
     self, ActionProp, ActionSpec, Bound, DataUses, MenuEntry, Node, NodeKind,
 };
@@ -870,4 +870,129 @@ fn data_props_are_live_paths_or_values() {
     script.set_input(&Rc::new(json!({"field": "more"})));
     let again = script.draw("W", "w", &item, &data).unwrap();
     assert!(format!("{:?}", again.children[5]).contains("more"));
+}
+
+fn plugin(text: &str) -> Script {
+    let text = format!("local ui = require('babysit/ui')\n{text}");
+    let s = Script::load(&[Plugin::new("t.luau", &text)], None);
+    assert_eq!(s.problems(), []);
+    s
+}
+
+/// Runs what a handler waits for, to its end.
+fn run_to_end(s: &Script, mut acts: Acts, data: &Rc<Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    loop {
+        out.extend(acts.actions.iter().map(|a| format!("{a:?}")));
+        let Some(job) = acts.job else {
+            return out;
+        };
+        acts = s.finish(job.id, job.request.run(), data, Value::Null);
+    }
+}
+
+fn command(s: &Script, id: &str, data: &Rc<Value>) -> Vec<String> {
+    let all = s.commands();
+    let c = all.iter().find(|c| c.id == id).expect("the command");
+    let ActionProp::Handler(h) = &c.run else {
+        panic!("a function");
+    };
+    run_to_end(s, s.press(*h, data, Value::Null, &Value::Null), data)
+}
+
+#[test]
+fn a_handler_waits_for_commands_and_files() {
+    let dir = std::env::temp_dir().join(format!("babysit-app-jobs-{}", std::process::id()));
+    let s = plugin(&format!(
+        r#"
+        local dir = "{}"
+        ui.command {{ id = "go", run = function(app)
+          app.fs.write(dir .. "/a/b.txt", "one")
+          app.fs.append(dir .. "/a/b.txt", " two")
+          assert(app.fs.read(dir .. "/none") == nil)
+          assert(app.fs.list(dir)[1].folder)
+          local out = app.exec({{ "cat" }}, {{ stdin = app.fs.read(dir .. "/a/b.txt") }})
+          assert(out.ok and out.stdout == "one two")
+          assert(app.exec("exit 3").code == 3)
+          assert(not pcall(app.exec, {{ "sleep", "5" }}, {{ timeout = 0.1 }}))
+          assert(app.json.decode('{{"a": [1, true]}}').a[2] == true)
+          app.sleep(0.01)
+          app.copy_text {{ text = app.data.word }}
+        end }}
+        "#,
+        dir.display()
+    ));
+    let data = Rc::new(json!({"word": "hello"}));
+    let acts = command(&s, "go", &data);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(s.problems(), []);
+    assert!(acts.len() == 1 && acts[0].contains("hello"), "{acts:?}");
+}
+
+#[test]
+fn watches_events_and_timers_run() {
+    let s = plugin(
+        r#"
+        ui.on("run_finished", function(app, e)
+          app.copy_text { text = e.name .. " " .. e.session.id }
+        end)
+        ui.watch(function(ctx) return ctx.data.n end, function(app, now, before)
+          app.copy_text { text = `{before} to {now}` }
+        end)
+        ui.every(1, function(app) app.copy_text { text = "tick" } end)
+        "#,
+    );
+    let start = Instant::now();
+    let at = |busy: bool, n: u32| {
+        Rc::new(
+            json!({"n": n, "sessions": [{"kind": "session", "key": "k", "id": "s1", "busy": busy}]}),
+        )
+    };
+    let tick = |d: &Rc<Value>, secs: u64| {
+        let all = s.tick(start + Duration::from_secs(secs), d, &Value::Null);
+        format!("{:?}", all.iter().map(|a| &a.actions).collect::<Vec<_>>())
+    };
+    assert_eq!(tick(&at(true, 1), 0), "[]");
+    assert_eq!(tick(&at(true, 1), 0), "[]");
+    let out = tick(&at(false, 2), 0);
+    assert!(
+        out.contains("run_finished s1") && out.contains("1 to 2"),
+        "{out}"
+    );
+    assert_eq!(tick(&at(false, 2), 0), "[]");
+    assert!(tick(&at(false, 2), 3).contains("tick"));
+    assert_eq!(s.problems(), []);
+}
+
+#[test]
+fn saved_values_survive_a_restart() {
+    let dir = std::env::temp_dir().join(format!("babysit-app-saved-{}", std::process::id()));
+    let text = r#"
+        local ui = require("babysit/ui")
+        local n = ui.saved("n", { count = 0 })
+        ui.command { id = "more", run = function(app)
+          n.set { count = n.get().count + 1 }
+          app.copy_text { text = `count {n.get().count}` }
+        end }
+    "#;
+    let data = Rc::new(json!({}));
+    for want in ["count 1", "count 2"] {
+        let s = Script::load_saved(&[Plugin::new("t.luau", text)], None, &dir);
+        assert!(command(&s, "more", &data)[0].contains(want));
+        s.save();
+        assert_eq!(s.problems(), []);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_later_plugin_changes_a_command() {
+    let s = plugin(
+        r#"ui.command { id = "back", shortcut = "cmd-b" } ui.command { id = "forward", run = false }"#,
+    );
+    let all = s.commands();
+    let back = all.iter().find(|c| c.id == "back").unwrap();
+    assert_eq!(back.keys, ["cmd-b"]);
+    assert_eq!(back.title.as_deref(), Some("Back"));
+    assert!(all.iter().all(|c| c.id != "forward"));
 }

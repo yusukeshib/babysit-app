@@ -7,7 +7,9 @@
 //! components are a plugin too, loaded first. A component that fails gives
 //! way to the one it replaced.
 
+mod jobs;
 mod plugin;
+mod saved;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -15,13 +17,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mlua::{
-    Function, Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue, VmState,
+    Function, IntoLuaMulti, Lua, MetaMethod, MultiValue, Table, Thread, UserData, UserDataMethods,
+    Value as LuaValue, VmState,
 };
 use serde_json::{Map, Value};
 
+pub use self::jobs::{Reply, Request};
 pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
 use super::action::{ActionProp, HANDLER};
-use super::{COMPONENT, Node, NodeKind, path};
+use super::{COMPONENT, Node, NodeKind, path, shortcut};
+use saved::Saved;
 
 /// The built-in components.
 pub const DEFAULT_SCRIPT: &str = include_str!("default.luau");
@@ -425,6 +430,10 @@ impl std::fmt::Display for Problem {
 /// What the Lua side reports to.
 struct Watch {
     deadline: Cell<Instant>,
+    /// Longest one component may run, and a plugin may load or a handler
+    /// run at a time ([`BUDGET`], [`LOAD_BUDGET`] or what `ui.limits` says).
+    budget: Cell<Duration>,
+    load_budget: Cell<Duration>,
     graces: Cell<u32>,
     problems: RefCell<Vec<Problem>>,
     /// How often in a row each plugin took too long.
@@ -493,13 +502,78 @@ pub struct Script {
     acts: Rc<RefCell<Acts>>,
     /// `$.input` for the handler that runs.
     input: Rc<RefCell<Value>>,
+    /// No data.
+    none: Rc<Value>,
+    saved: Rc<Saved>,
+    commands: Rc<Vec<Command>>,
+    watchers: RefCell<Vec<Watcher>>,
+    timers: RefCell<Vec<Timer>>,
+    /// Handlers that wait for a [`Job`], by its id.
+    waiting: RefCell<HashMap<u64, (Thread, String)>>,
+    next_job: Cell<u64>,
+    /// What the handler that runs asked for as it stopped.
+    asked: Rc<RefCell<Option<Request>>>,
 }
 
-/// Actions to run, in order, with `item` as the item.
+/// What a handler asked for: actions to run, in order, and what it waits
+/// for ([`Script::finish`] goes on with it).
 #[derive(Default, Debug)]
 pub struct Acts {
     pub actions: Vec<ActionProp>,
+    pub job: Option<Job>,
 }
+
+#[derive(Debug)]
+pub struct Job {
+    pub id: u64,
+    pub request: Request,
+}
+
+/// A command of `ui.command`.
+#[derive(Debug)]
+pub struct Command {
+    pub id: String,
+    pub title: Option<String>,
+    /// The menu it is in.
+    pub menu: Option<String>,
+    /// Its keys, in canonical form.
+    pub keys: Vec<String>,
+    pub run: ActionProp,
+    /// Its menu has a line above it.
+    pub line_above: bool,
+    enabled: Option<Function>,
+    checked: Option<Function>,
+    plugin: String,
+}
+
+impl Command {
+    /// The menu it is in: one with a title is in "Commands" when it does
+    /// not say.
+    pub fn menu(&self) -> Option<&str> {
+        let default = self.title.is_some().then_some("Commands");
+        self.menu.as_deref().or(default)
+    }
+}
+
+/// One of `ui.watch`.
+struct Watcher {
+    plugin: String,
+    read: Function,
+    run: Function,
+    /// What `read` read, and what it returned; `None` before the first time.
+    last: Option<(Vec<Read>, LuaValue)>,
+}
+
+/// One of `ui.every`.
+struct Timer {
+    plugin: String,
+    every: Duration,
+    due: Instant,
+    run: Function,
+}
+
+/// Shortest time between two runs of a timer.
+const SHORTEST_TIMER: Duration = Duration::from_millis(100);
 
 /// Marks the strings in an action's arguments as shown as they are.
 fn literals(v: &mut Value) {
@@ -523,7 +597,21 @@ impl Script {
     /// that does not load is reported ([`Self::problems`]) and leaves the
     /// others running; the version of it in `previous` runs instead.
     pub fn load(plugins: &[Plugin], previous: Option<&Script>) -> Self {
-        let this = Self::start().expect("the built-in UI loads");
+        let saved = previous.map(|s| s.saved.clone()).unwrap_or_default();
+        Self::load_with(plugins, previous, saved)
+    }
+
+    /// [`Self::load`] with the values of `ui.saved` in the folder `dir`.
+    pub fn load_saved(
+        plugins: &[Plugin],
+        previous: Option<&Script>,
+        dir: &std::path::Path,
+    ) -> Self {
+        Self::load_with(plugins, previous, Rc::new(Saved::at(dir)))
+    }
+
+    fn load_with(plugins: &[Plugin], previous: Option<&Script>, saved: Rc<Saved>) -> Self {
+        let mut this = Self::start(saved).expect("the built-in UI loads");
         this.load_plugin(&Plugin::new(BUILTIN, DEFAULT_SCRIPT))
             .expect("the built-in UI loads");
         for p in plugins {
@@ -546,11 +634,308 @@ impl Script {
             }
             this.plugins.borrow_mut().extend(runs);
         }
+        this.commands = Rc::new(this.read_commands());
+        this.read_background().expect("the registry's lists");
         this
     }
 
+    fn read_commands(&self) -> Vec<Command> {
+        let all = self
+            .registry
+            .get::<Function>("commands")
+            .and_then(|f| f.call::<Vec<Table>>(()))
+            .expect("the registry's commands");
+        all.iter().filter_map(|t| self.read_command(t)).collect()
+    }
+
+    fn read_command(&self, t: &Table) -> Option<Command> {
+        let id: String = t.get("id").ok()?;
+        let plugin: String = t.get("plugin").ok()?;
+        let wrong = |message: String| {
+            self.watch.report(Problem {
+                plugin: plugin.clone(),
+                what: Some(format!("command {id}")),
+                message,
+            });
+        };
+        let read = || -> Result<Command, String> {
+            let e = |e: mlua::Error| e.to_string();
+            let string = |k: &str| match t.get::<LuaValue>(k) {
+                Ok(LuaValue::String(s)) => Some(text_of(&s)),
+                _ => None,
+            };
+            let shortcuts: Vec<String> = match t.get::<LuaValue>("shortcut").map_err(e)? {
+                LuaValue::Table(list) => list
+                    .sequence_values()
+                    .collect::<Result<_, _>>()
+                    .map_err(e)?,
+                LuaValue::String(s) => vec![text_of(&s)],
+                _ => Vec::new(),
+            };
+            let mut keys = Vec::new();
+            for k in &shortcuts {
+                match shortcut::parse(k) {
+                    Ok(k) => keys.push(k),
+                    // The command still runs from its menu.
+                    Err(why) => wrong(format!("shortcut `{k}`: {why}")),
+                }
+            }
+            let run = match t.get::<LuaValue>("run").map_err(e)? {
+                LuaValue::Function(f) => {
+                    // Kept as long as the script: no draw made it.
+                    let id = self.next_handler.get();
+                    self.next_handler.set(id + 1);
+                    self.handlers.borrow_mut().insert(id, f);
+                    ActionProp::Handler(id)
+                }
+                v => {
+                    let mut raw = plain(&v, 0)?;
+                    if raw.is_object() {
+                        literals(&mut raw);
+                    }
+                    let prop = ActionProp::parse(raw);
+                    if let Some(why) = prop.invalid_reason() {
+                        return Err(why.to_string());
+                    }
+                    prop
+                }
+            };
+            Ok(Command {
+                id: id.clone(),
+                title: string("title"),
+                menu: string("menu"),
+                keys,
+                run,
+                line_above: t.get::<Option<bool>>("line_above").map_err(e)? == Some(true),
+                enabled: t.get("enabled").map_err(e)?,
+                checked: t.get("checked").map_err(e)?,
+                plugin: plugin.clone(),
+            })
+        };
+        read().map_err(wrong).ok()
+    }
+
+    /// The watches and timers registered.
+    fn read_background(&self) -> mlua::Result<()> {
+        let mut watchers = self.watchers.borrow_mut();
+        for t in self.registry.get::<Vec<Table>>("watches")? {
+            watchers.push(Watcher {
+                plugin: t.get("plugin")?,
+                read: t.get("read")?,
+                run: t.get("run")?,
+                last: None,
+            });
+        }
+        let mut timers = self.timers.borrow_mut();
+        for t in self.registry.get::<Vec<Table>>("timers")? {
+            let every = jobs::duration(t.get("seconds")?)
+                .unwrap_or(SHORTEST_TIMER)
+                .max(SHORTEST_TIMER);
+            timers.push(Timer {
+                plugin: t.get("plugin")?,
+                every,
+                due: Instant::now() + every,
+                run: t.get("run")?,
+            });
+        }
+        Ok(())
+    }
+
+    /// The commands; of two with the same key, the later one goes first.
+    pub fn commands(&self) -> Rc<Vec<Command>> {
+        self.commands.clone()
+    }
+
+    /// Whether `command` can run now.
+    pub fn enabled(&self, command: &Command, data: &Rc<Value>) -> bool {
+        let f = command.enabled.as_ref();
+        f.is_none_or(|f| self.ask(command, f, data))
+    }
+
+    /// The ids of the commands with a check mark in their menu.
+    pub fn checked(&self, data: &Rc<Value>) -> Vec<String> {
+        self.commands
+            .iter()
+            .filter(|c| c.checked.as_ref().is_some_and(|f| self.ask(c, f, data)))
+            .map(|c| c.id.clone())
+            .collect()
+    }
+
+    /// Lets go of the data until the next draw.
+    pub fn release_data(&self) {
+        self.data.set(&self.none);
+    }
+
+    fn ask(&self, command: &Command, f: &Function, data: &Rc<Value>) -> bool {
+        self.data.set(data);
+        self.watch.allow(self.watch.budget.get());
+        match f.call::<LuaValue>(&self.ctx) {
+            Ok(v) => !matches!(v, LuaValue::Nil | LuaValue::Boolean(false)),
+            Err(e) => {
+                self.watch.failed(
+                    &command.plugin,
+                    &format!("command {}", command.id),
+                    &e.to_string(),
+                );
+                false
+            }
+        }
+    }
+
+    /// When [`Self::tick`] has a timer to run next.
+    pub fn next_timer(&self) -> Option<Instant> {
+        self.timers.borrow().iter().map(|t| t.due).min()
+    }
+
+    /// Runs the timers that are due, and the watches of what changed in
+    /// `data`.
+    pub fn tick(&self, now: Instant, data: &Rc<Value>, input: &Value) -> Vec<Acts> {
+        let mut out = Vec::new();
+        if data.is_null() {
+            return out;
+        }
+        self.data.set(data);
+        let due: Vec<(Function, String)> = self
+            .timers
+            .borrow_mut()
+            .iter_mut()
+            .filter(|t| t.due <= now)
+            .map(|t| {
+                t.due = now + t.every;
+                (t.run.clone(), t.plugin.clone())
+            })
+            .collect();
+        for (f, plugin) in due {
+            out.push(self.start_handler(&f, plugin, input.clone(), ()));
+        }
+        let count = self.watchers.borrow().len();
+        for i in 0..count {
+            let (plugin, read, run) = {
+                let all = self.watchers.borrow();
+                let w = &all[i];
+                if matches!(&w.last, Some((reads, _)) if reads.iter().all(Read::unchanged)) {
+                    continue;
+                }
+                (w.plugin.clone(), w.read.clone(), w.run.clone())
+            };
+            self.watch.allow(self.watch.budget.get());
+            *self.recorder.key.borrow_mut() = Some(format!("watch {i}"));
+            let value = read.call::<LuaValue>(&self.ctx);
+            *self.recorder.key.borrow_mut() = None;
+            let reads = std::mem::take(&mut *self.recorder.reads.borrow_mut());
+            let value = value.unwrap_or_else(|e| {
+                self.watch.failed(&plugin, "watch", &e.to_string());
+                LuaValue::Nil
+            });
+            let before = self.watchers.borrow_mut()[i]
+                .last
+                .replace((reads, value.clone()));
+            if let Some((_, before)) = before
+                && !same_props(&before, &value)
+            {
+                out.push(self.start_handler(&run, plugin, input.clone(), (value, before)));
+            }
+        }
+        out
+    }
+
+    /// Goes on with the handler that waited for job `id`.
+    pub fn finish(
+        &self,
+        id: u64,
+        reply: Result<Reply, String>,
+        data: &Rc<Value>,
+        input: Value,
+    ) -> Acts {
+        let Some((thread, plugin)) = self.waiting.borrow_mut().remove(&id) else {
+            return Acts::default();
+        };
+        self.data.set(data);
+        let args = match reply {
+            Ok(r) => r.into_lua(&self.lua).map(|v| (true, v)),
+            Err(e) => self
+                .lua
+                .create_string(e)
+                .map(|e| (false, LuaValue::String(e))),
+        };
+        match args.and_then(|a| a.into_lua_multi(&self.lua)) {
+            Ok(args) => self.resume(thread, plugin, input, args),
+            Err(e) => {
+                self.handler_failed(plugin, &e);
+                Acts::default()
+            }
+        }
+    }
+
+    /// Writes the values of `ui.saved` that changed.
+    pub fn save(&self) {
+        for (plugin, message) in self.saved.write() {
+            self.watch.report(Problem {
+                plugin,
+                what: Some("ui.saved".into()),
+                message,
+            });
+        }
+    }
+
+    fn handler_failed(&self, plugin: String, e: &mlua::Error) {
+        self.watch.report(Problem {
+            plugin,
+            what: Some("handler".into()),
+            message: e.to_string(),
+        });
+    }
+
+    /// Calls `f(app, ...)` as a coroutine, up to where it waits.
+    fn start_handler(
+        &self,
+        f: &Function,
+        plugin: String,
+        input: Value,
+        args: impl IntoLuaMulti,
+    ) -> Acts {
+        let start = || -> mlua::Result<(Thread, MultiValue)> {
+            let mut all = args.into_lua_multi(&self.lua)?;
+            all.push_front(LuaValue::Table(self.app.clone()));
+            Ok((self.lua.create_thread(f.clone())?, all))
+        };
+        match start() {
+            Ok((thread, args)) => self.resume(thread, plugin, input, args),
+            Err(e) => {
+                self.handler_failed(plugin, &e);
+                Acts::default()
+            }
+        }
+    }
+
+    fn resume(&self, thread: Thread, plugin: String, input: Value, args: MultiValue) -> Acts {
+        self.watch.allow(self.watch.load_budget.get());
+        *self.input.borrow_mut() = input;
+        *self.asked.borrow_mut() = None;
+        let result = thread.resume::<MultiValue>(args);
+        let mut acts = std::mem::take(&mut *self.acts.borrow_mut());
+        let asked = self.asked.borrow_mut().take();
+        if let Err(e) = result {
+            self.handler_failed(plugin, &e);
+            return Acts::default();
+        }
+        if thread.is_resumable() {
+            let Some(request) = asked else {
+                let e =
+                    mlua::Error::runtime("a handler can only wait with app.exec, app.sleep, ...");
+                self.handler_failed(plugin, &e);
+                return acts;
+            };
+            let id = self.next_job.get();
+            self.next_job.set(id + 1);
+            self.waiting.borrow_mut().insert(id, (thread, plugin));
+            acts.job = Some(Job { id, request });
+        }
+        acts
+    }
+
     fn load_plugin(&self, p: &Plugin) -> Result<(), String> {
-        self.watch.allow(LOAD_BUDGET);
+        self.watch.allow(self.watch.load_budget.get());
         let load = || -> mlua::Result<Option<String>> {
             let own = p.clone();
             let main = self
@@ -567,11 +952,13 @@ impl Script {
         }
     }
 
-    fn start() -> mlua::Result<Self> {
+    fn start(saved: Rc<Saved>) -> mlua::Result<Self> {
         let lua = Lua::new();
         lua.set_memory_limit(MEMORY_LIMIT)?;
         let watch = Rc::new(Watch {
             deadline: Cell::new(Instant::now() + LOAD_BUDGET),
+            budget: Cell::new(BUDGET),
+            load_budget: Cell::new(LOAD_BUDGET),
             graces: Cell::new(GRACES),
             problems: RefCell::default(),
             slow: RefCell::default(),
@@ -633,7 +1020,7 @@ impl Script {
                         lua.gc_collect()?;
                     }
                     failed.failed(&plugin, &what, &message);
-                    failed.allow(BUDGET);
+                    failed.allow(failed.budget.get());
                     Ok(())
                 },
             )?,
@@ -697,6 +1084,108 @@ impl Script {
                 },
             )?;
         }
+        for name in ["data", "view", "actions"] {
+            host.set(name, ctx.get::<LuaValue>(name)?)?;
+        }
+        let asked: Rc<RefCell<Option<Request>>> = Rc::default();
+        let (ask, drawing) = (asked.clone(), recorder.clone());
+        host.set(
+            "ask",
+            lua.create_function(move |_, (kind, args): (String, Table)| {
+                if drawing.key.borrow().is_some() {
+                    return Err(mlua::Error::runtime("wait in a handler, not while drawing"));
+                }
+                *ask.borrow_mut() = Some(Request::parse(&kind, &args)?);
+                Ok(())
+            })?,
+        )?;
+        host.set(
+            "encode",
+            lua.create_function(|lua, v: LuaValue| {
+                let v = plain(&v, 0).map_err(mlua::Error::runtime)?;
+                lua.create_string(v.to_string())
+            })?,
+        )?;
+        host.set(
+            "decode",
+            lua.create_function(|lua, s: mlua::LuaString| {
+                let v: Value =
+                    serde_json::from_slice(&s.as_bytes()).map_err(mlua::Error::external)?;
+                to_lua(lua, &v)
+            })?,
+        )?;
+        let limits = watch.clone();
+        host.set(
+            "limits",
+            lua.create_function(move |lua, t: Table| {
+                let time = |k: &str| -> mlua::Result<Option<Duration>> {
+                    t.get::<Option<f64>>(k)?
+                        .map(|ms| jobs::duration(ms / 1000.))
+                        .transpose()
+                };
+                if let Some(d) = time("draw")? {
+                    limits.budget.set(limits.budget.get().max(d));
+                }
+                if let Some(d) = time("load")? {
+                    limits.load_budget.set(limits.load_budget.get().max(d));
+                    limits.allow(limits.load_budget.get());
+                }
+                if let Some(mb) = t.get::<Option<usize>>("memory")? {
+                    lua.set_memory_limit(mb.saturating_mul(1 << 20).max(MEMORY_LIMIT))?;
+                }
+                Ok(())
+            })?,
+        )?;
+        let (states, store) = (recorder.clone(), saved.clone());
+        host.set(
+            "cell",
+            lua.create_function(
+                move |lua, (plugin, name, first, keep): (String, String, LuaValue, bool)| {
+                    let kept = if keep {
+                        store.get(&plugin, &name)
+                    } else {
+                        None
+                    };
+                    let first = match kept {
+                        Some(v) => to_lua(lua, &v)?,
+                        None => first,
+                    };
+                    let id = (format!("plugin {plugin} {keep}"), name.clone());
+                    let mut all = states.states.borrow_mut();
+                    let cell = all.entry(id).or_insert_with(|| {
+                        Rc::new(StateCell {
+                            value: RefCell::new(first),
+                            version: Cell::new(0),
+                        })
+                    });
+                    let out = lua.create_table()?;
+                    let (read, from) = (states.clone(), cell.clone());
+                    out.set(
+                        "get",
+                        lua.create_function(move |_, ()| {
+                            read.push(|| Read::State(from.clone(), from.version.get()));
+                            Ok(from.value.borrow().clone())
+                        })?,
+                    )?;
+                    let (to, drawing, store) = (cell.clone(), states.clone(), store.clone());
+                    out.set(
+                        "set",
+                        lua.create_function(move |_, v: LuaValue| {
+                            if keep {
+                                let json = plain(&v, 0).map_err(mlua::Error::runtime)?;
+                                if drawing.key.borrow().is_none() {
+                                    store
+                                        .set(&plugin, &name, json)
+                                        .map_err(mlua::Error::runtime)?;
+                                }
+                            }
+                            set_cell(&drawing, &to, v)
+                        })?,
+                    )?;
+                    Ok(out)
+                },
+            )?,
+        )?;
         let states = recorder.clone();
         ctx.set(
             "state",
@@ -718,18 +1207,8 @@ impl Script {
                 let value = cell.value.borrow().clone();
                 states.push(|| Read::State(cell.clone(), cell.version.get()));
                 let drawing = states.clone();
-                let set = lua.create_function(move |_, v: LuaValue| {
-                    if drawing.key.borrow().is_some() {
-                        return Err(mlua::Error::runtime(
-                            "set state in a handler, not while drawing",
-                        ));
-                    }
-                    if !same_value(&cell.value.borrow(), &v) || matches!(v, LuaValue::Table(_)) {
-                        *cell.value.borrow_mut() = v;
-                        cell.version.set(cell.version.get() + 1);
-                    }
-                    Ok(())
-                })?;
+                let set =
+                    lua.create_function(move |_, v: LuaValue| set_cell(&drawing, &cell, v))?;
                 Ok((value, set))
             })?,
         )?;
@@ -772,6 +1251,14 @@ impl Script {
             next_handler: Cell::new(0),
             acts,
             input,
+            none: Rc::default(),
+            saved,
+            commands: Rc::default(),
+            watchers: RefCell::default(),
+            timers: RefCell::default(),
+            waiting: RefCell::default(),
+            next_job: Cell::new(0),
+            asked,
         })
     }
 
@@ -824,6 +1311,12 @@ impl Script {
         }
         if !out.is_empty() {
             self.plugins.borrow_mut().retain(|p| !out.contains(&p.name));
+            self.watchers
+                .borrow_mut()
+                .retain(|w| !out.contains(&w.plugin));
+            self.timers
+                .borrow_mut()
+                .retain(|t| !out.contains(&t.plugin));
             let old = std::mem::take(&mut *self.cache.borrow_mut());
             old.into_iter().for_each(|g| self.forget(g));
         }
@@ -996,21 +1489,11 @@ impl Script {
             return Acts::default();
         };
         self.data.set(data);
-        self.watch.allow(LOAD_BUDGET);
-        *self.input.borrow_mut() = input;
-        let result = self
-            .given(arg)
-            .and_then(|arg| f.call::<()>((&self.app, arg)));
-        let acts = std::mem::take(&mut *self.acts.borrow_mut());
-        match result {
-            Ok(()) => acts,
+        let plugin = f.info().short_src.unwrap_or_default();
+        match self.given(arg) {
+            Ok(arg) => self.start_handler(&f, plugin, input, arg),
             Err(e) => {
-                let plugin = f.info().short_src.unwrap_or_default();
-                self.watch.report(Problem {
-                    plugin,
-                    what: Some("handler".into()),
-                    message: e.to_string(),
-                });
+                self.handler_failed(plugin, &e);
                 Acts::default()
             }
         }
@@ -1028,7 +1511,7 @@ impl Script {
     fn run(&self, component: &str, props: &LuaValue) -> Option<(Node, Built)> {
         let call = |level: Option<usize>| -> mlua::Result<(usize, String, LuaValue)> {
             self.recorder.reads.borrow_mut().clear();
-            self.watch.allow(BUDGET);
+            self.watch.allow(self.watch.budget.get());
             self.draw.call((component, level, props, &self.ctx))
         };
         // Down the implementations while what they return is not a node, and
@@ -1058,7 +1541,7 @@ impl Script {
                     }
                 }
                 Err(e) => {
-                    self.watch.allow(BUDGET);
+                    self.watch.allow(self.watch.budget.get());
                     let running = self
                         .registry
                         .get::<Function>("running")
@@ -1080,6 +1563,44 @@ impl Script {
     pub fn memory(&self) -> usize {
         self.lua.used_memory()
     }
+}
+
+/// Changes a state, which only handlers may.
+fn set_cell(recorder: &Recorder, cell: &StateCell, v: LuaValue) -> mlua::Result<()> {
+    if recorder.key.borrow().is_some() {
+        return Err(mlua::Error::runtime(
+            "set state in a handler, not while drawing",
+        ));
+    }
+    if !same_value(&cell.value.borrow(), &v) || matches!(v, LuaValue::Table(_)) {
+        *cell.value.borrow_mut() = v;
+        cell.version.set(cell.version.get() + 1);
+    }
+    Ok(())
+}
+
+/// JSON as Lua's own values; `null` is `nil`.
+fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<LuaValue> {
+    Ok(match v {
+        Value::Null => LuaValue::Nil,
+        Value::Bool(b) => LuaValue::Boolean(*b),
+        Value::Number(n) => LuaValue::Number(n.as_f64().unwrap_or(f64::NAN)),
+        Value::String(s) => LuaValue::String(lua.create_string(s)?),
+        Value::Array(a) => {
+            let t = lua.create_table()?;
+            for (i, v) in a.iter().enumerate() {
+                t.raw_set(i + 1, to_lua(lua, v)?)?;
+            }
+            LuaValue::Table(t)
+        }
+        Value::Object(o) => {
+            let t = lua.create_table()?;
+            for (k, v) in o {
+                t.raw_set(k.as_str(), to_lua(lua, v)?)?;
+            }
+            LuaValue::Table(t)
+        }
+    })
 }
 
 fn text_of(s: &mlua::LuaString) -> String {

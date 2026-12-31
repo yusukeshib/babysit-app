@@ -294,7 +294,7 @@ fn run_window(
         cx.on_action(|_: &window::Quit, cx| cx.quit());
         // The menus, with the definition's New Session key (bound here, so
         // macOS shows it); the window sets them again on a reload.
-        window::set_menus(&first_definition, &window::empty_window(), cx);
+        window::set_menus(&window::empty_window(), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let cli = CliTransport::new();
         // Attach processes do not end with the app on their own.

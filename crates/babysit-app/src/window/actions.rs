@@ -8,6 +8,9 @@ use babysit_app_core::ui::ActionProp;
 use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
 use babysit_app_core::ui::data::ViewNotice;
 use babysit_app_core::ui::path::Scope;
+use babysit_app_core::ui::script::{self, Acts, Reply, Request, Script};
+use std::rc::Rc;
+
 use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
@@ -286,6 +289,89 @@ impl WindowView {
         self.run_action_with_drag(prop, default_input, item, None, window, cx)
     }
 
+    /// Runs what a handler asked for. What it waits for is done apart, and
+    /// it goes on after that.
+    fn run_acts(
+        &mut self,
+        script: &Rc<Script>,
+        acts: Acts,
+        item: Option<&Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for action in &acts.actions {
+            self.run_action(action, None, item, window, cx);
+        }
+        script.save();
+        let Some(job) = acts.job else {
+            return;
+        };
+        let (of, item) = (Rc::downgrade(script), item.cloned());
+        let (send, done) = futures::channel::oneshot::channel();
+        let clock = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = match job.request {
+                Request::Sleep(t) => {
+                    clock.timer(t).await;
+                    Ok(Reply::Done)
+                }
+                // A thread of its own: it may wait for long.
+                request => {
+                    std::thread::spawn(move || drop(send.send(request.run())));
+                    done.await.unwrap_or_else(|_| Err("it did not end".into()))
+                }
+            };
+            let _ = this.update_in(cx, |v, window, cx| {
+                // Its plugins may have been loaded again meanwhile.
+                let script = script::current();
+                if !of.upgrade().is_some_and(|s| Rc::ptr_eq(&s, &script)) {
+                    return;
+                }
+                let mut input = v.input_values(cx);
+                if let Some(item) = &item {
+                    input = v.item_input_values(input, item, cx);
+                }
+                let acts = script.finish(job.id, reply, &v.data, input);
+                v.run_acts(&script, acts, item.as_ref(), window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs the watches of what changed, and the timers that are due.
+    pub(super) fn tick_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let script = script::current();
+        let now = std::time::Instant::now();
+        let all = script.tick(now, &self.data, &self.input_values(cx));
+        if all.is_empty() {
+            return;
+        }
+        for acts in all {
+            self.run_acts(&script, acts, None, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Follows the timers of the plugins that run now.
+    pub(super) fn start_script_timers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.script_timers = script::current().next_timer().map(|_| {
+            cx.spawn_in(window, async move |this, cx| {
+                while let Some(due) = script::current().next_timer() {
+                    let clock = cx.background_executor().clone();
+                    let left = due.saturating_duration_since(std::time::Instant::now());
+                    clock.timer(left).await;
+                    if this
+                        .update_in(cx, |v, window, cx| v.tick_script(window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        });
+    }
+
     /// [`Self::run_action`] for a `drop` entry: `drag` (`$.drag`) is the
     /// item of the container dropped on the one of `item`.
     pub fn run_action_with_drag(
@@ -305,14 +391,11 @@ impl WindowView {
             let arg = drag
                 .cloned()
                 .unwrap_or_else(|| default_input.map_or(Value::Null, |id| input[id].clone()));
-            let script = babysit_app_core::ui::script::current();
+            let script = script::current();
             let acts = script.press(*id, &self.data, input, &arg);
             // Its state may have changed.
             cx.notify();
-            for action in &acts.actions {
-                self.run_action(action, None, item, window, cx);
-            }
-            return;
+            return self.run_acts(&script, acts, item, window, cx);
         }
         let Some(spec) = prop.spec() else {
             let reason = prop.invalid_reason().unwrap_or_default();

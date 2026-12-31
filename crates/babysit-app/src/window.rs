@@ -61,6 +61,7 @@ use babysit_app_core::engine::{
 };
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{AppSettings, UiData, ViewData, ViewNotice};
+use babysit_app_core::ui::script;
 use babysit_app_core::ui::{
     ActionProp, ActionSpec, Definition, Issue, Node, Resizable, ResizeEdge,
 };
@@ -236,6 +237,8 @@ pub struct WindowView {
     /// socket's `view` or `screenshot` (see [`crate::inspect`]).
     recording: Option<Rc<crate::inspect::Recorder>>,
     _events: Option<Task<()>>,
+    /// Runs the timers of `ui.every`.
+    script_timers: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -353,6 +356,7 @@ impl WindowView {
             focus_handle: cx.focus_handle(),
             recording: None,
             _events: None,
+            script_timers: None,
             _subscriptions: vec![appearance, activation],
         };
         // Bounds a move left unsaved are written when the app quits or the
@@ -372,9 +376,10 @@ impl WindowView {
             }
         })
         .detach();
+        view.start_script_timers(window, cx);
         cx.on_release(|v: &mut Self, _| v.flush_window_state())
             .detach();
-        bind_definition_keys(&view.definition, &view.layout, cx);
+        bind_definition_keys(&view.layout, cx);
         if let Some(engine) = engine {
             // Before subscribing: the snapshot has only the fields in use.
             engine.set_uses(view.definition.uses);
@@ -517,7 +522,8 @@ impl WindowView {
         self.ui_errors = errors;
         self.compose();
         self.refresh_layout(window, cx);
-        set_menus(&self.definition, &self.layout, cx);
+        set_menus(&self.layout, cx);
+        self.start_script_timers(window, cx);
         self.sync_all_lists();
         self.sync_item_inputs(window, cx);
         cx.notify();
@@ -599,7 +605,7 @@ impl WindowView {
                     ..
                 } => {
                     self.header = header;
-                    let data = Rc::make_mut(&mut self.data);
+                    let data = self.data_mut();
                     for op in &patch_ops {
                         if let Err(e) = patch::apply(data, op) {
                             eprintln!("babysit-app: bad patch: {e}; subscribing again");
@@ -650,6 +656,7 @@ impl WindowView {
             self.reapply_widget_values(window, cx);
         }
         self.app_changed(&app_before, window, cx);
+        self.tick_script(window, cx);
         cx.notify();
     }
 
@@ -668,9 +675,7 @@ impl WindowView {
                 Some(_) => self.focus_shown_sheets(window, cx),
             }
         }
-        if app.update != before.update || app.update_check != before.update_check {
-            self.update_changed(cx);
-        }
+        self.update_changed(cx);
     }
 
     /// A sheet opened (again), the engine's answer of `rev` says: once the
@@ -723,8 +728,14 @@ impl WindowView {
             // A compact window shows the list only in its drawer.
             hide_list: self.compact,
         };
-        Rc::make_mut(&mut self.data)["view"] =
-            serde_json::to_value(view).expect("`$.view` serializes");
+        self.data_mut()["view"] = serde_json::to_value(view).expect("`$.view` serializes");
+    }
+
+    /// The data, to change in place: the script's hold on it would make
+    /// this a copy of all of it.
+    fn data_mut(&mut self) -> &mut Value {
+        script::current().release_data();
+        Rc::make_mut(&mut self.data)
     }
 
     /// Draws `App` with the data and the text fields as they are; when it
@@ -739,7 +750,7 @@ impl WindowView {
                 }
                 _ => return,
             }
-            bind_definition_keys(&self.definition, &self.layout, cx);
+            bind_definition_keys(&self.layout, cx);
             self.sync_widgets(window, cx);
             self.sync_selects(window, cx);
         }
@@ -1241,6 +1252,7 @@ impl Render for WindowView {
             .on_action(cx.listener(Self::on_dismiss))
             .on_action(cx.listener(Self::on_confirm_sheet))
             .on_action(cx.listener(Self::on_definition_key))
+            .on_action(cx.listener(Self::on_run_command))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(|_: &Minimize, window, _| window.minimize_window())

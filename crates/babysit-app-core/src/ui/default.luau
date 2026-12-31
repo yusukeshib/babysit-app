@@ -2149,6 +2149,39 @@ ui.define("Sheets", function()
   }
 end)
 
+-- The page of a plugin that `app.open_view` shows, over the session.
+ui.define("View", function()
+  local id, title = ui.shown_view()
+  if not id then
+    return nil
+  end
+  return column {
+    id = "view",
+    grow = true,
+    surface = "content",
+    children = {
+      row {
+        id = "view-bar",
+        gap = 8,
+        padding_x = 16,
+        padding_y = 12,
+        separator = { "bottom" },
+        children = {
+          text { id = "view-title", text = title, style = "headline", grow = true },
+          button {
+            id = "view-close",
+            label = "Close",
+            on_press = function(app)
+              app.close_view()
+            end,
+          },
+        },
+      },
+      component(`view:{id}`),
+    },
+  }
+end)
+
 -- Everything in the window. Replace it for another layout.
 ui.define("App", function()
   return row {
@@ -2156,9 +2189,51 @@ ui.define("App", function()
     grow = true,
     children = {
       component("Sidebar"),
-      component("Main"),
+      if ui.shown_view() then component("View") else component("Main"),
       component("Toasts"),
       component("Sheets"),
     },
   }
 end)
+
+-- Commands -------------------------------------------------------------------
+
+-- File > New Session is always there.
+ui.command { id = "new-session", shortcut = "cmd-n", run = "begin_new_session" }
+ui.command {
+  id = "interrupt",
+  title = "Interrupt",
+  menu = "Session",
+  shortcut = "cmd-.",
+  enabled = function(ctx)
+    return at(ctx.data.current, "streaming")
+  end,
+  run = "abort",
+}
+ui.command {
+  id = "quiet-records",
+  title = "Show Gray Rows",
+  menu = "View",
+  shortcut = "cmd-shift-.",
+  checked = function(ctx)
+    return at(ctx.data.current, "quiet_shown")
+  end,
+  run = "toggle_quiet_records",
+}
+ui.command { id = "back", title = "Back", menu = "Go", shortcut = { "cmd-[", "cmd-left" }, run = "go_back" }
+ui.command { id = "forward", title = "Forward", menu = "Go", shortcut = { "cmd-]", "cmd-right" }, run = "go_forward" }
+ui.command {
+  id = "previous-session",
+  title = "Previous Session",
+  menu = "Go",
+  line_above = true,
+  shortcut = "cmd-up",
+  run = { name = "open_adjacent_session", direction = "previous" },
+}
+ui.command {
+  id = "next-session",
+  title = "Next Session",
+  menu = "Go",
+  shortcut = "cmd-down",
+  run = { name = "open_adjacent_session", direction = "next" },
+}

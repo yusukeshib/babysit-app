@@ -3264,12 +3264,11 @@ fn definition_keys(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     cx.update(|_, cx| super::bind_keys(cx));
-    let def = crate::definition::builtin();
     assert_eq!(
-        super::keys::new_session_key(&def, &super::empty_window()).as_deref(),
+        super::keys::new_session_key(&super::empty_window()).as_deref(),
         Some("cmd-n")
     );
-    let mut keys = super::keys::definition_keys(&def, &super::empty_window());
+    let mut keys = super::keys::definition_keys(&super::empty_window());
     keys.sort();
     assert_eq!(
         keys,
@@ -3413,7 +3412,7 @@ fn new_session_starts_on_the_host_chosen_with_the_keyboard(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn new_session_menu_item_has_its_key_at_launch(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        super::set_menus(&crate::definition::builtin(), &super::empty_window(), cx);
+        super::set_menus(&super::empty_window(), cx);
         let menus = cx.get_menus().expect("menus");
         let action = menus
             .iter()
@@ -4942,7 +4941,7 @@ fn shift_cmd_period_toggles_the_gray_rows(cx: &mut TestAppContext) {
         v.data()["current"]["quiet_shown"] == false
     });
     cx.update(|_, cx| {
-        super::set_menus(&crate::definition::builtin(), &super::empty_window(), cx);
+        super::set_menus(&super::empty_window(), cx);
         let menus = cx.get_menus().expect("menus");
         let found = menus
             .iter()
@@ -6450,4 +6449,34 @@ fn a_plugin_moves_the_list_to_the_right(cx: &mut TestAppContext) {
         f32::from(wider.size.width),
         f32::from(list.size.width) + 60.
     );
+}
+
+/// A plugin alone hides the list and opens it with a key.
+#[gpui_kit::test]
+fn a_plugin_opens_the_list_with_a_key(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    let definition = ui_of(
+        r#"
+        local open = ui.state("open", false)
+        ui.replace("Sidebar", function(props, ctx, original)
+          return if open.get() then original() else nil
+        end)
+        ui.command { id = "list", title = "Show List", shortcut = "cmd-shift-l", run = function()
+          open.set(not open.get())
+        end }
+        "#,
+    );
+    let (view, cx) = bare_window(cx, Some(definition));
+    cx.update(|_, cx| super::bind_keys(cx));
+    redraw(cx, &view);
+    let shown = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| find(window, &[], &"sidebar".to_owned().into()).is_some())
+    };
+    assert!(!shown(cx));
+    cx.simulate_keystrokes("cmd-shift-l");
+    redraw(cx, &view);
+    assert!(shown(cx));
+    cx.simulate_keystrokes("cmd-shift-l");
+    redraw(cx, &view);
+    assert!(!shown(cx));
 }

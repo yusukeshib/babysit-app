@@ -14,6 +14,14 @@ return function(host)
   local tools = {}
   -- place -> { { plugin, id, order, view } }, in order.
   local places = {}
+  -- command id -> { { plugin, spec } }, and the ids in order.
+  local commands = {}
+  local command_order = {}
+  -- { plugin, read, run } and { plugin, seconds, run }
+  local watches = {}
+  -- id -> { plugin, title }
+  local views = {}
+  local timers = {}
   -- What the plugin being loaded registered. Applied when it loaded.
   local pending = nil
 
@@ -133,16 +141,148 @@ return function(host)
     return out
   end
 
+  -- The commands: what later plugins say of one goes over what earlier
+  -- ones said.
+  function registry.commands()
+    local out = {}
+    for _, id in command_order do
+      local all = { id = id }
+      for _, entry in commands[id] or {} do
+        for k, v in entry.spec do
+          all[k] = v
+        end
+        all.plugin = entry.plugin
+      end
+      if all.run then
+        table.insert(out, all)
+      end
+    end
+    return out
+  end
+
+  registry.watches = watches
+  registry.timers = timers
+
+  local shown_view = host.cell("babysit/ui", "view", nil, false)
+
+  -- Stops the handler until the app has done it.
+  local function wait(kind: string, args)
+    host.ask(kind, args)
+    local ok, value = coroutine.yield()
+    if not ok then
+      error(value, 3)
+    end
+    return value
+  end
+
   -- What a handler gets: `app.send_prompt { input = "..." }` runs an action,
   -- `app.input("id")` is the text in a text field of the same item or of the
-  -- window.
-  registry.app = table.freeze(setmetatable({ input = host.input }, {
+  -- window. What takes time stops the handler, not the app.
+  registry.app = table.freeze(setmetatable({
+    input = host.input,
+    data = host.data,
+    view = host.view,
+    actions = host.actions,
+    exec = function(argv, options)
+      local args = table.clone(options or {})
+      args.argv = if type(argv) == "string" then { "/bin/sh", "-c", argv } else argv
+      return wait("exec", args)
+    end,
+    fetch = function(url, options)
+      local args = table.clone(options or {})
+      args.url = url
+      return wait("fetch", args)
+    end,
+    sleep = function(seconds)
+      wait("sleep", { seconds = seconds })
+    end,
+    fs = table.freeze {
+      read = function(path)
+        return wait("read", { path = path })
+      end,
+      write = function(path, data)
+        wait("write", { path = path, data = data })
+      end,
+      append = function(path, data)
+        wait("write", { path = path, data = data, append = true })
+      end,
+      list = function(path)
+        return wait("list", { path = path })
+      end,
+      remove = function(path)
+        wait("remove", { path = path })
+      end,
+    },
+    -- Shows a page of `ui.view`, and goes back.
+    open_view = function(id)
+      if not views[id] then
+        error(`no view {id}`, 2)
+      end
+      shown_view.set(id)
+    end,
+    close_view = function()
+      shown_view.set(nil)
+    end,
+    json = table.freeze { encode = host.encode, decode = host.decode },
+  }, {
     __index = function(_, name)
       return function(args)
         host.act(name, args)
       end
     end,
   }))
+
+  -- Every session's `field`, by its key.
+  local function each_session(field: string)
+    return function(ctx)
+      local out = {}
+      for _, s in ctx.data.sessions or {} do
+        if s.kind == "session" then
+          out[s.key] = s[field] or false
+        end
+      end
+      return out
+    end
+  end
+
+  local function session_of(app, key: string)
+    for _, s in app.data.sessions or {} do
+      if s.kind == "session" and s.key == key then
+        return s
+      end
+    end
+    return nil
+  end
+
+  -- An event for each session whose `field` became `to`.
+  local function became(field: string, to)
+    return each_session(field), function(app, now, before, fire)
+      for key, value in now do
+        if value == to and before[key] ~= nil and before[key] ~= to then
+          fire { session = session_of(app, key) }
+        end
+      end
+    end
+  end
+
+  -- What `ui.on` takes: what to watch, and what to tell of a change.
+  local EVENTS = {
+    run_started = { became("busy", true) },
+    run_finished = { became("busy", false) },
+    needs_attention = { became("needs_attention", true) },
+    session_ended = { became("running", false) },
+    session_opened = {
+      function(ctx)
+        local s = ctx.data.session
+        return s and s.open and `{s.host}/{s.id}`
+      end,
+      function(app, now, _, fire)
+        if now then
+          fire { session = session_of(app, now) }
+        end
+      end,
+    },
+  }
 
   -- The `ui` that `plugin` gets.
   local function api(plugin: string)
@@ -209,6 +349,99 @@ return function(host)
       end)
     end
 
+    -- What a key, a menu or `app.run` runs. `spec`: `title`, `shortcut` (one
+    -- or a list), `menu`, `enabled(ctx)` and `run`, an action or a function.
+    -- With an id that exists, it changes what it has of these; `run = false`
+    -- takes the command out.
+    function ui.command(spec)
+      check(spec, "table", "a command")
+      check(spec.id, "string", "a command's id")
+      register(function()
+        if not commands[spec.id] then
+          if spec.run == nil then
+            error(`command {spec.id}: no \`run\``, 0)
+          end
+          table.insert(command_order, spec.id)
+        end
+        table.insert(list_of(commands, spec.id), { plugin = plugin, spec = spec })
+      end)
+    end
+
+    -- Calls `run(app, now, before)` when what `read(ctx)` returns changes.
+    function ui.watch(read, run)
+      check(read, "function", "what to watch")
+      check(run, "function", "what a watch runs")
+      register(function()
+        table.insert(watches, { plugin = plugin, read = read, run = run })
+      end)
+    end
+
+    -- Calls `run(app, event)` when `event` happens.
+    function ui.on(event: string, run)
+      check(run, "function", `{event}: what it runs`)
+      local e = EVENTS[event]
+      if not e then
+        local names = {}
+        for name in EVENTS do
+          table.insert(names, name)
+        end
+        table.sort(names)
+        error(`no event {event}: there are {table.concat(names, ", ")}`, 2)
+      end
+      ui.watch(e[1], function(app, now, before)
+        e[2](app, now, before, function(about)
+          about.name = event
+          run(app, about)
+        end)
+      end)
+    end
+
+    -- Calls `run(app)` every `seconds`.
+    function ui.every(seconds: number, run)
+      check(seconds, "number", "ui.every: the seconds")
+      check(run, "function", "ui.every: what it runs")
+      register(function()
+        table.insert(timers, { plugin = plugin, seconds = seconds, run = run })
+      end)
+    end
+
+    -- A value of the plugin that components read with `get()` and handlers
+    -- change with `set(v)`.
+    function ui.state(name: string, first)
+      check(name, "string", "a state's name")
+      return table.freeze(host.cell(plugin, name, first, false))
+    end
+
+    -- One that is still there after a restart. JSON values only.
+    function ui.saved(name: string, first)
+      check(name, "string", "a saved value's name")
+      return table.freeze(host.cell(plugin, name, first, true))
+    end
+
+    -- Raises the app's limits: `draw` and `load` in milliseconds, `memory`
+    -- in megabytes.
+    function ui.limits(limits)
+      check(limits, "table", "ui.limits")
+      host.limits(limits)
+    end
+
+    -- A page of the window that `app.open_view` shows.
+    function ui.view(spec)
+      check(spec, "table", "a view")
+      check(spec.id, "string", "a view's id")
+      check(spec.view, "function", `view {spec.id}`)
+      ui.define(`view:{spec.id}`, function(_, ctx)
+        return column {
+          id = `view-{spec.id}`,
+          grow = true,
+          children = { spec.view(ctx) },
+        }
+      end)
+      register(function()
+        views[spec.id] = { plugin = plugin, title = spec.title or spec.id }
+      end)
+    end
+
     -- Whether there is something to show: not nil, false, "", 0 or an
     -- empty list.
     function ui.has(v): boolean
@@ -223,6 +456,16 @@ return function(host)
     ui.call = registry.call
     ui.tool_field = registry.tool
     ui.added = registry.added
+    ui.json = registry.app.json
+    -- The page shown instead of the session: its id and title.
+    function ui.shown_view(): (string?, string?)
+      local id = shown_view.get()
+      local v = id and views[id]
+      if v and not builtin_only then
+        return id, v.title
+      end
+      return nil
+    end
     return ui
   end
 
@@ -251,7 +494,7 @@ return function(host)
   end
 
   function registry.remove(plugin: string)
-    for _, map in { components, tools, places } do
+    for _, map in { components, tools, places, commands } do
       for key, list in map do
         for i = #list, 1, -1 do
           if list[i].plugin == plugin then
@@ -261,6 +504,23 @@ return function(host)
         if #list == 0 then
           map[key] = nil
         end
+      end
+    end
+    for _, list in { watches, timers } do
+      for i = #list, 1, -1 do
+        if list[i].plugin == plugin then
+          table.remove(list, i)
+        end
+      end
+    end
+    for id, v in views do
+      if v.plugin == plugin then
+        views[id] = nil
+      end
+    end
+    for i = #command_order, 1, -1 do
+      if not commands[command_order[i]] then
+        table.remove(command_order, i)
       end
     end
   end

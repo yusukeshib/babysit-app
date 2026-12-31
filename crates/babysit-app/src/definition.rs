@@ -93,7 +93,10 @@ impl DefinitionStore {
     fn reload(&mut self) {
         self.stamp = script::stamp(&self.path);
         let plugins = script::read_plugins(&self.path);
-        self.script = Rc::new(Script::load(&plugins, Some(&self.script)));
+        // What the version before saved last is read again from there.
+        self.script.save();
+        let saved = self.path.with_extension("saved");
+        self.script = Rc::new(Script::load_saved(&plugins, Some(&self.script), &saved));
         script::install(self.script.clone());
         self.report();
     }

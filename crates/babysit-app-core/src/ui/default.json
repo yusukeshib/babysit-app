@@ -1,53 +1,5 @@
 {
   "version": 1,
-  "shortcuts": [
-    {
-      "key": "cmd-n",
-      "action": "begin_new_session"
-    },
-    {
-      "key": "cmd-.",
-      "action": "abort",
-      "when": "$.current.streaming"
-    },
-    {
-      "key": "cmd-shift-.",
-      "action": "toggle_quiet_records"
-    },
-    {
-      "key": "cmd-[",
-      "action": "go_back"
-    },
-    {
-      "key": "cmd-]",
-      "action": "go_forward"
-    },
-    {
-      "key": "cmd-left",
-      "action": "go_back"
-    },
-    {
-      "key": "cmd-right",
-      "action": "go_forward"
-    },
-    {
-      "key": "cmd-up",
-      "action": {
-        "name": "open_adjacent_session",
-        "direction": "previous"
-      }
-    },
-    {
-      "key": "cmd-down",
-      "action": {
-        "name": "open_adjacent_session",
-        "direction": "next"
-      }
-    }
-  ],
-  "layout": {
-    "id": "root",
-    "type": "column"
-  },
+  "layout": { "id": "root", "type": "column" },
   "templates": []
 }
