@@ -699,9 +699,10 @@ impl Engine {
             };
         };
         let replay = open.replay();
-        // A process's Log view shows `$.log.lines`, anything else
-        // `$.current.items`.
-        let log = open.process().filter(|p| p.view == ProcessView::Log);
+        // A process has a log (`$.log.lines`), anything else a transcript
+        // (`$.current.items`).
+        let log = open.process();
+        let log_view = log.is_some_and(|p| p.view == ProcessView::Log);
         let (prepended, can_load_earlier) = match log {
             // Its `log_earlier` row, not loading, while it can keep more.
             Some(p) => (
@@ -722,7 +723,7 @@ impl Engine {
             status: open.conn.status().0,
             list_loaded,
             title: self.list.title_of(&open.session).map(str::to_owned),
-            log_view: log.is_some(),
+            log_view,
             prepended,
             can_load_earlier: !replaying(Some(open)) && can_load_earlier,
             notices,

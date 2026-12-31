@@ -38,6 +38,8 @@ struct Log {
     /// The hosts' labels (`babysit host-label`).
     labels: std::collections::BTreeMap<String, String>,
     writes: Vec<Value>,
+    /// The id of the session each of `writes` went to.
+    written_to: Vec<String>,
     /// `write_file` calls: the session, the name and the bytes.
     uploads: Vec<Upload>,
 }
@@ -54,6 +56,8 @@ struct Fake {
     log: Arc<Mutex<Log>>,
     rows: Arc<Mutex<Vec<SessionInfo>>>,
     output: Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>,
+    /// The output of each session read, by id.
+    outputs: Arc<Mutex<std::collections::HashMap<String, mpsc::UnboundedSender<Vec<u8>>>>>,
     events: Arc<Mutex<Vec<HostStream>>>,
 }
 
@@ -75,6 +79,7 @@ impl Fake {
             log: Arc::default(),
             rows: Arc::new(Mutex::new(rows)),
             output: Arc::default(),
+            outputs: Arc::default(),
             events: Arc::default(),
         }
     }
@@ -121,6 +126,31 @@ impl Fake {
             "success": true, "data": {"isStreaming": false}}),
         );
     }
+    /// Session `id` prints `line`.
+    fn output_of(&self, id: &str, line: &Value) {
+        let mut bytes = serde_json::to_vec(line).unwrap();
+        bytes.push(b'\n');
+        let outputs = self.outputs.lock().unwrap();
+        outputs[id].unbounded_send(bytes).unwrap();
+    }
+    /// The commands `kind` written to session `id`.
+    fn written(&self, id: &str, kind: &str) -> Vec<Value> {
+        self.log(|l| {
+            let to = l.written_to.iter().zip(&l.writes);
+            to.filter(|(s, w)| *s == id && w["type"] == kind)
+                .map(|(_, w)| w.clone())
+                .collect()
+        })
+    }
+    /// Session `id` answers its `get_state`.
+    fn sync_of(&self, id: &str) {
+        let asked = self.written(id, "get_state").last().unwrap()["id"].clone();
+        self.output_of(
+            id,
+            &json!({"type": "response", "command": "get_state", "id": asked,
+            "success": true, "data": {"isStreaming": false}}),
+        );
+    }
     /// The open attachment prints `line`.
     fn output(&self, line: &Value) {
         let mut bytes = serde_json::to_vec(line).unwrap();
@@ -156,6 +186,7 @@ impl AsyncRead for Reader {
 
 struct Recorder {
     log: Arc<Mutex<Log>>,
+    session: String,
     buf: Vec<u8>,
 }
 
@@ -166,10 +197,13 @@ impl AsyncWrite for Recorder {
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         self.buf.extend_from_slice(data);
+        let to = self.session.clone();
         while let Some(p) = self.buf.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.buf.drain(..=p).collect();
             let v: Value = serde_json::from_slice(&line).unwrap();
-            self.log.lock().unwrap().writes.push(v);
+            let mut log = self.log.lock().unwrap();
+            log.writes.push(v);
+            log.written_to.push(to.clone());
         }
         Poll::Ready(Ok(data.len()))
     }
@@ -189,9 +223,10 @@ impl Transport for Fake {
             exit_code: None,
         })
     }
-    fn attach(&self, _: &SessionRef, _since: u64) -> Result<Attachment> {
+    fn attach(&self, session: &SessionRef, _since: u64) -> Result<Attachment> {
         let (tx, rx) = mpsc::unbounded();
-        *self.output.lock().unwrap() = Some(tx);
+        *self.output.lock().unwrap() = Some(tx.clone());
+        self.outputs.lock().unwrap().insert(session.id.clone(), tx);
         Ok(Attachment {
             reader: Box::pin(Reader {
                 rx,
@@ -199,6 +234,7 @@ impl Transport for Fake {
             }),
             writer: Box::pin(Recorder {
                 log: self.log.clone(),
+                session: session.id.clone(),
                 buf: Vec::new(),
             }),
             guard: Box::new(()),
@@ -207,7 +243,7 @@ impl Transport for Fake {
     /// A read-only session's output: what [`Fake::output`] prints, like an
     /// attachment's. Without following, nothing more (the end of what was
     /// printed).
-    fn log(&self, _: &SessionRef, _since: u64, follow: bool) -> Result<LogStream> {
+    fn log(&self, session: &SessionRef, _since: u64, follow: bool) -> Result<LogStream> {
         if !follow {
             return Ok(LogStream {
                 reader: Box::pin(futures::io::empty()),
@@ -215,7 +251,8 @@ impl Transport for Fake {
             });
         }
         let (tx, rx) = mpsc::unbounded();
-        *self.output.lock().unwrap() = Some(tx);
+        *self.output.lock().unwrap() = Some(tx.clone());
+        self.outputs.lock().unwrap().insert(session.id.clone(), tx);
         Ok(LogStream {
             reader: Box::pin(Reader {
                 rx,
@@ -4354,7 +4391,13 @@ fn events(
     cx.update(|window, cx| view.update(cx, |v, cx| v.apply_events(events, window, cx)));
 }
 
-fn snapshot(data: Value, session: &str) -> babysit_app_core::engine::Event {
+fn snapshot(mut data: Value, session: &str) -> babysit_app_core::engine::Event {
+    // As the engine's: each list of a session's output has its count.
+    for key in ["current", "log"] {
+        if let Some(Value::Object(of)) = data.get_mut(key) {
+            of.entry("prepended").or_insert(json!(0));
+        }
+    }
     let header = babysit_app_core::engine::SessionHeader {
         session: Some(SessionRef::new("local", session)),
         ..Default::default()
@@ -4372,6 +4415,7 @@ fn patch(
     session: &str,
     prepended: i64,
 ) -> babysit_app_core::engine::Event {
+    let ops = prepended_too(ops, "/current", prepended);
     let header = babysit_app_core::engine::SessionHeader {
         session: Some(SessionRef::new("local", session)),
         prepended,
@@ -4383,6 +4427,25 @@ fn patch(
         header,
         actors: Vec::new(),
     }
+}
+
+/// `ops`, with the count beside the list of `of` when they change it.
+fn prepended_too(
+    mut ops: Vec<babysit_app_core::engine::Op>,
+    of: &str,
+    prepended: i64,
+) -> Vec<babysit_app_core::engine::Op> {
+    use babysit_app_core::engine::Op;
+    if ops
+        .iter()
+        .any(|o| matches!(o, Op::Splice { path, .. } if path.starts_with(of)))
+    {
+        ops.push(Op::Set {
+            path: format!("{of}/prepended"),
+            value: json!(prepended),
+        });
+    }
+    ops
 }
 
 fn splice(
@@ -4629,7 +4692,7 @@ fn the_log_keeps_its_position(cx: &mut TestAppContext) {
         };
         babysit_app_core::engine::Event::Patch {
             rev: 2,
-            ops,
+            ops: prepended_too(ops, "/log", prepended),
             header,
             actors: Vec::new(),
         }
@@ -6602,4 +6665,137 @@ fn plugins_open_views_and_wait_for_work(cx: &mut TestAppContext) {
     cx.simulate_click(close, Modifiers::default());
     redraw(cx, &view);
     assert!(!has(cx, "view-close") && has(cx, "main"));
+}
+
+/// Two conversations side by side, by a plugin alone: each view has its
+/// session's transcript, its own text field and its own commands.
+#[gpui_kit::test]
+fn a_plugin_shows_two_conversations_side_by_side(cx: &mut TestAppContext) {
+    drop(ui_of(
+        r#"
+        local beside = ui.state("beside", "local/s2")
+        ui.command { id = "swap", title = "Swap", shortcut = "cmd-shift-l", run = function()
+          beside.set(nil)
+        end }
+        ui.replace("App", function(_, ctx)
+          return row { id = "root", grow = true, children = {
+            component("Main"),
+            beside.get() and session_view { id = "second", session = beside.get() },
+          } }
+        end)
+        "#,
+    ));
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(800.)));
+    redraw(cx, &view);
+    settle(cx, &view, "s2 to connect", |_, _| {
+        !fake.written("s2", "get_state").is_empty()
+    });
+    fake.sync_of("s2");
+    action(
+        cx,
+        &view,
+        json!({"name": "open_session", "host": "local", "session": "s1"}),
+        None,
+    );
+    settle(cx, &view, "s1 to connect", |_, _| {
+        !fake.written("s1", "get_state").is_empty()
+    });
+    fake.sync_of("s1");
+    let second = view.read_with(cx, |v, _| v.panes["second"].clone());
+    for (v, id) in [(&view, "s1"), (&second, "s2")] {
+        settle(cx, v, id, |v, _| {
+            v.data()["session"]["id"] == id && v.data()["session"]["connected"] == true
+        });
+    }
+    for id in ["s1", "s2"] {
+        fake.output_of(
+            id,
+            &json!({"type": "message_end", "message":
+            {"role": "user", "content": format!("said in {id}")}}),
+        );
+    }
+    for (v, id, other) in [(&view, "s1", "s2"), (&second, "s2", "s1")] {
+        settle(cx, v, "its message", |v, _| {
+            let items = v.data()["current"]["items"].to_string();
+            assert!(!items.contains(&format!("said in {other}")));
+            items.contains(&format!("said in {id}")) && v.list_item_count("transcript") > 0
+        });
+    }
+    redraw(cx, &view);
+    // The window's own composer has focus; a click gives it to the other.
+    assert!(focused(cx, &view, "input") && !focused(cx, &second, "input"));
+    let at = point(px(1200.), px(300.));
+    cx.simulate_click(at, Modifiers::default());
+    redraw(cx, &view);
+    redraw(cx, &view);
+    assert!(focused(cx, &second, "input") && !focused(cx, &view, "input"));
+    cx.simulate_input("to two");
+    cx.simulate_keystrokes("enter");
+    settle(cx, &second, "the prompt in s2", |_, _| {
+        !fake.written("s2", "prompt").is_empty()
+    });
+    assert_eq!(fake.written("s2", "prompt")[0]["message"], "to two");
+    assert!(fake.written("s1", "prompt").is_empty());
+    set_input(cx, &view, "input", "to one");
+    cx.update(|window, cx| view.update(cx, |v, cx| v.submit("input", window, cx)));
+    settle(cx, &view, "the prompt in s1", |_, _| {
+        !fake.written("s1", "prompt").is_empty()
+    });
+    assert_eq!(fake.written("s1", "prompt")[0]["message"], "to one");
+    assert_eq!(fake.written("s2", "prompt").len(), 1);
+    // What is typed there and not sent stays when the view goes.
+    set_input(cx, &second, "input", "a draft");
+    cx.simulate_keystrokes("cmd-shift-l");
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| {
+        assert!(v.panes.is_empty());
+        let s2 = SessionRef::new("local", "s2");
+        assert_eq!(v.drafts.get(&s2).map(String::as_str), Some("a draft"));
+    });
+}
+
+/// A process's log always beside the conversation, by a plugin alone.
+#[gpui_kit::test]
+fn a_plugin_keeps_a_log_beside(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    drop(ui_of(
+        r#"
+        ui.replace("App", function(_, ctx)
+          return row { id = "root", grow = true, children = {
+            component("Main"),
+            session_view {
+              id = "log-beside", session = { host = "local", id = "job" },
+              view = "LogView", props = { always = true },
+            },
+          } }
+        end)
+        "#,
+    ));
+    let fake = Fake::new();
+    fake.rows.lock().unwrap().push(
+        SessionInfo::from_value(json!({"id": "job", "host": "local", "state": "running",
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["make", "all"]}))
+        .unwrap(),
+    );
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(800.)));
+    redraw(cx, &view);
+    let log = view.read_with(cx, |v, _| v.panes["log-beside"].clone());
+    settle(cx, &log, "the log to be read", |_, _| {
+        fake.outputs.lock().unwrap().contains_key("job")
+    });
+    fake.outputs.lock().unwrap()["job"]
+        .unbounded_send(b"compiling\nlinking\n".to_vec())
+        .unwrap();
+    settle(cx, &log, "the lines", |v, _| {
+        v.data()["log"]["lines"].to_string().contains("linking") && v.list_item_count("log") >= 2
+    });
+    redraw(cx, &view);
+    let id = "log-area".to_owned().into();
+    assert!(cx.update(|window, _| find(window, &[], &id).is_some()));
+    // The window's own session is another.
+    view.read_with(cx, |v, _| assert_ne!(v.data()["session"]["id"], "job"));
 }

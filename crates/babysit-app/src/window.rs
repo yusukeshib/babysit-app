@@ -46,6 +46,7 @@ mod keys;
 pub(crate) mod layout;
 mod lists;
 mod overlays;
+mod panes;
 mod preview;
 mod stack;
 mod toasts;
@@ -237,6 +238,11 @@ pub struct WindowView {
     /// socket's `view` or `screenshot` (see [`crate::inspect`]).
     recording: Option<Rc<crate::inspect::Recorder>>,
     _events: Option<Task<()>>,
+    /// Set in the view of a `session_view` node: the session it shows
+    /// and what it draws (see [`panes`]).
+    pane: Option<panes::Pane>,
+    /// The views of the layout's `session_view` nodes, by node id.
+    panes: Rc<HashMap<String, Entity<WindowView>>>,
     /// What the plugins last said of the sessions of the list.
     list_rules: Option<babysit_app_core::sessions::ListRules>,
     /// Runs the timers of `ui.every`.
@@ -273,6 +279,18 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(definition, engine, None, window, cx)
+    }
+
+    /// The window's view, or that of a `session_view` node (`pane`).
+    fn build(
+        definition: Definition,
+        engine: Option<EngineHandle>,
+        pane: Option<panes::Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let in_pane = pane.is_some();
         // Read here, once, so the first frame has the right accent; later
         // reads are off the UI thread (see `refresh_accent`).
         let accent = Accent::from_system();
@@ -320,7 +338,7 @@ impl WindowView {
             widget_subscriptions: HashMap::new(),
             lists: HashMap::new(),
             expanded: Rc::new(HashMap::new()),
-            focus_pending: true,
+            focus_pending: !in_pane,
             drafts: HashMap::new(),
             keyless_sheet_shown: false,
             title: String::new(),
@@ -360,8 +378,16 @@ impl WindowView {
             _events: None,
             script_timers: None,
             list_rules: None,
+            pane,
+            panes: Rc::default(),
             _subscriptions: vec![appearance, activation],
         };
+        if in_pane {
+            // Its data comes once its session is connected.
+            view.compose();
+            view.refresh_layout(window, cx);
+            return view;
+        }
         // Bounds a move left unsaved are written when the app quits or the
         // window closes (which drops the view). Quitting also has the
         // engine write its store now (GPUI waits a moment for it); a
@@ -475,7 +501,7 @@ impl WindowView {
     /// engine's).
     fn resubscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(engine) = &self.engine else { return };
-        let rx = engine.subscribe();
+        let rx = engine.subscribe_to(self.pane.as_ref().map(|p| p.session.clone()));
         // Replaces (and so ends) the task that follows the old stream.
         self.follow_events(rx, window, cx);
     }
@@ -525,8 +551,16 @@ impl WindowView {
         self.ui_errors = errors;
         self.compose();
         self.refresh_layout(window, cx);
-        set_menus(&self.layout, cx);
-        self.start_script_timers(window, cx);
+        for pane in self.panes.values() {
+            let definition = (*self.definition).clone();
+            pane.update(cx, |v, cx| {
+                v.set_definition(definition, Vec::new(), window, cx)
+            });
+        }
+        if self.pane.is_none() {
+            set_menus(&self.layout, cx);
+            self.start_script_timers(window, cx);
+        }
         self.sync_all_lists();
         self.sync_item_inputs(window, cx);
         cx.notify();
@@ -581,7 +615,6 @@ impl WindowView {
     fn apply_events(&mut self, events: Vec<Event>, window: &mut Window, cx: &mut Context<Self>) {
         let session_before = self.current_session();
         let app_before = self.header.app.clone();
-        let (prepended_before, log_view_before) = (self.header.prepended, self.header.log_view);
         // A push or pop to the session these events show slides from the
         // page shown now: keep what it shows.
         let coming = events.last().and_then(|e| {
@@ -636,20 +669,12 @@ impl WindowView {
             // A session opened from the list slides in over it.
             self.session_shown(cx);
             self.expanded = Rc::new(HashMap::new());
-            self.focus_pending = true;
+            self.focus_pending = self.pane.is_none();
             self.swap_draft(session_before.as_ref(), session.as_ref(), window, cx);
         }
-        // Earlier output prepended: keep showing what was shown (counted
-        // for the same list: the view did not switch between a process's
-        // Log view and anything else).
-        let added = if session == session_before && self.header.log_view == log_view_before {
-            self.header.prepended - prepended_before
-        } else {
-            0
-        };
         self.compose();
         self.refresh_layout(window, cx);
-        self.sync_lists(&ops, full, added, session != session_before);
+        self.sync_lists(&ops, full, session != session_before);
         self.sync_item_inputs(window, cx);
         if diverged {
             self.resubscribe(window, cx);
@@ -658,8 +683,12 @@ impl WindowView {
             self.reapply_at = None;
             self.reapply_widget_values(window, cx);
         }
-        self.app_changed(&app_before, window, cx);
-        self.tick_script(window, cx);
+        if self.pane.is_none() {
+            self.app_changed(&app_before, window, cx);
+            self.tick_script(window, cx);
+        } else if self.header.app.settings != app_before.settings {
+            self.remeasure_lists();
+        }
         cx.notify();
     }
 
@@ -702,17 +731,28 @@ impl WindowView {
     /// written. Toasts pushed out of the stack are closed here (an engine
     /// notice is dismissed at the next render, see [`Self::settle_toasts`]).
     fn compose(&mut self) {
+        let in_pane = self.pane.is_some();
         let app = &self.header.app;
         let extra: Vec<_> = app
             .update
             .iter()
-            .filter(|u| u.shows_toast())
+            .filter(|u| !in_pane && u.shows_toast())
             .map(|u| u.toast_data())
-            .chain(app.update_check.iter().map(|c| c.toast()))
+            .chain(
+                app.update_check
+                    .iter()
+                    .filter(|_| !in_pane)
+                    .map(|c| c.toast()),
+            )
             .collect();
         let arranged = self
             .toasts
-            .arrange(&self.header.notices, extra, self.clock.now());
+            // Those of the engine are the window's to show.
+            .arrange(
+                if in_pane { &[] } else { &self.header.notices },
+                extra,
+                self.clock.now(),
+            );
         for source in arranged.dropped {
             match source {
                 Source::Engine(id) => self.dropped_notices.push(id),
@@ -744,7 +784,7 @@ impl WindowView {
     /// Tells the engine what the plugins say of the sessions of the list,
     /// when that changed.
     fn judge_sessions(&mut self) {
-        let Some(engine) = &self.engine else {
+        let Some(engine) = self.engine.as_ref().filter(|_| self.pane.is_none()) else {
             return;
         };
         let rules = script::current().judge(&self.data);
@@ -761,7 +801,8 @@ impl WindowView {
         self.judge_sessions();
         for _ in 0..3 {
             let input = Rc::new(self.input_values(cx));
-            match layout::draw_window("app", &self.data, &input) {
+            let (component, key, props) = self.root();
+            match layout::draw_component(&component, &key, &props, &self.data, &input) {
                 Some(drawn) if !Rc::ptr_eq(&drawn, &self.layout) && drawn != self.layout => {
                     self.layout = drawn
                 }
@@ -770,6 +811,7 @@ impl WindowView {
             bind_definition_keys(&self.layout, cx);
             self.sync_widgets(window, cx);
             self.sync_selects(window, cx);
+            self.sync_panes(window, cx);
         }
     }
 
@@ -1153,6 +1195,8 @@ impl WindowView {
             data: self.data.clone(),
             input: Rc::new(self.input_values(cx)),
             item: None,
+            scope: self.scope().to_owned().into(),
+            panes: self.panes.clone(),
             prefix: SharedString::default(),
             view: None,
             inputs: self.inputs.clone(),
@@ -1191,9 +1235,96 @@ impl WindowView {
     }
 }
 
+impl WindowView {
+    /// The element of a view, with the keys and the mouse it takes.
+    fn handlers(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus_handle)
+            .key_context(if self.context_menu.is_some() {
+                "BabysitAppWindow ContextMenuOpen"
+            } else {
+                "BabysitAppWindow"
+            })
+            .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(Self::on_confirm_sheet))
+            .on_action(cx.listener(Self::on_definition_key))
+            .on_action(cx.listener(Self::on_run_command))
+            .on_action(cx.listener(Self::on_kill_to_end))
+            .on_action(cx.listener(Self::on_kill_to_start))
+            .on_action(cx.listener(Self::on_kill_word))
+            .on_action(cx.listener(Self::on_yank))
+            .on_action(cx.listener(|v, _: &MenuDown, w, cx| {
+                v.menu_key("down", w, cx);
+            }))
+            .on_action(cx.listener(|v, _: &MenuUp, w, cx| {
+                v.menu_key("up", w, cx);
+            }))
+            .on_action(cx.listener(|v, _: &MenuConfirm, w, cx| {
+                v.menu_key("enter", w, cx);
+            }))
+            .on_key_down(cx.listener(Self::on_key_down))
+            // After a click or a drag, see where focus went (a click outside
+            // text fields gives it back to the composer).
+            .capture_any_mouse_up(cx.listener(|v, _: &MouseUpEvent, _, cx| {
+                v.release_download();
+                cx.notify()
+            }))
+            // A press on a downloadable item, moved far enough wherever the
+            // pointer goes, drags it out of the window.
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, window, _| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    v.drag_download(e.position, window);
+                }
+            }))
+            // A text field passes on the Return that submits it (it reports
+            // the press as `PressEnter`); taken here, so the key is not
+            // inserted as text as well.
+            .on_action(|_: &Enter, _, _| {})
+    }
+
+    /// The preview and the menu of a view, over the window.
+    fn overlays(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let preview = self
+            .preview
+            .as_ref()
+            .map(|p| self.render_preview(p, window, cx).into_any_element());
+        let menu = self.context_menu.as_ref().map(|m| {
+            let env = self.shown_env(window, cx);
+            menu::render(m, &env, window.viewport_size(), cx)
+        });
+        preview.into_iter().chain(menu).collect()
+    }
+
+    /// [`Self::env`] of the view as it is drawn now.
+    fn shown_env(&self, window: &Window, cx: &mut Context<Self>) -> Env {
+        let mut env = self.env(cx);
+        env.view = Some(cx.entity().downgrade());
+        env.window_active = window.is_window_active();
+        env.window_width = f32::from(window.viewport_size().width);
+        env
+    }
+
+    /// The view of a `session_view` node.
+    fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.refresh_layout(window, cx);
+        self.fill_new_lists();
+        self.sync_selects(window, cx);
+        self.focus_shown_sheets(window, cx);
+        self.keep_composer_focus(window, cx);
+        let env = self.shown_env(window, cx);
+        self.handlers(cx).child(render_node(&self.layout, &env, cx))
+    }
+}
+
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick_preview(window, cx);
+        if self.pane.is_some() {
+            return self.render_pane(window, cx).into_any_element();
+        }
         self.settle_toasts(cx);
         let compact = self.touch && window.viewport_size().width < px(COMPACT_WIDTH);
         if compact != self.compact {
@@ -1205,6 +1336,7 @@ impl Render for WindowView {
         self.sync_selects(window, cx);
         self.focus_shown_sheets(window, cx);
         self.keep_composer_focus(window, cx);
+        self.cover_panes(cx);
         #[cfg(target_os = "ios")]
         self.hold_lists();
         let title = match self.current_session() {
@@ -1223,7 +1355,7 @@ impl Render for WindowView {
             env.selectable = !self.modal_shown(cx) && !self.drawer_shown();
         }
         env.window_width = f32::from(window.viewport_size().width);
-        let p = Palette::global(cx);
+        let p = *Palette::global(cx);
         // Clear of the status bar, the notch, the home indicator and the
         // keyboard (none on the Mac).
         let insets = window.insets();
@@ -1252,24 +1384,13 @@ impl Render for WindowView {
                 p.sidebar
             }
         });
-        div()
-            .size_full()
+        self.handlers(cx)
             // The leading edge swipe (see `back_gesture`).
             .on_back_gesture(move |e, _, cx| {
                 let _ = weak.update(cx, |v, cx| v.back_gesture(e.phase, e.progress, cx));
             })
             .flex()
             .flex_col()
-            .track_focus(&self.focus_handle)
-            .key_context(if self.context_menu.is_some() {
-                "BabysitAppWindow ContextMenuOpen"
-            } else {
-                "BabysitAppWindow"
-            })
-            .on_action(cx.listener(Self::on_dismiss))
-            .on_action(cx.listener(Self::on_confirm_sheet))
-            .on_action(cx.listener(Self::on_definition_key))
-            .on_action(cx.listener(Self::on_run_command))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
@@ -1310,37 +1431,6 @@ impl Render for WindowView {
             .on_action(cx.listener(Self::on_text_bigger))
             .on_action(cx.listener(Self::on_text_smaller))
             .on_action(cx.listener(Self::on_text_normal))
-            .on_action(cx.listener(Self::on_kill_to_end))
-            .on_action(cx.listener(Self::on_kill_to_start))
-            .on_action(cx.listener(Self::on_kill_word))
-            .on_action(cx.listener(Self::on_yank))
-            .on_action(cx.listener(|v, _: &MenuDown, w, cx| {
-                v.menu_key("down", w, cx);
-            }))
-            .on_action(cx.listener(|v, _: &MenuUp, w, cx| {
-                v.menu_key("up", w, cx);
-            }))
-            .on_action(cx.listener(|v, _: &MenuConfirm, w, cx| {
-                v.menu_key("enter", w, cx);
-            }))
-            .on_key_down(cx.listener(Self::on_key_down))
-            // After a click or a drag, see where focus went (a click outside
-            // text fields gives it back to the composer).
-            .capture_any_mouse_up(cx.listener(|v, _: &MouseUpEvent, _, cx| {
-                v.release_download();
-                cx.notify()
-            }))
-            // A press on a downloadable item, moved far enough wherever the
-            // pointer goes, drags it out of the window.
-            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, window, _| {
-                if e.pressed_button == Some(MouseButton::Left) {
-                    v.drag_download(e.position, window);
-                }
-            }))
-            // A text field passes on the Return that submits it (it reports
-            // the press as `PressEnter`); taken here, so the key is not
-            // inserted as text as well.
-            .on_action(|_: &Enter, _, _| {})
             .font_family(ui_font())
             .text_size(px(style::base_text_size(env.scale)))
             .text_color(p.label)
@@ -1375,16 +1465,8 @@ impl Render for WindowView {
                     )
                 }),
             )
-            .children(
-                self.preview
-                    .as_ref()
-                    .map(|preview| self.render_preview(preview, window, cx)),
-            )
-            .children(
-                self.context_menu
-                    .as_ref()
-                    .map(|m| menu::render(m, &env, window.viewport_size(), cx)),
-            )
+            .children(self.overlays(window, cx))
+            .children(self.pane_overlays(window, cx))
             .children(self.native_text_selection(cx))
             // The resize cursor stays while an edge is dragged, wherever the
             // pointer is.
@@ -1395,6 +1477,7 @@ impl Render for WindowView {
                 )
                 .absolute()
             }))
+            .into_any_element()
     }
 }
 

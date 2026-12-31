@@ -124,6 +124,9 @@ impl WindowView {
     /// carry out). The same error shown already is not shown twice.
     pub(super) fn set_local_notice(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let notice = ViewNotice::error(text);
+        if let Some(parent) = self.parent() {
+            return parent.update(cx, |v, cx| v.set_local_notice(notice.text, cx));
+        }
         if !self.toasts.has_local(&notice) {
             self.show_local_notice(notice, cx);
         }
@@ -132,6 +135,9 @@ impl WindowView {
     /// Shows `notice` as a toast; returns its id (see
     /// [`Self::replace_local_notice`]).
     pub(super) fn show_local_notice(&mut self, notice: ViewNotice, cx: &mut Context<Self>) -> u64 {
+        if let Some(parent) = self.parent() {
+            return parent.update(cx, |v, cx| v.show_local_notice(notice, cx));
+        }
         let id = self.toasts.push(notice);
         self.compose();
         cx.notify();
@@ -146,6 +152,9 @@ impl WindowView {
         notice: ViewNotice,
         cx: &mut Context<Self>,
     ) -> u64 {
+        if let Some(parent) = self.parent() {
+            return parent.update(cx, |v, cx| v.replace_local_notice(id, notice, cx));
+        }
         let id = self.toasts.replace(id, notice);
         self.compose();
         cx.notify();
@@ -484,6 +493,11 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(parent) = self.parent()
+            && matches!(action, LocalAction::ShowList | LocalAction::HideList)
+        {
+            return parent.update(cx, |v, cx| v.run_local(action, window, cx));
+        }
         match action {
             LocalAction::SendPrompt { input } => self.send_prompt(&input, cx),
             LocalAction::DismissToast { key } => self.close_toast(&key, cx),

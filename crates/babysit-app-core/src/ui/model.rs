@@ -1011,6 +1011,32 @@ pub struct ToastStackProps {
     pub gap: Option<Px>,
 }
 
+/// The component `view` drawn for the session `session`, shown or not: in
+/// it `$` (`ctx.data`), the actions and the text fields are that session's.
+/// It fills the room it is given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionViewProps {
+    /// The session: `host/id`, or a row of `$.sessions` or
+    /// `$.all_sessions`.
+    pub session: String,
+    /// The component drawn (default `Main`: all the window shows of a
+    /// session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    /// Its props.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props: Option<serde_json::Value>,
+}
+
+impl SessionViewProps {
+    /// The session it names (`None`: neither a row nor `host/id`).
+    pub fn target(&self) -> Option<crate::transport::SessionRef> {
+        let (host, id) = self.session.rsplit_once('/')?;
+        (!host.is_empty() && !id.is_empty()).then(|| crate::transport::SessionRef::new(host, id))
+    }
+}
+
 /// A progress bar: `value` is the fraction done (0 to 1); a value that is
 /// not a number (null) draws an indeterminate bar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

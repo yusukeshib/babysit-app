@@ -55,7 +55,18 @@ impl WindowView {
     /// that is shown (the Filter, a sheet's field) keeps it. Without a
     /// composer, the window itself takes it.
     pub(super) fn keep_composer_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One beside the window's own session takes focus only from within.
+        if self.pane.is_some() && !self.focus_handle.contains_focused(window, cx) {
+            return;
+        }
         let pending = std::mem::take(&mut self.focus_pending);
+        // And keeps it, but for what covers the window.
+        if !pending && self.pane_focused(window, cx) {
+            if self.modal_shown(cx) {
+                window.focus(&self.focus_handle, cx);
+            }
+            return;
+        }
         if self.preview.is_some() || self.context_menu.is_some() {
             if !self.focus_handle.is_focused(window) {
                 window.focus(&self.focus_handle, cx);

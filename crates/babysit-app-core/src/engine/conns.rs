@@ -104,6 +104,7 @@ impl Engine {
     }
 
     /// The shown session's connection.
+    #[cfg(test)]
     pub(super) fn shown_conn_mut(&mut self) -> Option<&mut OpenSession> {
         self.conns.get_mut(self.shown.as_ref()?)
     }

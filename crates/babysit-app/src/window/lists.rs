@@ -25,6 +25,9 @@ pub(super) struct ListEntry {
     /// The binding of its items (`$.current.items`).
     pub(super) items_path: String,
     pub(super) items: Rc<Vec<Value>>,
+    /// How far its items moved down by loading earlier output (the
+    /// `prepended` beside them in the data), when they were read last.
+    prepended: Option<i64>,
     /// Its `on_reach_start` action went to the engine, which has not
     /// answered yet, or answered with a revision this view has not
     /// applied yet (see [`ListEntry::reach_answered`]).
@@ -61,6 +64,7 @@ impl ListEntry {
             follow_tail,
             items_path,
             items: Rc::new(Vec::new()),
+            prepended: None,
             reach_pending: false,
             reach_until: None,
             fresh: true,
@@ -216,7 +220,7 @@ impl WindowView {
 
     /// Fills every list from the data.
     pub(super) fn sync_all_lists(&mut self) {
-        self.sync_lists(&[], true, 0, false);
+        self.sync_lists(&[], true, false);
     }
 
     /// Reads the items of the lists that are new in the layout.
@@ -231,13 +235,18 @@ impl WindowView {
     /// `full`). The items of the header's list ([`babysit_app_core::engine::SessionHeader::items`])
     /// moved down by `added` (earlier output was loaded; negative when only
     /// its earlier row went). `new_session`: the header's session changed.
-    pub(super) fn sync_lists(&mut self, ops: &[Op], full: bool, added: i64, new_session: bool) {
+    pub(super) fn sync_lists(&mut self, ops: &[Op], full: bool, new_session: bool) {
         let data = self.data.clone();
         let eval = |items_path: &str| items_at(items_path, &data);
-        let header_list = list_pointer(self.header.items());
         for entry in self.lists.values_mut() {
             let pointer = list_pointer(&entry.items_path);
-            let is_header_list = pointer.is_some() && pointer == header_list;
+            // A list of a session's output (its transcript, a log) counts
+            // what is prepended.
+            let prepended = pointer
+                .as_deref()
+                .and_then(|p| p.rsplit_once('/'))
+                .and_then(|(of, _)| data.pointer(of)?.get("prepended")?.as_i64());
+            let before = std::mem::replace(&mut entry.prepended, prepended);
             if entry.fresh {
                 entry.reset(eval(&entry.items_path));
                 continue;
@@ -248,7 +257,7 @@ impl WindowView {
             // changes), so it stays where it is.
             if new_session {
                 let new = eval(&entry.items_path);
-                if is_header_list || !keeps_every_key(&entry.items, &new) {
+                if prepended.is_some() || !keeps_every_key(&entry.items, &new) {
                     entry.reset(new);
                     continue;
                 }
@@ -263,7 +272,11 @@ impl WindowView {
                         covers && !matches!(op, Op::Splice { path, .. } if path == p)
                     })
                 });
-            let top = (added != 0 && is_header_list).then(|| entry.state.logical_scroll_top());
+            let added = match (before, prepended) {
+                (Some(before), Some(now)) => now - before,
+                _ => 0,
+            };
+            let top = (added != 0).then(|| entry.state.logical_scroll_top());
             if resync {
                 entry.replace_all(eval(&entry.items_path));
             } else if let Some(p) = &pointer {

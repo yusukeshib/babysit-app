@@ -101,6 +101,7 @@ pub const PRIMITIVES: &[&str] = &[
     "pressable",
     "collapsible",
     "for_each",
+    "session_view",
 ];
 
 /// The type of a [`NodeKind::Component`], which only scripts make.
@@ -231,6 +232,8 @@ pub enum NodeKind {
     Pressable(PressableProps),
     Collapsible(CollapsibleProps),
     ForEach(ForEachProps),
+    /// A component drawn for another session (see [`SessionViewProps`]).
+    SessionView(SessionViewProps),
     /// A component of a script, drawn apart (see [`script`]).
     Component(ComponentProps),
     /// Unknown primitive or action: renders as a placeholder.

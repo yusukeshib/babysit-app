@@ -640,9 +640,9 @@ fn header_of(
     rows: &[std::sync::Arc<crate::transport::SessionInfo>],
 ) -> super::SessionHeader {
     let s = &data["session"];
-    // A process's Log view shows `$.log`, anything else `$.current`.
     let log_view = s["view_log"] == true;
-    let list = if log_view {
+    // A process has a log, anything else a transcript.
+    let list = if s["is_process"] == true {
         (&data["log"]["lines"], &data["log"]["prepended"])
     } else {
         (&data["current"]["items"], &data["current"]["prepended"])

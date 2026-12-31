@@ -231,7 +231,7 @@ impl WindowView {
         match select_template(&self.definition.templates, item, scope) {
             Some(t) => shown_textareas(&t.layout, scope.with_item(item), &mut shown),
             None => {
-                let key = format!("{}-{}-", input.list, input.item_key);
+                let key = format!("{}{}-{}-", self.scope(), input.list, input.item_key);
                 let own = Rc::new(item.clone());
                 let node = script::current().draw(row_component(item)?, &key, &own, &self.data)?;
                 shown_textareas(&node, scope.with_item(item), &mut shown);

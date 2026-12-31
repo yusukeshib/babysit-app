@@ -45,6 +45,11 @@ pub struct Env {
     /// does not copy the data model.
     pub input: Rc<Value>,
     pub item: Option<Rc<Value>>,
+    /// What the keys of the components drawn for items start with: two
+    /// sessions shown side by side have the same items.
+    pub scope: SharedString,
+    /// The views of `session_view` nodes, by node id.
+    pub panes: Rc<HashMap<String, Entity<WindowView>>>,
     /// Element-id prefix (per list item).
     pub prefix: SharedString,
     pub view: Option<WeakEntity<WindowView>>,
@@ -3100,6 +3105,19 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             .children(for_each(node, &p.items, env, cx))
             .into_any_element(),
         // Its tree is in its place by now.
+        NodeKind::SessionView(p) => match env.panes.get(&node.id) {
+            Some(pane) => div()
+                .id(env.element_id(&node.id))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .child(pane.clone())
+                .into_any_element(),
+            None => unsupported("session_view", &p.session, cx),
+        },
         NodeKind::Component(_) => unsupported("component", "not drawn", cx),
         NodeKind::Unsupported { type_name, reason } => unsupported(type_name, reason, cx),
     }
@@ -3162,7 +3180,12 @@ fn scripted(component: &str, env: &Env) -> Option<Rc<Node>> {
     let item = env.item.as_ref()?;
     let script = script::current();
     script.set_input(&env.input);
-    script.draw(component, &env.prefix, item, &env.data)
+    script.draw(
+        component,
+        &format!("{}{}", env.scope, env.prefix),
+        item,
+        &env.data,
+    )
 }
 
 /// The button over a `follow_tail` list that scrolls it to its end and

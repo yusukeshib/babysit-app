@@ -1475,6 +1475,17 @@ impl Checker {
                     None => NodeKind::Textarea(t),
                 }
             }
+            "session_view" => {
+                let t: SessionViewProps = self.props(p, &ty, &props)?;
+                if t.target().is_none() {
+                    self.error(
+                        &format!("{p}/session"),
+                        "must be a session's row or `host/id`".to_owned(),
+                        None,
+                    );
+                }
+                NodeKind::SessionView(t)
+            }
             super::COMPONENT => NodeKind::Component(self.props(p, &ty, &props)?),
             "for_each" => {
                 let t: ForEachProps = self.props(p, &ty, &props)?;

@@ -59,6 +59,7 @@ const TOO_LONG: &str = "took too long";
 
 /// Node constructors a script calls (`text { ... }`).
 const NODES: &[&str] = &[
+    "session_view",
     "scroll",
     "sheet",
     "toast",
@@ -1861,6 +1862,14 @@ fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, Strin
             (k, LuaValue::String(s)) if matches!(&*kind, "icon" | "textarea") && k == "value" => {
                 Value::String(path::literal(&text_of(s)))
             }
+            ("session", LuaValue::Table(_) | LuaValue::UserData(_)) if kind == "session_view" => {
+                let row = plain(&v, 0)?;
+                match (row["host"].as_str(), row["id"].as_str()) {
+                    (Some(host), Some(id)) => format!("{host}/{id}").into(),
+                    _ => return Err("session_view: `session` is not a session's row".into()),
+                }
+            }
+            ("props", v) if kind == "session_view" => plain(v, 0)?,
             (k, v) if BOUND.contains(&(&*kind, k)) => bound(v)?,
             ("items", LuaValue::UserData(_)) if kind == "virtual_list" => match bound(&v)? {
                 p @ Value::String(_) => p,

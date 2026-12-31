@@ -1253,13 +1253,14 @@ ui.define("ProcessCommand", function(_, ctx)
   }
 end)
 
-ui.define("LogView", function(_, ctx)
+-- With `always`, also while another view of the process is chosen.
+ui.define("LogView", function(props, ctx)
   local log = at(ctx.data.log, "lines")
   return log and column {
     id = "log-area",
     grow = true,
     mono = true,
-    visible = at(ctx.data.session, "view_log") == true,
+    visible = at(props, "always") == true or at(ctx.data.session, "view_log") == true,
     children = {
       virtual_list { id = "log", items = log, padding = 16, follow_tail = true, on_reach_start = "load_earlier" },
     },

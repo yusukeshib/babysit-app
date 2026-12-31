@@ -456,6 +456,10 @@ impl Recorder {
                 "virtual_list"
             }
             NodeKind::ForEach(_) => "for_each",
+            NodeKind::SessionView(p) => {
+                prop("session", json!(p.session));
+                "session_view"
+            }
             NodeKind::Component(_) => "component",
             NodeKind::Unsupported { type_name, reason } => {
                 prop("unsupported", json!(format!("{type_name}: {reason}")));

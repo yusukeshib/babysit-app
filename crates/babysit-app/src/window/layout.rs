@@ -4,7 +4,9 @@
 use babysit_app_core::ui::path::Scope;
 use std::rc::Rc;
 
-use babysit_app_core::ui::{ActionProp, Node, NodeKind, SelectProps, TextareaProps, script};
+use babysit_app_core::ui::{
+    ActionProp, Node, NodeKind, SelectProps, SessionViewProps, TextareaProps, script,
+};
 use serde_json::{Value, json};
 
 /// A virtual list of a layout: id, follow tail, items, `on_reach_start`.
@@ -14,15 +16,36 @@ type ListNode = (String, bool, String, Option<ActionProp>);
 /// The window's tree: the component `App` drawn with `data` (`$`) and the
 /// text fields' `input`. `None` when it failed.
 pub(crate) fn draw_window(key: &str, data: &Rc<Value>, input: &Rc<Value>) -> Option<Rc<Node>> {
+    draw_component("App", key, &Rc::new(Value::Null), data, input)
+}
+
+/// [`draw_window`] for `component` with `props`.
+pub(super) fn draw_component(
+    component: &str,
+    key: &str,
+    props: &Rc<Value>,
+    data: &Rc<Value>,
+    input: &Rc<Value>,
+) -> Option<Rc<Node>> {
     let script = script::current();
     script.set_input(input);
-    script.draw("App", key, &Rc::new(Value::Null), data)
+    script.draw(component, key, props, data)
 }
 
 /// The window's tree without any data, for the keys it binds.
 pub fn empty_window() -> Rc<Node> {
     let empty = Rc::new(json!({}));
     draw_window("start", &empty, &empty).expect("the built-in window draws")
+}
+
+/// The `session_view` nodes of a layout.
+pub(super) fn session_views(node: &Node, out: &mut Vec<(String, SessionViewProps)>) {
+    if let NodeKind::SessionView(p) = &node.kind {
+        out.push((node.id.clone(), p.clone()));
+    }
+    for c in &node.children {
+        session_views(c, out);
+    }
 }
 
 pub(super) fn collect(

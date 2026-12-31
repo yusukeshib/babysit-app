@@ -574,7 +574,7 @@ impl WindowView {
             k.as_deref()
                 .is_some_and(|k| shortcut::parse(k).ok().as_ref() == Some(&key.key))
         };
-        let overlay = self.context_menu.is_some() || self.preview.is_some();
+        let overlay = self.menu_or_preview_shown() || self.covered();
         let mut sheets = Vec::new();
         shown_sheets(&self.layout, scope, &mut sheets);
         let mut shown = Vec::new();
@@ -609,8 +609,10 @@ impl WindowView {
             .rev()
             .find(|c| c.keys.contains(&key.key) && script.enabled(c, &self.data));
         match command {
-            Some(c) => self.run_action(&c.run, None, None, window, cx),
-            None => cx.propagate(),
+            Some(c) if !self.left_to_window(&c.run) => {
+                self.run_action(&c.run, None, None, window, cx)
+            }
+            _ => cx.propagate(),
         }
     }
 
@@ -628,8 +630,11 @@ impl WindowView {
         let commands = script.commands();
         if let Some(c) = commands.iter().find(|c| c.id == command.id)
             && script.enabled(c, &self.data)
+            && !self.left_to_window(&c.run)
         {
             self.run_action(&c.run, None, None, window, cx);
+        } else if self.pane.is_some() {
+            cx.propagate();
         }
     }
 
@@ -643,6 +648,7 @@ impl WindowView {
     pub(super) fn modal_shown(&self, cx: &App) -> bool {
         let input = self.input_values(cx);
         self.menu_or_preview_shown()
+            || self.covered()
             || sheet_shown(&self.layout, Scope::new(&self.data).with_input(&input))
     }
 

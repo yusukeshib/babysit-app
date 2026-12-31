@@ -149,6 +149,13 @@ enum NodeSchema {
         #[serde(flatten)]
         props: ButtonProps,
     },
+    /// A component drawn for another session (only from a script).
+    SessionView {
+        #[serde(flatten)]
+        common: Common,
+        #[serde(flatten)]
+        props: SessionViewProps,
+    },
     /// Pretty-printed JSON of a bound value.
     RawJson {
         #[serde(flatten)]
