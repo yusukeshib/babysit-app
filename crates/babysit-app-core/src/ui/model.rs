@@ -170,7 +170,7 @@ pub enum TextStyle {
 /// System colors for text and symbols that carry meaning (they adapt to
 /// light and dark). Use them for state and kind, not decoration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", remote = "Self")]
 pub enum Tint {
     /// The user's accent color (in progress, links, the user).
     Accent,
@@ -181,6 +181,45 @@ pub enum Tint {
     Green,
     Blue,
     Purple,
+    /// Any color: `#rrggbb` or `#rrggbbaa` (kept as `0xrrggbbaa`).
+    #[serde(skip)]
+    Color(u32),
+}
+
+/// `#rrggbb` or `#rrggbbaa` as `0xrrggbbaa`.
+pub fn parse_color(s: &str) -> Option<u32> {
+    let hex = s.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some(n << 8 | 0xff),
+        8 => Some(n),
+        _ => None,
+    }
+}
+
+impl<'de> Deserialize<'de> for Tint {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error as _, IntoDeserializer as _};
+        let s = String::deserialize(d)?;
+        if s.starts_with('#') {
+            return parse_color(&s)
+                .map(Tint::Color)
+                .ok_or_else(|| D::Error::custom(format!("`{s}` is not #rrggbb or #rrggbbaa")));
+        }
+        Tint::deserialize(s.into_deserializer())
+    }
+}
+
+impl Serialize for Tint {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Tint::Color(c) => s.serialize_str(&format!("#{c:08x}")),
+            _ => Tint::serialize(self, s),
+        }
+    }
 }
 
 /// Backgrounds of the design system.
@@ -217,7 +256,7 @@ pub enum Edge {
 
 /// Symbols of the design system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", remote = "Self")]
 pub enum Symbol {
     /// A top-level pi agent session, the app controls it (deck).
     Agent,
@@ -289,6 +328,42 @@ pub enum Symbol {
     Summary,
     /// A paperclip (attach files).
     Paperclip,
+    /// An SVG document (`<svg ...>`), drawn in the icon's color.
+    #[serde(skip)]
+    Svg(&'static str),
+}
+
+/// `svg` for as long as the app runs, each kept once.
+fn kept_svg(svg: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = kept.get(svg) {
+        return s;
+    }
+    let s: &'static str = Box::leak(svg.to_owned().into_boxed_str());
+    kept.insert(s);
+    s
+}
+
+impl<'de> Deserialize<'de> for Symbol {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer as _;
+        let s = String::deserialize(d)?;
+        if s.trim_start().starts_with("<svg") {
+            return Ok(Symbol::Svg(kept_svg(s.trim())));
+        }
+        Symbol::deserialize(s.into_deserializer())
+    }
+}
+
+impl Serialize for Symbol {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Symbol::Svg(svg) => s.serialize_str(svg),
+            _ => Symbol::serialize(self, s),
+        }
+    }
 }
 
 impl Symbol {
@@ -643,6 +718,27 @@ pub struct TextProps {
     /// no highlighting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Ranges of the text with looks of their own, over the language's
+    /// colors; of two on the same text the later one counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+}
+
+/// A range of a text with its own look. Positions are bytes from 1, both
+/// ends in it, as `string.find` gives them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    pub from: usize,
+    pub to: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Tint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Tint>,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

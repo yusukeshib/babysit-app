@@ -5,6 +5,7 @@
 //! (light or dark) and the user's accent color.
 
 use babysit_app_core::ui::data::{DEFAULT_TEXT_SCALE, is_text_scale};
+use babysit_app_core::ui::script::{self, Theme as PluginTheme};
 use babysit_app_core::ui::{Surface, TextStyle, Tint};
 use gpui_kit::component::Theme;
 use gpui_kit::*;
@@ -423,6 +424,8 @@ pub struct Palette {
     /// and light in light mode) and its hairline border.
     pub toast: Hsla,
     pub toast_border: Hsla,
+    /// Code by role, where a plugin chose a color.
+    syntax: [Option<Hsla>; 7],
 }
 
 impl Global for Palette {}
@@ -435,11 +438,86 @@ fn rgb_hsla(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
+/// The role of code whose color `ui.theme` calls `name`.
+fn syntax_role(name: &str) -> Option<crate::syntax::Role> {
+    use crate::syntax::Role;
+    Some(match name {
+        "syntax_keyword" => Role::Keyword,
+        "syntax_string" => Role::String,
+        "syntax_comment" => Role::Comment,
+        "syntax_number" => Role::Number,
+        "syntax_type" => Role::Type,
+        "syntax_function" => Role::Function,
+        "syntax_link" => Role::Link,
+        _ => return None,
+    })
+}
+
+/// `0xrrggbbaa`.
+fn rgba_hsla(c: u32) -> Hsla {
+    let mut out = rgb_hsla(c >> 8);
+    out.a = (c & 0xff) as f32 / 255.;
+    out
+}
+
 impl Palette {
+    /// With the colors plugins chose for this look.
+    fn themed(mut self, theme: &PluginTheme, dark: bool) -> Self {
+        let chosen = if dark { &theme.dark } else { &theme.light };
+        for (name, c) in chosen {
+            if let Some(color) = self.named(name) {
+                *color = rgba_hsla(*c);
+            } else if let Some(role) = syntax_role(name) {
+                self.syntax[role as usize] = Some(rgba_hsla(*c));
+            }
+        }
+        self
+    }
+
+    /// The color `ui.theme` calls `name`.
+    fn named(&mut self, name: &str) -> Option<&mut Hsla> {
+        Some(match name {
+            "label" => &mut self.label,
+            "secondary" => &mut self.secondary,
+            "tertiary" => &mut self.tertiary,
+            "quaternary" => &mut self.quaternary,
+            "separator" => &mut self.separator,
+            "accent" => &mut self.accent,
+            "on_accent" => &mut self.on_accent,
+            "red" => &mut self.red,
+            "orange" => &mut self.orange,
+            "green" => &mut self.green,
+            "blue" => &mut self.blue,
+            "purple" => &mut self.purple,
+            "menu" => &mut self.menu,
+            "menu_border" => &mut self.menu_border,
+            "menu_separator" => &mut self.menu_separator,
+            "window" => &mut self.window,
+            "content" => &mut self.content,
+            "sidebar" => &mut self.sidebar,
+            "band" => &mut self.band,
+            "card" => &mut self.card,
+            "sheet" => &mut self.sheet,
+            "sheet_row" => &mut self.sheet_row,
+            "code" => &mut self.code,
+            "hover" => &mut self.hover,
+            "inactive_selection" => &mut self.inactive_selection,
+            "control" => &mut self.control,
+            "control_border" => &mut self.control_border,
+            "backdrop" => &mut self.backdrop,
+            "toast" => &mut self.toast,
+            "toast_border" => &mut self.toast_border,
+            _ => return None,
+        })
+    }
+
     /// The color of code of `role`: Xcode's default theme for the
     /// appearance (Default (Light) / Default (Dark)).
     pub fn syntax(&self, role: crate::syntax::Role) -> Hsla {
         use crate::syntax::Role;
+        if let Some(c) = self.syntax[role as usize] {
+            return c;
+        }
         // Light text on a dark appearance.
         let dark = self.label.l > 0.5;
         rgb_hsla(match (role, dark) {
@@ -567,6 +645,7 @@ impl Palette {
                 backdrop: gray(0., 0.25),
                 toast: gray(0.2, 0.92),
                 toast_border: gray(1., 0.12),
+                syntax: [None; 7],
             }
         } else {
             Self {
@@ -600,6 +679,7 @@ impl Palette {
                 backdrop: gray(0., 0.12),
                 toast: gray(0.99, 0.92),
                 toast_border: gray(0., 0.12),
+                syntax: [None; 7],
             }
         }
     }
@@ -627,6 +707,7 @@ impl Palette {
             Tint::Green => self.green,
             Tint::Blue => self.blue,
             Tint::Purple => self.purple,
+            Tint::Color(c) => rgba_hsla(c),
         }
     }
 
@@ -875,7 +956,7 @@ pub fn apply_appearance(accent: Accent, window: &mut Window, cx: &mut App) {
         window.appearance(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     );
-    let p = Palette::new(dark, accent);
+    let p = Palette::new(dark, accent).themed(&script::current().theme(), dark);
     cx.set_global(p);
     // The status bar's time and icons stay readable on the window.
     #[cfg(target_os = "ios")]
@@ -973,5 +1054,29 @@ mod tests {
     #[test]
     fn text_size_scales_every_role() {
         assert!((TextSize(26.).scale() - 2.).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::{Accent, Palette, PluginTheme, rgba_hsla, syntax_role};
+
+    #[test]
+    fn every_color_a_plugin_can_name_is_one_of_the_palette() {
+        use babysit_app_core::ui::script::COLORS;
+        let mut theme = PluginTheme::default();
+        for name in COLORS {
+            let mut p = Palette::new(true, Accent::Blue);
+            assert!(
+                p.named(name).is_some() || syntax_role(name).is_some(),
+                "{name}"
+            );
+            theme.dark.insert(name.to_string(), 0x11223380);
+        }
+        let p = Palette::new(true, Accent::Blue).themed(&theme, true);
+        assert_eq!(p.accent, rgba_hsla(0x11223380));
+        assert_eq!(p.syntax(crate::syntax::Role::Type), rgba_hsla(0x11223380));
+        let light = Palette::new(false, Accent::Blue);
+        assert_eq!(light.themed(&theme, false).accent, light.accent);
     }
 }

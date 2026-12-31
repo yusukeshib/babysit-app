@@ -30,6 +30,31 @@ ui.define("Duration", function(ms: number): string
   return string.format("%dh %02dm", s // 3600, s % 3600 // 60)
 end)
 
+-- What plugins put at a place (`ui.add`); nothing while that is nothing.
+ui.define("Place", function(p, ctx)
+  local added = ui.added(p.at, ctx, p.item)
+  if #added == 0 then
+    return nil
+  end
+  local props = {
+    id = "place-" .. p.at:gsub("%.", "-"),
+    gap = 8,
+    padding_x = p.padding_x,
+    children = added,
+  }
+  if p.column then
+    return column(props)
+  end
+  props.align = "center"
+  return row(props)
+end)
+
+local function place(at: string, ctx, props)
+  props = props or {}
+  props.at = at
+  return ui.call("Place", props, ctx)
+end
+
 -- What a tool row says -------------------------------------------------
 
 ui.define("ToolName", function(item, ctx): string
@@ -216,6 +241,7 @@ ui.define("ToolHeader", function(item, ctx)
         file = if is_code then nil else file,
       },
       item.has_links and spans { id = "tool-links", value = item.links, separator = " · ", style = "caption" },
+      place("tool.actions", ctx, { item = item }),
       text { id = "tool-status", text = status, style = "tertiary", tint = tint },
     },
   }
@@ -308,17 +334,20 @@ end)
 
 local has = ui.has
 
-ui.define("UserRow", function(item)
+ui.define("UserRow", function(item, ctx)
   return column {
     id = "user",
     surface = "accent_band",
     padding_x = 12,
     padding_y = 8,
-    children = { markdown { id = "user-text", text = item.text, breaks = true } },
+    children = {
+      markdown { id = "user-text", text = item.text, breaks = true },
+      place("message.actions", ctx, { item = item }),
+    },
   }
 end)
 
-ui.define("AssistantRow", function(item)
+ui.define("AssistantRow", function(item, ctx)
   if not item.has_content then
     return nil
   end
@@ -332,6 +361,7 @@ ui.define("AssistantRow", function(item)
       item.streaming and text { id = "assistant-streaming", text = "…", style = "code_tertiary" },
       has(item.error)
         and text { id = "assistant-error", text = `{item.stop_reason or ""}: {item.error}`, style = "code_error" },
+      place("message.actions", ctx, { item = item }),
     },
   }
 end)
@@ -1033,11 +1063,13 @@ ui.define("Sidebar", function(_, ctx)
     separator = { "right" },
     children = {
       component("SidebarActions"),
+      place("sidebar.top", ctx, { column = true, padding_x = 8 }),
       component("NoHosts"),
       component("ListState"),
       component("SessionList"),
       component("ListBusy"),
       component("FilterBar"),
+      place("sidebar.bottom", ctx, { column = true, padding_x = 8 }),
     },
   }
 end)
@@ -1210,6 +1242,7 @@ ui.define("Header", function(_, ctx)
           },
         },
       },
+      place("session.header", ctx),
       at(session, "is_process") and ui.call("ViewSwitch", { id = "view", row = "views" }, ctx),
       has(at(ctx.view.ui, "errors")) and text { id = "header-ui-error", text = "A plugin has errors", style = "error" },
     },
@@ -1457,6 +1490,7 @@ ui.define("ComposerField", function(_, ctx)
           { key = "alt-up", action = "dequeue" },
         },
       },
+      place("composer.buttons", ctx),
       touch and component("ComposerButtons"),
     },
   }
@@ -1471,6 +1505,7 @@ ui.define("Composer", function(_, ctx)
     gap = 8,
     visible = at(session, "open") == true,
     children = {
+      place("composer.above", ctx, { column = true }),
       component("ChildSessions"),
       component("Queue"),
       ui.call("ExtensionWidgets", { place = "above" }, ctx),
@@ -1612,6 +1647,8 @@ ui.define("StatusLine", function(_, ctx)
       component("ModelStatus"),
     }
   end
+  table.insert(children, 1, place("status.left", ctx) or false)
+  table.insert(children, place("status.right", ctx) or false)
   return row {
     id = "status-line",
     gap = if ctx.view.touch then 6 else 12,
@@ -2122,6 +2159,7 @@ ui.define("SettingsSheet", function(_, ctx)
       component("FontSetting"),
       component("QuietRecordsSetting"),
       component("HiddenHostsSetting"),
+      place("settings.sections", ctx, { column = true }),
       not touch and row {
         id = "settings-buttons",
         gap = 8,

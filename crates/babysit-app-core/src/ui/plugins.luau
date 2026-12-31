@@ -21,6 +21,8 @@ return function(host)
   local watches = {}
   -- id -> { plugin, title }
   local views = {}
+  -- { plugin, light, dark }, in order.
+  local themes = {}
   local timers = {}
   -- What the plugin being loaded registered. Applied when it loaded.
   local pending = nil
@@ -155,10 +157,10 @@ return function(host)
   end
 
   -- The nodes added at `place`; one that fails is left out.
-  function registry.added(place: string, ctx)
+  function registry.added(place: string, ctx, item)
     local out = {}
     for _, entry in if builtin_only then {} else places[place] or {} do
-      local ok, node = pcall(entry.view, ctx)
+      local ok, node = pcall(entry.view, ctx, item)
       if not ok then
         host.failed(entry.plugin, `{place}/{entry.id}`, tostring(node))
       elseif node then
@@ -166,6 +168,10 @@ return function(host)
       end
     end
     return out
+  end
+
+  function registry.themes()
+    return themes
   end
 
   -- The commands: what later plugins say of one goes over what earlier
@@ -450,6 +456,15 @@ return function(host)
       host.limits(limits)
     end
 
+    -- Colors of the app by name, `#rrggbb` or `#rrggbbaa`, for its light
+    -- and its dark look: `ui.theme { dark = { accent = "#ff8800" } }`.
+    function ui.theme(spec)
+      check(spec, "table", "ui.theme")
+      register(function()
+        table.insert(themes, { plugin = plugin, light = spec.light, dark = spec.dark })
+      end)
+    end
+
     -- A page of the window that `app.open_view` shows.
     function ui.view(spec)
       check(spec, "table", "a view")
@@ -531,7 +546,7 @@ return function(host)
         end
       end
     end
-    for _, list in { watches, timers } do
+    for _, list in { watches, timers, themes } do
       for i = #list, 1, -1 do
         if list[i].plugin == plugin then
           table.remove(list, i)

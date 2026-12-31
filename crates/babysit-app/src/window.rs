@@ -180,6 +180,8 @@ pub struct WindowView {
     /// [`NARROW_WIDTH`] on any device (`$.view.narrow`), measured as it
     /// is drawn.
     narrow: bool,
+    /// Its width (`$.view.width`).
+    main_width: Option<f32>,
     /// In a compact window, the session list drawer over the session
     /// (`show_list`, Back or the leading edge swipe without a parent opens it; opening a session
     /// or a swipe to the left on it closes it).
@@ -349,6 +351,7 @@ impl WindowView {
             touch: cfg!(target_os = "ios"),
             compact: false,
             narrow: false,
+            main_width: None,
             drawer: Drawer::default(),
             stack: Stack::default(),
             shown_sheets: Vec::new(),
@@ -549,6 +552,8 @@ impl WindowView {
         }
         self.definition = Rc::new(definition);
         self.ui_errors = errors;
+        // The plugins' colors.
+        style::apply_appearance(self.accent, window, cx);
         self.compose();
         self.refresh_layout(window, cx);
         for pane in self.panes.values() {
@@ -768,6 +773,7 @@ impl WindowView {
             touch: self.touch,
             compact: self.compact,
             narrow: self.narrow,
+            width: self.main_width,
             // A compact window shows the list only in its drawer.
             hide_list: self.compact,
         };
@@ -1025,9 +1031,10 @@ impl WindowView {
     /// The session column was drawn `width` wide: `$.view.narrow`
     /// follows it, redrawing when it changes.
     pub fn measure_main(&mut self, width: f32, cx: &mut Context<Self>) {
-        let narrow = width < NARROW_WIDTH;
-        if narrow != self.narrow {
-            self.narrow = narrow;
+        let width = width.round();
+        if self.main_width != Some(width) {
+            self.main_width = Some(width);
+            self.narrow = width < NARROW_WIDTH;
             self.compose();
             cx.notify();
         }

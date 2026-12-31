@@ -12,7 +12,7 @@ mod plugin;
 mod saved;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -177,6 +177,17 @@ enum Read {
         seen: Seen,
     },
     State(Rc<StateCell>, u64),
+    /// Whether the session column is at least so wide.
+    Width {
+        source: Rc<Source>,
+        least: f64,
+        seen: bool,
+    },
+}
+
+/// Whether `$.view.width` is at least `least` (yes while it is not known).
+fn wide(data: &Value, least: f64) -> bool {
+    data["view"]["width"].as_f64().is_none_or(|w| w >= least)
 }
 
 /// What the component that runs read.
@@ -223,6 +234,11 @@ impl Read {
     fn unchanged(&self) -> bool {
         match self {
             Read::State(cell, version) => cell.version.get() == *version,
+            Read::Width {
+                source,
+                least,
+                seen,
+            } => wide(&source.value.borrow(), *least) == *seen,
             Read::Data { source, path, seen } => {
                 let data = source.value.borrow();
                 let v = walk(&data, path);
@@ -289,6 +305,11 @@ impl Proxy {
         v
     }
 
+    /// It is `ctx.view`.
+    fn is_view(&self) -> bool {
+        self.source.root == "$" && matches!(&*self.path, [Seg::Key(k)] if &**k == "view")
+    }
+
     /// Its path in a definition's bindings, when it has one.
     fn binding(&self) -> Option<String> {
         let mut out = self.source.root.to_owned();
@@ -322,6 +343,19 @@ impl UserData for Proxy {
                 LuaValue::Number(n) if n >= 1. => Seg::Index(n as usize - 1),
                 _ => return Ok(LuaValue::Nil),
             };
+            if matches!(&seg, Seg::Key(k) if &**k == "at_least") && this.is_view() {
+                let (source, recorder) = (this.source.clone(), this.recorder.clone());
+                let ask = lua.create_function(move |_, least: f64| {
+                    let seen = wide(&source.value.borrow(), least);
+                    recorder.push(|| Read::Width {
+                        source: source.clone(),
+                        least,
+                        seen,
+                    });
+                    Ok(seen)
+                })?;
+                return Ok(LuaValue::Function(ask));
+            }
             this.read(lua, seg)
         });
         methods.add_meta_method(MetaMethod::Len, |_, this, ()| Ok(this.read_len()));
@@ -339,6 +373,55 @@ impl UserData for Proxy {
         });
     }
 }
+
+/// The colors plugins chose over the system's, by name (one of
+/// [`COLORS`]), as `0xrrggbbaa`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Theme {
+    pub light: BTreeMap<String, u32>,
+    pub dark: BTreeMap<String, u32>,
+}
+
+/// The names of the app's colors, for `ui.theme`.
+pub const COLORS: &[&str] = &[
+    "label",
+    "secondary",
+    "tertiary",
+    "quaternary",
+    "separator",
+    "accent",
+    "on_accent",
+    "red",
+    "orange",
+    "green",
+    "blue",
+    "purple",
+    "menu",
+    "menu_border",
+    "menu_separator",
+    "window",
+    "content",
+    "sidebar",
+    "band",
+    "card",
+    "sheet",
+    "sheet_row",
+    "code",
+    "hover",
+    "inactive_selection",
+    "control",
+    "control_border",
+    "backdrop",
+    "toast",
+    "toast_border",
+    "syntax_keyword",
+    "syntax_string",
+    "syntax_comment",
+    "syntax_number",
+    "syntax_type",
+    "syntax_function",
+    "syntax_link",
+];
 
 /// A component in a tree, drawn on its own: when what it reads changes, only
 /// it runs again.
@@ -509,6 +592,7 @@ pub struct Script {
     none: Rc<Value>,
     saved: Rc<Saved>,
     commands: Rc<Vec<Command>>,
+    theme: Rc<Theme>,
     watchers: RefCell<Vec<Watcher>>,
     timers: RefCell<Vec<Timer>>,
     /// Handlers that wait for a [`Job`], by its id.
@@ -684,7 +768,52 @@ impl Script {
         }
         this.commands = Rc::new(this.read_commands());
         this.read_background().expect("the registry's lists");
+        this.theme = Rc::new(this.read_theme());
         this
+    }
+
+    /// The colors the plugins chose.
+    pub fn theme(&self) -> Rc<Theme> {
+        self.theme.clone()
+    }
+
+    /// The colors of every plugin in order; one that is not a color is
+    /// reported.
+    fn read_theme(&self) -> Theme {
+        let all = self
+            .registry
+            .get::<Function>("themes")
+            .and_then(|f| f.call::<Vec<Table>>(()))
+            .expect("the registry's themes");
+        let mut out = Theme::default();
+        for t in all {
+            let plugin: String = t.get("plugin").unwrap_or_default();
+            for (look, colors) in [("light", &mut out.light), ("dark", &mut out.dark)] {
+                let Ok(Some(chosen)) = t.get::<Option<Table>>(look) else {
+                    continue;
+                };
+                for pair in chosen.pairs::<String, String>() {
+                    let of = pair.as_ref().map_or("", |(n, _)| n).to_owned();
+                    let said = pair.map_err(|e| e.to_string()).and_then(|(name, color)| {
+                        if !COLORS.contains(&name.as_str()) {
+                            return Err(format!("no color `{name}` (use {})", COLORS.join(", ")));
+                        }
+                        let c = super::model::parse_color(&color)
+                            .ok_or(format!("{name}: `{color}` is not #rrggbb or #rrggbbaa"))?;
+                        colors.insert(name, c);
+                        Ok(())
+                    });
+                    if let Err(message) = said {
+                        self.watch.report(Problem {
+                            plugin: plugin.clone(),
+                            what: Some(format!("ui.theme {look} {of}")),
+                            message,
+                        });
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn read_commands(&self) -> Vec<Command> {
@@ -1417,6 +1546,7 @@ impl Script {
             none: Rc::default(),
             saved,
             commands: Rc::default(),
+            theme: Rc::default(),
             watchers: RefCell::default(),
             timers: RefCell::default(),
             waiting: RefCell::default(),

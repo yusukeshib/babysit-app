@@ -10,7 +10,7 @@ use babysit_app_core::transcript::Transcript;
 use babysit_app_core::ui::path::{self, Scope, interpolate};
 use babysit_app_core::ui::script::{Acts, Plugin, Script, read_plugins};
 use babysit_app_core::ui::{
-    self, ActionProp, ActionSpec, Bound, DataUses, MenuEntry, Node, NodeKind,
+    self, ActionProp, ActionSpec, Bound, DataUses, MenuEntry, Node, NodeKind, Symbol, Tint,
 };
 use serde_json::{Value, json};
 
@@ -1079,4 +1079,139 @@ fn a_plugin_raises_the_time_limit() {
         let node = s.draw("SpaceRow", "k", &none, &none).expect("a node");
         assert_eq!(node.id == "slow", drawn, "{limits}: {:?}", s.problems());
     }
+}
+
+/// Every place the built-in screens have takes what plugins add.
+#[test]
+fn plugins_add_to_every_place() {
+    let s = Script::load(
+        &[Plugin::new(
+            "t.luau",
+            r#"
+            local ui = require("babysit/ui")
+            for _, at in {
+              "sidebar.top", "sidebar.bottom", "session.header", "composer.above", "composer.buttons",
+              "status.left", "status.right", "settings.sections",
+            } do
+              ui.add(at, { id = "mine", view = function(ctx)
+                return text { id = "mine-" .. at:gsub("%.", "-"), text = at }
+              end })
+            end
+            for _, at in { "tool.actions", "message.actions" } do
+              ui.add(at, { id = "copy", view = function(ctx, item)
+                return button { id = "copy-" .. at:gsub("%.", "-"), label = item.key, action = "reconnect" }
+              end })
+            end
+            "#,
+        )],
+        None,
+    );
+    let data = Rc::new(json!({
+        "session": {"open": true, "writable": true, "show_transcript": true},
+        "current": {"items": [], "footer": {"spans": []}},
+        "sessions": [], "view": {}, "actions": {},
+        "app": {"sheets": {"settings": {}}, "settings": {}},
+    }));
+    let null = Rc::new(Value::Null);
+    let mut shown = String::new();
+    for c in ["Sidebar", "Header", "Composer", "SettingsSheet"] {
+        shown += &format!("{:?}", s.draw(c, c, &null, &data));
+    }
+    let user = Rc::new(json!({"key": "k1", "text": "hi"}));
+    shown += &format!("{:?}", s.draw("UserRow", "u", &user, &data));
+    let tool = json!({"key": "k2", "tool_name": "bash", "args": {}, "status": "done",
+        "description": "", "summary": "", "args_text": "", "result_text": ""});
+    shown += &format!("{:?}", s.draw("ToolRow", "t", &Rc::new(tool), &data));
+    assert!(s.problems().is_empty(), "{:?}", s.problems());
+    for at in [
+        "mine-sidebar-top",
+        "mine-sidebar-bottom",
+        "mine-session-header",
+        "mine-composer-above",
+        "mine-composer-buttons",
+        "mine-status-left",
+        "mine-status-right",
+        "mine-settings-sections",
+        "copy-tool-actions",
+        "copy-message-actions",
+    ] {
+        assert!(shown.contains(at), "nothing at {at}");
+    }
+}
+
+/// A width asked for with `at_least` counts only when the answer changes.
+#[test]
+fn a_width_is_asked_for_without_being_followed() {
+    let s = Script::load(
+        &[Plugin::new(
+            "t.luau",
+            r#"
+            local ui = require("babysit/ui")
+            ui.replace("SpaceRow", function(_, ctx)
+              return text { id = "w", text = if ctx.view.at_least(600) then "wide" else "small" }
+            end)
+            "#,
+        )],
+        None,
+    );
+    let null = Rc::new(Value::Null);
+    let text = |width: Value| {
+        let data = Rc::new(json!({"view": {"width": width}}));
+        format!("{:?}", s.draw("SpaceRow", "k", &null, &data).unwrap())
+    };
+    assert!(text(Value::Null).contains("wide"));
+    let runs = s.stats().runs;
+    assert!(text(json!(900)).contains("wide") && text(json!(600)).contains("wide"));
+    assert_eq!(s.stats().runs, runs);
+    assert!(text(json!(599)).contains("small"));
+    assert_eq!(s.stats().runs, runs + 1);
+    assert!(s.problems().is_empty(), "{:?}", s.problems());
+}
+
+/// Any color, any drawing as an icon, looks for parts of a text, and the
+/// app's own colors.
+#[test]
+fn plugins_choose_colors_icons_and_marks() {
+    let s = Script::load(
+        &[Plugin::new(
+            "t.luau",
+            r##"
+            local ui = require("babysit/ui")
+            ui.theme {
+              dark = { accent = "#ff8800", syntax_keyword = "#11223344" },
+              light = { nothing = "#ffffff", red = "red" },
+            }
+            ui.replace("SpaceRow", function()
+              local said = "an error here"
+              local from, to = said:find("error")
+              return row { id = "r", children = {
+                text { id = "t", text = said, tint = "#123456", marks = {
+                  { from = from, to = to, tint = "red", background = "#ff000033", bold = true },
+                } },
+                icon { id = "i", symbol = "<svg viewBox='0 0 1 1'></svg>" },
+              } }
+            end)
+            "##,
+        )],
+        None,
+    );
+    let null = Rc::new(Value::Null);
+    let node = s.draw("SpaceRow", "k", &null, &null).unwrap();
+    let NodeKind::Text(t) = &node.children[0].kind else {
+        panic!("{node:?}")
+    };
+    assert_eq!(t.tint, Some(Tint::Color(0x123456ff)));
+    let m = &t.marks[0];
+    assert_eq!((m.from, m.to, m.bold), (4, 8, true));
+    assert_eq!(m.background, Some(Tint::Color(0xff000033)));
+    let NodeKind::Icon(i) = &node.children[1].kind else {
+        panic!("{node:?}")
+    };
+    assert_eq!(i.symbol, Symbol::Svg("<svg viewBox='0 0 1 1'></svg>"));
+    let theme = s.theme();
+    assert_eq!(theme.dark["accent"], 0xff8800ff);
+    assert_eq!(theme.dark["syntax_keyword"], 0x11223344);
+    // Two that are not colors: said, and left out.
+    assert!(theme.light.is_empty());
+    assert_eq!(s.problems().len(), 2, "{:?}", s.problems());
 }

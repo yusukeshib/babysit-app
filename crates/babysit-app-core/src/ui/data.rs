@@ -298,6 +298,10 @@ pub struct ViewData {
     /// than 600 pt, on any device (the Mac too): the default definition
     /// shows tools as icons instead of names.
     pub narrow: bool,
+    /// How wide the session column is drawn, in points (null until it was).
+    /// `ctx.view.at_least(600)` asks for a width without being drawn again
+    /// at every change of it.
+    pub width: Option<f32>,
     /// Hide the session list in the layout: `compact` (the window shows it
     /// in its drawer, `show_list` / `hide_list`). False elsewhere, so a
     /// definition read without `$.view` shows both.

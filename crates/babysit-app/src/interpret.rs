@@ -13,9 +13,9 @@ use babysit_app_core::ui::path::{self, Scope};
 use babysit_app_core::ui::script;
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, CollapsibleProps, ContainerProps, Direction, Edge, Justify,
-    MenuButtonProps, Node, NodeKind, PressStyle, Resizable, ResizeEdge, SelectProps, SheetProps,
-    Surface, Symbol, Template, TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps,
-    markdown, select_template,
+    Mark, MenuButtonProps, Node, NodeKind, PressStyle, Resizable, ResizeEdge, SelectProps,
+    SheetProps, Surface, Symbol, Template, TextStyle, TextareaVariant, Tint, ToastProps,
+    ToastStackProps, markdown, select_template,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
@@ -408,6 +408,7 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::Extension => Icon::default().data(EXTENSION_SVG),
         Symbol::Summary => Icon::default().data(SUMMARY_SVG),
         Symbol::Paperclip => Icon::default().data(PAPERCLIP_SVG),
+        Symbol::Svg(svg) => Icon::default().data(svg.as_bytes()),
     }
 }
 
@@ -1166,6 +1167,7 @@ fn untemplated(item: &Value, env: &Env, cx: &App) -> AnyElement {
         None,
         None,
         None,
+        &[],
         env,
         cx,
     );
@@ -1264,6 +1266,58 @@ fn merge_styles(
         .collect()
 }
 
+/// `styles` (in order and without overlap) with `marks` over them.
+fn marked(
+    text: &str,
+    styles: Vec<(Range<usize>, HighlightStyle)>,
+    marks: &[Mark],
+    p: &Palette,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    // Whole characters of the text.
+    let marks: Vec<(Range<usize>, &Mark)> = marks
+        .iter()
+        .map(|m| {
+            let from = text.floor_char_boundary(m.from.saturating_sub(1));
+            (from..text.ceil_char_boundary(m.to.min(text.len())), m)
+        })
+        .filter(|(r, _)| r.start < r.end)
+        .collect();
+    let mut cuts: Vec<usize> = styles
+        .iter()
+        .map(|(r, _)| r)
+        .chain(marks.iter().map(|(r, _)| r))
+        .flat_map(|r| [r.start, r.end])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut before = styles.iter().peekable();
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let at = w[0];
+        while before.next_if(|(r, _)| r.end <= at).is_some() {}
+        let under = before.peek().filter(|(r, _)| r.contains(&at));
+        let mut style = under.map(|(_, s)| *s).unwrap_or_default();
+        for (_, m) in marks.iter().filter(|(r, _)| r.contains(&at)) {
+            if let Some(t) = m.tint {
+                style.color = Some(p.tint(t));
+            }
+            if let Some(t) = m.background {
+                style.background_color = Some(p.tint(t));
+            }
+            if m.bold {
+                style.font_weight = Some(FontWeight::BOLD);
+            }
+            if m.italic {
+                style.font_style = Some(FontStyle::Italic);
+            }
+        }
+        if style != HighlightStyle::default() {
+            out.push((at..w[1], style));
+        }
+    }
+    out
+}
+
 /// The colors of `roles` (see [`crate::syntax`]).
 fn syntax_colors(roles: &[(Range<usize>, syntax::Role)], p: &Palette) -> Vec<(Range<usize>, Hsla)> {
     roles
@@ -1284,6 +1338,7 @@ fn text_with(
     link: Option<TextLink>,
     file: Option<String>,
     language: Option<String>,
+    marks: &[Mark],
     env: &Env,
     cx: &App,
 ) -> AnyElement {
@@ -1386,25 +1441,26 @@ fn text_with(
         .as_deref()
         .filter(|_| mono)
         .and_then(|l| syntax::code(l, &text));
+    let p = Palette::global(cx);
+    let mut colors = Vec::new();
     if let Some(roles) = roles {
-        let p = Palette::global(cx);
-        let mut highlights = Vec::new();
         let mut start = 0;
         for (line, line_roles) in text.split('\n').zip(roles.iter()) {
-            highlights.extend(
+            colors.extend(
                 syntax_colors(line_roles, p)
                     .into_iter()
                     .map(|(r, c)| (r.start + start..r.end + start, c)),
             );
             start += line.len() + 1;
         }
+    }
+    let mut styles = merge_styles(&colors, &[]);
+    if !marks.is_empty() {
+        styles = marked(&text, styles, marks, p);
+    }
+    if !styles.is_empty() {
         return d
-            .child(highlighted_run(
-                id,
-                text,
-                merge_styles(&highlights, &[]),
-                env,
-            ))
+            .child(highlighted_run(id, text, styles, env))
             .into_any_element();
     }
     d.child(text_run(id, text, env)).into_any_element()
@@ -2718,6 +2774,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .as_deref()
                 .map(|l| env.text(l))
                 .filter(|l| !l.trim().is_empty()),
+            &p.marks,
             env,
             cx,
         ),
@@ -3258,6 +3315,37 @@ mod image_cache_tests {
     use super::ImageCache;
 
     /// Base64 text `len` long of `A`s, with `B`s from `at` on for `n`.
+    #[test]
+    fn marks_lie_over_the_colors_of_code() {
+        use super::{Mark, Palette, Tint, marked, merge_styles};
+        let p = Palette::new(false, crate::style::Accent::Blue);
+        let mark = |from, to, tint| Mark {
+            from,
+            to,
+            tint: Some(tint),
+            background: None,
+            bold: false,
+            italic: false,
+        };
+        let code = merge_styles(&[(0..4, p.label)], &[]);
+        // `é` takes two bytes; a mark within it covers it.
+        let got = marked(
+            "ab\u{e9}cd",
+            code,
+            &[mark(2, 3, Tint::Red), mark(6, 99, Tint::Blue)],
+            &p,
+        );
+        let colors: Vec<_> = got.iter().map(|(r, s)| (r.clone(), s.color)).collect();
+        assert_eq!(
+            colors,
+            [
+                (0..1, Some(p.label)),
+                (1..4, Some(p.red)),
+                (5..6, Some(p.blue)),
+            ]
+        );
+    }
+
     fn text(len: usize, at: usize, n: usize) -> String {
         let mut s = "A".repeat(len);
         s.replace_range(at..at + n, &"B".repeat(n));

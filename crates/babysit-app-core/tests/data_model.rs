@@ -100,6 +100,7 @@ fn view_states() -> Vec<ViewData> {
         ui: UiData::new(Vec::new()),
         touch: false,
         compact: false,
+        width: None,
         narrow: false,
         hide_list: false,
     };
