@@ -927,6 +927,9 @@ impl Script {
 
     fn load_with(plugins: &[Plugin], previous: Option<&Script>, saved: Rc<Saved>) -> Self {
         let mut this = Self::start(saved).expect("the built-in UI loads");
+        if let Some(previous) = previous {
+            this.keep_states(previous);
+        }
         this.load_plugin(&Plugin::new(BUILTIN, DEFAULT_SCRIPT))
             .expect("the built-in UI loads");
         for p in plugins {
@@ -958,6 +961,31 @@ impl Script {
         this.read_background().expect("the registry's lists");
         this.theme = Rc::new(this.read_theme());
         this
+    }
+
+    /// Takes over the values of `ui.state` of the script before this one.
+    /// What only it can hold (a function, an image) starts again.
+    fn keep_states(&self, previous: &Script) {
+        for (id, cell) in &*previous.recorder.states.borrow() {
+            // Not those of `ctx.state`, nor of `ui.saved`, which are read
+            // again.
+            if !(id.0.starts_with("plugin ") && id.0.ends_with(" false")) {
+                continue;
+            }
+            let value = plain(&cell.value.borrow(), 0)
+                .ok()
+                .and_then(|v| to_lua(&self.lua, &v).ok());
+            if let Some(value) = value {
+                let cell = StateCell {
+                    value: RefCell::new(value),
+                    version: Cell::new(0),
+                };
+                self.recorder
+                    .states
+                    .borrow_mut()
+                    .insert(id.clone(), Rc::new(cell));
+            }
+        }
     }
 
     /// The colors the plugins chose.

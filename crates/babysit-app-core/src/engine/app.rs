@@ -1,7 +1,10 @@
-//! The app's state besides sessions (`$.app`): the sheets (one open at a
-//! time), Back, the settings and the app update. Every client sees and
-//! changes them through the engine; what needs the app itself (the
-//! clipboard, installing an update) goes through the [`super::Platform`].
+//! The app's state besides sessions (`$.app`): the sheets it keeps (one
+//! open at a time), the actions the UI carries out, Back, the settings and
+//! the app update. Every client sees and changes them through the engine;
+//! what needs the app itself (the clipboard, installing an update) goes
+//! through the [`super::Platform`].
+
+use std::collections::VecDeque;
 
 use super::Engine;
 use super::history::Step;
@@ -9,35 +12,23 @@ use super::platform::{AppVersion, Report};
 use crate::transport::SessionRef;
 use crate::ui::action::FontRole;
 use crate::ui::data::{
-    AppData, DEFAULT_TEXT_SCALE, DEFAULT_TEXT_SIZE, NewSessionData, RenameData, RenameHostData,
-    SectionSheetData, SettingsData, SheetsData, TextUnit, UpdateCheckData, UpdateCheckStage,
-    UpdateData, UpdateStage, is_text_scale, next_text_scale, next_text_size, text_size_data,
+    AppData, DEFAULT_TEXT_SCALE, DEFAULT_TEXT_SIZE, NewSessionData, SectionSheetData, SettingsData,
+    SheetsData, TextUnit, UiAction, UiRequest, UpdateCheckData, UpdateCheckStage, UpdateData,
+    UpdateStage, is_text_scale, next_text_scale, next_text_size, text_size_data,
 };
 
-/// The open sheet.
+/// The open sheet, of those the engine keeps (the UI keeps the others: see
+/// [`Engine::ask_ui`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Sheet {
     /// The new-session sheet, with the host chosen when it opened.
-    NewSession {
-        host: Option<String>,
-    },
-    /// The Rename sheet of a session, with its title.
-    Rename {
-        session: SessionRef,
-        title: Option<String>,
-    },
-    /// The Rename sheet of a host, with its label.
-    RenameHost {
-        host: String,
-        label: Option<String>,
-    },
+    NewSession { host: Option<String> },
     /// The Section sheet: a new user section (`section` none), which
     /// takes `session` when given, or the rename of one.
     Section {
         section: Option<String>,
         session: Option<SessionRef>,
     },
-    Settings,
 }
 
 impl Sheet {
@@ -45,13 +36,14 @@ impl Sheet {
     pub(super) fn key(&self) -> &'static str {
         match self {
             Sheet::NewSession { .. } => "new_session",
-            Sheet::Rename { .. } => "rename",
-            Sheet::RenameHost { .. } => "rename_host",
             Sheet::Section { .. } => "section",
-            Sheet::Settings => "settings",
         }
     }
 }
+
+/// How many of the latest [`UiRequest`]s are kept: more than one batch of
+/// changes brings.
+const UI_REQUESTS: usize = 16;
 
 /// A verified update the app offers.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +129,8 @@ impl UpdateCheck {
 #[derive(Debug, Default)]
 pub(super) struct AppState {
     pub(super) sheet: Option<Sheet>,
+    /// The latest actions the UI carries out ([`Engine::ask_ui`]).
+    requests: VecDeque<UiRequest>,
     /// The font families there are to choose from, as the platform last
     /// reported them.
     pub(super) fonts: Vec<String>,
@@ -155,12 +149,6 @@ impl Engine {
             Some(Sheet::NewSession { host }) => {
                 sheets.new_session = Some(NewSessionData::new(host.as_deref(), &self.host_items()))
             }
-            Some(Sheet::Rename { session, title }) => {
-                sheets.rename = Some(RenameData::new(session, title.clone()))
-            }
-            Some(Sheet::RenameHost { host, label }) => {
-                sheets.rename_host = Some(RenameHostData::new(host, label.clone()))
-            }
             Some(Sheet::Section { section, session }) => {
                 let name = section.as_deref().and_then(|id| {
                     self.list
@@ -175,17 +163,18 @@ impl Engine {
                     session.as_ref(),
                 ))
             }
-            Some(Sheet::Settings) => sheets.settings = Some(self.settings_data()),
         }
         AppData {
             sheets,
+            requests: self.app.requests.iter().cloned().collect(),
             settings: self.list.settings.clone(),
+            settings_info: self.settings_data(),
             update: self.update_data(),
             update_check: self.update_check_data(),
         }
     }
 
-    /// `$.app.sheets.settings`.
+    /// `$.app.settings_info`.
     fn settings_data(&self) -> SettingsData {
         let s = &self.list.settings;
         // A family that is not installed is the system's.
@@ -284,7 +273,24 @@ impl Engine {
         self.mark();
     }
 
-    /// Closes the sheet `key` (of [`Sheet::key`]; `None`: any), if open.
+    /// Has the UI carry out `action`, whoever ran it (`$.app.requests`;
+    /// `ui.on("action")` in Luau). Only the latest are kept: the UI follows
+    /// them as they come.
+    pub(super) fn ask_ui(&mut self, action: UiAction) {
+        // One sheet shows at a time: the UI's replaces the engine's.
+        if action.opens_sheet() {
+            self.app.sheet = None;
+        }
+        let requests = &mut self.app.requests;
+        let n = requests.back().map_or(1, |r| r.n + 1);
+        requests.push_back(UiRequest { n, action });
+        if requests.len() > UI_REQUESTS {
+            requests.pop_front();
+        }
+        self.mark();
+    }
+
+    /// Closes the sheet open when it is one of `keys` (of [`Sheet::key`]).
     pub(super) fn close_sheet(&mut self, keys: &[&str]) {
         if self
             .app

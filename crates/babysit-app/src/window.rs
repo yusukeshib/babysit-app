@@ -58,7 +58,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use babysit_app_core::engine::{
-    Action as EngineAction, AppHeader, EngineHandle, Event, Op, Report, SessionHeader, patch,
+    Action as EngineAction, EngineHandle, Event, Op, Report, SessionHeader, patch,
 };
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
@@ -424,6 +424,8 @@ impl WindowView {
                     view.set_engine_data(rev, data, header);
                     // The settings, before the first render.
                     view.apply_settings(None, cx);
+                    // What changes from here on is the watches'.
+                    view.tick_script(window, cx);
                 }
                 _ => view.engine_stopped = true,
             }
@@ -559,6 +561,8 @@ impl WindowView {
             cx.set_global(self.app_menu_state());
             set_menus(&self.layout, cx);
             self.start_script_timers(window, cx);
+            // What changes from here on is the new watches'.
+            self.tick_script(window, cx);
         }
         self.sync_all_lists();
         self.sync_item_inputs();
@@ -687,28 +691,28 @@ impl WindowView {
             self.reapply_widget_values(window, cx);
         }
         if self.pane.is_none() {
-            self.app_changed(&app_before, window, cx);
-            self.tick_script(window, cx);
+            // What the script does with the change shows with it: a sheet
+            // it opens takes focus now.
+            if self.tick_script(window, cx) {
+                self.refresh_layout(window, cx);
+            }
+            self.app_changed(window, cx);
         } else if self.header.app.settings != app_before.settings {
             self.remeasure_lists();
         }
         cx.notify();
     }
 
-    /// After the engine's `$.app` changed: the style follows the settings,
-    /// a sheet shown takes focus and one closed gives it up, and the app
-    /// menu follows the update.
-    fn app_changed(&mut self, before: &AppHeader, window: &mut Window, cx: &mut Context<Self>) {
+    /// After the engine's data changed: the style follows the settings, a
+    /// sheet shown takes focus and one closed gives it up, and the app menu
+    /// follows the update.
+    fn app_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_settings(Some(window), cx);
-        let app = self.header.app.clone();
         if self.sheet_opened_at.is_some_and(|r| self.rev >= r) {
             self.sheet_opened_at = None;
             self.sheet_opened(window, cx);
-        } else if app.sheet != before.sheet {
-            match app.sheet {
-                None => self.sheet_closed(window, cx),
-                Some(_) => self.focus_shown_sheets(window, cx),
-            }
+        } else {
+            self.focus_shown_sheets(window, cx);
         }
         self.update_changed(cx);
     }
@@ -1485,7 +1489,7 @@ impl Render for WindowView {
             .on_action(cx.listener(|v, _: &OpenSettings, window, cx| {
                 // Nothing while another sheet is shown (as a plugin's
                 // key).
-                if v.modal_shown(cx) && v.header.app.sheet.as_deref() != Some("settings") {
+                if v.modal_shown(cx) && !v.settings_shown() {
                     return;
                 }
                 let action = ActionProp::Valid(ActionSpec::ShowSettings {});

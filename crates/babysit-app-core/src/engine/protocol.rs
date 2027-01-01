@@ -463,15 +463,15 @@ pub enum Action {
     /// Close the new-session sheet.
     CancelNewSession,
     /// Open the Rename sheet of session `host`/`id`, whose title is `title`
-    /// (`$.app.sheets.rename`).
+    /// (the UI does: `$.app.requests`, as for the next one, `CancelRename`,
+    /// `ShowSettings` and `HideSettings`).
     BeginRename {
         host: String,
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
-    /// Open the Rename sheet of `host`, which the user named `label`
-    /// (`$.app.sheets.rename_host`).
+    /// Open the Rename sheet of `host`, which the user named `label`.
     BeginRenameHost {
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -492,7 +492,7 @@ pub enum Action {
     },
     /// Close the Rename sheet (a session's, a host's or a section's).
     CancelRename,
-    /// Open the Settings sheet (`$.app.sheets.settings`).
+    /// Open the Settings sheet.
     ShowSettings,
     /// Close the Settings sheet.
     HideSettings,
@@ -651,7 +651,8 @@ pub struct SessionHeader {
 /// What a client needs of `$.app`, typed (see [`SessionHeader`]).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppHeader {
-    /// The open sheet, by its key in `$.app.sheets`.
+    /// The open sheet of those the engine keeps, by its key in
+    /// `$.app.sheets`.
     pub sheet: Option<String>,
     /// The settings (`$.app.settings`), which the client's style follows.
     pub settings: crate::ui::data::AppSettings,

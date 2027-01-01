@@ -349,7 +349,7 @@ ui.every(60, function(app) ... end)
   Set values in handlers, not while drawing. A saved value is what JSON can
   hold, at most 1 MB. State stays when the plugins load again.
 - Events: `run_started`, `run_finished`, `needs_attention`, `session_ended`
-  (of any session) and `session_opened`.
+  (of any session), `session_opened` and `action` (see [Sheets](#sheets)).
 - `ui.every` runs at least 0.1 s apart.
 - `all_sessions` has a session that ended for about a minute, and longer
   while something needs it: it is open, in a section, or shown by the Filter
@@ -375,6 +375,32 @@ end }
 ```
 
 A page shows in the place of the session, with a Close button.
+
+## Sheets
+
+The built-in UI keeps which of the Rename sheets (of a session, of a host)
+and Settings is open. The actions that open and close them reach it as the
+event `action`, whoever runs them: a button, the menu bar, a plugin or
+`babysit-app action`.
+
+```lua
+ui.on("action", function(app, event)
+  if event.action.kind == "show_settings" then ... end
+end)
+```
+
+- `event.action` has a `kind`: `begin_rename` (with `host`, `id`, `label`,
+  `title`), `begin_rename_host` (`host`, `name`, `label`, `custom_label`),
+  `cancel_rename` (also once a rename is sent), `show_settings` and
+  `hide_settings`.
+- A plugin can replace `RenameSheet` and `RenameHostSheet`, whose props are
+  these fields, and `SettingsSheet`. They are drawn only while open. Give the
+  `sheet` a `dismiss` (`"cancel_rename"`, `"hide_settings"`): Esc runs it.
+- What Settings shows is `ctx.data.app.settings_info`. `ctx.data.app.sheets`
+  has only the sheets the app keeps, `new_session` and `section`; it no
+  longer has `rename`, `rename_host` and `settings`.
+- One sheet shows at a time: opening one closes the others, but for the
+  question before a Stop (`ctx.data.deck.confirm_stop`), which is the app's.
 
 ## Images
 

@@ -3,7 +3,10 @@
 The running Mac app (and the Linux development build) serves its engine on a
 Unix socket, so other processes, the `babysit-app` CLI and agents, can act on
 and ask the app the human is looking at. The window and every client share one
-engine: one open session, one set of sheets. The iOS app has no socket.
+engine: one open session, one set of sheets. The Rename and
+Settings sheets are the window's to open and close: their actions are in
+`$.app.requests`, and `view` shows whether they are open. The iOS app has no
+socket.
 
 The `babysit-app` command line (`action`, `actions`, `schema`, `state`,
 `watch`, `wait`, `view`, `screenshot`, and shortcuts such as `open`,

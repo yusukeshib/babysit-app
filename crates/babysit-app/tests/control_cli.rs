@@ -310,6 +310,33 @@ fn the_actor_is_named_in_notices() {
     }
 }
 
+/// What opens and closes the UI's sheets reaches the UI from the command
+/// line, with what it names (`window::tests` has the sheets themselves).
+#[test]
+fn the_sheets_are_asked_for_from_the_command_line() {
+    let app = App::new("sheets");
+    for (args, want) in [
+        (&["show_settings"][..], r#"{"kind": "show_settings"}"#),
+        (&["hide_settings"], r#"{"kind": "hide_settings"}"#),
+        (
+            &["begin_rename", "host=local", "id=0151", "title=Mine"],
+            r#"{"kind": "begin_rename", "host": "local", "id": "0151",
+                "label": "Mine", "title": "Mine"}"#,
+        ),
+        (
+            &["begin_rename_host", "host=ts://far", "label=Mine"],
+            r#"{"kind": "begin_rename_host", "host": "ts://far", "name": "far",
+                "label": "Mine", "custom_label": "Mine"}"#,
+        ),
+        (&["cancel_rename"], r#"{"kind": "cancel_rename"}"#),
+    ] {
+        let rev = app.json(&[&["action"][..], args].concat())["rev"].to_string();
+        let requests = app.json(&["state", "--path", "$.app.requests", "--min-rev", &rev]);
+        let last = requests.as_array().unwrap().last().unwrap();
+        assert_eq!(last["action"], parse(want.as_bytes()));
+    }
+}
+
 #[test]
 fn actions_list_and_say_what_can_run() {
     let app = App::new("actions");

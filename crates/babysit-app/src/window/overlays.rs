@@ -1,5 +1,4 @@
-//! What opens over the layout: the focus of shown sheets (the engine's
-//! `$.app.sheets` and the UI's own),
+//! What opens over the layout: the focus of shown sheets,
 //! and the context menu of a row (the images of a `layer` are in `viewer`).
 
 use std::rc::Rc;
@@ -20,7 +19,9 @@ impl WindowView {
     /// first select focus instead, as a Mac dialog its first control: the
     /// arrow keys open it and Return presses the default button (see
     /// `on_confirm_sheet`). Otherwise the keys go to the window, where the
-    /// arrows do nothing and Return confirms the sheet as it opened.
+    /// arrows do nothing and Return confirms the sheet as it opened. When
+    /// the last one closed, its field (hidden now) gives up focus, which
+    /// goes back to the composer on the next render.
     pub(super) fn focus_shown_sheets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut shown = Vec::new();
         shown_sheets(&self.layout, &mut shown);
@@ -59,14 +60,11 @@ impl WindowView {
                 s.select_all(window, cx);
             });
         }
+        let closed = shown.is_empty() && !self.shown_sheets.is_empty();
         self.shown_sheets = shown.into_iter().map(|n| n.id.clone()).collect();
-    }
-
-    /// A sheet closed: its field (hidden now) gives up focus, which goes
-    /// back to the composer on the next render.
-    pub(super) fn sheet_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle, cx);
-        self.compose();
+        if closed {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     /// Opens a row's context menu at `at` (window coordinates); the window
