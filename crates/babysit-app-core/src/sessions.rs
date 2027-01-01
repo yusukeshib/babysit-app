@@ -853,7 +853,10 @@ impl AllOrder {
         if self.of == of {
             return Vec::new();
         }
-        if self.of.is_some_and(|(_, g, s)| (g, s) != (group_by, sort_by)) {
+        if self
+            .of
+            .is_some_and(|(_, g, s)| (g, s) != (group_by, sort_by))
+        {
             self.rows.clear();
         }
         self.of = of;

@@ -3970,6 +3970,196 @@ fn step(
     assert_eq!(client, &after);
 }
 
+/// A list of `n` sessions, every third a pi session, on three hosts.
+fn many_rows(n: usize) -> Vec<Arc<SessionInfo>> {
+    (0..n).map(|i| many_row(i, 0)).collect()
+}
+
+/// Row `i` of [`many_rows`], changed for the `version`th time.
+fn many_row(i: usize, version: usize) -> Arc<SessionInfo> {
+    let host = ["local", "ts://h1", "ts://h2"][i % 3];
+    let pi = i.is_multiple_of(3);
+    let running = (i + version).is_multiple_of(4);
+    let row = json!({
+        "id": format!("r{i}"),
+        "host": host,
+        "state": if running { "running" } else { "exited" },
+        "title": (version % 3 == 1).then(|| format!("Title {}", (i * 7 + version) % 50)),
+        "started_at": format!("2026-01-01T00:{:02}:{:02}Z", i / 60 % 60, i % 60),
+        "cmd": if pi { json!(["pi", "--mode", "rpc"]) } else { json!(["sleep", "9"]) },
+    });
+    Arc::new(SessionInfo::from_value(row).unwrap())
+}
+
+/// `$.all_sessions` built from its changes is what it is built whole,
+/// whatever changes and in whatever order (each publish compares them in
+/// tests), and so is what a client patches.
+#[test]
+fn all_sessions_follow_any_change() {
+    let fake = Fake::all_kinds();
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    let mut rx = deck.h.subscribe();
+    let mut client = Value::Null;
+    let (mut rev, mut n) = (0, 0);
+    wait_for("the snapshot", || {
+        drain(&mut rx, &mut client, &mut rev, &mut n);
+        !client.is_null()
+    });
+    let mut rows = many_rows(60);
+    let mut next = rows.len();
+    // xorshift: the same changes at each run.
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for turn in 0..600 {
+        let (what, a, b) = (random(16), random(1000), random(1000));
+        match what {
+            0..=2 => {
+                for _ in 0..=a % 3 {
+                    rows.insert(b % (rows.len() + 1), many_row(next, a));
+                    next += 1;
+                }
+            }
+            3 | 4 if rows.len() > 20 => {
+                rows.remove(a % rows.len());
+                rows.remove(b % rows.len());
+            }
+            // Rows change, some far apart.
+            5..=7 => {
+                for at in [a % rows.len(), b % rows.len()] {
+                    let i = rows[at].id[1..].parse().unwrap();
+                    rows[at] = many_row(i, turn);
+                }
+            }
+            8 => {
+                let (a, b) = (a % rows.len(), b % rows.len());
+                rows.swap(a, b);
+            }
+            // A stream that reconnects: every row read again.
+            9 => rows = rows.iter().map(|r| Arc::new((**r).clone())).collect(),
+            _ => {}
+        }
+        let (list, session) = (rows.clone(), rows[a % rows.len()].clone());
+        let session = SessionRef::new(session.host.clone(), session.id.clone());
+        let change = move |e: &mut Engine| {
+            use crate::sessions::{GroupBy, SortBy, UserSection};
+            if what < 10 {
+                return e.set_sessions(list, true, &std::collections::BTreeSet::new());
+            }
+            let l = &mut e.list;
+            match what {
+                10 => {
+                    l.filter.running_only = a % 2 == 0;
+                    l.filter.query = ["", "r1", "title"][b % 3].into();
+                }
+                11 => {
+                    l.group_by = [GroupBy::Host, GroupBy::Kind, GroupBy::Parent][a % 3];
+                    l.sort_by = [SortBy::Recent, SortBy::Label][b % 2];
+                }
+                12 => {
+                    for u in &mut l.user_sections {
+                        u.sessions.retain(|s| *s != session);
+                    }
+                    if a % 4 == 0 || l.user_sections.is_empty() {
+                        l.user_sections.push(UserSection {
+                            id: format!("s{turn}"),
+                            name: format!("Section {turn}"),
+                            collapsed: false,
+                            sessions: vec![session],
+                        });
+                    } else if a % 4 == 1 {
+                        l.user_sections.remove(0);
+                    } else {
+                        l.user_sections[0].sessions.push(session);
+                    }
+                }
+                13 => {
+                    l.host_labels.set("ts://h1", (a % 2 == 0).then_some("One"));
+                }
+                14 => {
+                    e.pending_stop =
+                        (a % 2 == 0).then(|| super::actions::PendingStop::new(session.clone()));
+                    if b % 2 == 0 {
+                        e.waiting.insert(session, Vec::new());
+                    } else {
+                        e.waiting.clear();
+                    }
+                }
+                _ => {
+                    e.open_session(session);
+                    e.close_shown();
+                }
+            }
+        };
+        // Publishing compares them; the client follows its patches.
+        let (now, rev_now) = deck.h.with(move |e| {
+            e.publish();
+            change(e);
+            e.mark();
+            e.publish();
+            (e.data()["all_sessions"].clone(), e.publishing.rev)
+        });
+        drain(&mut rx, &mut client, &mut rev, &mut n);
+        if rev == rev_now {
+            assert_eq!(client["all_sessions"], now, "turn {turn}");
+        }
+    }
+}
+
+/// What a switch and a changed row cost does not grow with the list.
+#[test]
+fn a_switch_builds_only_the_rows_it_changes() {
+    let fake = Fake::all_kinds();
+    let deck = Deck::new(&fake);
+    deck.show_all();
+    let work = |f: Box<dyn FnOnce(&mut Engine) + Send>| {
+        deck.h.with(move |e| {
+            let uses = crate::ui::DataUses::ALL;
+            e.publish();
+            let before = e.publishing.all_sessions_work(uses);
+            f(e);
+            e.mark();
+            e.publish();
+            let after = e.publishing.all_sessions_work(uses);
+            (after.0 - before.0, after.1 - before.1)
+        })
+    };
+    let of = |i: usize| {
+        let r = many_row(i, 0);
+        SessionRef::new(r.host.clone(), r.id.clone())
+    };
+    let mut seen = Vec::new();
+    for n in [30, 900] {
+        work(Box::new(move |e| {
+            e.set_sessions(many_rows(n), true, &std::collections::BTreeSet::new());
+        }));
+        let open = |i: usize| -> Box<dyn FnOnce(&mut Engine) + Send> {
+            let s = of(i);
+            Box::new(move |e| {
+                e.open_session(s);
+                e.close_shown();
+            })
+        };
+        work(open(0));
+        let switch = work(open(n - 3));
+        // Two rows far apart.
+        let change = work(Box::new(move |e| {
+            let mut rows = e.list.sessions.clone();
+            rows[1] = many_row(1, 4);
+            rows[n - 1] = many_row(n - 1, 4);
+            e.set_sessions(rows, true, &std::collections::BTreeSet::new());
+        }));
+        seen.push((switch, change));
+    }
+    assert_eq!(seen[0], ((2, 0), (2, 2)), "(built, classified)");
+    assert_eq!(seen[1], seen[0], "the same with 30 times the sessions");
+}
+
 /// Published patches are the full diff's, while recorded sessions stream
 /// into a read-only transcript, the fields in use change, earlier output is
 /// loaded, and the list and filter change. The transcript rebuilt from the

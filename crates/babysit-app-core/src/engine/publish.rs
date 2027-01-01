@@ -137,6 +137,14 @@ impl Publishing {
         self.views.iter().find(|v| v.uses == uses).map(|v| &v.value)
     }
 
+    /// How many rows of `$.all_sessions` were built, and how many sessions
+    /// classified for it, so far.
+    #[cfg(test)]
+    pub(super) fn all_sessions_work(&self, uses: DataUses) -> (usize, usize) {
+        let all = &self.views[self.view(uses).expect("a view")].cache.all;
+        (all.built, all.order.classified)
+    }
+
     /// Whether a subscription that has not ended names `session`.
     pub(super) fn names(&self, session: &SessionRef) -> bool {
         self.subscribers
@@ -205,15 +213,18 @@ struct AllRowId {
     section: Option<usize>,
 }
 
+/// The names of hosts, this machine, and the ids and names of the user
+/// sections.
+type AllCommon = (HostLabels, Option<String>, Vec<(String, String)>);
+
 /// What `$.all_sessions` was built from.
 #[derive(Debug, Default)]
 struct AllRows {
     order: crate::sessions::AllOrder,
     /// The id of each row (`None`: build it again).
     ids: Vec<Option<AllRowId>>,
-    /// What every row shows: the names of hosts, this machine, and the ids
-    /// and names of the user sections.
-    common: Option<(HostLabels, Option<String>, Vec<(String, String)>)>,
+    /// What every row shows.
+    common: Option<AllCommon>,
     /// How many rows were built so far.
     #[cfg(test)]
     built: usize,
@@ -632,10 +643,9 @@ impl Engine {
             cache.common = common;
         }
         // Held until the ids are compared: an id has an address.
-        let _gone =
-            cache
-                .order
-                .update(&list.sessions, list.list_rev, list.group_by, list.sort_by);
+        let _gone = cache
+            .order
+            .update(&list.sessions, list.list_rev, list.group_by, list.sort_by);
         let attention = self.attention_rows();
         let marks = crate::sessions::RowMarks {
             selected: self.shown.as_ref(),

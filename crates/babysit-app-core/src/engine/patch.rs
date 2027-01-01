@@ -13,12 +13,7 @@ use serde_json::{Map, Value};
 use super::protocol::Op;
 
 /// Lists that are spliced rather than set.
-pub const LIST_PATHS: [&str; 4] = [
-    "/current/items",
-    "/sessions",
-    "/all_sessions",
-    "/log/lines",
-];
+pub const LIST_PATHS: [&str; 4] = ["/current/items", "/sessions", "/all_sessions", "/log/lines"];
 
 /// The ops that turn `old` into `new`.
 pub fn diff(old: &Value, new: &Value) -> Vec<Op> {

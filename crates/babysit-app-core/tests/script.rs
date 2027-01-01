@@ -8,7 +8,7 @@ use babysit_app_core::agent::AgentId;
 use babysit_app_core::framing::Framer;
 use babysit_app_core::transcript::Transcript;
 use babysit_app_core::ui::path::Scope;
-use babysit_app_core::ui::script::{Acts, Plugin, Script, read_plugins};
+use babysit_app_core::ui::script::{Acts, Plugin, RowChanges, Script, read_plugins};
 use babysit_app_core::ui::{
     self, ActionProp, ActionSpec, Bound, DataUses, MenuEntry, Node, NodeKind, Symbol, Tint,
 };
@@ -921,7 +921,7 @@ fn a_later_plugin_changes_a_command() {
 #[test]
 fn plugins_choose_order_and_group_the_sessions() {
     assert_eq!(
-        plugin("").judge(&Rc::new(json!({"all_sessions": []}))),
+        plugin("").judge(&Rc::new(json!({"all_sessions": []})), RowChanges::Any),
         None
     );
     let s = plugin(
@@ -947,7 +947,10 @@ fn plugins_choose_order_and_group_the_sessions() {
     ];
     let said = |keep: &str| {
         let rules = s
-            .judge(&Rc::new(json!({"keep": keep, "all_sessions": all})))
+            .judge(
+                &Rc::new(json!({"keep": keep, "all_sessions": all})),
+                RowChanges::Any,
+            )
             .unwrap();
         let of: Vec<String> = rules
             .sessions
@@ -962,7 +965,7 @@ fn plugins_choose_order_and_group_the_sessions() {
                 )
             })
             .collect();
-        (of, rules.groups)
+        (of, rules.groups.clone())
     };
     let (of, groups) = said("b");
     assert_eq!(
@@ -976,6 +979,132 @@ fn plugins_choose_order_and_group_the_sessions() {
     );
     assert_eq!(groups[0].title, "Busy");
     assert_eq!(said("d").0[1], "b false None None");
+    assert_eq!(s.problems(), []);
+}
+
+/// Judging only what changed says what judging every session says, whatever
+/// changes; and it asks about those sessions only.
+#[test]
+fn judging_follows_changes() {
+    use babysit_app_core::engine::patch;
+    let rules = r#"
+        ui.replace("SessionFilter", function(s, ctx, original)
+          return original() or s.id == ctx.data.keep
+        end)
+        ui.replace("SessionOrder", function(s) return if s.raw.n > 5 then s.raw.n else nil end)
+        ui.replace("SessionGroup", function(s, ctx)
+          return if s.busy then { id = "busy", title = ctx.data.title, order = 1 } else nil
+        end)
+    "#;
+    let s = plugin(rules);
+    let row = |id: usize, n: usize| json!({"key": format!("h/r{id}"), "host": "h", "id": format!("r{id}"), "shown": n.is_multiple_of(3), "busy": n.is_multiple_of(2), "selected": false, "raw": {"n": n}});
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut data = json!({"keep": "r1", "title": "Busy", "all_sessions": (0..200).map(|i| row(i, i % 9)).collect::<Vec<_>>()});
+    let mut changes = RowChanges::Any;
+    let mut next = 200;
+    let asked = |s: &Script| s.stats().judged;
+    let mut before = None;
+    for turn in 0..300 {
+        let old = data.clone();
+        let list = data["all_sessions"].as_array_mut().unwrap();
+        let (at, n) = (random(list.len()), random(9));
+        // How many sessions are judged again at most (`None`: all may be).
+        let most = match random(8) {
+            0 => {
+                list[at]["selected"] = json!(turn);
+                Some(0)
+            }
+            1 => {
+                let id = list[at]["id"].as_str().unwrap()[1..].parse().unwrap();
+                list[at] = row(id, n);
+                Some(1)
+            }
+            2 => {
+                list.insert(at, row(next, n));
+                next += 1;
+                Some(1)
+            }
+            3 => {
+                list.remove(at);
+                Some(0)
+            }
+            4 => {
+                let to = random(list.len());
+                list.swap(at, to);
+                Some(0)
+            }
+            5 => {
+                data["keep"] = json!(format!("r{at}"));
+                None
+            }
+            6 => {
+                data["title"] = json!(format!("Busy {n}"));
+                None
+            }
+            _ => Some(0),
+        };
+        for op in &patch::diff(&old, &data) {
+            changes.note(op);
+        }
+        let count = asked(&s);
+        let value = Rc::new(data.clone());
+        let said = s.judge(&value, changes.take()).unwrap();
+        let fresh = plugin(rules).judge(&value, RowChanges::Any).unwrap();
+        assert_eq!(said, fresh, "turn {turn}");
+        if let (Some(most), true) = (most, turn > 0) {
+            assert!(
+                asked(&s) - count <= most,
+                "turn {turn}: {}",
+                asked(&s) - count
+            );
+        }
+        if old == data {
+            assert!(before.is_some_and(|b| Rc::ptr_eq(&b, &said)) || turn == 0);
+        }
+        before = Some(said);
+    }
+    assert_eq!(s.problems(), []);
+}
+
+/// `$.all_sessions` is only there for a plugin that may read it, and a
+/// watch waits for it.
+#[test]
+fn a_plugin_says_whether_it_needs_every_session() {
+    let needs = |text: &str| plugin(text).needs_all_sessions();
+    assert!(!Script::builtin().needs_all_sessions());
+    assert!(!needs(
+        r#"ui.replace("SpaceRow", function() return nil end)"#
+    ));
+    assert!(needs(
+        r#"ui.command { id = "x", run = function(app) print(app.data.all_sessions) end }"#
+    ));
+    assert!(needs(
+        r#"ui.replace("SessionFilter", function() return true end)"#
+    ));
+    // By a name the text does not have.
+    let s = plugin(
+        r#"
+        ui.watch(function(ctx)
+          local n = 0
+          for _ in ctx.data["all" .. "_sessions"] or {} do n += 1 end
+          return n
+        end, function(app, now, before)
+          app.set_filter { field = "query", value = `{before} {now}` }
+        end)
+        "#,
+    );
+    assert!(!s.needs_all_sessions());
+    let tick = |d: Value| s.tick(Instant::now(), &Rc::new(d), &Value::Null).len();
+    assert_eq!(tick(json!({"all_sessions": null})), 0);
+    assert!(s.needs_all_sessions());
+    assert_eq!(tick(json!({"all_sessions": [{}, {}]})), 0, "no change yet");
+    assert_eq!(tick(json!({"all_sessions": [{}]})), 1);
     assert_eq!(s.problems(), []);
 }
 

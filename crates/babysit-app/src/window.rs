@@ -246,7 +246,11 @@ pub struct WindowView {
     /// The views of the layout's `session_view` nodes, by node id.
     panes: Rc<HashMap<String, Entity<WindowView>>>,
     /// What the plugins last said of the sessions of the list.
-    list_rules: Option<babysit_app_core::sessions::ListRules>,
+    list_rules: Option<Rc<babysit_app_core::sessions::ListRules>>,
+    /// How `$.all_sessions` changed since the plugins last judged it.
+    row_changes: script::RowChanges,
+    /// The optional fields of `$` the engine was told this window reads.
+    uses: DataUses,
     /// Runs the timers of `ui.every`.
     script_timers: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -375,6 +379,8 @@ impl WindowView {
             _events: None,
             script_timers: None,
             list_rules: None,
+            row_changes: script::RowChanges::Any,
+            uses: uses_of(&script::current()),
             pane,
             panes: Rc::default(),
             _subscriptions: vec![appearance, activation],
@@ -408,7 +414,7 @@ impl WindowView {
         bind_layout_keys(&view.layout, cx);
         if let Some(engine) = engine {
             // Before subscribing: the snapshot has only the fields in use.
-            engine.set_uses(DataUses::ALL);
+            engine.set_uses(view.uses);
             let mut rx = engine.subscribe();
             // The snapshot comes at once. Data first: textareas take their
             // initial `value` from it.
@@ -567,6 +573,7 @@ impl WindowView {
         self.rev = rev;
         self.header = header;
         self.data = Rc::new(data);
+        self.row_changes = script::RowChanges::Any;
     }
 
     /// The open session (from the engine's header).
@@ -631,6 +638,9 @@ impl WindowView {
                     ..
                 } => {
                     self.header = header;
+                    for op in &patch_ops {
+                        self.row_changes.note(op);
+                    }
                     let data = self.data_mut();
                     for op in &patch_ops {
                         if let Err(e) = patch::apply(data, op) {
@@ -773,14 +783,29 @@ impl WindowView {
     }
 
     /// Tells the engine what the plugins say of the sessions of the list,
-    /// when that changed.
+    /// and whether they need every session, when that changed.
     fn judge_sessions(&mut self) {
         let Some(engine) = self.engine.as_ref().filter(|_| self.pane.is_none()) else {
             return;
         };
-        let rules = script::current().judge(&self.data);
-        if rules != self.list_rules {
+        let script = script::current();
+        let uses = uses_of(&script);
+        if uses != self.uses {
+            self.uses = uses;
+            engine.set_uses(uses);
+        }
+        // Asked for, and not here yet: nothing can be said of them.
+        if script.judges() && self.data["all_sessions"].is_null() {
+            return;
+        }
+        let rules = script.judge(&self.data, self.row_changes.take());
+        let same = match (&rules, &self.list_rules) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !same {
             self.list_rules.clone_from(&rules);
+            let rules = rules.map(|r| (*r).clone());
             drop(engine.action(babysit_app_core::engine::Action::SetListRules { rules }));
         }
     }
@@ -1502,3 +1527,11 @@ impl Render for WindowView {
 
 #[cfg(test)]
 mod tests;
+
+/// The optional fields of `$` that a window drawn by `script` reads.
+fn uses_of(script: &script::Script) -> DataUses {
+    DataUses {
+        all_sessions: script.needs_all_sessions(),
+        ..DataUses::ALL
+    }
+}
