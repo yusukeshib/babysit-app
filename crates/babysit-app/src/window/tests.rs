@@ -6019,7 +6019,7 @@ fn a_plugin_says_the_toasts_and_the_menu_items(cx: &mut TestAppContext) {
     let names = ["Babysit", "File", "Session", "Go", "Edit", "View", "Window"];
     let (said, menus, app, problems) = with(
         r#"ui.replace("ToastText", function(n) return `{n.kind} {n.name}`, n.error:upper() end)
-        ui.command { id = "settings", title = function(ctx) return `Prefs ({#ctx.data.all_sessions})` end, line_above = false }
+        ui.command { id = "settings", title = function(ctx) return `Prefs ({#ctx.data.hosts})` end, line_above = false }
         ui.command { id = "new-session", menu = "Mine" }
         ui.command { id = "hide", title = "Mine", menu = "File", run = "hide_settings" }"#,
     );
