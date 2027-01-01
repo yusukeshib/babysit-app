@@ -105,7 +105,8 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   (`{"name": ..., ...}`), and `kind` is `engine` (an action the socket's
   `action` runs too), `local` (only the window carries it out: `send_prompt` from a text
   field, `dismiss_toast`, `attach_files`, `show_list`, `hide_list`, a
-  menu's `download` or `select`), `none` (it does nothing now), `error`
+  menu's `download` or `select`), `function` (a function of a plugin or of the built-in UI, which
+  only the window runs), `none` (it does nothing now), `error`
   or `invalid`. `enabled` and `reason` are the `$.actions` entry of the
   engine action it comes to (a text field's `send_prompt` is the
   engine's), as the window applies it: while it is not enabled the

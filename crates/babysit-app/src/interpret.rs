@@ -3074,7 +3074,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         None => unknown_item(item, &env, cx),
                     },
                 };
-                row_time(start.elapsed());
+                time("row", start.elapsed());
                 // The gap goes above every item but the first. Only being
                 // first changes an item's spacing, so the list remeasures
                 // just the old and new first item when that changes, not
@@ -3122,22 +3122,26 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
     }
 }
 
-/// Prints how long building list rows takes, with `BABYSIT_APP_ROW_TIMES`.
-fn row_time(t: std::time::Duration) {
+/// Prints how long parts of drawing take, with `BABYSIT_APP_TIMES`: `row`
+/// (one list row: its component and elements) and `layout` (the components
+/// of everything else, for one frame).
+pub(crate) fn time(what: &'static str, t: std::time::Duration) {
+    type Times = std::cell::RefCell<HashMap<&'static str, Vec<std::time::Duration>>>;
     thread_local! {
-        static TIMES: Option<std::cell::RefCell<Vec<std::time::Duration>>> =
-            std::env::var_os("BABYSIT_APP_ROW_TIMES").map(|_| Default::default());
+        static TIMES: Option<Times> =
+            std::env::var_os("BABYSIT_APP_TIMES").map(|_| Default::default());
     }
     TIMES.with(|times| {
         let Some(times) = times else { return };
         let mut times = times.borrow_mut();
+        let times = times.entry(what).or_default();
         times.push(t);
         if times.len().is_multiple_of(50) {
             let mut sorted = times.clone();
             sorted.sort();
             let at = |q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize];
             eprintln!(
-                "rows n={} p50={:.1?} p99={:.1?} max={:.1?} total={:.1?}",
+                "{what} n={} p50={:.1?} p99={:.1?} max={:.1?} total={:.1?}",
                 sorted.len(),
                 at(0.5),
                 at(0.99),

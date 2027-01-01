@@ -709,6 +709,10 @@ fn action_line(a: &Value) -> String {
     if on != "click" {
         s.push_str(&format!("{on}: "));
     }
+    // Only the plugin knows what it does.
+    if a["kind"] == "function" {
+        return s + "-> function";
+    }
     let action = &a["action"];
     let name = action["name"]
         .as_str()

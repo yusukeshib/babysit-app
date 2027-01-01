@@ -786,6 +786,12 @@ impl WindowView {
     /// changed, makes the states its new nodes need. A new field's value
     /// can change it again.
     fn refresh_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = std::time::Instant::now();
+        self.draw_layout(window, cx);
+        crate::interpret::time("layout", start.elapsed());
+    }
+
+    fn draw_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.judge_sessions();
         for _ in 0..3 {
             let input = Rc::new(self.input_values(cx));

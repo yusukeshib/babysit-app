@@ -178,6 +178,10 @@ impl Recorder {
     fn action(&self, on: &str, prop: &ActionProp, env: &Env, textarea: Option<&str>) -> Value {
         let mut out = Map::new();
         out.insert("on".into(), json!(on));
+        if matches!(prop, ActionProp::Handler(_)) {
+            out.insert("kind".into(), json!("function"));
+            return Value::Object(out);
+        }
         let Some(spec) = prop.spec() else {
             out.insert("name".into(), json!(prop.name()));
             out.insert("kind".into(), json!("invalid"));
