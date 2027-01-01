@@ -2100,6 +2100,7 @@ fn a_plugin_says_the_states() {
             return if p.host == "local" then "Dieser Mac" else original()
         end)
         ui.replace("MoreLines", function(n) return `noch {n}` end)
+        ui.replace("ImageLine", function(mime) return `Bild {mime}` end)
         ui.replace("WindowTitle", function(_, ctx) return ctx.data.session.id or error("none") end)
         "#,
     );
@@ -2110,6 +2111,10 @@ fn a_plugin_says_the_states() {
     let tool = json!({"key": "k", "tool_name": "x", "args": {}, "status": "done",
         "description": "", "summary": "", "args_text": "a\nb\n… (7 more lines)",
         "args_more_lines": 7, "result_text": "", "result_more_lines": 0});
+    let image = json!({"key": "k", "tool_name": "x", "args": {}, "status": "done",
+        "description": "", "summary": "", "args_text": "", "args_more_lines": 0,
+        "result_text": "a\n[image image/png]\n… (3 more lines)", "result_more_lines": 3,
+        "result_image_lines": [{"line": 2, "mime_type": "image/png"}]});
     for (component, item, want) in [
         ("Main", Value::Null, "Zustand connecting"),
         ("ListState", Value::Null, "list updated vor 3 min"),
@@ -2125,6 +2130,7 @@ fn a_plugin_says_the_states() {
             "Dieser Mac",
         ),
         ("ToolRow", tool, r"a\nb\nnoch 7"),
+        ("ToolRow", image, r"a\nBild image/png\nnoch 3"),
     ] {
         let said = said(&s, component, item, &data).join("|");
         assert!(said.contains(want), "{want}: {said}");

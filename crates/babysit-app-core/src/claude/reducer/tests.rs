@@ -304,6 +304,10 @@ fn results_without_their_call_and_images() {
     );
     let v = t.items[0].to_value();
     assert_eq!(v["result_text"], "a screenshot\n[image image/png]");
+    assert_eq!(
+        v["result_image_lines"],
+        json!([{"line": 2, "mime_type": "image/png"}])
+    );
     assert_eq!(v["has_images"], true);
 }
 

@@ -47,6 +47,11 @@ ui.define("MoreLines", function(n: number): string
   return `… ({n} more lines)`
 end)
 
+-- The line of a tool's result that stands for an image, by its MIME type.
+ui.define("ImageLine", function(mime: string): string
+  return `[image {mime}]`
+end)
+
 -- What plugins put at a place (`ui.add`); nothing while that is nothing.
 ui.define("Place", function(p, ctx)
   local added = ui.added(p.at, ctx, p.item)
@@ -273,6 +278,18 @@ local function capped(text: string, more: number?, ctx): string
   return text:gsub("[^\n]*$", "") .. ui.call("MoreLines", more, ctx)
 end
 
+-- `text` with its lines that stand for an image in the words of `ImageLine`.
+local function with_image_lines(text: string, images, ctx): string
+  if not images then
+    return text
+  end
+  local shown = text:split("\n")
+  for _, image in images do
+    shown[image.line] = ui.call("ImageLine", image.mime_type, ctx)
+  end
+  return table.concat(shown, "\n")
+end
+
 ui.define("ToolBody", function(item, ctx)
   local body = ui.tool_field(item.tool_name, "body", item, ctx)
   if body then
@@ -299,7 +316,7 @@ ui.define("ToolBody", function(item, ctx)
       },
     }, ctx))
   end
-  local result = capped(item.result_text, item.result_more_lines, ctx)
+  local result = capped(with_image_lines(item.result_text, item.result_image_lines, ctx), item.result_more_lines, ctx)
   if result ~= "" then
     -- edit and write say what they did; every other result is output.
     if item.tool_name ~= "edit" and item.tool_name ~= "write" then

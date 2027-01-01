@@ -29,9 +29,6 @@ const CLI: &str = "output of the command line";
 const PLAIN: &str = "plain words for older plugins and the CLI; a component says it on the screen";
 const DEFAULT: &str = "the default of a prop, which a component can set";
 const NUMBER: &str = "how a number is written, which stays in Rust";
-/// Luau's; remove these entries with the text.
-const TO_MOVE: &str = "should move to Luau: no pull request does yet";
-
 const fn allow(
     file: &'static str,
     function: &'static str,
@@ -143,7 +140,6 @@ pub const ALLOWED: &[Allowed] = &[
     allow("babysit-app-core/src/transcript/data.rs", "format_duration", &["{ms} ms", "{:.1} s"], NUMBER),
     allow("babysit-app-core/src/ui/data.rs", "text_size_data", &["{size} pt"], NUMBER),
 
-    // No pull request moves this yet.
-    allow("babysit-app-core/src/transcript/data.rs", "result_content_text", &["[image {mime_type}]"], TO_MOVE),
+    allow("babysit-app-core/src/transcript/data.rs", "result_content_text", &["[image {mime_type}]"], PLAIN),
     allow("babysit-app-core/src/ui/data.rs", "SettingsData::new", &["System Font"], PLAIN),
 ];
