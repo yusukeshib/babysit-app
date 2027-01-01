@@ -1326,7 +1326,7 @@ impl WindowView {
 
 /// The window's insets: the status bar, the notch, and the home indicator
 /// or the keyboard (none on the Mac).
-fn safe_area(window: &Window) -> Edges<Pixels> {
+fn safe_area(window: &mut Window) -> Edges<Pixels> {
     let insets = window.insets();
     let bottom = insets.safe_area.bottom.max(insets.ime.bottom);
     #[cfg(target_os = "ios")]
@@ -1378,8 +1378,8 @@ impl Render for WindowView {
         let p = *Palette::global(cx);
         // Clear of the status bar, the notch, the home indicator and the
         // keyboard (none on the Mac).
-        let insets = window.insets();
         env.safe_area = safe_area(window);
+        let insets = window.insets();
         let bottom = env.safe_area.bottom;
         // The pages and the list leave the toasts out: drawn once over
         // them all, they stay put while a page slides.
