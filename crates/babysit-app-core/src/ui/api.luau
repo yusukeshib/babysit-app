@@ -107,6 +107,17 @@ export type Ui = {
     checked: ((ctx: Ctx) -> boolean)?,
     run: (Action | false)?,
   }) -> (),
+  -- The commands that have a title now, in order, for a menu of your own.
+  commands: (ctx: Ctx) -> { {
+    id: string,
+    title: string,
+    menu: string?,
+    -- The app's own, and not a plugin's.
+    builtin: boolean,
+    enabled: boolean,
+    checked: boolean,
+    run: Action,
+  } },
   view: (view: { id: string, title: string?, view: (ctx: Ctx) -> Node? }) -> (),
   watch: (read: (ctx: Ctx) -> any, run: (app: App, now: any, before: any) -> ()) -> (),
   on: ((

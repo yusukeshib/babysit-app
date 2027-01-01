@@ -4,10 +4,12 @@
 //! thread to check or stage again is a message, sent from the engine's
 //! thread.
 
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use babysit_app_core::engine::{AppVersion, Platform};
 use babysit_app_core::ui::data::TextUnit;
+use babysit_app_core::ui::script::snapshot::Snapshot;
 use futures::channel::mpsc;
 
 use crate::update;
@@ -27,6 +29,8 @@ pub struct AppPlatform {
     tx: mpsc::UnboundedSender<Request>,
     /// The update thread, in a release app bundle.
     checker: Mutex<Option<update::Checker>>,
+    /// The plugins folder the engine fills with a host's (iOS).
+    plugins: OnceLock<PathBuf>,
 }
 
 impl AppPlatform {
@@ -37,6 +41,7 @@ impl AppPlatform {
             touch: touch.into(),
             tx,
             checker: Mutex::new(None),
+            plugins: OnceLock::new(),
         };
         (Arc::new(platform), rx)
     }
@@ -44,6 +49,13 @@ impl AppPlatform {
     /// The update thread Check for Updates… asks.
     pub fn set_checker(&self, checker: update::Checker) {
         *self.checker.lock().expect("checker") = Some(checker);
+    }
+
+    /// The app takes the plugins of a host the user chooses into `dir`,
+    /// which nobody can put files in (iOS).
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    pub fn take_plugins_into(&self, dir: PathBuf) {
+        let _ = self.plugins.set(dir);
     }
 
     fn touch(&self) -> bool {
@@ -103,6 +115,21 @@ impl Platform for AppPlatform {
         if let Some(checker) = &*self.checker.lock().expect("checker") {
             checker.restage();
         }
+    }
+
+    fn takes_plugins(&self) -> bool {
+        self.plugins.get().is_some()
+    }
+
+    fn store_plugins(&self, snapshot: Option<&Snapshot>) -> Result<(), String> {
+        let dir = self.plugins.get().ok_or("this app takes no plugins")?;
+        let none = Snapshot::default();
+        let new = snapshot.unwrap_or(&none);
+        // The same files again (each start reads them): nothing to load.
+        if Snapshot::read(dir).is_ok_and(|old| old.files == new.files) {
+            return Ok(());
+        }
+        new.write_to(dir)
     }
 }
 

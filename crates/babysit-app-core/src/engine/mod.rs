@@ -117,6 +117,7 @@ mod mirror;
 mod open;
 mod outbox;
 pub mod platform;
+mod plugins;
 mod publish;
 mod stale;
 mod store;
@@ -433,6 +434,7 @@ impl Engine {
     fn start(&mut self) {
         self.start_publisher();
         self.start_list();
+        self.follow_plugins();
         self.clock_task = Some(self.spawn_task(clock));
     }
 
@@ -558,6 +560,7 @@ impl Engine {
                 | Action::MakeTextNormalSize
                 | Action::SetTextScale { .. }
                 | Action::SetFont { .. }
+                | Action::SetPluginHost { .. }
                 | Action::CheckForUpdates
                 | Action::ApplyUpdate
                 | Action::DismissUpdate
@@ -804,6 +807,7 @@ impl Engine {
                 self.set_font(role, family);
                 Ok(())
             }
+            Action::SetPluginHost { host } => self.set_plugin_host(host),
             Action::CheckForUpdates => {
                 self.check_for_updates();
                 Ok(())

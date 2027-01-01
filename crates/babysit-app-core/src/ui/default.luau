@@ -1558,6 +1558,17 @@ ui.define("ViewSwitch", function(p, ctx)
   }
 end)
 
+-- The plugins' commands, where there is no menu bar.
+ui.define("CommandMenu", function(_, ctx)
+  local items = {}
+  for _, c in ui.commands(ctx) do
+    if not c.builtin and c.enabled then
+      table.insert(items, { label = c.title, checked = c.checked, action = c.run, group = c.menu })
+    end
+  end
+  return #items > 0 and menu_button { id = "commands", icon = "ellipsis", tooltip = "Commands", items = items } or nil
+end)
+
 -- On a touch screen: a navigation bar.
 ui.define("NavBar", function(_, ctx)
   local session = ctx.data.session
@@ -1612,7 +1623,14 @@ ui.define("NavBar", function(_, ctx)
               },
             },
           },
-          row { id = "nav-trailing", grow = true, min_width = 48, align = "center", justify = "end" },
+          row {
+            id = "nav-trailing",
+            grow = true,
+            min_width = 48,
+            align = "center",
+            justify = "end",
+            children = { place("session.header", ctx), component("CommandMenu") },
+          },
         },
       },
       at(session, "is_process") and ui.call("ViewSwitch", {
@@ -2950,6 +2968,64 @@ ui.define("HiddenHostsSetting", function(_, ctx)
   return column { id = "settings-hidden-hosts", gap = 8, children = children }
 end)
 
+-- The plugins of a Mac, where the app has no folder for them (iOS).
+ui.define("PluginHostSetting", function(_, ctx)
+  local plugins = at(ctx.data.app, "plugins")
+  if not plugins then
+    return nil
+  end
+  local options, listed = { { value = "", label = "None" } }, not plugins.host
+  for _, h in ctx.data.host_items or {} do
+    listed = listed or h.host == plugins.host
+    table.insert(options, { value = h.host, label = host_label(h.host, h.label, ctx) })
+  end
+  if not listed then
+    table.insert(options, { value = plugins.host, label = plugins.host })
+  end
+  local state = plugins.state
+  return column {
+    id = "settings-plugins",
+    gap = 8,
+    children = {
+      row {
+        id = "settings-plugins-row",
+        gap = 8,
+        align = "center",
+        children = {
+          row {
+            id = "settings-plugins-label-box",
+            width = 130,
+            children = { text { id = "settings-plugins-label", text = "Plugins From", truncate = true } },
+          },
+          select {
+            id = "settings-plugins-host",
+            options = options,
+            default = plugins.host or "",
+            grow = true,
+            on_change = function(app, host)
+              app.set_plugin_host { value = host or "" }
+            end,
+          },
+        },
+      },
+      plugins.host and text {
+        id = "settings-plugins-state",
+        text = if state.kind == "failed"
+          then `Cannot read its plugins; those read last still run. {state.error}`
+          elseif state.kind == "followed"
+          then (if state.files == 1 then "1 file, up to date." else `{state.files} files, up to date.`)
+          else "Reading its plugins…",
+        style = if state.kind == "failed" then "error" else "secondary",
+      },
+      text {
+        id = "settings-plugins-help",
+        text = "Runs the plugins of Babysit on that Mac, and follows their changes. Plugins are code: choose only a host you trust.",
+        style = "secondary",
+      },
+    },
+  }
+end)
+
 ui.define("SettingsSheet", function(_, ctx)
   local touch = ctx.view.touch
   return sheet {
@@ -2967,6 +3043,7 @@ ui.define("SettingsSheet", function(_, ctx)
       component("FontSetting"),
       component("QuietRecordsSetting"),
       component("HiddenHostsSetting"),
+      component("PluginHostSetting"),
       place("settings.sections", ctx, { column = true }),
       not touch and row {
         id = "settings-buttons",

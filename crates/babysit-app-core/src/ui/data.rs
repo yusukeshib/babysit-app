@@ -172,6 +172,9 @@ pub struct AppData {
     pub settings: AppSettings,
     /// The settings as the Settings sheet shows them.
     pub settings_info: SettingsData,
+    /// The plugins taken from a host, null where the app has a plugins
+    /// folder of its own (the Mac).
+    pub plugins: Option<PluginsData>,
     /// A verified update of Babysit.app is ready (only when the app runs
     /// from its app bundle).
     pub update: Option<UpdateData>,
@@ -279,6 +282,35 @@ pub struct AppSettings {
     pub ui_font: Option<String>,
     /// The family of monospaced text chosen, null for the system's.
     pub mono_font: Option<String>,
+    /// The host whose plugins this app runs (`set_plugin_host`; iOS), null
+    /// for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_host: Option<String>,
+}
+
+/// `$.app.plugins`: the plugins an app without a folder of its own (iOS)
+/// takes from a host's Babysit.app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PluginsData {
+    /// The host chosen (`set_plugin_host`), null for none.
+    pub host: Option<String>,
+    pub state: PluginsState,
+}
+
+/// How following the host's plugins is doing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginsState {
+    /// The host was not read yet; the plugins read last run.
+    #[default]
+    Waiting,
+    /// The plugins are the host's.
+    Followed {
+        /// How many files they are.
+        files: usize,
+    },
+    /// The host could not be read; the plugins read last run.
+    Failed { error: String },
 }
 
 impl AppSettings {
@@ -289,7 +321,11 @@ impl AppSettings {
         if !is_text_scale(self.text_scale) {
             self.text_scale = DEFAULT_TEXT_SCALE;
         }
-        for f in [&mut self.ui_font, &mut self.mono_font] {
+        for f in [
+            &mut self.ui_font,
+            &mut self.mono_font,
+            &mut self.plugin_host,
+        ] {
             if f.as_deref().is_some_and(|f| f.trim().is_empty()) {
                 *f = None;
             }
@@ -305,6 +341,7 @@ impl Default for AppSettings {
             text_scale: DEFAULT_TEXT_SCALE,
             ui_font: None,
             mono_font: None,
+            plugin_host: None,
         }
     }
 }

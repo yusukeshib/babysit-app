@@ -10,6 +10,7 @@
 mod jobs;
 mod plugin;
 mod saved;
+pub mod snapshot;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};

@@ -22,9 +22,9 @@ use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transcript::{NoticeAbout, Transcript};
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NewSessionData, NoticeKind, SettingsData, Shape, SheetsData,
-    TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData, UpdateCheckStage, UpdateData,
-    UpdateStage, ViewData, ViewNotice, shape,
+    AppData, AppSettings, NewSessionData, NoticeKind, PluginsData, PluginsState, SettingsData,
+    Shape, SheetsData, TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData,
+    UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::script::Problem;
 use common::engine_states;
@@ -93,6 +93,7 @@ fn app_states() -> Vec<AppData> {
         requests: Vec::new(),
         settings: AppSettings::default(),
         settings_info: SettingsData::new(text_size(), 100, &[], None, None),
+        plugins: None,
         update: None,
         update_check: None,
     };
@@ -125,10 +126,26 @@ fn app_states() -> Vec<AppData> {
         settings: AppSettings {
             ui_font: Some("Lato".into()),
             mono_font: Some("Menlo".into()),
+            plugin_host: Some("ts://mac".into()),
             ..AppSettings::default()
         },
         ..none.clone()
     }];
+    for state in [
+        PluginsState::Waiting,
+        PluginsState::Followed { files: 2 },
+        PluginsState::Failed {
+            error: "offline".into(),
+        },
+    ] {
+        states.push(AppData {
+            plugins: Some(PluginsData {
+                host: Some("ts://mac".into()),
+                state,
+            }),
+            ..none.clone()
+        });
+    }
     for stage in [
         UpdateStage::Ready,
         UpdateStage::Installing,

@@ -464,6 +464,12 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         family: Option<String>,
     },
+    /// Run the plugins of `host` and follow their changes (`None` or
+    /// empty: none). Saved. Refused where the app has its own folder.
+    SetPluginHost {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+    },
     /// Check for an update at once (Check for Updates…): its progress and
     /// result show in `$.app.update_check`.
     CheckForUpdates,
@@ -972,6 +978,7 @@ mod tests {
             json!({"name": "make_text_normal_size"}),
             json!({"name": "set_text_scale", "scale": 110}),
             json!({"name": "set_font", "role": "ui", "family": "Lato"}),
+            json!({"name": "set_plugin_host", "host": "ts://mac"}),
             json!({"name": "check_for_updates"}),
             json!({"name": "apply_update"}),
             json!({"name": "dismiss_update"}),

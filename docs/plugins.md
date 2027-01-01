@@ -31,6 +31,23 @@ end)
 - **A plugin is code that runs with your rights**: it can read files, run
   commands and send messages. Only add ones you trust.
 
+### On an iPhone or iPad
+
+Nobody can put files in the iOS app's folder, so it takes the plugins of a
+Mac: Settings > Plugins From, a host that runs Babysit.app and `babysit
+serve`. None is chosen at first. The Mac app keeps its plugins folder as one
+file, `plugins.snapshot.json`, next to it; the iOS app reads that file
+every 3 s while it is open and loads what changed. While the host cannot be
+read, the plugins read last run on. With None they are removed.
+
+The plugins are the same ones, so write them for both: `ctx.view.touch` is
+true on an iPhone or iPad, and `ctx.view.compact` where the window is too
+narrow for the list beside the session. The header there is `NavBar`; it has
+the place `session.header` too, with room for a button or two. The commands
+of plugins are in a menu in it (`CommandMenu`), and their keys work with a
+keyboard. `app.exec` fails: iOS starts no programs. `ui.saved` values are
+each device's own.
+
 ```sh
 babysit-app ui default                 # the built-in components: read, copy
 babysit-app ui types > babysit.d.luau  # the types of everything below
@@ -96,12 +113,12 @@ The components (`babysit-app ui default` shows what each does):
 | Transcript | `Transcript`, `UserRow`, `AssistantRow`, `MessageRow`, `NoticeRow`, `RawRow`, `TextRow`, `DialogRow`, `DialogAnswer`, `EarlierRow`, `JumpToEnd` |
 | Session list | `SessionList`, `SessionRow`, `SessionMenu`, `HostRow`, `GroupRow`, `FolderRow`, `SpaceRow`, `ListHeading`, `SidebarActions`, `FilterBar`, `FilterMenu`, `NoHosts`, `ListState`, `ListBusy` |
 | Which sessions show | `SessionGroups`, `SessionFilter`, `SessionOrder`, `SessionGroup` |
-| Header | `Header`, `UiErrors`, `NavBar`, `ViewSwitch` |
+| Header | `Header`, `UiErrors`, `NavBar`, `CommandMenu`, `ViewSwitch` |
 | Process views | `ProcessCommand`, `LogView`, `LogRow`, `LogEarlierRow`, `ScreenView` |
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
-| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
+| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `PluginHostSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
 | Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `ImageLine`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
 | Added parts | `Place` |
 
@@ -355,6 +372,8 @@ ui.command {
   `forward`, `previous-session`, `next-session`, `text-bigger`,
   `text-smaller`, `text-normal`, `quiet-records`. What macOS puts in every
   app (Services, Hide, Quit, and the items of Edit and Window) stays.
+- `ui.commands(ctx)` lists the commands that have a title now (`id`, `title`,
+  `menu`, `builtin`, `enabled`, `checked`, `run`), for a menu of your own.
 - A key is written `cmd-shift-k`, `cmd-.`, `ctrl-enter`, `f5`. It needs `cmd`
   or `ctrl` unless it is an F key. Of two commands with the same key, the
   later one that is enabled runs. The window keeps the keys that edit text,

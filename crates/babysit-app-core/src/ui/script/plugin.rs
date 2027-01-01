@@ -179,7 +179,7 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-fn luau_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+pub(super) fn luau_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     for path in entries(dir) {
         if path.is_dir() {
             if depth < MAX_DEPTH {

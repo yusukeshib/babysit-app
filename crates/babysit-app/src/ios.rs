@@ -6,8 +6,9 @@
 //! `babysit serve` on tailnet hosts through the iOS Tailscale app
 //! ([`TailnetTransport`]); the hosts to start from are added in the app
 //! (`add_host`). There is one full-screen window, so no window bounds are
-//! kept. The UI is the built-in one unless the app's configuration
-//! directory holds a `plugins` folder, read at start. Back in the foreground the
+//! kept. The UI is the built-in one with the plugins of the host
+//! chosen in Settings, if any: the engine puts them in the `plugins` folder
+//! of the app's configuration directory, and they load as they change. Back in the foreground the
 //! app connects again at once (`reconnect`); when the network path changes
 //! ([`crate::ios_network`]) it tries at once what waits to be tried again
 //! (`network_changed`), and the transport dials again whatever is still
@@ -70,6 +71,7 @@ pub fn run() {
             cx.new(|cx| {
                 let dir = plugins::config_dir();
                 let (platform, requests) = crate::platform::AppPlatform::new(true);
+                platform.take_plugins_into(plugins::default_ui_path());
                 let engine = Engine::spawn_with(
                     transport,
                     engine::Options {
@@ -131,6 +133,31 @@ pub fn run() {
                     .detach();
                 });
             }
+            // The plugins of the host chosen in Settings, which the engine
+            // puts in the plugins folder, load as they change.
+            cx.spawn({
+                let view = view.clone();
+                let mut store = store;
+                async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                        if !store.poll() {
+                            continue;
+                        }
+                        let errors = store.errors.clone();
+                        let view = view.clone();
+                        let shown = cx.update_window(handle, move |_, window, cx| {
+                            view.update(cx, |v, cx| v.plugins_changed(errors, window, cx))
+                        });
+                        if shown.is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+            .detach();
             // The network path's changes, and links from outside.
             enum Incoming {
                 Url(String),

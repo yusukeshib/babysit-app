@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::ui::data::TextUnit;
+use crate::ui::script::snapshot::Snapshot;
 
 /// A version of the app (`X.Y.Z`), ordered by its numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -58,6 +59,19 @@ pub trait Platform: Send + Sync + fmt::Debug {
     /// Asks the update thread to stage the offered update again (its
     /// staged app was gone or broken).
     fn restage_update(&self);
+
+    /// The app runs the plugins of a host the user chooses, as nobody can
+    /// put files in its own folder (iOS).
+    fn takes_plugins(&self) -> bool {
+        false
+    }
+
+    /// Makes the app's plugins folder hold `snapshot` (`None`: nothing).
+    /// The window loads what changed.
+    fn store_plugins(&self, snapshot: Option<&Snapshot>) -> Result<(), String> {
+        let _ = snapshot;
+        Err("this app takes no plugins".into())
+    }
 }
 
 /// A platform that does nothing (tests, `ui render`): the Mac's text

@@ -235,6 +235,13 @@ pub enum ActionSpec {
         /// The family, e.g. `Lato`.
         value: Text,
     },
+    /// Run the plugins of `value`, a host with Babysit.app (`ts://name`),
+    /// and follow their changes; empty: none. They are code that runs in
+    /// this app. Only where the app has no plugins folder of its own (iOS).
+    SetPluginHost {
+        /// The host; empty for none.
+        value: Text,
+    },
     /// Set a session's title (`session`/`host`, the list item, or the
     /// open one) to `value` with babysit title; an empty `value` removes it.
     /// Closes the Rename sheet.
@@ -864,6 +871,7 @@ impl ActionSpec {
             ActionSpec::MakeTextNormalSize { .. } => "make_text_normal_size",
             ActionSpec::SetTextScale { .. } => "set_text_scale",
             ActionSpec::SetFont { .. } => "set_font",
+            ActionSpec::SetPluginHost { .. } => "set_plugin_host",
             ActionSpec::RenameSession { .. } => "rename_session",
             ActionSpec::SendRpc { .. } => "send_rpc",
             ActionSpec::SetModel { .. } => "set_model",
@@ -1137,6 +1145,7 @@ impl ActionSpec {
             A::MakeTextNormalSize {} => K::MakeTextNormalSize,
             A::SetTextScale { .. } => K::SetTextScale,
             A::SetFont { .. } => K::SetFont,
+            A::SetPluginHost { .. } => K::SetPluginHost,
             A::RenameSession { .. } => K::RenameSession,
             A::SendRpc { .. } => K::SendRpc,
             A::SetModel { .. } => K::SetModel,
@@ -1495,6 +1504,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             role: *role,
             family: value.text(),
         }),
+        ActionSpec::SetPluginHost { value } => Engine(Action::SetPluginHost { host: value.text() }),
         ActionSpec::SetTextScale { value } => {
             let raw = value.0.clone();
             let scale = raw
@@ -1661,6 +1671,7 @@ mod tests {
                 "make_text_normal_size",
                 "set_text_scale",
                 "set_font",
+                "set_plugin_host",
                 "rename_session",
                 "send_rpc",
                 "set_model",

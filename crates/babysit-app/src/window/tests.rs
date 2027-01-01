@@ -61,6 +61,8 @@ struct Fake {
     /// The output of each session read, by id.
     outputs: Arc<Mutex<std::collections::HashMap<String, mpsc::UnboundedSender<Vec<u8>>>>>,
     events: Arc<Mutex<Vec<HostStream>>>,
+    /// The plugins snapshot of every host; `None`: it cannot be read.
+    plugins: Arc<Mutex<Option<String>>>,
 }
 
 /// A host and one of its `babysit events` streams.
@@ -83,6 +85,7 @@ impl Fake {
             output: Arc::default(),
             outputs: Arc::default(),
             events: Arc::default(),
+            plugins: Arc::default(),
         }
     }
     /// A `snapshot` event line of `host`'s rows.
@@ -342,6 +345,19 @@ impl Transport for Fake {
     async fn kill(&self, session: &SessionRef) -> Result<()> {
         self.log.lock().unwrap().kills.push(session.clone());
         Ok(())
+    }
+    async fn host_file(&self, _: &str, path: &str) -> Result<Vec<u8>> {
+        assert_eq!(path, "~/.config/babysit-app/plugins.snapshot.json");
+        let text = self.plugins.lock().unwrap().clone();
+        Ok(text
+            .ok_or_else(|| anyhow::anyhow!("no such file"))?
+            .into_bytes())
+    }
+    /// The text is its own digest.
+    async fn host_digest(&self, host: &str, path: &str) -> Result<(String, u64)> {
+        let text = String::from_utf8(self.host_file(host, path).await?)?;
+        let size = text.len() as u64;
+        Ok((text, size))
     }
     async fn host_label(
         &self,
@@ -7988,4 +8004,119 @@ fn all_sessions_are_there_for_a_plugin_that_reads_them(cx: &mut TestAppContext) 
     settle(cx, &view, "the filter's sessions", |v, _| {
         v.data()["all_sessions"].is_null() && items_len(v.data(), "/sessions") == shown
     });
+}
+
+/// An iPhone or iPad runs the plugins of the host chosen, follows their
+/// changes, keeps them while the host cannot be read, and has none without
+/// one.
+#[gpui_kit::test]
+fn the_plugins_of_the_chosen_host_are_followed(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("babysit-app-follow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("plugins");
+    let fake = Fake::new();
+    let snapshot = |text: &str| {
+        Some(json!({"format": 1, "files": {"a.luau": text, "b/init.luau": ""}}).to_string())
+    };
+    *fake.plugins.lock().unwrap() = snapshot("-- one");
+    let (view, cx) = open_window_with(cx, &fake, None, None, true);
+    assert_eq!(data(cx, &view)["app"]["plugins"], Value::Null, "the Mac");
+    view.update(cx, |v, _| {
+        let platform = v.test_platform.as_ref().unwrap();
+        platform.take_plugins_into(dir.clone());
+    });
+
+    let choose = |host: &str| json!({"name": "set_plugin_host", "value": host});
+    let state = |v: &WindowView, kind: &str| v.data()["app"]["plugins"]["state"]["kind"] == kind;
+    let file = || std::fs::read_to_string(dir.join("a.luau")).ok();
+    action(cx, &view, choose("ts://mac"), None);
+    settle(cx, &view, "the plugins", |v, _| state(v, "followed"));
+    assert_eq!(data(cx, &view)["app"]["plugins"]["host"], "ts://mac");
+    assert_eq!(data(cx, &view)["app"]["plugins"]["state"]["files"], 2);
+    assert_eq!(file().as_deref(), Some("-- one"));
+    assert!(dir.join("b/init.luau").exists());
+    // Settings has the hosts to choose from, by name.
+    action(cx, &view, json!("show_settings"), None);
+    redraw(cx, &view);
+    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    for text in ["settings-plugins-host", "This Mac", "2 files, up to date."] {
+        assert!(layout.contains(text), "{text}");
+    }
+    action(cx, &view, json!("hide_settings"), None);
+
+    *fake.plugins.lock().unwrap() = snapshot("-- two");
+    settle(cx, &view, "the change", |_, _| {
+        file().as_deref() == Some("-- two")
+    });
+
+    // What cannot be read, or reaches out of the folder, changes nothing.
+    let bad = json!({"format": 1, "files": {"../x.luau": ""}}).to_string();
+    *fake.plugins.lock().unwrap() = Some(bad);
+    settle(cx, &view, "the failure", |v, _| state(v, "failed"));
+    assert_eq!(file().as_deref(), Some("-- two"));
+    assert!(!root.join("x.luau").exists());
+
+    action(cx, &view, choose(""), None);
+    settle(cx, &view, "none", |v, _| {
+        v.data()["app"]["plugins"]["host"].is_null()
+    });
+    assert_eq!(file(), None);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// What a plugin adds to the header, and its commands, are on a touch
+/// screen too, in both widths.
+#[gpui_kit::test]
+fn a_plugin_reaches_the_touch_header(cx: &mut TestAppContext) {
+    use babysit_app_core::ui::script::{self, Plugin, Script};
+    let fake = Fake::new();
+    let (view, cx) = open_window_with(cx, &fake, None, None, true);
+    let open = json!({"name": "open_session", "host": "local", "session": "s1"});
+    action(cx, &view, open, None);
+    settle(cx, &view, "the session", |v, _| {
+        v.current_session().is_some()
+    });
+    let code = r#"
+        local ui = require("babysit/ui")
+        local n = ui.state("n", 0)
+        ui.add("session.header", { id = "mine", view = function()
+          return button { id = "mine", label = `n{n.get()}`, on_press = function() n.set(n.get() + 1) end }
+        end })
+        ui.command { id = "mine", title = "Mine", run = function() n.set(n.get() + 1) end }
+    "#;
+    script::install(std::rc::Rc::new(Script::load(
+        &[Plugin::new("mine.luau", code)],
+        None,
+    )));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
+    for width in [390., 1024.] {
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(844.)));
+        redraw(cx, &view);
+        let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+        for id in ["\"mine\"", "\"commands\"", "\"Mine\""] {
+            assert!(layout.contains(id), "{id} at {width}");
+        }
+    }
+    let label = |cx: &mut VisualTestContext, label: &str| {
+        let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+        assert!(layout.contains(&format!("\"{label}\"")), "{label}");
+    };
+    label(cx, "n0");
+    click_on(cx, &view, "mine");
+    label(cx, "n1");
+    // The command, from its menu.
+    let y = center_of(cx, &view, "mine").y;
+    let at = gpui_kit::point(gpui_kit::px(1024. - 26.), y);
+    cx.simulate_click(at, Modifiers::default());
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| {
+        let menu = v.context_menu.as_ref().expect("the menu");
+        assert_eq!(menu.entries[0].label.as_deref(), Some("Mine"));
+    });
+    settle_preview(cx, &view);
+    let item = gpui_kit::point(at.x - gpui_kit::px(60.), at.y + gpui_kit::px(50.));
+    cx.simulate_click(item, Modifiers::default());
+    redraw(cx, &view);
+    label(cx, "n2");
+    script::install(std::rc::Rc::new(Script::builtin()));
 }

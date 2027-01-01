@@ -659,7 +659,8 @@ the same on both. The UI names the differing ones by role
   the list, which slides in as the drawer. The leading edge swipe is
   Back too, on iPhone and iPad; in a regular width, where the list
   is beside the session, Back without a parent is disabled and the swipe
-  does nothing. Nothing trailing. Center, on the middle of the bar (the sides are as
+  does nothing. Trailing: nothing, or what plugins add (`session.header`) and
+  a menu of their commands. Center, on the middle of the bar (the sides are as
   wide), cut where it meets them: the title (`title`: Body, semibold,
   one line) over the subtitle (host · status; `caption`: Footnote,
   secondary). iPad in a

@@ -1174,6 +1174,14 @@ impl Transport for TailnetTransport {
         )
     }
 
+    async fn host_file(&self, host: &str, path: &str) -> Result<Vec<u8>> {
+        self.output(host, args::host_cat(path)).await
+    }
+
+    async fn host_digest(&self, host: &str, path: &str) -> Result<(String, u64)> {
+        super::parse_digest(&self.output(host, args::host_digest(path)).await?)
+    }
+
     /// `babysit put` with `data` as its stdin, on the caller's task. No
     /// [`CALL_TIMEOUT`]: an upload takes as long as its size needs; a
     /// silent host ends it after [`KEEPALIVE_TIMEOUT`].
