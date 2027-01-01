@@ -2107,8 +2107,7 @@ fn folders_hold_sessions(cx: &mut TestAppContext) {
     assert_eq!(babysit_app_core::ui::script::current().problems(), []);
 }
 
-/// The sessions a member started come with it, under it, also closed and
-/// whatever the filter shows.
+/// The sessions a member started come with it, under it, also closed.
 #[gpui_kit::test]
 fn a_folder_holds_what_its_sessions_started(cx: &mut TestAppContext) {
     let fake = Fake::new();

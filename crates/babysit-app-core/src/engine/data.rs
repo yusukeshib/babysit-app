@@ -933,7 +933,7 @@ impl Engine {
     pub(super) fn sessions_value(&self, shown: &[&SessionInfo], uses: DataUses) -> Value {
         let hosts = self.list.sidebar_hosts();
         let stop_pending = self.pending_stop.as_ref().map(|p| &p.session);
-        let named = self.list.group_rows();
+        let named = self.list.group_rows(shown);
         let attention = self.attention_rows();
         let items = sessions::sidebar_items(
             shown,

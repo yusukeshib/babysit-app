@@ -169,7 +169,8 @@ Forward (see iOS below).
   screen, where nothing is dragged), and leaves with None or by dragging it
   onto another heading. A session is in one folder at most, and those it
   started come with it, nested under it, unless they are in a folder
-  themselves. A folder shows its sessions whatever the filter shows. Its
+  themselves. A folder shows its sessions whatever the filter shows,
+  but of those they started only what the filter shows. Its
   heading opens and closes it, and its menu has Rename…, Move Up, Move Down,
   New Folder… and Delete Folder, which leaves its sessions where the grouping
   puts them; dragging a folder onto another gives it that one's place. An

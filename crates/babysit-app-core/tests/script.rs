@@ -2087,6 +2087,52 @@ fn a_plugin_says_the_transcript() {
     assert_eq!(s.problems(), []);
 }
 
+/// The header names what is wrong, and whose it is.
+#[test]
+fn the_header_says_what_is_wrong_with_the_ui() {
+    let s = plugin("");
+    let data = state(json!({}), json!({}));
+    for (plugin, title) in [
+        ("mine.luau", "A plugin has errors"),
+        ("babysit/default", "Babysit's UI has errors"),
+    ] {
+        let errors =
+            json!([{"plugin": plugin, "what": "ToolBody", "message": "it took too long\nat 1"}]);
+        let node = format!(
+            "{:?}",
+            s.draw("UiErrors", "UiErrors", &Rc::new(errors), &data)
+                .unwrap()
+        );
+        assert!(node.contains(title), "{node}");
+        assert!(
+            node.contains(&format!("{plugin}, ToolBody: it took too long…")),
+            "{node}"
+        );
+        assert!(node.contains("CopyText"), "{node}");
+    }
+    assert_eq!(s.problems(), []);
+}
+
+/// A cut text is drawn in time however long its lines are.
+#[test]
+fn a_long_line_of_a_cut_text_takes_no_time() {
+    let s = plugin("");
+    let data = state(json!({}), json!({}));
+    let long = format!("{}\n… (7 more lines)", "x".repeat(19_000));
+    let tool = json!({"key": "k", "tool_name": "x", "args": {}, "status": "done",
+        "description": "", "summary": "", "args_text": long, "args_more_lines": 7,
+        "result_text": long, "result_more_lines": 7});
+    let said_long = said(&s, "ToolRow", tool, &data).join("|");
+    assert!(said_long.contains("(7 more lines)"));
+    // Nor does a long run of blanks in a summary.
+    let blank = json!({"key": "k", "tool_name": "x", "status": "done",
+        "args": {}, "summary": "", "args_text": "", "args_more_lines": 0,
+        "description": format!("a{}b", " ".repeat(19_000)),
+        "result_text": "", "result_more_lines": 0});
+    assert!(!said(&s, "ToolRow", blank, &data).is_empty());
+    assert_eq!(s.problems(), []);
+}
+
 /// Each of them is a plugin's to say, and one that fails gives way.
 #[test]
 fn a_plugin_says_the_states() {
