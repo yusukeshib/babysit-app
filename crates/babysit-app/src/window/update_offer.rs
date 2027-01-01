@@ -12,6 +12,8 @@ use babysit_app_core::engine::{AppVersion, Report};
 use gpui_kit::*;
 
 use super::WindowView;
+use babysit_app_core::ui::script;
+
 use super::keys::{self, AppMenuState, UpdateMenu};
 use crate::platform::{Request, app_version};
 use crate::update;
@@ -173,7 +175,7 @@ impl WindowView {
             },
             can_check: self.updates.is_some(),
             checking: app.update_check.as_ref().is_some_and(|c| c.runs()),
-            quiet_shown: self.data["current"]["quiet_shown"].as_bool() == Some(true),
+            checked: script::current().checked(&self.data),
         }
     }
 
@@ -197,7 +199,7 @@ impl WindowView {
     /// and the window.
     pub(super) fn update_changed(&mut self, cx: &mut Context<Self>) {
         self.compose();
-        keys::set_app_menu_state(self.app_menu_state(), &self.definition, cx);
+        keys::set_app_menu_state(self.app_menu_state(), &self.layout, cx);
         cx.notify();
     }
 }

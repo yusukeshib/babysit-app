@@ -141,7 +141,7 @@ impl EngineHandle {
         async move { state.await.map(|mut r| r["value"].take()) }
     }
 
-    /// Tells the engine which optional fields the client's definition reads
+    /// Tells the engine which optional fields the client wants
     /// (see [`Method::Uses`]), without waiting for the answer. Requests are
     /// served in order: a subscription made after this starts without the
     /// other fields.

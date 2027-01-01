@@ -1,4 +1,4 @@
-//! Running the definition's actions: resolving their bindings, sending
+//! Running the UI's actions: resolving their bindings, sending
 //! engine actions and handling the answers, carrying out window-only
 //! actions, and the window's own notices (toasts in `$.view.toasts`).
 
@@ -8,6 +8,9 @@ use babysit_app_core::ui::ActionProp;
 use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
 use babysit_app_core::ui::data::ViewNotice;
 use babysit_app_core::ui::path::Scope;
+use babysit_app_core::ui::script::{self, Acts, Reply, Request, Script};
+use std::rc::Rc;
+
 use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
@@ -121,6 +124,9 @@ impl WindowView {
     /// carry out). The same error shown already is not shown twice.
     pub(super) fn set_local_notice(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let notice = ViewNotice::error(text);
+        if let Some(parent) = self.parent() {
+            return parent.update(cx, |v, cx| v.set_local_notice(notice.text, cx));
+        }
         if !self.toasts.has_local(&notice) {
             self.show_local_notice(notice, cx);
         }
@@ -129,6 +135,9 @@ impl WindowView {
     /// Shows `notice` as a toast; returns its id (see
     /// [`Self::replace_local_notice`]).
     pub(super) fn show_local_notice(&mut self, notice: ViewNotice, cx: &mut Context<Self>) -> u64 {
+        if let Some(parent) = self.parent() {
+            return parent.update(cx, |v, cx| v.show_local_notice(notice, cx));
+        }
         let id = self.toasts.push(notice);
         self.compose();
         cx.notify();
@@ -143,6 +152,9 @@ impl WindowView {
         notice: ViewNotice,
         cx: &mut Context<Self>,
     ) -> u64 {
+        if let Some(parent) = self.parent() {
+            return parent.update(cx, |v, cx| v.replace_local_notice(id, notice, cx));
+        }
         let id = self.toasts.replace(id, notice);
         self.compose();
         cx.notify();
@@ -270,10 +282,10 @@ impl WindowView {
         }
     }
 
-    /// Runs an action from the definition: resolves its bindings (`$.input`,
+    /// Runs an action from the UI: resolves its bindings (`$.input`,
     /// `item`) here and sends the result to the engine, or carries out a
     /// window-only one (the sheets, reading the composer, updating). `item`
-    /// is the template item the action was triggered from, if any. Nothing
+    /// is the list item the action was triggered from, if any. Nothing
     /// runs while the engine refuses the action (`$.actions`).
     pub fn run_action(
         &mut self,
@@ -284,6 +296,89 @@ impl WindowView {
         cx: &mut Context<Self>,
     ) {
         self.run_action_with_drag(prop, default_input, item, None, window, cx)
+    }
+
+    /// Runs what a handler asked for. What it waits for is done apart, and
+    /// it goes on after that.
+    fn run_acts(
+        &mut self,
+        script: &Rc<Script>,
+        acts: Acts,
+        item: Option<&Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for action in &acts.actions {
+            self.run_action(action, None, item, window, cx);
+        }
+        script.save();
+        let Some(job) = acts.job else {
+            return;
+        };
+        let (of, item) = (Rc::downgrade(script), item.cloned());
+        let (send, done) = futures::channel::oneshot::channel();
+        let clock = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = match job.request {
+                Request::Sleep(t) => {
+                    clock.timer(t).await;
+                    Ok(Reply::Done)
+                }
+                // A thread of its own: it may wait for long.
+                request => {
+                    std::thread::spawn(move || drop(send.send(request.run())));
+                    done.await.unwrap_or_else(|_| Err("it did not end".into()))
+                }
+            };
+            let _ = this.update_in(cx, |v, window, cx| {
+                // Its plugins may have been loaded again meanwhile.
+                let script = script::current();
+                if !of.upgrade().is_some_and(|s| Rc::ptr_eq(&s, &script)) {
+                    return;
+                }
+                let mut input = v.input_values(cx);
+                if let Some(item) = &item {
+                    input = v.item_input_values(input, item, cx);
+                }
+                let acts = script.finish(job.id, reply, &v.data, input);
+                v.run_acts(&script, acts, item.as_ref(), window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs the watches of what changed, and the timers that are due.
+    pub(super) fn tick_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let script = script::current();
+        let now = std::time::Instant::now();
+        let all = script.tick(now, &self.data, &self.input_values(cx));
+        if all.is_empty() {
+            return;
+        }
+        for acts in all {
+            self.run_acts(&script, acts, None, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Follows the timers of the plugins that run now.
+    pub(super) fn start_script_timers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.script_timers = script::current().next_timer().map(|_| {
+            cx.spawn_in(window, async move |this, cx| {
+                while let Some(due) = script::current().next_timer() {
+                    let clock = cx.background_executor().clone();
+                    let left = due.saturating_duration_since(std::time::Instant::now());
+                    clock.timer(left).await;
+                    if this
+                        .update_in(cx, |v, window, cx| v.tick_script(window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        });
     }
 
     /// [`Self::run_action`] for a `drop` entry: `drag` (`$.drag`) is the
@@ -297,6 +392,20 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let ActionProp::Handler(id) = prop {
+            let mut input = self.input_values(cx);
+            if let Some(item) = item {
+                input = self.item_input_values(input, item, cx);
+            }
+            let arg = drag
+                .cloned()
+                .unwrap_or_else(|| default_input.map_or(Value::Null, |id| input[id].clone()));
+            let script = script::current();
+            let acts = script.press(*id, &self.data, input, &arg);
+            // Its state may have changed.
+            cx.notify();
+            return self.run_acts(&script, acts, item, window, cx);
+        }
         let Some(spec) = prop.spec() else {
             let reason = prop.invalid_reason().unwrap_or_default();
             return self.set_local_notice(reason, cx);
@@ -309,15 +418,12 @@ impl WindowView {
         }
         let mut input = self.input_values(cx);
         if let Some(item) = item {
-            // The item's own text fields (textareas inside its template).
+            // The item's own text fields (textareas in its row).
             input = self.item_input_values(input, item, cx);
         }
         let mut scope = Scope::new(&self.data).with_input(&input);
         if let Some(item) = item {
             scope = scope.with_item(item);
-        }
-        if let Some(drag) = drag {
-            scope = scope.with_drag(drag);
         }
         let resolved = ui_action::resolve(
             spec,
@@ -384,6 +490,11 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(parent) = self.parent()
+            && matches!(action, LocalAction::ShowList | LocalAction::HideList)
+        {
+            return parent.update(cx, |v, cx| v.run_local(action, window, cx));
+        }
         match action {
             LocalAction::SendPrompt { input } => self.send_prompt(&input, cx),
             LocalAction::DismissToast { key } => self.close_toast(&key, cx),

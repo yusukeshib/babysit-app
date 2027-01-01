@@ -2,7 +2,7 @@
 //! (the Mac's or the iOS app's process) implements it and gives it to the
 //! engine ([`super::Options::platform`]); what it finds out comes back as
 //! [`Report`]s ([`super::EngineHandle::report`]), which are not actions:
-//! no client or definition sends them.
+//! no client or plugin sends them.
 
 use std::fmt;
 use std::sync::Arc;
@@ -32,7 +32,7 @@ pub trait Platform: Send + Sync + fmt::Debug {
     /// The unit `make_text_bigger` and `make_text_smaller` step in.
     fn text_unit(&self) -> TextUnit;
 
-    /// `begin_new_session` with a host the definition gave starts the
+    /// `begin_new_session` with a host the UI gave starts the
     /// session there at once, without the sheet (the Mac; a touch screen
     /// shows the sheet).
     fn starts_given_host_at_once(&self) -> bool;
@@ -87,7 +87,7 @@ impl Platform for NoPlatform {
 pub type SharedPlatform = Arc<dyn Platform>;
 
 /// What the platform reports to the engine: not an action (no client or
-/// definition sends one, and `$.actions` does not list them).
+/// plugin sends one, and `$.actions` does not list them).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Report {
     /// The font families that can be chosen in Settings, sorted (listed

@@ -88,7 +88,11 @@
 //! choice, which changes their `$.actions` entries and the refusals that
 //! name them; nothing else changed), and for every session's outbox
 //! (`$.outbox` after `$.deck`: empty with every optional field, null
-//! without it; nothing else changed).
+//! without it; nothing else changed), and for the fields only the built-in
+//! UI's look needed, now worked out in `default.luau` (a tool's display
+//! name, symbol, kind, status text, preview and `summary_is_code`, a
+//! message's `role_symbol`, and `$.children_summary` removed; nothing else
+//! changed).
 //! To capture it again, after a deliberate change of `$`:
 //! `BABYSIT_APP_UPDATE_GOLDEN=1 cargo test --workspace --test data_model_golden`.
 

@@ -35,8 +35,8 @@ pub(super) const DATA_KEYS: [&str; 21] = [
     "session",
     "current",
     "children",
-    "children_summary",
     "sessions",
+    "all_sessions",
     "group_by",
     "group_by_host",
     "group_by_kind",
@@ -578,32 +578,39 @@ impl Engine {
     /// what changed ([`Self::changes`]); this is the reference it must
     /// equal.
     pub(super) fn data_with(&self, uses: DataUses) -> Value {
+        self.data_of(uses, self.shown_conn())
+    }
+
+    /// [`Self::data_with`], the keys that speak of one session for the
+    /// connection `open`.
+    pub(super) fn data_of(&self, uses: DataUses, open: Option<&OpenSession>) -> Value {
         let mut shown = None;
         Value::Object(
             DATA_KEYS
                 .iter()
-                .map(|k| (k.to_string(), self.key_value(k, &mut shown, uses)))
+                .map(|k| (k.to_string(), self.key_value(k, open, &mut shown, uses)))
                 .collect(),
         )
     }
 
     /// The top-level key `key` of `$` (one of [`DATA_KEYS`]) with the
-    /// optional fields in `uses`; `shown`: the rows that pass the filter,
-    /// computed once when needed.
+    /// optional fields in `uses`, for the connection `open` when it speaks
+    /// of one session; `shown`: the rows that pass the filter, computed
+    /// once when needed.
     pub(super) fn key_value<'a>(
         &'a self,
         key: &str,
+        open: Option<&OpenSession>,
         shown: &mut Option<Vec<&'a SessionInfo>>,
         uses: DataUses,
     ) -> Value {
         let rows = || self.list.shown();
         match key {
-            k if super::conns::SESSION_KEYS.contains(&k) => {
-                self.session_key_value(k, self.shown_conn(), uses)
-            }
-            "children" => self.children_value(),
-            "children_summary" => Value::from(self.children_summary()),
+            k if super::conns::SESSION_KEYS.contains(&k) => self.session_key_value(k, open, uses),
             "sessions" => self.sessions_value(shown.get_or_insert_with(rows), uses),
+            // Only for a client that reads it.
+            "all_sessions" if uses.all_sessions => self.all_sessions_value(uses),
+            "all_sessions" => Value::Null,
             "group_by" => to_value(self.list.group_by),
             "group_by_host" => Value::from(self.list.group_by == sessions::GroupBy::Host),
             "group_by_kind" => Value::from(self.list.group_by == sessions::GroupBy::Kind),
@@ -646,6 +653,7 @@ impl Engine {
                 );
                 current
             }
+            "children" => self.children_value(open),
             "log" => log_value(open),
             "screen" => screen_value(open),
             "actions" => to_value(self.actions_data(open.map(|o| &o.session))),
@@ -655,6 +663,12 @@ impl Engine {
 
     /// The [`SessionHeader`] of the state now: what `$` shows of it.
     pub(super) fn header(&self) -> SessionHeader {
+        self.header_of(self.shown_conn())
+    }
+
+    /// [`Self::header`] for a client whose `$` speaks of the connection
+    /// `open`.
+    pub(super) fn header_of(&self, open: Option<&OpenSession>) -> SessionHeader {
         let notices: Vec<EngineNotice> = self
             .notices
             .iter()
@@ -673,7 +687,7 @@ impl Engine {
             update: self.update_data(),
             update_check: self.update_check_data(),
         };
-        let Some(open) = self.shown_conn() else {
+        let Some(open) = open else {
             return SessionHeader {
                 notices,
                 listed,
@@ -683,9 +697,10 @@ impl Engine {
             };
         };
         let replay = open.replay();
-        // A process's Log view shows `$.log.lines`, anything else
-        // `$.current.items`.
-        let log = open.process().filter(|p| p.view == ProcessView::Log);
+        // A process has a log (`$.log.lines`), anything else a transcript
+        // (`$.current.items`).
+        let log = open.process();
+        let log_view = log.is_some_and(|p| p.view == ProcessView::Log);
         let (prepended, can_load_earlier) = match log {
             // Its `log_earlier` row, not loading, while it can keep more.
             Some(p) => (
@@ -706,7 +721,7 @@ impl Engine {
             status: open.conn.status().0,
             list_loaded,
             title: self.list.title_of(&open.session).map(str::to_owned),
-            log_view: log.is_some(),
+            log_view,
             prepended,
             can_load_earlier: !replaying(Some(open)) && can_load_earlier,
             notices,
@@ -782,11 +797,19 @@ impl Engine {
 
     /// `$.session.stale_text` and `$.deck.list_stale_text`: the clock
     /// publishes `$` again when they change.
-    pub(super) fn stale_texts(&self) -> (String, String) {
-        (
-            self.session_stale_text(self.shown_conn()),
-            self.list_stale_text(),
-        )
+    /// (Those of every session a client displays.)
+    pub(super) fn stale_texts(&self) -> Vec<String> {
+        self.displayed_conns()
+            .map(|o| self.session_stale_text(Some(o)))
+            .chain([self.list_stale_text()])
+            .collect()
+    }
+
+    fn displayed_conns(&self) -> impl Iterator<Item = &OpenSession> {
+        self.conns
+            .iter()
+            .filter(|(s, _)| self.is_displayed(s))
+            .map(|(_, o)| o)
     }
 
     /// The sessions whose rows `needs_attention`: the connected ones a
@@ -822,8 +845,8 @@ impl Engine {
 
     /// `$.sessions`: the sidebar.
     /// `$.children`: the running sessions started from the open one.
-    pub(super) fn children_value(&self) -> Value {
-        match self.shown_conn() {
+    fn children_value(&self, open: Option<&OpenSession>) -> Value {
+        match open {
             Some(open) => to_value(crate::sessions::child_rows(
                 self.list.sessions.iter().map(|s| &**s),
                 &open.session,
@@ -834,20 +857,10 @@ impl Engine {
         }
     }
 
-    /// `$.children_summary`: [`Self::children_value`] counted by kind.
-    pub(super) fn children_summary(&self) -> String {
-        self.shown_conn().map_or_else(String::new, |open| {
-            crate::sessions::children_summary(
-                self.list.sessions.iter().map(|s| &**s),
-                &open.session,
-            )
-        })
-    }
-
-    /// Whether the open session has a running child (see
+    /// Whether a session a client displays has a running child (see
     /// [`Self::children_value`]): its durations tick.
     pub(super) fn has_children(&self) -> bool {
-        self.shown_conn().is_some_and(|open| {
+        self.displayed_conns().any(|open| {
             self.list
                 .sessions
                 .iter()
@@ -881,6 +894,26 @@ impl Engine {
             uses.session_raw,
         );
         Value::Array(items.into_iter().map(to_value).collect())
+    }
+
+    /// `$.all_sessions`: every session babysit lists, and whether it passes
+    /// the filter.
+    fn all_sessions_value(&self, uses: DataUses) -> Value {
+        let attention = self.attention_rows();
+        to_value(sessions::all_rows(
+            self.list.sessions.iter().map(|s| &**s),
+            &self.list.passing(),
+            self.list.sections(),
+            sessions::RowMarks {
+                selected: self.shown.as_ref(),
+                stop_pending: self.pending_stop.as_ref().map(|p| &p.session),
+                attention: &attention,
+                sections: &self.list.user_sections,
+                this_host: self.list.this_host.as_deref(),
+            },
+            &self.list.host_labels,
+            uses.session_raw,
+        ))
     }
 
     /// `$.host_items`: the hosts of `$.hosts` with their names, without
@@ -928,10 +961,9 @@ impl Engine {
         ))
     }
 
-    /// The revision of the shown process's log (`None`: no log).
-    pub(super) fn log_revision(&self) -> Option<LogRevision> {
-        self.shown_conn()
-            .and_then(OpenSession::process)
+    /// The revision of the log of the process `open` (`None`: no log).
+    pub(super) fn log_revision(open: Option<&OpenSession>) -> Option<LogRevision> {
+        open.and_then(OpenSession::process)
             .map(|p| (p.log.revision(), p.log_from, p.log_loading.is_some()))
     }
 

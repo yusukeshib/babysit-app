@@ -13,10 +13,9 @@
 //! while the page moves it is drawn under it, with the same element ids so
 //! its state (its scroll position) carries over.
 
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use babysit_app_core::ui::Node;
+use babysit_app_core::ui::{Node, NodeKind};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -33,8 +32,6 @@ const MIN_SLIDE_SHARE: f32 = 0.4;
 /// How long a session opened from the list may take to show before the
 /// page slides in anyway.
 const OPEN_TIMEOUT: Duration = Duration::from_millis(800);
-/// The id of the definition's node shown as the list.
-const SIDEBAR: &str = "sidebar";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Phase {
@@ -73,6 +70,14 @@ pub(super) struct Drawer {
 }
 
 impl WindowView {
+    /// The page under the session in a compact window: shown there also
+    /// where the layout hides it (`$.view.hide_list`).
+    pub(super) fn drawer_page(&self) -> Option<Node> {
+        let mut page = drawer_node(&self.layout)?.clone();
+        page.visible = true;
+        Some(page)
+    }
+
     /// The list is on screen, or sliding in (open, or open because no
     /// session shows).
     pub(super) fn drawer_shown(&self) -> bool {
@@ -327,13 +332,7 @@ impl WindowView {
         if !resting && position.is_none() {
             return None;
         }
-        let sidebar = find(&self.definition.layout, SIDEBAR)?;
-        // The list is hidden in the page (`$.view.hide_list`); the layer
-        // shows it.
-        let mut env = env.clone();
-        let mut data = (*env.data).clone();
-        data["view"]["hide_list"] = false.into();
-        env.data = Rc::new(data);
+        let sidebar = self.drawer_page()?;
 
         let p = *Palette::global(cx);
         let insets = window.insets();
@@ -353,7 +352,7 @@ impl WindowView {
             .pb(bottom)
             // A swipe to the left covers it again: `swipe_on_drawer`, from
             // UIKit's recognizer (GPUI's iOS drag is a scroll).
-            .child(render_node(sidebar, &env, cx));
+            .child(render_node(&sidebar, env, cx));
         let layer = div().id("drawer").absolute().top_0().left_0().size_full();
         if resting {
             // Over the layout, under its sheets (priority 1) and menus (2).
@@ -404,12 +403,12 @@ fn slide_time(from: f32, to: f32) -> Duration {
     SLIDE.mul_f32(distance.max(MIN_SLIDE_SHARE))
 }
 
-/// The node with `id` in the layout.
-fn find<'a>(node: &'a Node, id: &str) -> Option<&'a Node> {
-    if node.id == id {
-        return Some(node);
+/// The container that is the page under the session in a compact window.
+fn drawer_node(node: &Node) -> Option<&Node> {
+    match &node.kind {
+        NodeKind::Column(p) | NodeKind::Row(p) if p.drawer => Some(node),
+        _ => node.children.iter().find_map(drawer_node),
     }
-    node.children.iter().find_map(|c| find(c, id))
 }
 
 #[cfg(test)]

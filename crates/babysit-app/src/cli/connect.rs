@@ -23,7 +23,7 @@ const HELLO_WAIT: Duration = Duration::from_secs(10);
 fn socket_path(conn: &Global) -> PathBuf {
     conn.socket
         .clone()
-        .unwrap_or_else(|| crate::definition::config_dir().join(control::SOCKET_NAME))
+        .unwrap_or_else(|| crate::plugins::config_dir().join(control::SOCKET_NAME))
 }
 
 /// Who the client's actions are: `--as`, else `babysit <id>` inside a

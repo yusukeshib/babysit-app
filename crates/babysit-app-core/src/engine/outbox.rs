@@ -90,7 +90,7 @@
 //!
 //! Commands too long for one argument (more than [`MAX_COMMAND`]) do not
 //! go through the outbox: they take the live path, as do `abort`,
-//! `dequeue` and the definition's `send_rpc` (a session without one, on
+//! `dequeue` and the UI's `send_rpc` (a session without one, on
 //! the [`ControlPath::KeyedSend`] path, refuses them). A live-path prompt
 //! is refused while the session has unsent entries, which it would
 //! overtake.

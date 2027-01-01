@@ -18,7 +18,7 @@
 //!   transcript ([`AgentLine::apply`]);
 //! - command encoding ([`AgentCommand`] into [`Encoded`]) and reading what
 //!   the agent answers ([`CommandResponse`], [`AgentId::queue_taken`]), and
-//!   what a raw command from the definition is ([`RawKind`]);
+//!   what a raw command from the UI is ([`RawKind`]);
 //! - its own transcript state ([`AgentState`]) and what `$.current` shows
 //!   of it ([`AgentData`]): the status line in a common shape
 //!   ([`status`]), the model settings in a common shape
@@ -243,7 +243,7 @@ pub enum AgentCommand<'a> {
         request_id: &'a str,
         answer: &'a Answer,
     },
-    /// A command already in the agent's format (the definition's
+    /// A command already in the agent's format (the UI's
     /// `send_rpc`).
     Raw(&'a Value),
     /// Switch to the model of option `value` (an element of
@@ -632,7 +632,7 @@ pub struct AgentData<'a> {
 /// agent while the session runs (the lists are asked for when the app
 /// attaches, and after a change), so a list is empty until the agent
 /// answered, and for an agent that reports none. A `value` is the
-/// backend's: the engine and the definition only pass it back
+/// backend's: the engine and the UI only pass it back
 /// (`set_model`, `set_thinking`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
 pub struct ModelSettingsData {

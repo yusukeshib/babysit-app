@@ -25,7 +25,7 @@ mode. What
 is the app's own (how sessions become transcripts and how they look) agents
 check with `ui check` and `ui render`, which renders recorded data or, with
 `--live`, what the app would show now on the real hosts (see
-[ui-definition.md](ui-definition.md)).
+[plugins.md](plugins.md)).
 
 - **`crates/babysit-app-core`**: everything that is not drawing.
   - `transport`: the `Transport` trait and its two implementations, which
@@ -109,7 +109,7 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     error, after the check that it names the open session; handlers
     check only their arguments. `$.actions` is the one answer to whether
     an action can run: the window disables an element or a key whose
-    action it refuses whatever the definition says (a definition can
+    action it refuses whatever the component says (a component can
     narrow it, never widen it), and `view` reports the same
     (`ActionSpec::refusal`). A preview engine (`Options::preview`, `ui
     render`) says what the app's engine would allow: it leaves out what
@@ -136,8 +136,8 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     revision), with
     the same result as the full diff (checked in every engine test, as is
     the header against the `$` it comes with and the list).
-    `uses` names the large raw fields a client reads (the window: those
-    its definition reads); the others are left out of its `$`. Each
+    `uses` names the large raw fields a client reads (the window: all of them,
+    since a plugin may read any); the others are left out of its `$`. Each
     client (an `EngineHandle` and its clones; `EngineHandle::client` makes
     another) has its own: `$` is published once for each set of fields its
     subscribers read, each with its own cache, so the window alone costs
@@ -179,27 +179,26 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     agent's format: see Agent formats below), and replays read-only
     sessions (transcripts and process logs); `watch` keeps the session
     list current.
-  - `ui`: the UI definition model (`model`), validation (`check`, which
-    resolves every binding path against the data model), the data model's
-    schema (from the types `$` is built from) and shape (`data`), the
-    definition JSON Schema (`schema`),
-    template selection (`template`), bindings (`path`) and actions
-    (`action`); see [ui-definition.md](ui-definition.md).
-  - `ui::action`: `ActionSpec`, one tagged enum with a variant per
-    definition action and typed arguments (`Text` for interpolated text,
-    `FilterField`, `Bound<View>` for a view or a `{{ path }}` giving one),
-    is the single definition of the actions. The action names, each
-    action's arguments (the catalog `ui check` validates against) and the
-    schema's `Action` and `x-actions` are derived from its JSON Schema;
-    rules the types cannot express (e.g. `host` without `session`) are
-    `ActionSpec::problems`. `resolve` evaluates an action's bindings into
-    an `engine::protocol::Action` (actions on the open session name it)
-    or a window-only `LocalAction` (reading the composer for
+  - `ui`: the UI without GPUI. `default.luau` is every screen, written as
+    a plugin; `plugins.luau` keeps who registered what; `script` runs them
+    (mlua, sandboxed): it hands components the data as proxies that record
+    each value read, keeps a component's node until one of those changes,
+    stops one that takes too long, and gives way to the one it replaced
+    when one fails. `model` has the nodes and their props, `check` turns a
+    component's table into a node, `data` is the data model's schema (from
+    the types `$` is built from), `types` writes both as Luau types for
+    editors. A handler is a coroutine (`script::jobs`): it stops at what
+    takes time, which runs on a thread. See [plugins.md](plugins.md).
+  - `ui::action`: `ActionSpec`, one tagged enum with a variant per action
+    and typed arguments, is the single definition of the actions. Their
+    names, arguments (the catalog) and schema are derived from it; rules the
+    types cannot express (e.g. `host` without `session`) are
+    `ActionSpec::problems`. `resolve` fills in what the list item gives and
+    makes an `engine::protocol::Action` (actions on the open session name
+    it) or a window-only `LocalAction` (reading the composer for
     `send_prompt`, its own toasts, files to attach, the compact list's
     drawer). The sheets, Back, the settings, the update and `copy_text`
-    are the engine's (see the engine's app state below). A definition's action prop is an
-    `ActionProp`: the parsed action, or the JSON as written when it does
-    not parse, so `ui check` can say why.
+    are the engine's (see the engine's app state below).
 - **`crates/babysit-app`**: the GPUI app. `main.rs` starts `desktop` (the
   command line, the window on `CliTransport`, the updater, SIGTERM, window
   bounds) or, on iOS, `ios` (one window on `TailnetTransport`, the platform
@@ -241,14 +240,14 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   install). The window follows the header's `app`: it applies the
   settings to `style.rs`, focuses an opened sheet's field, and builds
   the app menu and the update toasts. It applies engine events to
-  its copy of `$`, resolves the definition's bindings, and sends resolved
+  its copy of `$`, draws the components from it, and sends resolved
   actions (`ui::action::resolve`; it carries out the `LocalAction`s
   itself). The boundary is strict both ways: the window writes only
   `$.view` (and `$.input`, its controls' values), keys the engine never
   builds (`$.view` is serialized from `ui::data::ViewData`, the type the
-  schema describes it with), and reads the engine only through the definition's bindings and
-  the `SessionHeader`. What the window does on its own is declared in the
-  definition: keys (`shortcut`, `shortcuts`, a textarea's `keys`; the
+  schema describes it with), and reads the engine only through the components and
+  the `SessionHeader`. What the window does on its own is declared in
+  Luau: keys (`shortcut`, commands, a textarea's `keys`; the
   window only keeps ⌘ arrows for the caret while a text field has text), a
   list's `on_reach_start`
   (the transcript's `load_earlier`), a sheet's `focus`. Appearance comes
@@ -256,15 +255,15 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   `window::WindowView`; `window.rs` follows the engine's events, composes
   `$.view` and renders, and the rest is by concern: `lists` (list states
   kept in line with `$`), `widgets` (textarea and select states and
-  their actions), `actions` (running definition actions and handling the
-  answers), `overlays` (sheets, context menu), `preview` (the image preview, its
+  their actions), `actions` (running actions and handlers, and handling the
+  answers), `panes` (the other sessions a `session_view` shows), `overlays` (sheets, context menu), `preview` (the image preview, its
   zoom and pan), `downloads` (images and tool files saved to ~/Downloads
   or dragged out of the window through `drag_out`, AppKit's drag with
   file promises), `keys`
   (key bindings and menus), `focus` (the composer's focus), `editing`
   (readline keys, dropped files, uploaded first through
   `babysit_app_core::upload` for a session on another host), `update_offer` (`$.view.update`) and
-  `layout` (queries over the definition's layout). `interpret.rs` turns definition nodes into GPUI elements.
+  `layout` (drawing `App` and queries over its tree). `interpret.rs` turns nodes into GPUI elements, and `plugins.rs` follows the plugins' files.
 
 No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 `async-io`).
@@ -354,7 +353,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   rows, which win (newer); a session the stream reports again is the
   stream's. The list counts as loaded without them;
   `$.deck.ended_loading` says the filter shows ended sessions and some
-  followed host's are still being read (the default definition shows
+  followed host's are still being read (the built-in UI shows
   `Loading ended sessions…` under `Loading sessions…`, a loading state of
   the list, not a toast). `$.filter.total` and `$.filter.hidden` count
   the rows loaded: with Running Only on, the ended sessions not read are
@@ -559,7 +558,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   green, pulsing orange, red, gray).
   The session's exit is the transcript's last line. Prompts and dialog answers go
   through the outbox (below), connected or not. Every other command
-  (`abort`, `clear_queue`, the definition's `send_rpc`, and a prompt too
+  (`abort`, `clear_queue`, the UI's `send_rpc`, and a prompt too
   long for the outbox) takes the live path: written to the attachment
   only while attached and live, refused with a warning notice (a toast) while
   connecting, reconnecting or after the end, never queued, and answered
@@ -574,7 +573,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   (not shown as a record that could not be parsed). One test tells a
   response in raw output lines everywhere (`pi::rpc::read_response`:
   from its first keys, else by parsing a line that could be one). The
-  ids the outbox and the definition's commands give are the driver's
+  ids the outbox and the UI's commands give are the driver's
   until answered, at most 1024 of them (the oldest forgotten first);
   when the driver starts over at the end of the output they are
   forgotten (their answers may be in what it skips), and the outbox
@@ -637,7 +636,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   have it, or its host is no longer followed), and when a host no longer
   followed was last followed with it. An entry is `queued`,
   `sending`, `sent` (written to pi's stdin) or `failed`, shown in
-  `$.session.outbox` (the default definition lists them above the
+  `$.session.outbox` (the built-in UI lists them above the
   composer, with Cancel), and every session's in `$.outbox`
   (for the clients that read it). `send_prompt` naming a session that is
   not shown goes through that session's connection, made in the
@@ -893,7 +892,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   it failed, when `babysit hosts` answers again after it failed, when
   the open session's connection works again (`Resumed`, or `Live` after
   an outage), and on `network_changed`, an engine action (not a
-  definition action) the iOS window sends when the network path
+  UI action) the iOS window sends when the network path
   changes. A notification ends only the pauses after a failure that wait
   then: a poll's interval while the host answers, `babysit hosts`' 60 s
   after an answer and the watchdog keep their time, and no connection is
@@ -932,7 +931,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   another is followed; a host that cannot be reached is named in the
   list's errors. The
   texts are made by the engine and change at most once a minute; `$` is
-  published again only then. The default definition shows them after the
+  published again only then. The built-in UI shows them after the
   session's subtitle (the Mac's header, the iPhone's navigation bar) and
   above the list's errors.
 - **Status line**: the deck driver sends `get_state` and
@@ -1051,7 +1050,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   element of one (a row, an entry, a dialog) that cannot be read is left
   out, with one notice for a file or outbox entries. A change is written
   within a second (a new outbox entry at once), only the parts that
-  changed; `flush`, an engine action (not a definition action) the iOS
+  changed; `flush`, an engine action (not a UI action) the iOS
   window sends when the app goes to the background and the Mac window
   when the app quits (GPUI waits up to 200 ms for it), writes every part
   at once, as does an engine that stops. The engine thread only
@@ -1272,15 +1271,15 @@ backend (`agent`) does. A backend provides:
   and the formatting both agents share) and `model_settings`
   (`ModelSettingsData`, see below), and one section of the agent's own,
   null for the others: `$.current.pi` (`PiData`: `state`, `extension`,
-  `queue`) or `$.current.claude` (`ClaudeData`). A definition's
-  agent-specific blocks are conditioned on these sections (the default
-  definition's ids start with `pi-` or `claude-`); everything else in it
+  `queue`) or `$.current.claude` (`ClaudeData`). The UI's
+  agent-specific blocks are conditioned on these sections (the built-in
+  UI's ids start with `pi-` or `claude-`); everything else in it
   is common.
 - Model settings: the current model and thinking level, and the options
   the agent offers for them, in `$.current.model_settings`. The app holds
   no models, levels or rules of its own: the options are what the agent
   reported while the session runs, and an option's `value` is the
-  backend's (the engine and the definition pass it back). `set_model` and
+  backend's (the engine and the UI pass it back). `set_model` and
   `set_thinking` take the live path, as `send_rpc` does: only while
   connected on an attachment, and only to an option offered now
   (the guards of `set_model` and `set_thinking`, `$.actions`: a model to switch to,
@@ -1407,15 +1406,21 @@ prompts (`control_request` `can_use_tool`) fit the same shape as a
 whose state the engine keeps as an `agent::Controller`), including the
 status commands and the probe that proves an attachment. The common
 transcript keeps pi's shapes where they are its content: tool results and
-content blocks, and the `raw` records templates may match on.
+content blocks, and the `raw` records components may read.
 
 ## Decisions
 
 - Native Mac app in Rust and GPUI rather than SwiftUI: one codebase with the
   engine, and the design goal (a standard Mac look) is reachable with GPUI
   and GPUI Kit.
-- UI as a data definition that names roles: agents can change and verify the
-  layout (`ui check`, `ui render`) while the design stays consistent.
+- UI in Luau, the built-in one through the same API as the user's plugins:
+  whatever the app draws, a plugin can change, a part at a time and without
+  a rebuild. An earlier JSON format had no code, so what it did not foresee
+  needed a change in Rust, and changing one thing meant copying everything.
+  Rust keeps what must be fast or shared: sessions, storage, the agents'
+  formats, the primitives (text input, lists, Markdown, diffs) and actions.
+- Plugins run with the user's rights, as an agent's extensions do. The only
+  limits are those that keep the window from freezing.
 - State in babysit, drawing in the app: babysit runs on every host and is
   already what agents use, so it is the one source of truth. The app keeps
   pi knowledge (session kinds, transcripts) so babysit stays pi-agnostic.

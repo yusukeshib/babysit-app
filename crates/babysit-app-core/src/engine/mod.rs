@@ -177,7 +177,7 @@ pub struct Options {
     /// The engine shows what the app would show (`ui render`): `$.actions`
     /// says what the app's engine would allow, as if it had a transport
     /// and the open session's driver and did more than observe, so a
-    /// rendered definition draws the controls the app enables (the
+    /// UI draws the controls the app enables (the
     /// composer, Stop, New Session). What runs is refused as without the
     /// flag: a preview engine writes nothing. The app's engines (desktop,
     /// iOS) never set it.
@@ -504,7 +504,7 @@ impl Engine {
     }
 
     fn action(&mut self, action: Action, actor: &Actor, reply: Reply) {
-        // A host the definition gave starts a session there at once where
+        // A host the UI gave starts a session there at once where
         // the platform says so: it is `new_session`, with its guard.
         if let Action::BeginNewSession {
             host: Some(host),
@@ -542,6 +542,7 @@ impl Engine {
                 | Action::NetworkChanged
                 | Action::Flush
                 | Action::DismissNotice { .. }
+                | Action::SetListRules { .. }
                 // The app's own state, which a Stop's confirmation does
                 // not depend on.
                 | Action::BeginNewSession { .. }
@@ -583,6 +584,8 @@ impl Engine {
             if let Some(r) = self.refusal(kind, Some(&target)) {
                 return self.refuse(reply, r);
             }
+            // A client displays it beside the shown one.
+            return self.run_action(action, actor, Some(&target), reply);
         }
         // An action on a session that is not shown runs against that
         // session's connection (made in the background if need be), with
@@ -691,8 +694,12 @@ impl Engine {
                 self.set_sort_by(value);
                 Ok(())
             }
-            Action::ToggleGroup { group } => {
-                self.toggle_group(group);
+            Action::ToggleGroup { group } => self.toggle_group(&group),
+            Action::SetListRules { rules } => {
+                self.list.rules = rules.map(|mut r| {
+                    r.index();
+                    std::sync::Arc::new(r)
+                });
                 Ok(())
             }
             Action::SetCollapsible {
@@ -756,8 +763,8 @@ impl Engine {
                 *f = Filter::default();
                 Ok(())
             }),
-            Action::SetView { view, .. } => self.set_view(view),
-            Action::LoadEarlier { .. } => return self.load_earlier(reply),
+            Action::SetView { view, .. } => self.set_view(&on(target), view),
+            Action::LoadEarlier { .. } => return self.load_earlier(&on(target), reply),
             Action::GoBack { .. } => {
                 self.go(history::Step::Back);
                 Ok(())

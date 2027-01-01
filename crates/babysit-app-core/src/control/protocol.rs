@@ -68,7 +68,7 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionRef>,
     },
-    /// What the window shows now: the UI definition as it was drawn in a
+    /// What the window shows now: the UI as it was drawn in a
     /// frame drawn for the request, as a tree of nodes (see
     /// `docs/control.md`). `node`: the subtree of the node with this id
     /// (or element id); `all`: nodes whose `visible` is false too. Only
@@ -123,14 +123,12 @@ pub const NO_WINDOW: &str = "no window";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SchemaKind {
-    /// The data model `$` (the UI definition schema's `x-data-model`).
+    /// The data model `$`.
     Data,
     /// The engine's actions: `{"schema": <the JSON Schema of an action>,
     /// "actions": [{name, description, args: [{name, required,
     /// description, kind}]}]}`.
     Actions,
-    /// UI definition files (`babysit-app schema`).
-    Ui,
 }
 
 /// The answer to a request: `{"id": n, "result": ...}` or `{"id": n,

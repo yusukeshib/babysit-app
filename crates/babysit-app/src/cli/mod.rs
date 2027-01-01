@@ -22,7 +22,6 @@ use std::process::ExitCode;
 use babysit_app_core::control::protocol::{Call, SchemaKind};
 use babysit_app_core::control::{self, Client};
 use babysit_app_core::transport::SessionRef;
-use babysit_app_core::ui;
 use clap::{Args, Subcommand};
 use serde_json::{Map, Value, json};
 
@@ -93,7 +92,7 @@ pub enum Control {
     Action(ActionArgs),
     /// List the app's actions, or show one with its arguments.
     Actions(ActionsArgs),
-    /// Print a JSON Schema: of UI definition files (the default), of the
+    /// Print a JSON Schema: of the
     /// data model `$` (--data) or of the actions (--actions).
     Schema(SchemaArgs),
     /// Print the running app's state `$`, or the value at --path, as JSON.
@@ -104,7 +103,7 @@ pub enum Control {
     /// Wait until the value at --path holds; print `{rev, value}`. Exit
     /// status 4 on timeout.
     Wait(WaitArgs),
-    /// Print what the window shows now: the UI definition as drawn, one
+    /// Print what the window shows now: the UI as drawn, one
     /// node a line (`type#id "text" [disabled] -> action(args)`).
     View(ViewArgs),
     /// Save what the window shows now as a PNG, drawn offscreen (not a
@@ -171,10 +170,7 @@ pub struct ActionsArgs {
 
 #[derive(Args, Debug)]
 pub struct SchemaArgs {
-    /// The UI definition files' schema (the default).
-    #[arg(long, conflicts_with_all = ["data", "actions"])]
-    ui: bool,
-    /// The data model `$`, from the running app.
+    /// The data model `$`, from the running app (the default).
     #[arg(long, conflicts_with = "actions")]
     data: bool,
     /// The actions, from the running app.
@@ -569,14 +565,10 @@ fn inline_refs(value: Value, defs: &Map<String, Value>, depth: usize) -> Value {
 }
 
 fn schema(a: SchemaArgs, g: &Global) -> Result<(), Failure> {
-    let which = if a.data {
-        SchemaKind::Data
-    } else if a.actions {
+    let which = if a.actions {
         SchemaKind::Actions
     } else {
-        // `--ui`, and the default: as `babysit-app schema` always printed.
-        let schema = serde_json::to_string_pretty(&ui::json_schema()).expect("schema");
-        return emit(&schema);
+        SchemaKind::Data
     };
     let schema = if a.offline {
         control::schema(which)
@@ -716,6 +708,10 @@ fn action_line(a: &Value) -> String {
     let on = a["on"].as_str().unwrap_or("");
     if on != "click" {
         s.push_str(&format!("{on}: "));
+    }
+    // Only the plugin knows what it does.
+    if a["kind"] == "function" {
+        return s + "-> function";
     }
     let action = &a["action"];
     let name = action["name"]

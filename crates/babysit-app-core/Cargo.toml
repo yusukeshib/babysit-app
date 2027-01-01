@@ -1,6 +1,6 @@
 [package]
 name = "babysit-app-core"
-description = "babysit-app core: babysit transport, JSONL framing, pi RPC protocol, reducer and UI definitions (no GPUI)"
+description = "babysit-app core: babysit transport, JSONL framing, pi RPC protocol, reducer and plugins (no GPUI)"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -30,6 +30,8 @@ percent-encoding = "2"
 markdown = "1.0.0"
 # Line diffs of edits (`edit_diff`).
 similar = "2.7"
+# Components in Luau (`ui::script`).
+mlua = { version = "0.12.3", features = ["luau"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

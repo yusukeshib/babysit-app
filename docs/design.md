@@ -29,6 +29,8 @@ Decide details from these.
   omitted explicitly in one list per agent (`pi::TRANSCRIPT_SKIP`:
   `agent_end`, `turn_end`, `toolResult` messages, other clients'
   `get_messages` answers; `claude::TRANSCRIPT_SKIP`: `stream_event`).
+  The principle is about the app and its built-in UI: a user's
+  [plugin](plugins.md) may hide anything, without a trace.
 - **Color by visibility in the agent.** What the agent's own interface
   shows (messages, tool calls) is headed in purple; what it does not
   (`display: false` messages, the records above) in gray.
@@ -91,13 +93,12 @@ Decide details from these.
   image preview, and otherwise, in the composer during a run, interrupts
   it (as ⌘. does), ⌥↑ in the composer takes the queued messages back, ⌘C
   copies selected text, ⌘+ / ⌘- / ⌘0 text size, ⌘, Settings. ⌘N, ⌘F, ⌘., and the
-  composer's Esc and ⌥↑ are bound by the default definition (see
-  [ui-definition.md](ui-definition.md)); the others are the window's.
+  composer's Esc and ⌥↑ are bound by the built-in UI (see
+  [plugins.md](plugins.md)); the others are the window's.
 
 ## Keys
 
-The default UI definition binds these (a custom `ui.json` can change
-them; see [docs/ui-definition.md](docs/ui-definition.md)):
+The built-in UI binds these (see [docs/plugins.md](docs/plugins.md)):
 
 | Key | Does |
 |---|---|
@@ -109,7 +110,7 @@ them; see [docs/ui-definition.md](docs/ui-definition.md)):
 | ⌘. or Esc | Interrupt the run (Esc in the composer) |
 | ⌥↑ | Put queued messages back in the composer |
 | ⌘+ / ⌘- / ⌘0 | Text size |
-| ⌘, | Settings (the window's, not the definition's) |
+| ⌘, | Settings (the window's, not a command) |
 | ⇧⌘. | Show or hide the gray rows (records the agent does not display) |
 | Return | In a sheet without a focused text field: its default button |
 | Tab / ⇧Tab | Focus the next / previous control (buttons, menus, fields); Space or Return presses it |
@@ -119,7 +120,7 @@ them; see [docs/ui-definition.md](docs/ui-definition.md)):
 | ⌃⌘F | Full screen |
 
 The menus list these keys, so the app shows no key hints of its own (in
-Settings or elsewhere): each of the definition's keys is the item that
+Settings or elsewhere): each command's key is the item that
 runs it (File > New Session, Session > Interrupt, Go > Back, Forward,
 Previous Session and Next Session, View > Show Gray Rows, checked while
 they show), next to the standard Edit items (Undo, Redo, Cut, Copy,
@@ -525,14 +526,14 @@ Noto Sans and Noto Sans Mono.
 
 | Role | Used for | Mac | iOS text style (default size) |
 |---|---|---|---|
-| large title | (unused by the default definition) | 26 bold | Large Title, bold (34) |
+| large title | (unused by the built-in UI) | 26 bold | Large Title, bold (34) |
 | `title` | the header's title, a sheet's heading | 13 semibold | Body, semibold (17) |
 | list row | a session's title and a host's section header in the list | 13 (`body`) | Body (17) |
 | `body`, `secondary`, `error` | messages, replies, thinking, notices, dialogs | 13 | Body (17) |
-| `headline` | (unused by the default definition) | 11 semibold, secondary | Footnote, semibold (13), secondary |
+| `headline` | (unused by the built-in UI) | 11 semibold, secondary | Footnote, semibold (13), secondary |
 | `caption`, `tertiary`, `numeric` | subtitles, status line, quiet lines | 11 | Footnote (13) |
 | `code`, `diff` | commands, results, diffs | 12 mono | Subheadline, mono (15) |
-| `code_strong` | emphasized code (unused by the default definition) | 12 mono semibold | Subheadline, mono, bold (15) |
+| `code_strong` | emphasized code (unused by the built-in UI) | 12 mono semibold | Subheadline, mono, bold (15) |
 | raw record | a record shown as raw JSON | 11 mono | Footnote, mono (13) |
 
 One type scale sets every text size, in the Mac's points: 26 (large
@@ -559,7 +560,7 @@ scales every role (the sizes above are at 100 %) on top of the system
 setting, which keeps working: `−` and `+` step through 85, 90, 100, 110,
 120, 135 and 150 %, each disabled at its end, and Reset (shown while not
 at 100 %) matches the system again. It is the Mac's Settings sheet, the
-same definition, with the sizes in percent. Touch targets keep their
+same component, with the sizes in percent. Touch targets keep their
 sizes. The value is kept in `settings.json` and applied before the first
 frame.
 
@@ -594,7 +595,7 @@ The status bar's text follows the appearance (light on dark).
 | Gaps between items of a stack | 2 to 12 | the same |
 
 Only the roles that differ get platform values; gaps inside a stack are
-the same on both. The UI definition names the differing ones by role
+the same on both. The UI names the differing ones by role
 (`margin`, `bar`) instead of numbers (see below).
 
 ### Components
@@ -708,13 +709,13 @@ them. Not on iOS: interrupting a run, a session's actions (Rename,
 Stop), hover, right click, long press menus,
 tooltips, ⌘ keys, resizing the sidebar, the app menu and the updater.
 
-## UI definition vocabulary
+## UI vocabulary
 
-The window is described by a JSON UI definition ([ui-definition.md](ui-definition.md)). It names
+The window is drawn by components in Luau ([plugins.md](plugins.md)). They name
 roles for text styles (`title`, `body`, `secondary`, `code`, `diff`, ...),
 surfaces (`card`, `band`, `accent_band`, `attention`, ...), button variants,
 symbols and tints. Concrete fonts, colors and sizes live in
-`crates/babysit-app/src/style.rs`, so every definition stays consistent with this
-design. Gaps and paddings are numbers (points) where they are the same on
+`crates/babysit-app/src/style.rs`, so every component stays consistent with this
+design (a plugin may also give a color of its own). Gaps and paddings are numbers (points) where they are the same on
 every platform; the ones that differ (side margins, bar heights) are named
 by role (`margin`, `bar`), and `style.rs` gives each platform's value.

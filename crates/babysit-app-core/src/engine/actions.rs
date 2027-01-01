@@ -292,7 +292,7 @@ impl Engine {
     /// `load_earlier` in between), at least [`CONFIRM_DELAY`] after the
     /// first: a sooner one is the second click of a double-click, and is
     /// ignored (the Stop stays pending). While it waits,
-    /// `$.deck.confirm_stop` names it (the default definition asks in a
+    /// `$.deck.confirm_stop` names it (the built-in UI asks in a
     /// sheet). `confirmed`: the caller asked already; killed at once,
     /// as by a confirming call. (Its guard needs a transport and no
     /// started action in progress.)

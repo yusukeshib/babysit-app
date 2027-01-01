@@ -1225,8 +1225,13 @@ fn record_text(item: &Value) -> String {
             let mut body = Some(s("summary"))
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| one_line(&s("args_text")));
-            if !s("status_text").is_empty() {
-                body.push_str(&format!(" ({})", s("status_text")));
+            let status = match (s("status"), s("duration")) {
+                (status, took) if took.is_empty() => status,
+                (status, took) if status == "done" => took,
+                (status, took) => format!("{status}, {took}"),
+            };
+            if !status.is_empty() {
+                body.push_str(&format!(" ({status})"));
             }
             lines.push((format!("tool {}", s("tool_name")), body));
         }
@@ -1877,7 +1882,7 @@ mod tests {
         let line = |v: Value| record_text(&v);
         assert_eq!(
             line(
-                json!({"kind": "tool", "tool_name": "read", "summary": "a.rs", "status_text": "1 s"})
+                json!({"kind": "tool", "tool_name": "read", "summary": "a.rs", "status": "done", "duration": "1 s"})
             ),
             "tool read: a.rs (1 s)\n"
         );

@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use babysit_app_core::engine::{Action, Engine, EngineHandle, View};
 use babysit_app_core::filter::FilterField;
 use babysit_app_core::screen::{Screen, parse_screenshot};
-use babysit_app_core::sessions::{GroupBy, SessionGroup};
+use babysit_app_core::sessions::GroupBy;
 use babysit_app_core::tail::TRANSCRIPT_STEP_BYTES;
 use babysit_app_core::transport::{
     Attachment, LogStream, RunSpec, SessionInfo, SessionRef, SessionState, SessionStatus,
@@ -284,7 +284,7 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
     act(
         &h,
         Action::ToggleGroup {
-            group: SessionGroup::Processes,
+            group: "processes".into(),
         },
     )
     .unwrap();

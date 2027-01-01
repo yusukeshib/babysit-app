@@ -4,7 +4,7 @@
 //!
 //! Every item has `key` and `kind` first, in that order, then its fields.
 //! Optional raw fields ([`DataUses`]) are left out (not `null`) unless the
-//! client's definition reads them.
+//! client wants them.
 
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
@@ -14,7 +14,6 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::content::ContentBlock;
-use super::preview::tool_preview;
 use super::{
     Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, one_line, tool_description,
 };
@@ -38,7 +37,7 @@ const_str!(TextBlockType = "text");
 const_str!(ThinkingBlockType = "thinking");
 const_str!(ToolCallBlockType = "toolCall");
 
-/// A transcript item; `kind` picks the template and decides the other
+/// A transcript item; `kind` picks the component and decides the other
 /// fields. `key` is stable.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
@@ -71,7 +70,7 @@ pub struct AssistantItem<'a> {
     text: String,
     thinking: String,
     /// The content blocks (`{type: text|thinking|toolCall, ...}`).
-    /// Only when the definition reads them (see ui-definition.md).
+    /// Only when the UI reads them (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     blocks: Option<Vec<BlockData<'a>>>,
     /// Still streaming.
@@ -118,12 +117,6 @@ pub struct MessageItem<'a> {
     /// Sent for the model only (`display: false`), which pi's terminal
     /// interface does not show: the app shows it dimmed.
     model_only: bool,
-    /// The icon symbol of the role (`info` for `system`, `terminal` for
-    /// `bashExecution`, `extension` for `custom`, `summary` for
-    /// `compactionSummary` and `branchSummary`); `message` (a speech
-    /// bubble) for any other role. The default definition shows it instead
-    /// of the role in a narrow session column, as a tool's `tool_symbol`.
-    role_symbol: &'static str,
     /// The record.
     record: &'a Value,
 }
@@ -134,12 +127,8 @@ pub struct ToolItemData<'a> {
     kind: ToolKind,
     tool_call_id: &'a str,
     tool_name: &'a str,
-    /// The tool name to show: `server › tool` for an MCP tool named
-    /// `mcp__server__tool` (the convention of Claude Code and pi's MCP
-    /// adapters), else `tool_name` as it is.
-    tool_display_name: Cow<'a, str>,
     /// The arguments (`Null` while they stream). Only when the
-    /// definition reads them (see ui-definition.md).
+    /// definition reads them (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     args: Option<&'a Value>,
     /// The arguments as pretty JSON, or the streamed argument text.
@@ -148,13 +137,9 @@ pub struct ToolItemData<'a> {
     /// command, path, ..., else the first string, else the first list of
     /// strings (joined with `, `), else the arguments as JSON.
     summary: String,
-    /// The summary is code (a command, a pattern, or arguments without a
-    /// field to show), not text to read (a description, path, query or
-    /// URL): the default definition shows it monospaced.
-    summary_is_code: bool,
     /// The path of the file the summary names (a `path` or `file_path`
     /// argument, in full; empty when the summary is something else). A
-    /// `text` node's `file` makes it downloadable (see ui-definition.md).
+    /// `text` node's `file` makes it downloadable (see plugins.md).
     file: &'a str,
     /// The purpose the call states in a `description` argument (any
     /// tool's), trimmed; empty when none. A described call has no
@@ -166,19 +151,8 @@ pub struct ToolItemData<'a> {
     links: &'a [ToolLink],
     /// There are links.
     has_links: bool,
-    /// The `url` of the one link when the result carries exactly one
-    /// (for a definition that makes the summary that link); empty
-    /// otherwise. The default definition shows every link apart
-    /// (`links`) and leaves the summary plain.
-    summary_url: &'a str,
-    /// The links to show apart from the summary: all of `links` when
-    /// there are two or more, none when there is one (`summary_url`
-    /// carries it) or none.
-    links_shown: &'a [ToolLink],
     /// streaming, pending, running, done, error, interrupted.
     status: &'static str,
-    /// `running…`, `1.2 s`, `error · 85 ms`, `interrupted`, ...
-    status_text: String,
     /// Not finished yet.
     running: bool,
     /// Finished (done, error or interrupted).
@@ -187,23 +161,17 @@ pub struct ToolItemData<'a> {
     /// Finished without an error.
     succeeded: bool,
     /// The latest partial result as sent by pi. Only when the
-    /// definition reads it (see ui-definition.md).
+    /// definition reads it (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     partial: Option<&'a Value>,
-    /// The final result as sent by pi, when the definition reads
+    /// The final result as sent by pi, when the UI reads
     /// `result`. When it reads only `result.content` with an `images`
     /// node, `{"content": [...]}` with just the image blocks, and absent
-    /// without images (see ui-definition.md).
+    /// without images (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<ToolResultData<'a>>,
     /// Text of the result (or partial result), at most 200 lines.
     result_text: String,
-    /// The result is output (a command's, a file's lines, matches, ...),
-    /// not a sentence to read: every tool's but pi's `edit` and `write`,
-    /// whose result says what they did (`Successfully replaced 2
-    /// block(s) in …`) or why they failed. The default definition shows
-    /// it monospaced, and the others in the UI font.
-    result_is_code: bool,
     /// The file `result_text` is the content of (pi's `read`, without an
     /// error), whose language highlights it (a `text` node's `language`);
     /// empty for other results.
@@ -215,44 +183,11 @@ pub struct ToolItemData<'a> {
     duration_ms: Option<u64>,
     /// `85 ms`, `1.2 s`.
     duration: Option<String>,
-    /// shell (pi's `bash`), file (pi's `read`, `edit`, `write`, `grep`,
-    /// `find`, `ls`) or other (any other tool), with one flag per kind.
-    /// The default definition shows every tool name alike.
-    tool_kind: &'static str,
-    kind_shell: bool,
-    kind_file: bool,
-    kind_other: bool,
-    /// The icon symbol of a pi built-in tool (`terminal` for `bash`,
-    /// `file_text` for `read`, `file_pen` for `edit`, `file_plus` for
-    /// `write`, `search` for `grep` and `find`, `folder` for `ls`);
-    /// `tool` (a wrench) for any other tool. The default definition shows
-    /// it instead of the tool name on touch screens.
-    tool_symbol: &'static str,
-    /// There is a diff (an edit). The default definition opens such a
+    /// There is a diff (an edit). The built-in UI opens such a
     /// block until the user collapses it.
     has_diff: bool,
     /// edit: the changes as `- old` / `+ new` lines.
     diff_text: &'a str,
-    /// What the block shows while collapsed, per tool mostly as pi's
-    /// terminal interface does (bash: the last 5 output lines, write: the
-    /// first 10 content lines, find / ls: the first 20 result lines, read,
-    /// edit and grep: none, others: the first 10; a call with a
-    /// `description`: none; see [`super::preview`]). Empty: none.
-    preview_text: String,
-    /// `... (N more lines)`, or `... (N earlier lines)` when
-    /// `preview_tail`; empty when nothing was left out.
-    preview_hint: String,
-    /// `preview_text` is the end of the output: the hint goes above it.
-    preview_tail: bool,
-    /// The file `preview_text` is the content of (a `write`'s), whose
-    /// language highlights it (a `text` node's `language`); empty when the
-    /// preview is a result.
-    preview_file: &'a str,
-    /// `preview_hint` when it goes above / below the lines, else empty.
-    preview_hint_above: String,
-    preview_hint_below: String,
-    /// There is a preview (`preview_text` or `preview_hint`).
-    has_preview: bool,
     /// The result has image blocks (show them with an `images` node on
     /// `item.result.content`).
     has_images: bool,
@@ -295,7 +230,7 @@ pub struct RequestItem<'a> {
     is_editor: bool,
     /// input or editor: the answer is text.
     is_text: bool,
-    /// select: one entry per option, to answer with (e.g. a `for_each`
+    /// select: one entry per option, to answer with (e.g. a loop
     /// of buttons running `answer_dialog`); empty for other methods.
     choices: Vec<DialogChoice<'a>>,
     /// How it ended, null while pending: how the app answered
@@ -399,7 +334,7 @@ impl Transcript {
 
 impl Item {
     /// JSON view used by UI bindings, with every optional field. `kind`
-    /// selects the template.
+    /// picks the component.
     pub fn to_value(&self) -> Value {
         self.to_value_with(DataUses::ALL)
     }
@@ -469,7 +404,6 @@ impl Item {
                 role,
                 text,
                 model_only: raw.get("display").and_then(Value::as_bool) == Some(false),
-                role_symbol: role_symbol(role),
                 record: raw,
             }),
             ItemBody::Tool(t) => ItemData::Tool(Box::new(t.data(key, uses))),
@@ -583,18 +517,6 @@ impl ToolItem {
             .map(result_content_text)
             .unwrap_or_default();
         let duration = self.duration_ms.map(format_duration);
-        let status_text = match self.phase {
-            ToolPhase::Streaming => "preparing…".to_owned(),
-            ToolPhase::Pending => "waiting…".to_owned(),
-            ToolPhase::Running => "running…".to_owned(),
-            ToolPhase::Interrupted => "interrupted".to_owned(),
-            ToolPhase::Done => match (&duration, self.is_error) {
-                (Some(d), true) => format!("error · {d}"),
-                (Some(d), false) => d.clone(),
-                (None, true) => "error".to_owned(),
-                (None, false) => "done".to_owned(),
-            },
-        };
         let images: Vec<&Value> = self
             .result
             .as_ref()
@@ -611,37 +533,23 @@ impl ToolItem {
         } else {
             None
         };
-        let tool_kind = tool_kind(&self.tool_name);
         let Summary {
             text: summary,
-            is_code: summary_is_code,
             file,
         } = tool_summary(args, &self.args_stream);
-        let preview = tool_preview(&self.tool_name, args, &result_text, self.is_error);
         ToolItemData {
             key,
             kind: ToolKind,
             tool_call_id: &self.tool_call_id,
             tool_name: &self.tool_name,
-            tool_display_name: tool_display_name(&self.tool_name),
             args: uses.args.then_some(args),
             args_text,
             summary,
-            summary_is_code,
             file,
             description: tool_description(args).unwrap_or(""),
             links: &self.links,
             has_links: !self.links.is_empty(),
-            summary_url: match self.links.as_slice() {
-                [one] => &one.url,
-                _ => "",
-            },
-            links_shown: match self.links.as_slice() {
-                [_] => &[],
-                all => all,
-            },
             status: self.status(),
-            status_text,
             running: !self.phase.is_finished(),
             done: self.phase.is_finished(),
             interrupted: self.phase == ToolPhase::Interrupted,
@@ -649,7 +557,6 @@ impl ToolItem {
             partial: uses.partial.then(|| self.partial.as_ref().unwrap_or(&NULL)),
             result,
             result_text: cap_lines(&result_text, 200, 20_000),
-            result_is_code: result_is_code(&self.tool_name),
             result_file: if self.tool_name == "read" && !self.is_error {
                 file
             } else {
@@ -659,28 +566,8 @@ impl ToolItem {
             is_error: self.is_error,
             duration_ms: self.duration_ms,
             duration,
-            tool_kind,
-            kind_shell: tool_kind == "shell",
-            kind_file: tool_kind == "file",
-            kind_other: tool_kind == "other",
-            tool_symbol: tool_symbol(&self.tool_name),
             has_diff: derived.has_diff,
             diff_text: &derived.diff_text,
-            has_preview: !preview.text.is_empty() || !preview.hint.is_empty(),
-            preview_text: preview.text,
-            preview_hint_above: if preview.tail {
-                preview.hint.clone()
-            } else {
-                String::new()
-            },
-            preview_hint_below: if preview.tail {
-                String::new()
-            } else {
-                preview.hint.clone()
-            },
-            preview_hint: preview.hint,
-            preview_tail: preview.tail,
-            preview_file: if preview.of_file { file } else { "" },
             has_images,
         }
     }
@@ -750,8 +637,6 @@ pub(crate) fn cap_lines(s: &str, max_lines: usize, max_chars: usize) -> String {
 /// A tool call's one-line summary (see [`tool_summary`]).
 struct Summary<'a> {
     text: String,
-    /// See `ToolItemData::summary_is_code`.
-    is_code: bool,
     /// See `ToolItemData::file`.
     file: &'a str,
 }
@@ -763,43 +648,41 @@ fn tool_summary<'a>(args: &'a Value, stream: &str) -> Summary<'a> {
     if let Some(d) = tool_description(args) {
         return Summary {
             text: one_line(d, 120),
-            is_code: false,
             file: "",
         };
     }
-    /// The fields a summary comes from, in order, and whether each is code.
-    const KEYS: &[(&str, bool)] = &[
-        ("command", true),
-        ("path", false),
-        ("file_path", false),
-        ("pattern", true),
-        ("query", false),
-        ("url", false),
-        ("description", false),
+    /// The fields a summary comes from, in order.
+    const KEYS: &[&str] = &[
+        "command",
+        "path",
+        "file_path",
+        "pattern",
+        "query",
+        "url",
+        "description",
     ];
     /// The fields that name a file.
     const FILE_KEYS: &[&str] = &["path", "file_path"];
-    let (s, is_code, file) = match args {
+    let (s, file) = match args {
         Value::Object(o) => KEYS
             .iter()
-            .find_map(|(k, code)| {
+            .find_map(|k| {
                 let v = o.get(*k).and_then(Value::as_str)?;
-                Some((v, *code, FILE_KEYS.contains(k).then_some(v)))
+                Some((v, FILE_KEYS.contains(k).then_some(v)))
             })
-            .map(|(v, code, file)| (v.to_owned(), code, file))
+            .map(|(v, file)| (v.to_owned(), file))
             .or_else(|| {
                 o.values()
                     .find_map(Value::as_str)
-                    .map(|v| (v.to_owned(), true, None))
+                    .map(|v| (v.to_owned(), None))
             })
-            .or_else(|| o.values().find_map(string_list).map(|v| (v, true, None)))
-            .unwrap_or_else(|| (args.to_string(), true, None)),
-        Value::Null => (stream.to_owned(), true, None),
-        other => (other.to_string(), true, None),
+            .or_else(|| o.values().find_map(string_list).map(|v| (v, None)))
+            .unwrap_or_else(|| (args.to_string(), None)),
+        Value::Null => (stream.to_owned(), None),
+        other => (other.to_string(), None),
     };
     Summary {
         text: one_line(&s, 120),
-        is_code,
         file: file.map(str::trim).unwrap_or(""),
     }
 }
@@ -851,64 +734,12 @@ impl ToolItem {
     }
 }
 
-/// What one of pi's built-in tools does, for coloring its name: `shell`
-/// (`bash`), `file` (`read`, `edit`, `write`, `grep`, `find`, `ls`), and
-/// `other` for every other tool (e.g. ones extensions add).
-pub fn tool_kind(name: &str) -> &'static str {
-    match name {
-        "bash" => "shell",
-        "read" | "edit" | "write" | "grep" | "find" | "ls" => "file",
-        _ => "other",
-    }
-}
-
 /// An array of strings joined with `, ` (`None` for anything else, or an
 /// empty array).
 fn string_list(v: &Value) -> Option<String> {
     let a = v.as_array().filter(|a| !a.is_empty())?;
     let parts: Option<Vec<&str>> = a.iter().map(Value::as_str).collect();
     Some(parts?.join(", "))
-}
-
-/// See `ToolItemData::tool_display_name`.
-pub fn tool_display_name(name: &str) -> Cow<'_, str> {
-    let parsed = name
-        .strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-        .filter(|(server, tool)| !server.is_empty() && !tool.is_empty());
-    match parsed {
-        Some((server, tool)) => Cow::Owned(format!("{server} › {tool}")),
-        None => Cow::Borrowed(name),
-    }
-}
-
-/// See `ToolItemData::tool_symbol`.
-pub fn tool_symbol(name: &str) -> &'static str {
-    match name {
-        "bash" => "terminal",
-        "read" => "file_text",
-        "edit" => "file_pen",
-        "write" => "file_plus",
-        "grep" | "find" => "search",
-        "ls" => "folder",
-        _ => "tool",
-    }
-}
-
-/// See `MessageItem::role_symbol`.
-pub fn role_symbol(role: &str) -> &'static str {
-    match role {
-        "system" => "info",
-        "bashExecution" => "terminal",
-        "custom" => "extension",
-        "compactionSummary" | "branchSummary" => "summary",
-        _ => "message",
-    }
-}
-
-/// See `ToolItemData::result_is_code`.
-pub fn result_is_code(name: &str) -> bool {
-    !matches!(name, "edit" | "write")
 }
 
 /// How long [`edit_diff`] may take to compare an edit call's lines, all
@@ -963,33 +794,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn mcp_tool_names_show_server_and_tool() {
-        assert_eq!(
-            tool_display_name("mcp__executor__execute"),
-            "executor › execute"
-        );
-        assert_eq!(
-            tool_display_name("mcp__plugin_fml_fml__fml_query_linear"),
-            "plugin_fml_fml › fml_query_linear"
-        );
-        // Other names, and malformed MCP names, are kept as they are.
-        for name in [
-            "bash",
-            "babysit_run",
-            "mcp__",
-            "mcp__server",
-            "mcp____tool",
-            "mcp__server__",
-        ] {
-            assert_eq!(tool_display_name(name), name);
-        }
-    }
-
-    #[test]
     fn summary_joins_a_list_of_strings() {
         let a = json!({"paths": ["a", "b"]});
         let s = tool_summary(&a, "");
-        assert_eq!((s.text.as_str(), s.is_code), ("a, b", true));
+        assert_eq!(s.text, "a, b");
         // A string field still wins over a list.
         let a = json!({"paths": ["a"], "code": "x"});
         let s = tool_summary(&a, "");

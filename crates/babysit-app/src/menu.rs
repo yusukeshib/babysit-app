@@ -12,7 +12,6 @@
 
 use std::rc::Rc;
 
-use babysit_app_core::ui::path;
 use babysit_app_core::ui::{ActionProp, MenuEntry};
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::*;
@@ -30,11 +29,11 @@ pub struct ContextMenuState {
     /// button's menu on a touch screen, the corner nearest the button.
     pub corner: gpui::Anchor,
     pub entries: Vec<MenuEntry>,
-    /// The template item of the row it belongs to.
+    /// The list item of the row it belongs to.
     pub item: Option<Rc<Value>>,
     /// The highlighted row (pointer or arrow keys).
     pub highlighted: Option<usize>,
-    /// The app's own items, before the definition's `entries` (Download
+    /// The app's own items, before the UI's `entries` (Download
     /// on an image or a file).
     pub commands: Vec<(String, MenuCommand)>,
     /// A searchable menu's filter (what was typed; `None`: not
@@ -46,7 +45,7 @@ pub struct ContextMenuState {
 /// What a menu item does.
 #[derive(Clone)]
 pub enum MenuCommand {
-    /// A definition's action, run with the item's template item.
+    /// A plugin's action, run with the item's list item.
     Action(ActionProp),
     /// Download an image or a file (to ~/Downloads).
     Download(Download),
@@ -79,8 +78,7 @@ pub enum Row {
     Item {
         label: String,
         action: Option<MenuCommand>,
-        /// The element of the entry's `for_each` it was made for (its
-        /// action runs with it), else the menu's item.
+        /// The menu's item (the entry's action runs with it).
         item: Option<Rc<Value>>,
         checked: bool,
         /// The engine refuses the entry's action now (`$.actions`, see
@@ -108,8 +106,7 @@ pub fn entry_rows(entries: &[MenuEntry], item: Option<Rc<Value>>, env: &Env) -> 
 
 impl ContextMenuState {
     /// The rows shown now: hidden entries left out, separators only
-    /// between shown rows, a header before each group of a grouped
-    /// `for_each`, and only the items the filter matches.
+    /// between shown rows, a header before each group, and only the items the filter matches.
     pub fn rows(&self, env: &Env) -> Vec<Row> {
         let rows = self.all_rows(env);
         match self.filter.as_deref().filter(|f| !f.is_empty()) {
@@ -133,50 +130,21 @@ impl ContextMenuState {
             })
             .collect();
         let mut separator = !rows.is_empty();
-        for e in &self.entries {
-            // An entry with `for_each`: one item per element.
-            if let Some(f) = &e.for_each {
-                let elements: Vec<Value> = path::eval(f, env.scope())
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                let mut group: Option<String> = None;
-                for el in elements {
-                    let mut scoped = env.clone();
-                    let el = Rc::new(el);
-                    scoped.item = Some(el.clone());
-                    if e.visible.is_some() && !scoped.condition(&e.visible) {
-                        continue;
-                    }
-                    if let Some(l) = &e.label {
-                        if std::mem::take(&mut separator) {
-                            rows.push(Row::Separator);
-                        }
-                        if let Some(g) = &e.group {
-                            let name = match path::eval(g, scoped.scope()) {
-                                Value::String(s) => s.clone(),
-                                Value::Null => String::new(),
-                                other => other.to_string(),
-                            };
-                            if group.as_ref() != Some(&name) {
-                                if !name.is_empty() {
-                                    rows.push(Row::Header(name.clone()));
-                                }
-                                group = Some(name);
-                            }
-                        }
-                        rows.push(Row::Item {
-                            label: scoped.text(l),
-                            action: e.action.clone().map(MenuCommand::Action),
-                            item: Some(el),
-                            checked: e.checked.is_some() && scoped.condition(&e.checked),
-                            disabled: e.is_disabled(scoped.scope()),
-                        });
-                    }
+        // Heads the first of a run of entries of one group.
+        let mut group: Option<String> = None;
+        let head = |rows: &mut Vec<Row>, group: &mut Option<String>, e: &MenuEntry| {
+            let Some(g) = &e.group else {
+                return;
+            };
+            if group.as_ref() != Some(g) {
+                if !g.is_empty() {
+                    rows.push(Row::Header(g.clone()));
                 }
-                continue;
+                *group = Some(g.clone());
             }
-            if e.visible.is_some() && !env.condition(&e.visible) {
+        };
+        for e in &self.entries {
+            if e.visible == Some(false) {
                 continue;
             }
             if e.separator {
@@ -187,13 +155,14 @@ impl ContextMenuState {
                 rows.push(Row::Separator);
             }
             if let Some(h) = &e.header {
-                rows.push(Row::Header(env.text(h)));
+                rows.push(Row::Header(h.to_owned()));
             } else if let Some(l) = &e.label {
+                head(&mut rows, &mut group, e);
                 rows.push(Row::Item {
-                    label: env.text(l),
+                    label: l.to_owned(),
                     action: e.action.clone().map(MenuCommand::Action),
                     item: self.item.clone(),
-                    checked: e.checked.is_some() && env.condition(&e.checked),
+                    checked: e.checked == Some(true),
                     disabled: e.is_disabled(env.scope()),
                 });
             }

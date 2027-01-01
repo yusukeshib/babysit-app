@@ -1,10 +1,9 @@
 //! What opens over the layout: the focus of shown sheets (the engine's
-//! `$.app.sheets` and the definition's own),
+//! `$.app.sheets` and the UI's own),
 //! and the context menu of a row (the image preview is in `preview`).
 
 use std::rc::Rc;
 
-use babysit_app_core::ui::path::{self, Scope};
 use gpui_kit::*;
 use serde_json::Value;
 
@@ -22,10 +21,8 @@ impl WindowView {
     /// `on_confirm_sheet`). Otherwise the keys go to the window, where the
     /// arrows do nothing and Return confirms the sheet as it opened.
     pub(super) fn focus_shown_sheets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.input_values(cx);
-        let scope = Scope::new(&self.data).with_input(&input);
         let mut shown = Vec::new();
-        shown_sheets(&self.definition.layout, scope, &mut shown);
+        shown_sheets(&self.layout, &mut shown);
         for sheet in &shown {
             if self.shown_sheets.contains(&sheet.id) {
                 continue;
@@ -53,7 +50,7 @@ impl WindowView {
             let value = props
                 .value
                 .as_deref()
-                .map(|v| path::interpolate(v, scope))
+                .map(|v| v.to_owned())
                 .unwrap_or_default();
             state.update(cx, |s, cx| {
                 s.set_value(value, window, cx);
@@ -263,8 +260,8 @@ impl WindowView {
         cx.notify();
     }
 
-    /// Runs the menu item's `command` (`item`: the template item a
-    /// definition's action runs with).
+    /// Runs the menu item's `command` (`item`: the list item a
+    /// node's action runs with).
     pub fn run_menu_command(
         &mut self,
         command: &MenuCommand,

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
-use super::{Deck, Fake, builtin, wait_for};
+use super::{Deck, Fake, wait_for};
 use crate::control::protocol::{Call, SchemaKind};
 use crate::control::{Bound, Client, Hooks, bind_or_connect};
 use crate::engine::{Actor, Event, Method, patch};
@@ -316,20 +316,12 @@ fn hello_actions_state_and_schemas() {
     )
     .unwrap();
     assert!(data["properties"]["sessions"].is_object(), "{data:#}");
-    let ui = call(
-        &mut c,
-        Call::Schema {
-            which: SchemaKind::Ui,
-        },
-    )
-    .unwrap();
-    assert!(ui["x-actions"].is_object());
     // A line that is no request.
     assert!(
         call(
             &mut c,
             Call::Schema {
-                which: SchemaKind::Ui
+                which: SchemaKind::Data
             }
         )
         .is_ok()
@@ -440,7 +432,10 @@ fn each_client_gets_its_own_fields() {
     let fake = Fake::new();
     let deck = Deck::new(&fake);
     deck.show_all();
-    let window = builtin().uses;
+    let window = crate::ui::DataUses {
+        session_raw: false,
+        ..crate::ui::DataUses::ALL
+    };
     futures::executor::block_on(deck.h.call(Method::Uses(window))).unwrap();
     let mut win_rx = deck.h.subscribe();
     let other = deck.h.client();

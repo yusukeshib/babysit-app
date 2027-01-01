@@ -87,7 +87,8 @@ pub(super) struct Holding {
 
 /// The fields of `$` that speak of one session: a read naming a session
 /// builds them for its connection.
-pub(super) const SESSION_KEYS: [&str; 5] = ["session", "current", "actions", "log", "screen"];
+pub(super) const SESSION_KEYS: [&str; 6] =
+    ["session", "current", "children", "actions", "log", "screen"];
 
 impl Engine {
     /// The shown session's connection.
@@ -96,6 +97,7 @@ impl Engine {
     }
 
     /// The shown session's connection.
+    #[cfg(test)]
     pub(super) fn shown_conn_mut(&mut self) -> Option<&mut OpenSession> {
         self.conns.get_mut(self.shown.as_ref()?)
     }
@@ -110,6 +112,21 @@ impl Engine {
         self.shown
             .as_ref()
             .is_some_and(|s| s.host == host && s.id == id)
+    }
+
+    /// The connection a view of `session` speaks of: the shown one without
+    /// a session.
+    pub(super) fn viewed_conn(&self, session: Option<&SessionRef>) -> Option<&OpenSession> {
+        match session {
+            Some(s) => self.conn(s),
+            None => self.shown_conn(),
+        }
+    }
+
+    /// Whether a client displays `session`: it is the shown one, or a
+    /// subscription names it (a window beside the shown session).
+    pub(super) fn is_displayed(&self, session: &SessionRef) -> bool {
+        self.is_shown(session) || self.publishing.names(session)
     }
 
     /// Whether the engine has a connection to `session`.
@@ -372,15 +389,7 @@ impl Engine {
     /// session ([`SESSION_KEYS`]) built for `session`'s connection (the
     /// shown one's without it).
     pub(super) fn data_for(&self, uses: DataUses, session: Option<&SessionRef>) -> Value {
-        let mut data = self.data_with(uses);
-        let Some(session) = session.filter(|s| !self.is_shown(s)) else {
-            return data;
-        };
-        let open = self.conn(session);
-        for k in SESSION_KEYS {
-            data[k] = self.session_key_value(k, open, uses);
-        }
-        data
+        self.data_of(uses, self.viewed_conn(session))
     }
 
     /// A subscription names `session` (`up`), or ended (`!up`): its
@@ -394,6 +403,8 @@ impl Engine {
             }
             o.used = Instant::now();
         }
+        // Its Screen view is polled while a client displays it.
+        self.sync_screen_poller();
     }
 
     /// Drops `session`'s background connection, doing what leaving a

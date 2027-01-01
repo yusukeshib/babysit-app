@@ -1,12 +1,12 @@
 //! The window: a client of the engine. It holds view state only (the
-//! definition, input and select states, list states, expanded blocks,
+//! layout, input and select states, list states, expanded blocks,
 //! resized containers, focus, the new-session and rename sheets, the
 //! appearance, the history of sessions shown), keeps a local copy of the engine's data model `$` and its
 //! [`SessionHeader`] from its events, and sends it resolved actions.
 //!
 //! The boundary: the window writes only `$.view` (and `$.input`, which is
 //! never stored in `$`), keys the engine never builds; it reads the engine
-//! only through the definition's bindings and the typed header, never by
+//! only through the UI's bindings and the typed header, never by
 //! fixed paths into `$`.
 //!
 //! [`WindowView`] is defined here with what ties it together: following
@@ -16,16 +16,16 @@
 //! - [`lists`]: virtual list states kept in line with `$` (snapshots and
 //!   patch splices, earlier output prepended), collapsibles and
 //!   `on_reach_start`;
-//! - [`widgets`]: textarea and select states for the definition's nodes,
+//! - [`widgets`]: textarea and select states for the UI's nodes,
 //!   their values (`$.input`) and their `submit` / `change` actions;
-//! - [`actions`]: running the definition's actions (resolving them, sending
+//! - [`actions`]: running the UI's actions (resolving them, sending
 //!   engine actions, carrying out window-only ones) and handling the
 //!   answers;
 //! - [`overlays`]: the new-session and rename sheets and the context menu;
 //! - [`downloads`]: downloading images and files (context menu, drags out
 //!   of the window);
 //! - [`preview`]: the image preview sheet, its zoom and pan;
-//! - [`keys`]: the app's key bindings and menus, and the keys a definition
+//! - [`keys`]: the app's key bindings and menus, and the keys a plugin
 //!   binds;
 //! - [`focus`]: keeping keyboard focus on the composer;
 //! - [`editing`]: readline keys and dropped files in text fields;
@@ -34,7 +34,7 @@
 //!   the window's own, the update's, their order and timers;
 //! - [`stack`]: a compact window's stack navigation (a session opened
 //!   from within the one shown slides in, Back slides it out);
-//! - [`layout`]: queries over the definition's layout (its widgets, what is
+//! - [`layout`]: queries over the UI's layout (its widgets, what is
 //!   shown, sheets).
 
 mod actions;
@@ -43,9 +43,10 @@ mod drawer;
 mod editing;
 mod focus;
 mod keys;
-mod layout;
+pub(crate) mod layout;
 mod lists;
 mod overlays;
+mod panes;
 mod preview;
 mod stack;
 mod toasts;
@@ -61,7 +62,9 @@ use babysit_app_core::engine::{
 };
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{AppSettings, UiData, ViewData, ViewNotice};
-use babysit_app_core::ui::{ActionProp, ActionSpec, Definition, Issue, Resizable};
+use babysit_app_core::ui::script;
+use babysit_app_core::ui::script::Problem;
+use babysit_app_core::ui::{ActionProp, ActionSpec, DataUses, Node, Resizable, ResizeEdge};
 use futures::StreamExt as _;
 use gpui_kit::component::input::{Enter, TextareaState};
 use gpui_kit::*;
@@ -78,7 +81,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use keys::{
     FocusNext, FocusPrevious, HideApp, HideOtherApps, MenuConfirm, MenuDown, MenuUp, Minimize,
     NewSessionSheet, OpenSettings, RestartToUpdate, ShowAllApps, ToggleFullScreen, Zoom,
-    bind_definition_keys,
+    bind_layout_keys,
 };
 use lists::ListEntry;
 use preview::Preview;
@@ -90,13 +93,16 @@ pub use downloads::Download;
 #[cfg_attr(not(target_os = "ios"), allow(unused_imports))]
 pub(crate) use drawer::ListSwipe;
 pub use keys::{CheckForUpdates, Quit, bind_keys, set_menus};
+pub use layout::empty_window;
 use widgets::ItemInput;
 pub use widgets::OptionSelect;
 
-/// The view that fills the window: renders the definition against `$`.
+/// The view that fills the window: renders the UI against `$`.
 pub struct WindowView {
-    definition: Rc<Definition>,
-    ui_errors: Vec<Issue>,
+    /// What the window shows: `App`, drawn again when what it read changes
+    /// (see `refresh_layout`).
+    layout: Rc<Node>,
+    ui_errors: Vec<Problem>,
     /// `None` in `ui render`: data is set directly.
     engine: Option<EngineHandle>,
     window_handle: AnyWindowHandle,
@@ -126,7 +132,7 @@ pub struct WindowView {
     /// Counts subscriptions to the engine's events (see `follow_events`).
     events_generation: u64,
     inputs: Rc<HashMap<String, Entity<TextareaState>>>,
-    /// The text fields of textareas inside templates, one per list item,
+    /// The text fields of textareas in list items, one per list item,
     /// by element id.
     item_inputs: HashMap<String, ItemInput>,
     selects: Rc<HashMap<String, Entity<OptionSelect>>>,
@@ -172,6 +178,8 @@ pub struct WindowView {
     /// [`NARROW_WIDTH`] on any device (`$.view.narrow`), measured as it
     /// is drawn.
     narrow: bool,
+    /// Its width (`$.view.width`).
+    main_width: Option<f32>,
     /// In a compact window, the session list drawer over the session
     /// (`show_list`, Back or the leading edge swipe without a parent opens it; opening a session
     /// or a swipe to the left on it closes it).
@@ -230,6 +238,15 @@ pub struct WindowView {
     /// socket's `view` or `screenshot` (see [`crate::inspect`]).
     recording: Option<Rc<crate::inspect::Recorder>>,
     _events: Option<Task<()>>,
+    /// Set in the view of a `session_view` node: the session it shows
+    /// and what it draws (see [`panes`]).
+    pane: Option<panes::Pane>,
+    /// The views of the layout's `session_view` nodes, by node id.
+    panes: Rc<HashMap<String, Entity<WindowView>>>,
+    /// What the plugins last said of the sessions of the list.
+    list_rules: Option<babysit_app_core::sessions::ListRules>,
+    /// Runs the timers of `ui.every`.
+    script_timers: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -242,7 +259,7 @@ const NARROW_WIDTH: f32 = 600.;
 /// How long the window's bounds stay unchanged before they are saved.
 const SAVE_BOUNDS_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// A drag on the right edge of a `resizable` container.
+/// A drag on the edge of a `resizable` container.
 struct Resize {
     /// Its node id.
     id: String,
@@ -256,12 +273,18 @@ struct Resize {
 
 impl WindowView {
     /// A window on `engine`.
-    pub fn new(
-        definition: Definition,
+    pub fn new(engine: Option<EngineHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(engine, None, window, cx)
+    }
+
+    /// The window's view, or that of a `session_view` node (`pane`).
+    fn build(
         engine: Option<EngineHandle>,
+        pane: Option<panes::Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let in_pane = pane.is_some();
         // Read here, once, so the first frame has the right accent; later
         // reads are off the UI thread (see `refresh_accent`).
         let accent = Accent::from_system();
@@ -282,7 +305,7 @@ impl WindowView {
             cx.notify();
         });
         let mut view = Self {
-            definition: Rc::new(definition),
+            layout: layout::empty_window(),
             ui_errors: Vec::new(),
             engine: engine.clone(),
             window_handle: window.window_handle(),
@@ -308,7 +331,7 @@ impl WindowView {
             widget_subscriptions: HashMap::new(),
             lists: HashMap::new(),
             expanded: Rc::new(HashMap::new()),
-            focus_pending: true,
+            focus_pending: !in_pane,
             drafts: HashMap::new(),
             keyless_sheet_shown: false,
             title: String::new(),
@@ -319,6 +342,7 @@ impl WindowView {
             touch: cfg!(target_os = "ios"),
             compact: false,
             narrow: false,
+            main_width: None,
             drawer: Drawer::default(),
             stack: Stack::default(),
             shown_sheets: Vec::new(),
@@ -346,8 +370,18 @@ impl WindowView {
             focus_handle: cx.focus_handle(),
             recording: None,
             _events: None,
+            script_timers: None,
+            list_rules: None,
+            pane,
+            panes: Rc::default(),
             _subscriptions: vec![appearance, activation],
         };
+        if in_pane {
+            // Its data comes once its session is connected.
+            view.compose();
+            view.refresh_layout(window, cx);
+            return view;
+        }
         // Bounds a move left unsaved are written when the app quits or the
         // window closes (which drops the view). Quitting also has the
         // engine write its store now (GPUI waits a moment for it); a
@@ -365,12 +399,13 @@ impl WindowView {
             }
         })
         .detach();
+        view.start_script_timers(window, cx);
         cx.on_release(|v: &mut Self, _| v.flush_window_state())
             .detach();
-        bind_definition_keys(&view.definition, cx);
+        bind_layout_keys(&view.layout, cx);
         if let Some(engine) = engine {
             // Before subscribing: the snapshot has only the fields in use.
-            engine.set_uses(view.definition.uses);
+            engine.set_uses(DataUses::ALL);
             let mut rx = engine.subscribe();
             // The snapshot comes at once. Data first: textareas take their
             // initial `value` from it.
@@ -387,9 +422,11 @@ impl WindowView {
             view.follow_events(rx, window, cx);
         }
         view.compose();
+        view.refresh_layout(window, cx);
+        // Also when it is the same as without data.
         view.sync_widgets(window, cx);
         view.sync_all_lists();
-        view.sync_item_inputs(window, cx);
+        view.sync_item_inputs();
         view
     }
 
@@ -458,7 +495,7 @@ impl WindowView {
     /// engine's).
     fn resubscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(engine) = &self.engine else { return };
-        let rx = engine.subscribe();
+        let rx = engine.subscribe_to(self.pane.as_ref().map(|p| p.session.clone()));
         // Replaces (and so ends) the task that follows the old stream.
         self.follow_events(rx, window, cx);
     }
@@ -485,36 +522,39 @@ impl WindowView {
     ) {
         self.set_engine_data(0, data, header);
         self.compose();
+        self.refresh_layout(window, cx);
         self.sync_all_lists();
-        self.sync_item_inputs(window, cx);
+        self.sync_item_inputs();
         cx.notify();
     }
 
-    /// Replaces the definition (hot reload). Widget state is kept by node id.
-    pub fn set_definition(
+    /// Draws with the plugins installed now ([`script::install`]). Widget
+    /// state is kept by node id.
+    pub fn plugins_changed(
         &mut self,
-        definition: Definition,
-        errors: Vec<Issue>,
+        errors: Vec<Problem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(engine) = &self.engine
-            && definition.uses != self.definition.uses
-        {
-            engine.set_uses(definition.uses);
-        }
-        set_menus(&definition, cx);
-        self.definition = Rc::new(definition);
         self.ui_errors = errors;
+        // The plugins' colors.
+        style::apply_appearance(self.accent, window, cx);
         self.compose();
-        self.sync_widgets(window, cx);
+        self.refresh_layout(window, cx);
+        for pane in self.panes.values() {
+            pane.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx));
+        }
+        if self.pane.is_none() {
+            set_menus(&self.layout, cx);
+            self.start_script_timers(window, cx);
+        }
         self.sync_all_lists();
-        self.sync_item_inputs(window, cx);
+        self.sync_item_inputs();
         cx.notify();
     }
 
-    /// Keeps the last good definition and shows the errors.
-    pub fn set_ui_errors(&mut self, errors: Vec<Issue>, cx: &mut Context<Self>) {
+    /// Shows what is wrong with the plugins now.
+    pub fn set_ui_errors(&mut self, errors: Vec<Problem>, cx: &mut Context<Self>) {
         self.ui_errors = errors;
         self.compose();
         cx.notify();
@@ -562,7 +602,6 @@ impl WindowView {
     fn apply_events(&mut self, events: Vec<Event>, window: &mut Window, cx: &mut Context<Self>) {
         let session_before = self.current_session();
         let app_before = self.header.app.clone();
-        let (prepended_before, log_view_before) = (self.header.prepended, self.header.log_view);
         // A push or pop to the session these events show slides from the
         // page shown now: keep what it shows.
         let coming = events.last().and_then(|e| {
@@ -589,7 +628,7 @@ impl WindowView {
                     ..
                 } => {
                     self.header = header;
-                    let data = Rc::make_mut(&mut self.data);
+                    let data = self.data_mut();
                     for op in &patch_ops {
                         if let Err(e) = patch::apply(data, op) {
                             eprintln!("babysit-app: bad patch: {e}; subscribing again");
@@ -617,20 +656,13 @@ impl WindowView {
             // A session opened from the list slides in over it.
             self.session_shown(cx);
             self.expanded = Rc::new(HashMap::new());
-            self.focus_pending = true;
+            self.focus_pending = self.pane.is_none();
             self.swap_draft(session_before.as_ref(), session.as_ref(), window, cx);
         }
-        // Earlier output prepended: keep showing what was shown (counted
-        // for the same list: the view did not switch between a process's
-        // Log view and anything else).
-        let added = if session == session_before && self.header.log_view == log_view_before {
-            self.header.prepended - prepended_before
-        } else {
-            0
-        };
         self.compose();
-        self.sync_lists(&ops, full, added, session != session_before);
-        self.sync_item_inputs(window, cx);
+        self.refresh_layout(window, cx);
+        self.sync_lists(&ops, full, session != session_before);
+        self.sync_item_inputs();
         if diverged {
             self.resubscribe(window, cx);
         }
@@ -638,7 +670,12 @@ impl WindowView {
             self.reapply_at = None;
             self.reapply_widget_values(window, cx);
         }
-        self.app_changed(&app_before, window, cx);
+        if self.pane.is_none() {
+            self.app_changed(&app_before, window, cx);
+            self.tick_script(window, cx);
+        } else if self.header.app.settings != app_before.settings {
+            self.remeasure_lists();
+        }
         cx.notify();
     }
 
@@ -657,9 +694,7 @@ impl WindowView {
                 Some(_) => self.focus_shown_sheets(window, cx),
             }
         }
-        if app.update != before.update || app.update_check != before.update_check {
-            self.update_changed(cx);
-        }
+        self.update_changed(cx);
     }
 
     /// A sheet opened (again), the engine's answer of `rev` says: once the
@@ -679,21 +714,32 @@ impl WindowView {
     }
 
     /// Puts the window's keys into the data: `$.view` (its sheets, toasts,
-    /// update, definition status and navigation). Nothing else of `$` is
+    /// update, plugin status and navigation). Nothing else of `$` is
     /// written. Toasts pushed out of the stack are closed here (an engine
     /// notice is dismissed at the next render, see [`Self::settle_toasts`]).
     fn compose(&mut self) {
+        let in_pane = self.pane.is_some();
         let app = &self.header.app;
         let extra: Vec<_> = app
             .update
             .iter()
-            .filter(|u| u.shows_toast())
+            .filter(|u| !in_pane && u.shows_toast())
             .map(|u| u.toast_data())
-            .chain(app.update_check.iter().map(|c| c.toast()))
+            .chain(
+                app.update_check
+                    .iter()
+                    .filter(|_| !in_pane)
+                    .map(|c| c.toast()),
+            )
             .collect();
         let arranged = self
             .toasts
-            .arrange(&self.header.notices, extra, self.clock.now());
+            // Those of the engine are the window's to show.
+            .arrange(
+                if in_pane { &[] } else { &self.header.notices },
+                extra,
+                self.clock.now(),
+            );
         for source in arranged.dropped {
             match source {
                 Source::Engine(id) => self.dropped_notices.push(id),
@@ -709,11 +755,58 @@ impl WindowView {
             touch: self.touch,
             compact: self.compact,
             narrow: self.narrow,
+            width: self.main_width,
             // A compact window shows the list only in its drawer.
             hide_list: self.compact,
         };
-        Rc::make_mut(&mut self.data)["view"] =
-            serde_json::to_value(view).expect("`$.view` serializes");
+        self.data_mut()["view"] = serde_json::to_value(view).expect("`$.view` serializes");
+    }
+
+    /// The data, to change in place: the script's hold on it would make
+    /// this a copy of all of it.
+    fn data_mut(&mut self) -> &mut Value {
+        script::current().release_data();
+        Rc::make_mut(&mut self.data)
+    }
+
+    /// Tells the engine what the plugins say of the sessions of the list,
+    /// when that changed.
+    fn judge_sessions(&mut self) {
+        let Some(engine) = self.engine.as_ref().filter(|_| self.pane.is_none()) else {
+            return;
+        };
+        let rules = script::current().judge(&self.data);
+        if rules != self.list_rules {
+            self.list_rules.clone_from(&rules);
+            drop(engine.action(babysit_app_core::engine::Action::SetListRules { rules }));
+        }
+    }
+
+    /// Draws `App` with the data and the text fields as they are; when it
+    /// changed, makes the states its new nodes need. A new field's value
+    /// can change it again.
+    fn refresh_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = std::time::Instant::now();
+        self.draw_layout(window, cx);
+        crate::interpret::time("layout", start.elapsed());
+    }
+
+    fn draw_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.judge_sessions();
+        for _ in 0..3 {
+            let input = Rc::new(self.input_values(cx));
+            let (component, key, props) = self.root();
+            match layout::draw_component(&component, &key, &props, &self.data, &input) {
+                Some(drawn) if !Rc::ptr_eq(&drawn, &self.layout) && drawn != self.layout => {
+                    self.layout = drawn
+                }
+                _ => return,
+            }
+            bind_layout_keys(&self.layout, cx);
+            self.sync_widgets(window, cx);
+            self.sync_selects(window, cx);
+            self.sync_panes(window, cx);
+        }
     }
 
     /// After a change of the toasts: dismisses the engine notices pushed
@@ -923,19 +1016,20 @@ impl WindowView {
         }
     }
 
-    /// The pointer went down at `x` on the right edge of the resizable
-    /// container `id`, which is `width` wide.
     /// The session column was drawn `width` wide: `$.view.narrow`
     /// follows it, redrawing when it changes.
     pub fn measure_main(&mut self, width: f32, cx: &mut Context<Self>) {
-        let narrow = width < NARROW_WIDTH;
-        if narrow != self.narrow {
-            self.narrow = narrow;
+        let width = width.round();
+        if self.main_width != Some(width) {
+            self.main_width = Some(width);
+            self.narrow = width < NARROW_WIDTH;
             self.compose();
             cx.notify();
         }
     }
 
+    /// The pointer went down at `x` on the edge of the resizable container
+    /// `id`, which is `width` wide.
     pub fn press_resize_edge(&mut self, id: String, x: Pixels, width: f32) {
         self.resizing = Some(Resize {
             id,
@@ -958,7 +1052,12 @@ impl WindowView {
         let Some(r) = self.resizing.as_mut().filter(|r| r.id == id) else {
             return;
         };
-        let width = limits.clamp(r.start + f32::from(x - r.down_x), window_width);
+        let moved = f32::from(x - r.down_x);
+        let wider = match limits.edge {
+            ResizeEdge::Left => -moved,
+            ResizeEdge::Right => moved,
+        };
+        let width = limits.clamp(r.start + wider, window_width);
         if self.widths.get(id) != Some(&width) {
             r.changed = true;
             Rc::make_mut(&mut self.widths).insert(id.to_owned(), width);
@@ -1078,12 +1177,7 @@ impl WindowView {
         rec: &crate::inspect::Recorder,
         cx: &App,
     ) -> Vec<(&'static str, Value)> {
-        crate::inspect::extras(
-            rec,
-            &self.env(cx),
-            &self.definition.shortcuts,
-            self.context_menu.as_ref(),
-        )
+        crate::inspect::extras(rec, &self.env(cx), self.context_menu.as_ref())
     }
 
     fn env(&self, cx: &App) -> Env {
@@ -1091,12 +1185,13 @@ impl WindowView {
             data: self.data.clone(),
             input: Rc::new(self.input_values(cx)),
             item: None,
+            scope: self.scope().to_owned().into(),
+            panes: self.panes.clone(),
             prefix: SharedString::default(),
             view: None,
             inputs: self.inputs.clone(),
             item_inputs: self.item_input_states(),
             selects: self.selects.clone(),
-            templates: Rc::new(self.definition.templates.clone()),
             lists: Rc::new(
                 self.lists
                     .iter()
@@ -1129,71 +1224,11 @@ impl WindowView {
     }
 }
 
-impl Render for WindowView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.tick_preview(window, cx);
-        self.settle_toasts(cx);
-        self.sync_selects(window, cx);
-        self.focus_shown_sheets(window, cx);
-        self.keep_composer_focus(window, cx);
-        #[cfg(target_os = "ios")]
-        self.hold_lists();
-        let title = match self.current_session() {
-            Some(s) => format!("Babysit — {} on {}", s.id, s.host),
-            None => "Babysit".to_owned(),
-        };
-        if title != self.title {
-            window.set_window_title(&title);
-            self.title = title;
-        }
-        let compact = self.touch && window.viewport_size().width < px(COMPACT_WIDTH);
-        if compact != self.compact {
-            self.compact = compact;
-            self.compose();
-        }
-        let mut env = self.env(cx);
-        env.view = Some(cx.entity().downgrade());
-        env.window_active = window.is_window_active();
-        if self.touch {
-            env.sheet_selectable = !self.menu_or_preview_shown();
-            env.selectable = !self.modal_shown(cx) && !self.drawer_shown();
-        }
-        env.window_width = f32::from(window.viewport_size().width);
-        let p = Palette::global(cx);
-        // Clear of the status bar, the notch, the home indicator and the
-        // keyboard (none on the Mac).
-        let insets = window.insets();
-        let bottom = insets.safe_area.bottom.max(insets.ime.bottom);
-        #[cfg(target_os = "ios")]
-        let bottom = crate::ios_text_selection::steady_bottom(bottom, window);
-        env.safe_area = Edges {
-            top: insets.safe_area.top,
-            bottom,
-            left: insets.safe_area.left,
-            right: insets.safe_area.right,
-        };
-        // The pages and the list leave the toasts out: drawn once over
-        // them all, they stay put while a page slides.
-        let page_env = Env {
-            in_page: true,
-            ..env.clone()
-        };
-        let weak = cx.entity().downgrade();
-        // On a touch screen the padding above and below takes the color of
-        // the page shown (the Mac keeps its translucent window).
-        let band = self.touch.then(|| {
-            if self.data["view"]["hide_list"] == true {
-                p.content
-            } else {
-                p.sidebar
-            }
-        });
+impl WindowView {
+    /// The element of a view, with the keys and the mouse it takes.
+    fn handlers(&self, cx: &mut Context<Self>) -> Div {
         div()
             .size_full()
-            // The leading edge swipe (see `back_gesture`).
-            .on_back_gesture(move |e, _, cx| {
-                let _ = weak.update(cx, |v, cx| v.back_gesture(e.phase, e.progress, cx));
-            })
             .flex()
             .flex_col()
             .track_focus(&self.focus_handle)
@@ -1204,47 +1239,8 @@ impl Render for WindowView {
             })
             .on_action(cx.listener(Self::on_dismiss))
             .on_action(cx.listener(Self::on_confirm_sheet))
-            .on_action(cx.listener(Self::on_definition_key))
-            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
-            .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
-            .on_action(|_: &HideApp, _, cx| cx.hide())
-            .on_action(|_: &HideOtherApps, _, cx| cx.hide_other_apps())
-            .on_action(|_: &ShowAllApps, _, cx| cx.unhide_other_apps())
-            .on_action(cx.listener(|v, _: &NewSessionSheet, window, cx| {
-                // As a definition's key: nothing while a sheet is shown.
-                if v.modal_shown(cx) {
-                    return;
-                }
-                let action = ActionProp::Valid(ActionSpec::BeginNewSession { host: None });
-                v.run_action(&action, None, None, window, cx);
-            }))
-            // The app menu's update items are enabled only while these
-            // are handled (macOS asks GPUI whether an action is available).
-            .when(self.can_apply_update(), |d| {
-                d.on_action(cx.listener(|v, _: &RestartToUpdate, _, cx| {
-                    v.send_action(EngineAction::ApplyUpdate, actions::Then::Nothing, cx)
-                }))
-            })
-            .when(self.can_check_for_updates(), |d| {
-                d.on_action(cx.listener(|v, _: &CheckForUpdates, _, cx| {
-                    v.send_action(EngineAction::CheckForUpdates, actions::Then::Nothing, cx)
-                }))
-            })
-            .on_action(cx.listener(|v, _: &OpenSettings, window, cx| {
-                // Nothing while another sheet is shown (as a definition's
-                // key).
-                if v.modal_shown(cx) && v.header.app.sheet.as_deref() != Some("settings") {
-                    return;
-                }
-                let action = ActionProp::Valid(ActionSpec::ShowSettings {});
-                v.run_action(&action, None, None, window, cx);
-            }))
-            .on_action(cx.listener(Self::on_text_bigger))
-            .on_action(cx.listener(Self::on_text_smaller))
-            .on_action(cx.listener(Self::on_text_normal))
+            .on_action(cx.listener(Self::on_bound_key))
+            .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_kill_to_end))
             .on_action(cx.listener(Self::on_kill_to_start))
             .on_action(cx.listener(Self::on_kill_word))
@@ -1276,6 +1272,154 @@ impl Render for WindowView {
             // the press as `PressEnter`); taken here, so the key is not
             // inserted as text as well.
             .on_action(|_: &Enter, _, _| {})
+    }
+
+    /// The preview and the menu of a view, over the window.
+    fn overlays(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let preview = self
+            .preview
+            .as_ref()
+            .map(|p| self.render_preview(p, window, cx).into_any_element());
+        let menu = self.context_menu.as_ref().map(|m| {
+            let env = self.shown_env(window, cx);
+            menu::render(m, &env, window.viewport_size(), cx)
+        });
+        preview.into_iter().chain(menu).collect()
+    }
+
+    /// [`Self::env`] of the view as it is drawn now.
+    fn shown_env(&self, window: &Window, cx: &mut Context<Self>) -> Env {
+        let mut env = self.env(cx);
+        env.view = Some(cx.entity().downgrade());
+        env.window_active = window.is_window_active();
+        env.window_width = f32::from(window.viewport_size().width);
+        env
+    }
+
+    /// The view of a `session_view` node.
+    fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.refresh_layout(window, cx);
+        self.fill_new_lists();
+        self.sync_selects(window, cx);
+        self.focus_shown_sheets(window, cx);
+        self.keep_composer_focus(window, cx);
+        let env = self.shown_env(window, cx);
+        self.handlers(cx).child(render_node(&self.layout, &env, cx))
+    }
+}
+
+impl Render for WindowView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tick_preview(window, cx);
+        if self.pane.is_some() {
+            return self.render_pane(window, cx).into_any_element();
+        }
+        self.settle_toasts(cx);
+        let compact = self.touch && window.viewport_size().width < px(COMPACT_WIDTH);
+        if compact != self.compact {
+            self.compact = compact;
+            self.compose();
+        }
+        self.refresh_layout(window, cx);
+        self.fill_new_lists();
+        self.sync_selects(window, cx);
+        self.focus_shown_sheets(window, cx);
+        self.keep_composer_focus(window, cx);
+        self.cover_panes(cx);
+        #[cfg(target_os = "ios")]
+        self.hold_lists();
+        let title = match self.current_session() {
+            Some(s) => format!("Babysit — {} on {}", s.id, s.host),
+            None => "Babysit".to_owned(),
+        };
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        let mut env = self.env(cx);
+        env.view = Some(cx.entity().downgrade());
+        env.window_active = window.is_window_active();
+        if self.touch {
+            env.sheet_selectable = !self.menu_or_preview_shown();
+            env.selectable = !self.modal_shown(cx) && !self.drawer_shown();
+        }
+        env.window_width = f32::from(window.viewport_size().width);
+        let p = *Palette::global(cx);
+        // Clear of the status bar, the notch, the home indicator and the
+        // keyboard (none on the Mac).
+        let insets = window.insets();
+        let bottom = insets.safe_area.bottom.max(insets.ime.bottom);
+        #[cfg(target_os = "ios")]
+        let bottom = crate::ios_text_selection::steady_bottom(bottom, window);
+        env.safe_area = Edges {
+            top: insets.safe_area.top,
+            bottom,
+            left: insets.safe_area.left,
+            right: insets.safe_area.right,
+        };
+        // The pages and the list leave the toasts out: drawn once over
+        // them all, they stay put while a page slides.
+        let page_env = Env {
+            in_page: true,
+            ..env.clone()
+        };
+        let weak = cx.entity().downgrade();
+        // On a touch screen the padding above and below takes the color of
+        // the page shown (the Mac keeps its translucent window).
+        let band = self.touch.then(|| {
+            if self.data["view"]["hide_list"] == true {
+                p.content
+            } else {
+                p.sidebar
+            }
+        });
+        self.handlers(cx)
+            // The leading edge swipe (see `back_gesture`).
+            .on_back_gesture(move |e, _, cx| {
+                let _ = weak.update(cx, |v, cx| v.back_gesture(e.phase, e.progress, cx));
+            })
+            .flex()
+            .flex_col()
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .on_action(|_: &HideApp, _, cx| cx.hide())
+            .on_action(|_: &HideOtherApps, _, cx| cx.hide_other_apps())
+            .on_action(|_: &ShowAllApps, _, cx| cx.unhide_other_apps())
+            .on_action(cx.listener(|v, _: &NewSessionSheet, window, cx| {
+                // As a plugin's key: nothing while a sheet is shown.
+                if v.modal_shown(cx) {
+                    return;
+                }
+                let action = ActionProp::Valid(ActionSpec::BeginNewSession { host: None });
+                v.run_action(&action, None, None, window, cx);
+            }))
+            // The app menu's update items are enabled only while these
+            // are handled (macOS asks GPUI whether an action is available).
+            .when(self.can_apply_update(), |d| {
+                d.on_action(cx.listener(|v, _: &RestartToUpdate, _, cx| {
+                    v.send_action(EngineAction::ApplyUpdate, actions::Then::Nothing, cx)
+                }))
+            })
+            .when(self.can_check_for_updates(), |d| {
+                d.on_action(cx.listener(|v, _: &CheckForUpdates, _, cx| {
+                    v.send_action(EngineAction::CheckForUpdates, actions::Then::Nothing, cx)
+                }))
+            })
+            .on_action(cx.listener(|v, _: &OpenSettings, window, cx| {
+                // Nothing while another sheet is shown (as a plugin's
+                // key).
+                if v.modal_shown(cx) && v.header.app.sheet.as_deref() != Some("settings") {
+                    return;
+                }
+                let action = ActionProp::Valid(ActionSpec::ShowSettings {});
+                v.run_action(&action, None, None, window, cx);
+            }))
+            .on_action(cx.listener(Self::on_text_bigger))
+            .on_action(cx.listener(Self::on_text_smaller))
+            .on_action(cx.listener(Self::on_text_normal))
             .font_family(ui_font())
             .text_size(px(style::base_text_size(env.scale)))
             .text_color(p.label)
@@ -1283,7 +1427,7 @@ impl Render for WindowView {
             // page slides over it, and over it while it rests shown.
             .children(self.render_drawer(&page_env, bottom, window, cx))
             .child({
-                let page = render_node(&self.definition.layout, &page_env, cx);
+                let page = render_node(&self.layout, &page_env, cx);
                 let page = self.render_page(page, &page_env, window, cx);
                 self.render_page_layer(page, band, bottom, window, cx)
             })
@@ -1291,7 +1435,7 @@ impl Render for WindowView {
             // Over the pages and the list (drawn after the resting list,
             // at its priority), under sheets (priority 1) and menus (2).
             .children(
-                crate::interpret::find_toast_stack(&self.definition.layout).map(|stack| {
+                crate::interpret::find_toast_stack(&self.layout).map(|stack| {
                     deferred(
                         div()
                             .absolute()
@@ -1310,16 +1454,8 @@ impl Render for WindowView {
                     )
                 }),
             )
-            .children(
-                self.preview
-                    .as_ref()
-                    .map(|preview| self.render_preview(preview, window, cx)),
-            )
-            .children(
-                self.context_menu
-                    .as_ref()
-                    .map(|m| menu::render(m, &env, window.viewport_size(), cx)),
-            )
+            .children(self.overlays(window, cx))
+            .children(self.pane_overlays(window, cx))
             .children(self.native_text_selection(cx))
             // The resize cursor stays while an edge is dragged, wherever the
             // pointer is.
@@ -1330,6 +1466,7 @@ impl Render for WindowView {
                 )
                 .absolute()
             }))
+            .into_any_element()
     }
 }
 

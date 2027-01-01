@@ -8,7 +8,7 @@
 //! Actions, events and patch ops have a JSON form (actions are tagged by
 //! `name`, events by `event`, ops by `op`).
 //!
-//! Actions are resolved: every binding of a UI definition (`$.input`,
+//! Actions are resolved: every binding of a plugin (`$.input`,
 //! `item`) was evaluated by the client that owns it.
 
 use std::collections::BTreeSet;
@@ -22,7 +22,7 @@ use super::View;
 use crate::agent::Answer;
 use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
-use crate::sessions::{Direction, GroupBy, SessionGroup, SortBy};
+use crate::sessions::{Direction, GroupBy, ListRules, SortBy};
 use crate::transport::SessionRef;
 use crate::ui::DataUses;
 
@@ -77,7 +77,7 @@ pub enum Method {
     /// Run an action. The result is `{"rev": n}`: the revision whose patch
     /// (or snapshot) shows the action's effect.
     Action(Action),
-    /// The optional fields of the data model the client's definition reads
+    /// The optional fields of the data model the client wants
     /// (see [`DataUses`]): the client's subscriptions (those of its
     /// [`super::EngineHandle`] and its clones) leave the others out from
     /// then on; other clients keep theirs. Until a client says, every
@@ -88,7 +88,7 @@ pub enum Method {
     Report(super::Report),
 }
 
-/// A resolved action. A UI definition's actions
+/// A resolved action. A plugin's actions
 /// ([`crate::ui::action::ActionSpec`]) resolve to these (or to window-only
 /// ones).
 ///
@@ -160,7 +160,7 @@ pub enum Action {
     /// network does) or [`Action::Flush`] (which the app going away does)
     /// in between, at least [`super::CONFIRM_DELAY`] after the first (an earlier one is the second
     /// click of a double-click and is ignored). The first call sets
-    /// `$.deck.confirm_stop` (the default definition's confirmation sheet).
+    /// `$.deck.confirm_stop` (the built-in UI's confirmation sheet).
     /// `confirmed`: the caller has asked already (a CLI's `--yes`): the
     /// session is killed at once, as by a confirming call, without a
     /// first one and its delay.
@@ -299,7 +299,13 @@ pub enum Action {
     /// grouped by type). Saved in the state file (`collapsed_groups`),
     /// apart from the hosts' sections.
     ToggleGroup {
-        group: SessionGroup,
+        group: String,
+    },
+    /// What the window's plugins say of the sessions of the list, instead
+    /// of the filter and the order (null: nothing). Not saved. Sent by the
+    /// window.
+    SetListRules {
+        rules: Option<ListRules>,
     },
     /// Keep a collapsible of session `host`/`id`'s page (a layout one
     /// with `remember`, by its node id `key`) open or closed: saved in the
@@ -403,14 +409,14 @@ pub enum Action {
     /// monitor): end every pause before trying again after a failure (see
     /// [`crate::wake`]). Unlike [`Action::Reconnect`], no connection is
     /// dropped: one through the tailnet can outlive the change. Sent by the
-    /// window's platform code, not a definition action.
+    /// window's platform code, not a plugin action.
     NetworkChanged,
     /// Write what the engine keeps between runs (its store: the session
     /// list, the outbox, the dialogs' state) now rather than within a
     /// second: the iOS app sends it when it goes to the background, where
     /// it can be ended without notice, and the Mac app when it quits. The
     /// reply comes once it is written (an error when writing failed).
-    /// Sent by the window's platform code, not a definition action.
+    /// Sent by the window's platform code, not a plugin action.
     Flush,
     /// Remove notice `id` from `$.deck.notices` (its toast was closed, or
     /// its time to show ran out). One that is gone already is no error.
@@ -444,7 +450,7 @@ pub enum Action {
         id: String,
     },
     /// Open the new-session sheet (`$.app.sheets.new_session`), where the
-    /// host is chosen, `host` first. `given`: the definition named `host`
+    /// host is chosen, `host` first. `given`: the UI named `host`
     /// (not the open session's): where the platform says so (the Mac), a
     /// session starts there at once, as [`Action::NewSession`], without
     /// the sheet.
@@ -599,8 +605,8 @@ pub enum Event {
 
 /// What a client needs to know about the open session to act on it,
 /// typed: the client never reads these from `$` by fixed paths, which
-/// belong to its definition. Each but [`Self::listed`] is also in `$`
-/// (named on each field), where a definition shows it.
+/// belong to its UI. Each but [`Self::listed`] is also in `$`
+/// (named on each field), where a plugin shows it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionHeader {
     /// The open session (`$.session.host` and `$.session.id` while
@@ -909,8 +915,12 @@ mod tests {
             (
                 json!({"name": "toggle_group", "group": "subagents"}),
                 Action::ToggleGroup {
-                    group: SessionGroup::Subagents,
+                    group: "subagents".into(),
                 },
+            ),
+            (
+                json!({"name": "set_list_rules", "rules": null}),
+                Action::SetListRules { rules: None },
             ),
             (
                 json!({"name": "rename_host", "host": "ts://h", "label": "Work"}),
@@ -1031,7 +1041,6 @@ mod tests {
             json!({"name": "set_filter", "field": "color", "value": "x"}),
             json!({"name": "set_view", "host": "local", "id": "x", "view": "movie"}),
             json!({"name": "set_group_by", "value": "color"}),
-            json!({"name": "toggle_group", "group": "hosts"}),
         ] {
             assert!(
                 serde_json::from_value::<Action>(bad.clone()).is_err(),
@@ -1086,6 +1095,7 @@ mod tests {
             action(json!({"name": "toggle_host", "host": "local"})),
             action(json!({"name": "set_group_by", "value": "host"})),
             action(json!({"name": "toggle_group", "group": "agents"})),
+            action(json!({"name": "set_list_rules", "rules": {"sessions": [], "groups": []}})),
             action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
             action(json!({"name": "hide_host", "host": "ts://h"})),
             action(json!({"name": "show_host", "host": "ts://h"})),

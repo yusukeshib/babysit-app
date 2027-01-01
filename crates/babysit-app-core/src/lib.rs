@@ -36,7 +36,7 @@
 //!   in-process API ([`engine::protocol`]).
 //! - [`control`]: the control socket, through which other processes act
 //!   on and ask the running app's engine.
-//! - [`ui`]: UI definition model, validation, bindings, templates, schema.
+//! - [`ui`]: the components in Luau, their nodes, data and actions.
 //! - [`diag`]: diagnostic lines about how connections do.
 
 pub mod agent;

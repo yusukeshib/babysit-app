@@ -1,8 +1,11 @@
 # AGENTS.md
 
 Guidance for coding agents working on babysit-app. Build, test and release
-steps are in [docs/development.md](docs/development.md); the UI definition
-format is in [docs/ui-definition.md](docs/ui-definition.md).
+steps are in [docs/development.md](docs/development.md). The UI is written
+in Luau (`crates/babysit-app-core/src/ui/default.luau`) with the API users'
+plugins have: [docs/plugins.md](docs/plugins.md). What it lacks goes in
+that API, never in a way only the built-in UI can use, and wording,
+symbols and layout go in Luau, not in Rust.
 
 ## Transparency above all
 
@@ -22,6 +25,8 @@ messages sent for the model only (`display: false`), extension entries
   rows (`Item::quiet`) are hidden by default behind a Settings choice
   ([docs/design.md](docs/design.md#principles)). Do not widen it: unknown
   records and anything the agent displays always show.
+- This is about the app and its built-in UI. A user's plugin may show and
+  hide what it wants: it is their choice, and nothing marks what is gone.
 
 ## babysit is not pi's
 
@@ -36,29 +41,27 @@ proposing any babysit change for the app.
 ## Seeing what the app shows
 
 An agent cannot capture the screen (`screencapture` has no permission), so
-check the UI with `babysit-app ui render`, which draws a UI definition to a
+check the UI with `babysit-app ui render`, which draws the UI to a
 PNG without a window. Read the PNG to see the result.
 
 ```sh
 B=/Applications/Babysit.app/Contents/MacOS/babysit-app   # the installed release
 mkdir -p ../tmp
-$B ui default > ../tmp/default.json
 
 # Against the real hosts, as the app would show them now:
-$B ui render ../tmp/default.json --live --session local/<babysit-id> \
+$B ui render --live --session local/<babysit-id> \
   --out ../tmp/live.png --width 1400 --height 900
 
 # Against recorded output, reproducibly:
 babysit log --raw -s <babysit-id> > ../tmp/session.jsonl
-$B ui render ../tmp/default.json --fixture ../tmp/session.jsonl \
+$B ui render --fixture ../tmp/session.jsonl \
   --out ../tmp/fixture.png
 ```
 
 - `--session` takes `HOST/ID` (`local/ID`, `ts://name/ID`). The output is
   twice `--width` x `--height` in pixels.
 - To check a change before it is released, render with the working tree's
-  build instead: `cargo run -p babysit-app -- ui render ...`, and pass the
-  edited `crates/babysit-app-core/src/ui/default.json` as the file.
+  build instead: `cargo run -p babysit-app -- ui render ...`.
 - `--live` is always read-only: a deck session renders as a read-only one.
   Parts that only a session with full control shows (the model and
   thinking menus in the status line, the prompt controls) are not drawn as

@@ -1524,7 +1524,7 @@ pub fn relaunch_command(
 }
 
 /// The arguments the app restarts with after an update, from those it was
-/// started with (`args`, without the program name): its UI definition
+/// started with (`args`, without the program name): its UI file
 /// (`--ui`), made absolute against `cwd` because `open` starts the app in
 /// `/`. Not `--session` or `--host`: like any start without them, the
 /// restarted app reopens the session it showed last.

@@ -12,7 +12,7 @@ use babysit_app_core::ui::data::{AppSettings, clamp_text_size, is_text_scale};
 use serde_json::Value;
 
 pub fn path() -> PathBuf {
-    crate::definition::config_dir().join("settings.json")
+    crate::plugins::config_dir().join("settings.json")
 }
 
 /// The settings in `path` for the engine to take (see

@@ -1,7 +1,7 @@
-//! The actions of a UI definition: [`ActionSpec`] is the one definition of
+//! The actions of the UI: [`ActionSpec`] is the one definition of
 //! every action and its typed arguments. The rest is derived from it:
 //!
-//! - its JSON form (a definition writes `"name"` or `{"name": ..., <args>}`),
+//! - its JSON form (a plugin writes `"name"` or `{"name": ..., <args>}`),
 //! - the action names and the arguments of each ([`catalog`]), from its JSON
 //!   Schema, which `ui check` validates against and `babysit-app schema` shows,
 //! - what an action does: [`resolve`] evaluates its bindings and yields an
@@ -10,34 +10,29 @@
 //! Resolving is pure; the window executes the result.
 
 use std::borrow::Cow;
-use std::marker::PhantomData;
 use std::sync::OnceLock;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema, schema_for};
-use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
-use super::path::{self, Scope};
+use super::path::Scope;
 use crate::agent::Answer;
 use crate::engine::{Action, ActionKind, SessionHeader, View};
 use crate::filter::{FilterField, parse_kind};
-use crate::sessions::{Direction, GroupBy, SessionGroup, SessionKind, SortBy};
+use crate::sessions::{Direction, GroupBy, SessionKind, SortBy};
 use crate::transport::SessionRef;
 
-/// Text with `{{ path }}` interpolation, evaluated when the action runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Text the user or a script gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
+#[schemars(inline)]
 pub struct Text(pub String);
 
 impl Text {
-    /// The interpolated text as is.
-    fn raw(&self, scope: Scope<'_>) -> String {
-        path::interpolate(&self.0, scope)
-    }
-    /// The interpolated text, trimmed; `None` when empty.
-    fn text(&self, scope: Scope<'_>) -> Option<String> {
-        Some(self.raw(scope).trim().to_owned()).filter(|s| !s.is_empty())
+    /// Trimmed; `None` when empty.
+    fn text(&self) -> Option<String> {
+        Some(self.0.trim().to_owned()).filter(|s| !s.is_empty())
     }
 }
 
@@ -57,115 +52,10 @@ impl From<&str> for Text {
     }
 }
 
-impl JsonSchema for Text {
-    fn inline_schema() -> bool {
-        true
-    }
-    fn schema_name() -> Cow<'static, str> {
-        "Text".into()
-    }
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({"type": "string", "x-template": true})
-    }
-}
-
-/// A typed argument: a literal `T` (checked when the definition loads), or
-/// text with `{{ path }}` interpolation that must give one when the action
-/// runs.
-pub struct Bound<T> {
-    text: String,
-    _t: PhantomData<fn() -> T>,
-}
-
-impl<T> Bound<T> {
-    pub fn as_str(&self) -> &str {
-        &self.text
-    }
-}
-
-impl<T: DeserializeOwned> Bound<T> {
-    /// Interpolates the text and reads it as a `T`.
-    pub fn eval(&self, scope: Scope<'_>) -> Result<T, String> {
-        let text = path::interpolate(&self.text, scope).trim().to_owned();
-        serde_json::from_value(Value::String(text.clone())).map_err(|_| format!("`{text}`"))
-    }
-}
-
-impl<T: Serialize> From<T> for Bound<T> {
-    fn from(value: T) -> Self {
-        let text = match serde_json::to_value(value) {
-            Ok(Value::String(s)) => s,
-            other => panic!("a bound literal serializes to a string, not {other:?}"),
-        };
-        Bound {
-            text,
-            _t: PhantomData,
-        }
-    }
-}
-
-impl<T> Clone for Bound<T> {
-    fn clone(&self) -> Self {
-        Bound {
-            text: self.text.clone(),
-            _t: PhantomData,
-        }
-    }
-}
-
-impl<T> PartialEq for Bound<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.text == other.text
-    }
-}
-
-impl<T> std::fmt::Debug for Bound<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.text.fmt(f)
-    }
-}
-
-impl<T> Serialize for Bound<T> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.text.serialize(s)
-    }
-}
-
-impl<'de, T: DeserializeOwned> Deserialize<'de> for Bound<T> {
-    /// A literal is checked as [`Bound::eval`] reads it: trimmed.
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
-        if !text.contains("{{") {
-            serde_json::from_value::<T>(Value::String(text.trim().to_owned()))
-                .map_err(D::Error::custom)?;
-        }
-        Ok(Bound {
-            text,
-            _t: PhantomData,
-        })
-    }
-}
-
-impl<T: JsonSchema> JsonSchema for Bound<T> {
-    fn inline_schema() -> bool {
-        true
-    }
-    fn schema_name() -> Cow<'static, str> {
-        format!("Bound_{}", T::schema_name()).into()
-    }
-    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let literal = generator.subschema_for::<T>();
-        json_schema!({
-            "anyOf": [literal, {"type": "string", "pattern": "\\{\\{"}],
-            "x-template": true,
-        })
-    }
-}
-
-/// An action of a UI definition, with its arguments. In a definition it is
+/// An action, with its arguments. In a component it is
 /// written as its name (when it needs no argument) or as an object with
 /// `name` and the arguments. Session arguments (`session`, `host`) default to
-/// the template item's `id` and `host`; which other argument defaults to
+/// the list item's `id` and `host`; which other argument defaults to
 /// which key of the item is [`ActionSpec::item_default`].
 ///
 /// Each variant's documentation is the action's description in the schema
@@ -190,7 +80,7 @@ pub enum ActionSpec {
     /// Put the queued steering and follow-up messages back in the composer
     /// (before its text) without interrupting: `clear_queue` (pi's Alt+Up).
     Dequeue {},
-    /// Open a session: `session` (and `host`), or the template item's
+    /// Open a session: `session` (and `host`), or the list item's
     /// `host`/`id`. Closes the previously open session's connection (the
     /// session keeps running). Deck sessions (top-level pi agents) get
     /// full control; pi_rpc sessions (children of other sessions, and pi
@@ -200,7 +90,7 @@ pub enum ActionSpec {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's `host` and `id`.
+        /// Session id. Default: the list item's `host` and `id`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
     },
@@ -239,7 +129,7 @@ pub enum ActionSpec {
     /// session), then open it. Closes the new-session sheet.
     NewSession {
         /// babysit host (`local`, `ts://<name>`, ...), e.g.
-        /// `{{ $.input.<select id> }}`.
+        /// what a select holds (`app.input(id)`).
         host: Text,
         /// `pi` (`pi --mode rpc`, the default, also when empty) or
         /// `claude` (Claude Code in stream-json mode).
@@ -257,15 +147,15 @@ pub enum ActionSpec {
     },
     /// Close the new-session sheet.
     CancelNewSession {},
-    /// Kill a session (`session`/`host`, the template item, or the open
+    /// Kill a session (`session`/`host`, the list item, or the open
     /// one) with babysit kill. Every session needs a second, confirming
     /// Stop: the first sets `$.deck.confirm_stop` (the
-    /// default definition shows a confirmation sheet).
+    /// built-in UI shows a confirmation sheet).
     StopSession {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
+        /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
         /// `true`: the user confirmed already; the session is killed at
@@ -276,16 +166,16 @@ pub enum ActionSpec {
     /// Drop a Stop waiting for its confirmation (`$.deck.confirm_stop`).
     /// Any other action drops it too.
     CancelStop {},
-    /// Open the Rename sheet for a session (`session`/`host`, the template
+    /// Open the Rename sheet for a session (`session`/`host`, the list
     /// item, or the open one); `$.app.sheets.rename` is set while it is open.
     BeginRename {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
+        /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
-        /// Its current title (`$.app.sheets.rename.title`). Default: the template
+        /// Its current title (`$.app.sheets.rename.title`). Default: the list
         /// item's `title` (without `session`), or the open session's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<Text>,
@@ -293,16 +183,16 @@ pub enum ActionSpec {
     /// Close the Rename sheet (a session's, a host's) or the Section
     /// sheet.
     CancelRename {},
-    /// Open the Rename sheet for a host (`host`, else the template item's
+    /// Open the Rename sheet for a host (`host`, else the list item's
     /// `host`); `$.app.sheets.rename_host` is set while it is open, and
     /// `cancel_rename` closes it.
     BeginRenameHost {
-        /// The host (`local`, `ts://<name>`, ...). Default: the template
+        /// The host (`local`, `ts://<name>`, ...). Default: the list
         /// item's `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
         /// Its label now
-        /// (`$.app.sheets.rename_host.custom_label`). Default: the template
+        /// (`$.app.sheets.rename_host.custom_label`). Default: the list
         /// item's `custom_label` (without `host`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<Text>,
@@ -325,7 +215,7 @@ pub enum ActionSpec {
     /// (`settings.json`). The Mac's text size is in points and ignores it
     /// (`make_text_bigger` and `make_text_smaller` work on both).
     SetTextScale {
-        /// The scale in percent, e.g. `{{ $.app.sheets.settings.larger }}`.
+        /// The scale in percent, e.g. `110`.
         value: Text,
     },
     /// Set the font family of `role` to `value` (one of
@@ -334,29 +224,27 @@ pub enum ActionSpec {
     SetFont {
         /// ui (all text but code) or mono (code, diffs, raw JSON).
         role: FontRole,
-        /// The family, e.g. `{{ $.input.settings-ui-font }}`.
+        /// The family, e.g. `Lato`.
         value: Text,
     },
-    /// Set a session's title (`session`/`host`, the template item, or the
+    /// Set a session's title (`session`/`host`, the list item, or the
     /// open one) to `value` with babysit title; an empty `value` removes it.
     /// Closes the Rename sheet.
     RenameSession {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
+        /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
         /// The new title (empty removes it).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
     },
-    /// Send `rpc` (interpolated) as a pi RPC command. Never sent to
+    /// Send `rpc` as a pi RPC command. Never sent to
     /// read-only sessions.
     SendRpc {
-        /// The command: an object with a string `type`. Strings are
-        /// interpolated; a string that is exactly one `{{ path }}` takes the
-        /// bound JSON value. The `id` is assigned by the app.
+        /// The command: an object with a string `type`. The `id` is assigned by the app.
         rpc: Value,
     },
     /// Switch the open session's model to `value`, one of
@@ -364,7 +252,7 @@ pub enum ActionSpec {
     /// is enabled). Refused unless the session is connected and its
     /// agent offers that model now.
     SetModel {
-        /// The model option's `value`. Default: the template item's
+        /// The model option's `value`. Default: the list item's
         /// `value` (an element of `$.current.model_settings.models`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
@@ -373,7 +261,7 @@ pub enum ActionSpec {
     /// `$.current.model_settings.thinking_levels` (while
     /// `$.actions.set_thinking` is enabled), as `set_model`.
     SetThinking {
-        /// The level option's `value`. Default: the template item's
+        /// The level option's `value`. Default: the list item's
         /// `value` (an element of `$.current.model_settings.thinking_levels`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
@@ -385,13 +273,13 @@ pub enum ActionSpec {
     /// as a prompt does (`$.actions.send_prompt`), and once written the dialog
     /// shows how it was answered.
     AnswerDialog {
-        /// The dialog's request id. Default: the template item's
+        /// The dialog's request id. Default: the list item's
         /// `request_id` (a dialog item, or an entry of its `choices`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<Text>,
-        /// select, input, editor: the answer, e.g. `{{ item.value }}` (an
-        /// entry of `item.choices`) or `{{ $.input.<textarea id> }}` (sent
-        /// as is, not trimmed).
+        /// select, input, editor: the answer, the
+        /// `value` of one of the dialog's `choices`, or typed text (sent as
+        /// is, not trimmed).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
         /// confirm: the answer (true or false).
@@ -411,7 +299,7 @@ pub enum ActionSpec {
     /// cancelled the same way, and a warning notice says it may have been
     /// sent. It is the only action on a failed entry.
     CancelOutbox {
-        /// The entry's key. Default: the template item's `key` (an entry of
+        /// The entry's key. Default: the list item's `key` (an entry of
         /// `$.session.outbox`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Text>,
@@ -441,7 +329,7 @@ pub enum ActionSpec {
     /// every host).
     ResetFilter {},
     /// Open or close the sidebar section of host `value` (default: the
-    /// template item's `host`). Persisted.
+    /// list item's `host`). Persisted.
     ToggleHost {
         /// The host whose section opens or closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -455,7 +343,7 @@ pub enum ActionSpec {
     /// Persisted; not part of the filter (`reset_filter` keeps it).
     SetGroupBy {
         /// host, kind or parent.
-        value: Bound<GroupBy>,
+        value: GroupBy,
     },
     /// Order the rows of each sidebar section (`$.sessions`) newest first
     /// (`recent`, the default) or by label (`label`: title, else id, A to
@@ -463,11 +351,11 @@ pub enum ActionSpec {
     /// part of the filter (`reset_filter` keeps it).
     SetSortBy {
         /// recent or label.
-        value: Bound<SortBy>,
+        value: SortBy,
     },
     /// Open or close the sidebar section of the type `value` (agents,
     /// subagents or processes, when the sidebar is grouped by type);
-    /// default: the template item's `group`. Persisted, apart from the hosts' sections.
+    /// default: the list item's `group`. Persisted, apart from the hosts' sections.
     ToggleGroup {
         /// The type whose section opens or closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -480,13 +368,13 @@ pub enum ActionSpec {
         /// The host.
         value: Text,
     },
-    /// Set a host's label (`host`, else the template item's `host`) to
+    /// Set a host's label (`host`, else the list item's `host`) to
     /// `value` on the host (`babysit host-label`, babysit 0.40.0 there):
     /// the sidebar, menus, sheets, every other app and `babysit hosts` show
     /// it instead of the host's own name, which stays as `name` beside it.
     /// An empty `value` removes it. Closes the host's Rename sheet.
     RenameHost {
-        /// The host (`local`, `ts://<name>`, ...). Default: the template
+        /// The host (`local`, `ts://<name>`, ...). Default: the list
         /// item's `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
@@ -508,40 +396,40 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
     },
-    /// Rename a sidebar section (`section`, else the template item's) to
+    /// Rename a sidebar section (`section`, else the list item's) to
     /// `value`. Persisted. Closes the Section sheet.
     RenameSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
         /// The new name (an empty one is an error).
         value: Text,
     },
-    /// Remove a sidebar section (`section`, else the template item's):
+    /// Remove a sidebar section (`section`, else the list item's):
     /// its sessions go back to their own sections. Persisted.
     DeleteSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
     },
-    /// Move a sidebar section (`section`, else the template item's) to
+    /// Move a sidebar section (`section`, else the list item's) to
     /// the place of section `to`: onto the one above (a `section` item's
     /// `prev`) or below (`next`), it moves one up or down. Persisted.
     MoveSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
         /// The id of the section whose place it takes.
         to: Text,
     },
-    /// Open or close a sidebar section (`section`, else the template
+    /// Open or close a sidebar section (`section`, else the list
     /// item's). Persisted.
     ToggleSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
     },
-    /// Move a session (`session`/`host`, the template item, or the open
+    /// Move a session (`session`/`host`, the list item, or the open
     /// one) into sidebar section `section`, out of the one it was in (a
     /// session is in one at most); an empty `section` moves it out of
     /// every section. A session in a section is listed there (a row's
@@ -551,7 +439,7 @@ pub enum ActionSpec {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Session id. Default: the template item's, else the open session.
+        /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
         /// The section's id; empty: none.
@@ -570,29 +458,29 @@ pub enum ActionSpec {
         session: Option<Text>,
     },
     /// Open the Section sheet to rename a sidebar section (`section`,
-    /// else the template item's); `$.app.sheets.section` is set while it
+    /// else the list item's); `$.app.sheets.section` is set while it
     /// is open, and `cancel_rename` closes it.
     BeginRenameSection {
-        /// The section's id. Default: the template item's `section`.
+        /// The section's id. Default: the list item's `section`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<Text>,
     },
-    /// Hide a host (`host`, else the template item's `host`) while its
+    /// Hide a host (`host`, else the list item's `host`) while its
     /// list is not followed (Hide While Offline): its section and rows,
     /// its entries in `$.filter.host_items` and `$.host_items` are left
     /// out while it is offline, failed or still being connected; it shows
     /// while its list is followed. Listed in `$.hidden_hosts` until
     /// `show_host`. Persisted. `local` cannot be hidden.
     HideHost {
-        /// The host (`ts://<name>`, ...). Default: the template item's
+        /// The host (`ts://<name>`, ...). Default: the list item's
         /// `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
     },
-    /// Show a hidden host (`host`, else the template item's `host`) again
+    /// Show a hidden host (`host`, else the list item's `host`) again
     /// whether its list is followed or not (see `hide_host`). Persisted.
     ShowHost {
-        /// The host. Default: the template item's `host`.
+        /// The host. Default: the list item's `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
     },
@@ -610,7 +498,7 @@ pub enum ActionSpec {
     /// (log and screen are for process sessions).
     SetView {
         /// The view.
-        value: Bound<View>,
+        value: View,
     },
     /// Install the verified update in `$.app.update` (replaces
     /// Babysit.app) and restart the app. Only from a click: the app never
@@ -626,7 +514,7 @@ pub enum ActionSpec {
     /// `$.deck.notices`, a window notice goes, the update toasts close as
     /// `dismiss_update` closes them.
     DismissToast {
-        /// The toast's key. Default: the template item's `key` (an element
+        /// The toast's key. Default: the list item's `key` (an element
         /// of `$.view.toasts`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<Text>,
@@ -652,7 +540,7 @@ pub enum ActionSpec {
     LoadEarlier {},
 }
 
-/// An action prop as written in a definition: a known action with valid
+/// An action prop as written in a plugin: a known action with valid
 /// arguments, or anything else (kept as written; `ui check` says what is
 /// wrong, and an unknown action renders its node as a placeholder).
 #[derive(Debug, Clone, PartialEq)]
@@ -664,14 +552,19 @@ pub enum ActionProp {
         raw: Value,
         why: String,
     },
+    /// A function of a plugin (see `script::Script::press`).
+    Handler(u64),
 }
+
+/// The name [`ActionProp::Handler`] is written with.
+pub(crate) const HANDLER: &str = "__handler";
 
 impl ActionProp {
     /// The action, when it is valid.
     pub fn spec(&self) -> Option<&ActionSpec> {
         match self {
             ActionProp::Valid(s) => Some(s),
-            ActionProp::Invalid { .. } => None,
+            ActionProp::Invalid { .. } | ActionProp::Handler(_) => None,
         }
     }
 
@@ -684,6 +577,7 @@ impl ActionProp {
                 ..
             } => Some(s),
             ActionProp::Invalid { raw, .. } => raw.get("name").and_then(Value::as_str),
+            ActionProp::Handler(_) => Some(HANDLER),
         }
     }
 
@@ -708,6 +602,11 @@ impl ActionProp {
             Value::String(s) => json!({ "name": s }),
             v => v.clone(),
         };
+        if object["name"] == HANDLER
+            && let Some(id) = object["id"].as_u64()
+        {
+            return ActionProp::Handler(id);
+        }
         match serde_json::from_value(object) {
             Ok(spec) => ActionProp::Valid(spec),
             Err(e) => ActionProp::Invalid {
@@ -735,6 +634,7 @@ impl Serialize for ActionProp {
         match self {
             ActionProp::Valid(spec) => spec.serialize(s),
             ActionProp::Invalid { raw, .. } => raw.serialize(s),
+            ActionProp::Handler(id) => json!({ "name": HANDLER, "id": id }).serialize(s),
         }
     }
 }
@@ -793,18 +693,11 @@ pub struct ArgInfo {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ArgKind {
-    /// Text with `{{ path }}` interpolation ([`Text`]).
+    /// Text, or a name (e.g. a textarea's id).
     Text,
-    /// One of `values` (a `what`, e.g. "filter field"), or with `template`
-    /// a `{{ path }}` text that gives one ([`Bound`]).
-    Choice {
-        what: String,
-        values: Vec<String>,
-        template: bool,
-    },
-    /// A plain string, not interpolated (e.g. a node id).
-    Plain,
-    /// Any JSON; its strings are interpolated.
+    /// One of `values` (a `what`, e.g. "filter field").
+    Choice { what: String, values: Vec<String> },
+    /// Any JSON.
     Json,
 }
 
@@ -812,16 +705,7 @@ impl ArgInfo {
     /// What would be valid, for messages.
     pub fn expected(&self) -> String {
         match &self.kind {
-            ArgKind::Choice {
-                values, template, ..
-            } => {
-                let values = values.join(", ");
-                if *template {
-                    format!("{values} (or a `{{{{ path }}}}` giving one)")
-                } else {
-                    values
-                }
-            }
+            ArgKind::Choice { values, .. } => values.join(", "),
             _ => self.description.clone(),
         }
     }
@@ -837,7 +721,7 @@ pub fn catalog() -> &'static [ActionInfo] {
 
 /// Every action the engine takes ([`crate::engine::Action`], in its
 /// order) and its arguments (by name), from its JSON Schema, as
-/// [`catalog`] has the definition's: what a client of the control socket
+/// [`catalog`] has the UI's: what a client of the control socket
 /// sends (see [`crate::control`]).
 pub fn engine_catalog() -> &'static [ActionInfo] {
     static CATALOG: OnceLock<Vec<ActionInfo>> = OnceLock::new();
@@ -915,59 +799,27 @@ fn const_str(v: &Value) -> Option<&str> {
 }
 
 fn arg_kind(v: &Value, defs: &Map<String, Value>) -> ArgKind {
-    let template = v.get("x-template") == Some(&Value::Bool(true));
     let def = |r: &str| {
         let name = r.rsplit('/').next().unwrap_or(r);
         (words(name), defs.get(name))
     };
-    // A typed template: `anyOf` with the literal's schema first.
-    let alternatives = v.get("anyOf").and_then(Value::as_array);
-    if let Some(alts) = alternatives {
-        let not_null: Vec<&Value> = alts
-            .iter()
-            .filter(|a| a.get("type") != Some(&json!("null")))
-            .collect();
-        match not_null.as_slice() {
-            [one] => {
-                let mut kind = arg_kind(one, defs);
-                if let ArgKind::Choice { template: t, .. } = &mut kind {
-                    *t |= template;
-                }
-                return if template && kind == ArgKind::Plain {
-                    ArgKind::Text
-                } else {
-                    kind
-                };
-            }
-            [literal, ..] if template => {
-                if let ArgKind::Choice { what, values, .. } = arg_kind(literal, defs) {
-                    return ArgKind::Choice {
-                        what,
-                        values,
-                        template: true,
-                    };
-                }
-            }
-            _ => {}
+    // Optional: the type or null.
+    if let Some(alts) = v.get("anyOf").and_then(Value::as_array) {
+        let mut some = alts.iter().filter(|a| a["type"] != "null");
+        if let (Some(one), None) = (some.next(), some.next()) {
+            return arg_kind(one, defs);
         }
-    }
-    if template {
-        return ArgKind::Text;
     }
     if let Some(r) = v.get("$ref").and_then(Value::as_str) {
         let (what, def) = def(r);
         return match def.map(choices) {
-            Some(values) if !values.is_empty() => ArgKind::Choice {
-                what,
-                values,
-                template: false,
-            },
+            Some(values) if !values.is_empty() => ArgKind::Choice { what, values },
             _ => ArgKind::Json,
         };
     }
     let ty = v.get("type");
     if ty == Some(&json!("string")) || ty == Some(&json!(["string", "null"])) {
-        ArgKind::Plain
+        ArgKind::Text
     } else {
         ArgKind::Json
     }
@@ -1015,7 +867,7 @@ pub struct Problem {
     pub expected: String,
 }
 
-/// An argument that, left out, takes a key of the template item (see
+/// An argument that, left out, takes a key of the list item (see
 /// [`ActionSpec::item_default`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ItemDefault<'a> {
@@ -1032,7 +884,7 @@ pub struct ItemDefault<'a> {
 }
 
 impl ActionSpec {
-    /// The action name: its `name` tag in a definition (serde's
+    /// The action name: its `name` tag in a plugin (serde's
     /// `snake_case` of the variant; a test checks it against the catalog).
     pub fn name(&self) -> &'static str {
         match self {
@@ -1116,7 +968,7 @@ impl ActionSpec {
     }
 
     /// The one table of which argument of an action, left out, takes which
-    /// key of the template item: [`resolve`] reads the item through it, and
+    /// key of the list item: [`resolve`] reads the item through it, and
     /// `ui check` reports an action that leaves the argument out where no
     /// item can give it (it would fail every time it runs, unless
     /// [`ItemDefault::or_open`]). A session's `session` takes the item's
@@ -1203,7 +1055,7 @@ impl ActionSpec {
                     None,
                     "answer_dialog takes exactly one of `value`, `confirmed` or `cancelled: true`"
                         .into(),
-                    r#""value": "{{ item.value }}", "confirmed": true, or "cancelled": true"#,
+                    r#""value": "...", "confirmed": true, or "cancelled": true"#,
                 )
             }
             ActionSpec::SendRpc { rpc } if !rpc.get("type").is_some_and(Value::is_string) => {
@@ -1221,15 +1073,7 @@ impl ActionSpec {
             ActionSpec::ToggleFilter { field, value: None } if field.is_list() => problem(
                 None,
                 format!("toggle_filter `{}` needs a `value`", field.as_str()),
-                "\"value\": \"...\" ({{ path }} interpolation)",
-            ),
-            // A group written as it is must be one.
-            ActionSpec::ToggleGroup {
-                value: Some(Text(v)),
-            } if !v.contains("{{") && SessionGroup::parse(v.trim()).is_none() => problem(
-                Some("value"),
-                format!("unknown group `{}`", v.trim()),
-                "agents, subagents, processes (or a `{{ path }}` giving one)",
+                "\"value\": \"...\"",
             ),
             _ => {}
         }
@@ -1242,7 +1086,7 @@ impl ActionSpec {
             ActionSpec::SetFilter {
                 field: FilterField::Kinds,
                 value: Text(v),
-            } if !v.contains("{{") => v
+            } => v
                 .split(',')
                 .map(str::trim)
                 .filter(|k| !k.is_empty() && parse_kind(k).is_err())
@@ -1251,7 +1095,7 @@ impl ActionSpec {
             ActionSpec::ToggleFilter {
                 field: FilterField::Kinds,
                 value: Some(Text(v)),
-            } if !v.contains("{{") => {
+            } => {
                 let v = v.trim();
                 if v.contains(',') {
                     vec![(
@@ -1298,7 +1142,7 @@ impl ActionSpec {
     /// The engine action that running this one comes to, whose guard
     /// (`$.actions.<name>`) decides whether it can run now; `None` for an
     /// action only the window carries out without the engine. The one
-    /// table from a definition's actions (window-only ones included: the
+    /// table from a plugin's actions (window-only ones included: the
     /// composer's `send_prompt` sends the engine's) to the engine's.
     pub fn engine_kind(&self) -> Option<ActionKind> {
         use ActionKind as K;
@@ -1369,8 +1213,8 @@ impl ActionSpec {
     /// (`$.actions.<name>`, from its guard): `None` while it can, for an
     /// action of the window alone, and for data without the entry (not
     /// an engine's). The window and `view` treat an element or a key
-    /// whose action this refuses as disabled, whatever the definition's
-    /// `disabled` and `when` say: a definition can narrow what the
+    /// whose action this refuses as disabled, whatever the UI's
+    /// `disabled` and `when` say: a plugin can narrow what the
     /// engine allows, never widen it. The guard does not depend on the
     /// action's arguments, so one answer serves every row of a list.
     ///
@@ -1417,7 +1261,7 @@ pub enum Resolved {
 /// Where an action runs.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
-    /// The data model (with `$.input`) and the template `item`, if any.
+    /// The data model (with `$.input`) and the list `item`, if any.
     pub scope: Scope<'a>,
     /// The engine's header of the revision the window shows: the session
     /// it shows open.
@@ -1427,9 +1271,9 @@ pub struct Context<'a> {
 }
 
 /// The value of the argument of `spec`'s [`ActionSpec::item_default`]:
-/// the text given, else the template item's key; `None` when it is left out
+/// the text given, else the list item's key; `None` when it is left out
 /// and there is no item with that key (or the action has no such
-/// argument). An argument that is given but interpolates to nothing is an
+/// argument). An argument that is given but empty is an
 /// error, not "none given": falling back to the item or the open session
 /// would act on another one than meant (a confirmed Stop whose pending
 /// session was dropped would kill the open session).
@@ -1439,7 +1283,7 @@ fn item_arg(spec: &ActionSpec, scope: Scope<'_>) -> Result<Option<String>, Strin
     };
     match d.given {
         Some(t) => t
-            .text(scope)
+            .text()
             .map(Some)
             .ok_or_else(|| format!("{}: `{}` is empty", spec.name(), d.arg)),
         None => Ok(scope
@@ -1451,7 +1295,7 @@ fn item_arg(spec: &ActionSpec, scope: Scope<'_>) -> Result<Option<String>, Strin
 }
 
 /// The session a session action names: its `session` (on `host`, else
-/// `local`), else the template item's (its `id`, on its `host`, else
+/// `local`), else the list item's (its `id`, on its `host`, else
 /// `local`); `None` when it names none. A `session` or `host` given but
 /// empty is an error (see [`item_arg`]).
 fn target(
@@ -1465,7 +1309,7 @@ fn target(
     };
     let host = match host {
         Some(h) if given => h
-            .text(scope)
+            .text()
             .ok_or_else(|| format!("{}: `host` is empty", spec.name()))?,
         _ if given => "local".to_owned(),
         _ => item_host(scope).unwrap_or_else(|| "local".to_owned()),
@@ -1473,7 +1317,7 @@ fn target(
     Ok(Some(SessionRef::new(host, id)))
 }
 
-/// The template item's `host`, if it has one.
+/// The list item's `host`, if it has one.
 fn item_host(scope: Scope<'_>) -> Option<String> {
     scope
         .item?
@@ -1488,7 +1332,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
     use Resolved::{Engine, Local};
     let scope = cx.scope;
     let current = cx.header.session.as_ref();
-    let text = |t: &Option<Text>| t.as_ref().and_then(|t| t.text(scope));
+    let text = |t: &Option<Text>| t.as_ref().and_then(|t| t.text());
     // Actions on the open session name the session this window shows: the
     // engine refuses them when it has opened another one meanwhile.
     let open = || {
@@ -1512,12 +1356,12 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
     let given_session = |host: &Option<Text>,
                          session: &Option<Text>|
      -> Result<(Option<String>, Option<String>), String> {
-        let Some(id) = session.as_ref().and_then(|s| s.text(scope)) else {
+        let Some(id) = session.as_ref().and_then(|s| s.text()) else {
             return Ok((None, None));
         };
         let host = match host {
             Some(h) => h
-                .text(scope)
+                .text()
                 .ok_or_else(|| format!("{}: `host` is empty", spec.name()))?,
             None => "local".to_owned(),
         };
@@ -1546,7 +1390,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             })
         }
         ActionSpec::SendRpc { rpc } => {
-            let rpc = path::interpolate_value(rpc, scope);
+            let rpc = rpc.clone();
             let s = open()?;
             Engine(Action::SendRpc {
                 host: s.host,
@@ -1579,7 +1423,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             let request_id = from_item("no `request_id` (needs one or a dialog item)")?;
             let answer = match (value, confirmed, cancelled) {
                 (None, None, true) => Answer::Cancelled,
-                (Some(v), None, false) => Answer::Value(v.raw(scope)),
+                (Some(v), None, false) => Answer::Value(v.0.clone()),
                 (None, Some(c), false) => Answer::Confirmed(*c),
                 _ => {
                     return Err(
@@ -1634,8 +1478,8 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::HideList {} => Local(LocalAction::HideList),
         ActionSpec::Reconnect {} => Engine(Action::Reconnect),
         ActionSpec::NewSession { host, agent } => Engine(Action::NewSession {
-            host: host.text(scope).ok_or("new_session: choose a host")?,
-            agent: match agent.as_ref().and_then(|a| a.text(scope)) {
+            host: host.text().ok_or("new_session: choose a host")?,
+            agent: match agent.as_ref().and_then(|a| a.text()) {
                 None => crate::agent::AgentId::Pi,
                 Some(a) => crate::agent::AgentId::from_name(&a)
                     .ok_or_else(|| format!("new_session: unknown agent `{a}`"))?,
@@ -1645,7 +1489,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::BeginNewSession { host } => Engine(Action::BeginNewSession {
             given: host.is_some(),
             host: match host {
-                Some(h) => Some(h.text(scope).ok_or("begin_new_session: `host` is empty")?),
+                Some(h) => Some(h.text().ok_or("begin_new_session: `host` is empty")?),
                 None => current.map(|s| s.host.clone()),
             },
         }),
@@ -1679,7 +1523,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
                     .then(|| item.get("title").and_then(Value::as_str).map(str::to_owned))?
             };
             let title = match title {
-                Some(t) => t.text(scope),
+                Some(t) => t.text(),
                 None if named.is_some() => item_title(),
                 None => cx.header.title.clone(),
             };
@@ -1693,7 +1537,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::BeginRenameHost { host: named, label } => {
             let host = from_item("no host (needs `host` or a host item)")?;
             let label = match label {
-                Some(l) => l.text(scope),
+                Some(l) => l.text(),
                 // The item's, when it is the host's.
                 None if named.is_none() => scope
                     .item
@@ -1711,10 +1555,10 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::MakeTextNormalSize {} => Engine(Action::MakeTextNormalSize),
         ActionSpec::SetFont { role, value } => Engine(Action::SetFont {
             role: *role,
-            family: value.text(scope),
+            family: value.text(),
         }),
         ActionSpec::SetTextScale { value } => {
-            let raw = value.raw(scope);
+            let raw = value.0.clone();
             let scale = raw
                 .trim()
                 .trim_end_matches('%')
@@ -1733,7 +1577,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::ApplyUpdate {} => Engine(Action::ApplyUpdate),
         ActionSpec::DismissUpdate {} => Engine(Action::DismissUpdate),
         ActionSpec::CopyText { text } => Engine(Action::CopyText {
-            text: text.text(scope).ok_or("copy_text: `text` is empty")?,
+            text: text.text().ok_or("copy_text: `text` is empty")?,
         }),
         ActionSpec::AttachFiles { value } => Local(LocalAction::AttachFiles {
             input: value.clone(),
@@ -1751,43 +1595,29 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         }
         ActionSpec::SetFilter { field, value } => Engine(Action::SetFilter {
             field: *field,
-            value: value.raw(scope),
+            value: value.0.clone(),
         }),
         ActionSpec::ToggleFilter { field, value } => Engine(Action::ToggleFilter {
             field: *field,
             value: value
                 .as_ref()
-                .map(|v| v.raw(scope))
+                .map(|v| v.0.clone())
                 .filter(|v| !v.trim().is_empty()),
         }),
         ActionSpec::ResetFilter {} => Engine(Action::ResetFilter),
         ActionSpec::ToggleHost { .. } => Engine(Action::ToggleHost {
             host: from_item("no host (needs `value` or a host item)")?,
         }),
-        ActionSpec::SetGroupBy { value } => Engine(Action::SetGroupBy {
-            value: value
-                .eval(scope)
-                .map_err(|v| format!("set_group_by: {v} is not a grouping (host, kind, parent)"))?,
-        }),
-        ActionSpec::SetSortBy { value } => Engine(Action::SetSortBy {
-            value: value
-                .eval(scope)
-                .map_err(|v| format!("set_sort_by: {v} is not an order (recent, label)"))?,
-        }),
+        ActionSpec::SetGroupBy { value } => Engine(Action::SetGroupBy { value: *value }),
+        ActionSpec::SetSortBy { value } => Engine(Action::SetSortBy { value: *value }),
         ActionSpec::ToggleGroup { .. } => {
             let group = from_item("no group (needs `value` or a group item)")?;
             Engine(Action::ToggleGroup {
-                group: SessionGroup::parse(group.trim()).ok_or_else(|| {
-                    format!(
-                        "toggle_group: `{}` is not a group ({})",
-                        group.trim(),
-                        SessionGroup::NAMES
-                    )
-                })?,
+                group: group.trim().to_owned(),
             })
         }
         ActionSpec::AddHost { value } => Engine(Action::AddHost {
-            host: value.raw(scope),
+            host: value.0.clone(),
         }),
         ActionSpec::RenameHost { value, .. } => Engine(Action::RenameHost {
             host: from_item("no host (needs `host` or a host item)")?,
@@ -1800,25 +1630,21 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         } => {
             let (host, id) = given_session(host, session)?;
             Engine(Action::CreateSection {
-                label: value
-                    .text(scope)
-                    .ok_or("create_section: the name is empty")?,
+                label: value.text().ok_or("create_section: the name is empty")?,
                 host,
                 id,
             })
         }
         ActionSpec::RenameSection { value, .. } => Engine(Action::RenameSection {
             section: from_item("no section (needs `section` or a section item)")?,
-            label: value
-                .text(scope)
-                .ok_or("rename_section: the name is empty")?,
+            label: value.text().ok_or("rename_section: the name is empty")?,
         }),
         ActionSpec::DeleteSection { .. } => Engine(Action::DeleteSection {
             section: from_item("no section (needs `section` or a section item)")?,
         }),
         ActionSpec::MoveSection { to, .. } => Engine(Action::MoveSection {
             section: from_item("no section (needs `section` or a section item)")?,
-            to: to.text(scope).ok_or("move_section: `to` is empty")?,
+            to: to.text().ok_or("move_section: `to` is empty")?,
         }),
         ActionSpec::ToggleSection { .. } => Engine(Action::ToggleSection {
             section: from_item("no section (needs `section` or a section item)")?,
@@ -1828,7 +1654,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             Engine(Action::MoveToSection {
                 host: s.host,
                 id: s.id,
-                section: section.text(scope).map(|s| s.trim().to_owned()),
+                section: section.text().map(|s| s.trim().to_owned()),
             })
         }
         ActionSpec::BeginNewSection { host, session } => {
@@ -1858,9 +1684,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             })
         }
         ActionSpec::SetView { value } => {
-            let view = value
-                .eval(scope)
-                .map_err(|v| format!("set_view: {v} is not a view (transcript, log, screen)"))?;
+            let view = *value;
             let s = open()?;
             Engine(Action::SetView {
                 host: s.host,
@@ -1878,7 +1702,7 @@ mod tests {
     fn spec(v: Value) -> ActionSpec {
         match ActionProp::parse(v.clone()) {
             ActionProp::Valid(s) => s,
-            ActionProp::Invalid { .. } => panic!("invalid action {v}"),
+            _ => panic!("invalid action {v}"),
         }
     }
 
@@ -1997,8 +1821,7 @@ mod tests {
                     true,
                     ArgKind::Choice {
                         what: "font role".into(),
-                        values: ["ui", "mono"].map(String::from).to_vec(),
-                        template: false
+                        values: ["ui", "mono"].map(String::from).to_vec()
                     }
                 ),
                 ("value".into(), true, ArgKind::Text),
@@ -2011,8 +1834,7 @@ mod tests {
                 true,
                 ArgKind::Choice {
                     what: "direction".into(),
-                    values: ["previous", "next"].map(String::from).to_vec(),
-                    template: false
+                    values: ["previous", "next"].map(String::from).to_vec()
                 }
             )]
         );
@@ -2035,11 +1857,11 @@ mod tests {
         );
         assert_eq!(
             args("send_prompt"),
-            [("input".into(), false, ArgKind::Plain)]
+            [("input".into(), false, ArgKind::Text)]
         );
         assert_eq!(
             args("attach_files"),
-            [("value".into(), true, ArgKind::Plain)]
+            [("value".into(), true, ArgKind::Text)]
         );
         assert_eq!(args("send_rpc"), [("rpc".into(), true, ArgKind::Json)]);
         assert_eq!(
@@ -2071,8 +1893,7 @@ mod tests {
                     true,
                     ArgKind::Choice {
                         what: "filter field".into(),
-                        values: fields.to_vec(),
-                        template: false
+                        values: fields.to_vec()
                     }
                 ),
                 ("value".into(), true, ArgKind::Text)
@@ -2089,8 +1910,7 @@ mod tests {
                 true,
                 ArgKind::Choice {
                     what: "view".into(),
-                    values: ["transcript", "log", "screen"].map(String::from).to_vec(),
-                    template: true
+                    values: ["transcript", "log", "screen"].map(String::from).to_vec()
                 }
             )]
         );
@@ -2101,8 +1921,7 @@ mod tests {
                 true,
                 ArgKind::Choice {
                     what: "group by".into(),
-                    values: ["host", "kind", "parent"].map(String::from).to_vec(),
-                    template: true
+                    values: ["host", "kind", "parent"].map(String::from).to_vec()
                 }
             )]
         );
@@ -2113,8 +1932,7 @@ mod tests {
                 true,
                 ArgKind::Choice {
                     what: "sort by".into(),
-                    values: ["recent", "label"].map(String::from).to_vec(),
-                    template: true
+                    values: ["recent", "label"].map(String::from).to_vec()
                 }
             )]
         );
@@ -2139,7 +1957,7 @@ mod tests {
                 v[&arg.name] = match &arg.kind {
                     ArgKind::Choice { values, .. } => json!(values[0]),
                     ArgKind::Json => json!({"type": "x"}),
-                    ArgKind::Text | ArgKind::Plain => json!("x"),
+                    ArgKind::Text => json!("x"),
                 };
             }
             assert_eq!(spec(v).name(), info.name);
@@ -2151,13 +1969,8 @@ mod tests {
         assert_eq!(spec(json!("abort")), ActionSpec::Abort {});
         assert_eq!(spec(json!({"name": "abort"})), ActionSpec::Abort {});
         assert_eq!(
-            spec(json!({"name": "set_view", "value": "{{ $.x }}"})),
-            ActionSpec::SetView {
-                value: Bound {
-                    text: "{{ $.x }}".into(),
-                    _t: PhantomData
-                }
-            }
+            spec(json!({"name": "set_view", "value": "log"})),
+            ActionSpec::SetView { value: View::Log }
         );
         for bad in [
             json!("teleport"),
@@ -2227,10 +2040,6 @@ mod tests {
                 .collect()
         };
         assert!(p(json!({"name": "toggle_filter", "field": "kinds", "value": "deck"})).is_empty());
-        assert!(
-            p(json!({"name": "set_filter", "field": "kinds", "value": "{{ $.input.k }}"}))
-                .is_empty()
-        );
         assert_eq!(
             p(json!({"name": "toggle_filter", "field": "query", "value": "x"})),
             [(
@@ -2275,10 +2084,6 @@ mod tests {
         assert_eq!(
             p(json!({"name": "toggle_filter", "field": "kinds", "value": " robot "})),
             [(Some("value"), "unknown session kind `robot`".into())]
-        );
-        assert!(
-            p(json!({"name": "toggle_filter", "field": "kinds", "value": "{{ item.kinds }}"}))
-                .is_empty()
         );
         assert_eq!(
             p(json!({"name": "send_rpc", "rpc": {"x": 1}})),
@@ -2345,7 +2150,7 @@ mod tests {
             Action::CancelStop
         );
 
-        let new = spec(json!({"name": "new_session", "host": "{{ $.input.new-host }}"}));
+        let new = spec(json!({"name": "new_session", "host": "ts://h2"}));
         assert_eq!(
             engine(resolve(&new, cx(scope, None))),
             Action::NewSession {
@@ -2363,7 +2168,7 @@ mod tests {
         );
         let unknown = spec(json!({"name": "new_session", "host": "local", "agent": "x"}));
         assert!(resolve(&unknown, cx(scope, None)).is_err());
-        let no_host = spec(json!({"name": "new_session", "host": "{{ $.input.empty }}"}));
+        let no_host = spec(json!({"name": "new_session", "host": ""}));
         assert!(resolve(&no_host, cx(scope, None)).is_err());
 
         // Renaming: an empty title removes it.
@@ -2377,10 +2182,7 @@ mod tests {
             }
         );
         assert_eq!(
-            engine(resolve(
-                &rename("{{ $.input.empty }}"),
-                cx(scope, Some(&current))
-            )),
+            engine(resolve(&rename(""), cx(scope, Some(&current)))),
             Action::RenameSession {
                 host: "local".into(),
                 id: "cur".into(),
@@ -2403,7 +2205,7 @@ mod tests {
                 cx(scope.with_item(&group), None)
             )),
             Action::ToggleGroup {
-                group: SessionGroup::Processes
+                group: "processes".into()
             }
         );
         assert_eq!(
@@ -2412,34 +2214,27 @@ mod tests {
                 cx(scope, None)
             )),
             Action::ToggleGroup {
-                group: SessionGroup::Agents
+                group: "agents".into()
             }
         );
         assert!(resolve(&spec(json!("toggle_group")), cx(scope, None)).is_err());
         assert!(resolve(&spec(json!("toggle_group")), cx(in_item, None)).is_err());
-        assert_eq!(
-            resolve(
-                &spec(json!({"name": "toggle_group", "value": "{{ $.input.new-host }}"})),
-                cx(scope, None)
-            ),
-            Err("toggle_group: `ts://h2` is not a group (agents, subagents, processes)".into())
-        );
 
         // A `session` or `host` given but empty is an error, not the item's
         // or the open session (a dropped pending Stop must not kill the
         // open session).
         for action in [
-            json!({"name": "stop_session", "session": "{{ $.missing }}"}),
-            json!({"name": "open_session", "session": "{{ $.missing }}"}),
-            json!({"name": "begin_rename", "session": "{{ $.missing }}"}),
-            json!({"name": "rename_session", "session": "{{ $.missing }}", "value": "t"}),
+            json!({"name": "stop_session", "session": ""}),
+            json!({"name": "open_session", "session": ""}),
+            json!({"name": "begin_rename", "session": ""}),
+            json!({"name": "rename_session", "session": "", "value": "t"}),
         ] {
             let err = resolve(&spec(action.clone()), cx(in_item, Some(&current)))
                 .expect_err(&action.to_string());
             assert!(err.contains("`session` is empty"), "{action}: {err}");
         }
         let empty_host = spec(json!({"name": "stop_session",
-            "host": "{{ $.missing }}", "session": "x1"}));
+            "host": "", "session": "x1"}));
         let err = resolve(&empty_host, cx(in_item, Some(&current))).expect_err("host");
         assert!(err.contains("`host` is empty"), "{err}");
     }
@@ -2487,11 +2282,11 @@ mod tests {
             engine(json!("cancel_new_session"), scope, None),
             Action::CancelNewSession
         );
-        // copy_text: the interpolated text (a session row's `info`).
+        // copy_text: the text (a session row's `info`).
         let row = json!({"kind": "session", "info": "{\"host\":\"ts://m\",\"id\":\"a\"}"});
         assert_eq!(
             engine(
-                json!({"name": "copy_text", "text": "{{ item.info }}"}),
+                json!({"name": "copy_text", "text": "{\"host\":\"ts://m\",\"id\":\"a\"}"}),
                 scope.with_item(&row),
                 None
             ),
@@ -2630,7 +2425,7 @@ mod tests {
         let p = Scope::new(&picked);
         assert_eq!(
             engine(
-                json!({"name": "set_font", "role": "ui", "value": "{{ $.input.font }}"}),
+                json!({"name": "set_font", "role": "ui", "value": " Lato "}),
                 p,
                 None
             ),
@@ -2641,7 +2436,7 @@ mod tests {
         );
         assert_eq!(
             engine(
-                json!({"name": "set_font", "role": "mono", "value": "{{ $.empty }}"}),
+                json!({"name": "set_font", "role": "mono", "value": ""}),
                 p,
                 None
             ),
@@ -2657,11 +2452,7 @@ mod tests {
         let settings = json!({"app": {"sheets": {"settings": {"larger": 110, "smaller": null}}}});
         let s = Scope::new(&settings);
         assert_eq!(
-            engine(
-                json!({"name": "set_text_scale", "value": "{{ $.app.sheets.settings.larger }}"}),
-                s,
-                None
-            ),
+            engine(json!({"name": "set_text_scale", "value": "110"}), s, None),
             Action::SetTextScale { scale: 110 }
         );
         assert_eq!(
@@ -2672,7 +2463,7 @@ mod tests {
             ),
             Action::SetTextScale { scale: 150 }
         );
-        for bad in ["105", "200", "big", "{{ $.app.sheets.settings.smaller }}"] {
+        for bad in ["105", "200", "big", ""] {
             let a = spec(json!({"name": "set_text_scale", "value": bad}));
             assert!(resolve(&a, cx(s, None)).is_err(), "{bad}");
         }
@@ -2703,7 +2494,7 @@ mod tests {
         }
     }
 
-    /// An action whose argument is left out takes the template item's key
+    /// An action whose argument is left out takes the list item's key
     /// that [`ActionSpec::item_default`] names (the table `ui check`
     /// checks with), and fails without it unless it takes the open
     /// session. Given but empty, the argument is an error, never the
@@ -2736,12 +2527,8 @@ mod tests {
                 continue;
             };
             seen += 1;
-            // The item's key, wherever the action puts it (a typed one
-            // read as its type).
-            let (value, read) = match name {
-                "toggle_group" => ("subagents", "Subagents"),
-                _ => ("from-item", "\"from-item\""),
-            };
+            // The item's key, wherever the action puts it.
+            let (value, read) = ("from-item", "\"from-item\"");
             let mut item = json!({});
             item[d.key] = json!(value);
             let r = resolve(&s, cx(scope.with_item(&item), Some(&current)));
@@ -2758,39 +2545,17 @@ mod tests {
             }
             // Given but empty: an error naming it.
             let mut arg = json!({});
-            arg[d.arg] = json!("{{ $.missing }}");
+            arg[d.arg] = json!("");
             let given = with(name, arg).expect(name);
             let err = resolve(&given, cx(scope.with_item(&item), Some(&current))).expect_err(name);
             assert_eq!(err, format!("{name}: `{}` is empty", d.arg));
         }
         assert_eq!(seen, 21);
         // Not an item default, but no fallback when given empty either.
-        let begin = with("begin_new_session", json!({"host": "{{ $.missing }}"})).unwrap();
+        let begin = with("begin_new_session", json!({"host": ""})).unwrap();
         assert_eq!(
             resolve(&begin, cx(scope, Some(&current))),
             Err("begin_new_session: `host` is empty".into())
-        );
-    }
-
-    /// A literal of a typed argument is read trimmed, when the definition
-    /// loads as when the action runs.
-    #[test]
-    fn bound_literals_are_trimmed() {
-        let data = json!({});
-        let current = SessionRef::new("local", "cur");
-        let s = spec(json!({"name": "set_view", "value": " log "}));
-        assert_eq!(
-            engine(resolve(&s, cx(Scope::new(&data), Some(&current)))),
-            Action::SetView {
-                host: "local".into(),
-                id: "cur".into(),
-                view: View::Log
-            }
-        );
-        assert!(
-            ActionProp::parse(json!({"name": "set_view", "value": " logs "}))
-                .spec()
-                .is_none()
         );
     }
 
@@ -2804,7 +2569,7 @@ mod tests {
         let rename = |v: Value, scope| engine(resolve(&spec(v), cx(scope, None)));
         assert_eq!(
             rename(
-                json!({"name": "rename_host", "value": "{{ $.input.name }}"}),
+                json!({"name": "rename_host", "value": "Work Mac"}),
                 scope.with_item(&item)
             ),
             Action::RenameHost {
@@ -2814,7 +2579,7 @@ mod tests {
         );
         assert_eq!(
             rename(
-                json!({"name": "rename_host", "host": "local", "value": "{{ $.input.blank }}"}),
+                json!({"name": "rename_host", "host": "local", "value": ""}),
                 scope.with_item(&item)
             ),
             Action::RenameHost {
@@ -2841,7 +2606,7 @@ mod tests {
         );
         assert_eq!(
             act(
-                json!({"name": "show_host", "host": "{{ item.host }}"}),
+                json!({"name": "show_host", "host": "ts://h1"}),
                 scope.with_item(&item)
             ),
             Action::ShowHost {
@@ -2868,7 +2633,7 @@ mod tests {
         let current = SessionRef::new("local", "s");
         assert_eq!(
             engine(resolve(
-                &spec(json!({"name": "set_filter", "field": "query", "value": "{{ $.input.q }}"})),
+                &spec(json!({"name": "set_filter", "field": "query", "value": "abc "})),
                 cx(scope, None)
             )),
             Action::SetFilter {
@@ -2878,7 +2643,7 @@ mod tests {
         );
         assert_eq!(
             engine(resolve(
-                &spec(json!({"name": "toggle_filter", "field": "kinds", "value": "{{ item.k }}"})),
+                &spec(json!({"name": "toggle_filter", "field": "kinds", "value": "deck"})),
                 cx(scope.with_item(&item), None)
             )),
             Action::ToggleFilter {
@@ -2910,14 +2675,13 @@ mod tests {
             }
         );
         assert_eq!(
-            engine(resolve(&view("{{ $.input.v }}"), cx(scope, Some(&current)))),
+            engine(resolve(&view("log"), cx(scope, Some(&current)))),
             Action::SetView {
                 host: "local".into(),
                 id: "s".into(),
                 view: View::Log
             }
         );
-        assert!(resolve(&view("{{ $.input.bad }}"), cx(scope, Some(&current))).is_err());
         assert_eq!(
             resolve(&view("screen"), cx(scope, None)),
             Err("set_view: no session is open".into())
@@ -2931,20 +2695,10 @@ mod tests {
             }
         );
         assert_eq!(
-            engine(resolve(&group_by(" host "), cx(scope, None))),
-            Action::SetGroupBy {
-                value: GroupBy::Host
-            }
-        );
-        assert_eq!(
             engine(resolve(&group_by("parent"), cx(scope, None))),
             Action::SetGroupBy {
                 value: GroupBy::Parent
             }
-        );
-        assert_eq!(
-            resolve(&group_by("{{ $.input.bad }}"), cx(scope, None)),
-            Err("set_group_by: `movie` is not a grouping (host, kind, parent)".into())
         );
         assert!(
             ActionProp::parse(json!({"name": "set_group_by", "value": "type"}))
@@ -3019,7 +2773,7 @@ mod tests {
         );
         assert_eq!(
             engine(resolve(
-                &spec(json!({"name": "send_rpc", "rpc": {"type": "x", "s": "{{ $.session.id }}"}})),
+                &spec(json!({"name": "send_rpc", "rpc": {"type": "x", "s": "s"}})),
                 cx(scope, Some(&current))
             )),
             Action::SendRpc {
@@ -3051,14 +2805,14 @@ mod tests {
         };
         assert_eq!(
             engine(answer(
-                json!({"name": "answer_dialog", "value": "{{ item.value }}"}),
+                json!({"name": "answer_dialog", "value": "Allow"}),
                 &choice
             )),
             dialog_action("r2", Answer::Value("Allow".into()))
         );
         assert_eq!(
             engine(answer(
-                json!({"name": "answer_dialog", "value": "{{ $.input.ext-text }}"}),
+                json!({"name": "answer_dialog", "value": "  two\nlines "}),
                 &dialog
             )),
             dialog_action("r1", Answer::Value("  two\nlines ".into()))

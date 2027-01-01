@@ -1,21 +1,19 @@
-//! The data model `$` that bindings read, and its shape.
+//! The data model `$` that components read, and its shape.
 //!
 //! [`DataModel`] describes `$` for the JSON Schema (`x-data-model` in
-//! `babysit-app schema`) and for the checker: [`shape`] turns its schema into
-//! a [`Shape`], which [`super::check()`] resolves every `$.` and `item.`
-//! path against. It is made of the types the engine builds `$` from
-//! (`engine::data`, the transcript's `transcript::data` and the agent's
-//! sections (`agent::AgentData`), the session list's
-//! rows, the filter's and the log's data), so the schema is what the
-//! engine serializes. `view`, which the window adds (the engine never
-//! builds or sees it), is [`ViewData`], which the window serializes; only
-//! `input` (the controls' values, by node id) is described here alone. A
-//! test (`tests/data_model.rs`) checks the two against each other.
+//! `babysit-app schema`) and for the plugins' types ([`super::types`]). It
+//! is made of the types the engine builds `$` from (`engine::data`, the
+//! transcript's `transcript::data`, the agent's sections
+//! (`agent::AgentData`), the session list's rows, the filter's and the
+//! log's data), so the schema is what the engine serializes. `view`, which
+//! the window adds (the engine never builds or sees it), is [`ViewData`],
+//! which the window serializes; only `input` (the controls' values, by node
+//! id) is described here alone. [`shape`] turns the schema into a
+//! [`Shape`], which a test (`tests/data_model.rs`) checks real data
+//! against.
 //!
-//! List items carry a `kind` (the template `match.kind`): the item types
-//! are unions of structs with a constant `kind` ([`const_str`]), so an
-//! `item.` path resolves against the fields of the kinds its template
-//! matches.
+//! List items carry a `kind` (which component draws them): the item types
+//! are unions of structs with a constant `kind` ([`const_str`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -24,18 +22,16 @@ use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::check::Issue;
-use super::path::Segment;
+use super::script::Problem;
 use crate::engine::data::{CurrentData, DeckData, HiddenHostItem, ScreenData, SessionData};
 use crate::filter::FilterData;
 use crate::host_labels::HostItem;
-use crate::sessions::{GroupBy, SidebarItem, SortBy};
+use crate::sessions::{AnySessionRow, GroupBy, SidebarItem, SortBy};
 use crate::tail::LogData;
 use crate::transport::SessionRef;
 
 /// Declares a unit type that serializes as the string `$value` and whose
-/// schema is that constant: the `kind` of a list item (which templates
-/// match on), and other fixed strings of `$`.
+/// schema is that constant: the `kind` of a list item, and other fixed strings of `$`.
 macro_rules! const_str {
     ($name:ident = $value:literal) => {
         #[doc = concat!("Always `", $value, "`.")]
@@ -75,10 +71,6 @@ pub struct DataModel {
     /// `parent` is its id, on any host), oldest first; durations tick every
     /// second.
     children: Vec<crate::sessions::ChildRow<'static>>,
-    /// `children` counted by kind, e.g. `4 agents, 1 process running`
-    /// (agents: deck and pi RPC sessions; a kind with none is left out);
-    /// empty without children.
-    children_summary: String,
     /// Text of each textarea and the value of each select, by node id (set
     /// by the window).
     input: BTreeMap<String, String>,
@@ -97,6 +89,9 @@ pub struct DataModel {
     /// where a host has no events); a host's last rows are kept while it
     /// is unreachable.
     sessions: Vec<SidebarItem<'static>>,
+    /// Every session babysit lists, in the order chosen, with whether it
+    /// passes the filter. null unless the client reads it (see `DataUses`).
+    all_sessions: Option<Vec<AnySessionRow<'static>>>,
     /// How `sessions` is divided: `host` (a section per host, the
     /// default), `kind` (a section per type of session) or `parent` (no
     /// sections, each session under its parent); set with
@@ -139,7 +134,7 @@ pub struct DataModel {
     /// has the open session's), in the order they were queued, each with
     /// its session's `host` and `id`. An entry of a session that is not
     /// open leaves once written (its agent's answer is not read). Null
-    /// unless the definition reads it (the control socket's clients get
+    /// unless the UI reads it (the control socket's clients get
     /// it unless they say otherwise).
     outbox: Option<Vec<crate::engine::OutboxEntryData>>,
     /// Whether each engine action can run now, by name (`enabled`), and
@@ -154,10 +149,10 @@ pub struct DataModel {
     /// The app's state the engine keeps for every client: its sheets,
     /// Back, the settings and the app update.
     app: AppData,
-    /// The window's own state: its toasts, the definition's load status and
+    /// The window's own state: its toasts, the UI's load status and
     /// its size (set by the window; the engine never sees it).
     view: ViewData,
-    /// While a `drop` action of a `pressable` runs: the template item of
+    /// While a `drop` action of a `pressable` runs: the list item of
     /// the `pressable` dropped on it (see its `drag`). Null otherwise.
     drag: Option<Value>,
 }
@@ -281,10 +276,10 @@ pub struct ViewData {
     /// (`dismiss_toast`) or, for progress, until replaced by the result.
     /// An older toast pushed past 3 is dropped.
     pub toasts: Vec<ToastData>,
-    /// The definition's load status.
+    /// The UI's load status.
     pub ui: UiData,
     /// The window is on a touch screen (the iOS app): nothing shows on
-    /// hover and there is no right click, so what the default definition
+    /// hover and there is no right click, so what the built-in UI
     /// puts there needs a visible control too.
     pub touch: bool,
     /// A touch window too narrow to show the session list beside the
@@ -292,12 +287,16 @@ pub struct ViewData {
     /// is a drawer over it.
     pub compact: bool,
     /// The session column (the node with id `main`) is drawn narrower
-    /// than 600 pt, on any device (the Mac too): the default definition
+    /// than 600 pt, on any device (the Mac too): the built-in UI
     /// shows tools as icons instead of names.
     pub narrow: bool,
+    /// How wide the session column is drawn, in points (null until it was).
+    /// `ctx.view.at_least(600)` asks for a width without being drawn again
+    /// at every change of it.
+    pub width: Option<f32>,
     /// Hide the session list in the layout: `compact` (the window shows it
     /// in its drawer, `show_list` / `hide_list`). False elsewhere, so a
-    /// definition read without `$.view` shows both.
+    /// component read without `$.view` shows both.
     pub hide_list: bool,
 }
 
@@ -341,7 +340,7 @@ pub struct ToastData {
     pub title: String,
     /// More about it (e.g. why it failed), empty without.
     pub detail: String,
-    /// `detail` of an error toast (empty otherwise), for a definition
+    /// `detail` of an error toast (empty otherwise), for a plugin
     /// that shows it in red.
     pub error_detail: String,
     /// `detail` of any other toast (empty otherwise).
@@ -1042,29 +1041,16 @@ pub struct UiData {
     /// `ok` or `error`.
     status: String,
     /// Errors of the last failed load.
-    errors: Vec<Issue>,
+    errors: Vec<Problem>,
 }
 
 impl UiData {
     /// The status after a load with `errors` (none: it loaded).
-    pub fn new(errors: Vec<Issue>) -> Self {
+    pub fn new(errors: Vec<Problem>) -> Self {
         UiData {
             status: if errors.is_empty() { "ok" } else { "error" }.into(),
             errors,
         }
-    }
-}
-
-/// The field of a list item that a template's `match.type` is compared
-/// with, by the item's kind: the record type of a `raw` item, the role of
-/// a `message` and the tool name of a `tool`. Items of other kinds have
-/// none, so a `type` never matches them.
-pub fn type_field(kind: &str) -> Option<&'static str> {
-    match kind {
-        "raw" => Some("type"),
-        "message" => Some("role"),
-        "tool" => Some("tool_name"),
-        _ => None,
     }
 }
 
@@ -1092,8 +1078,6 @@ pub enum Shape {
     Union(Vec<Shape>),
 }
 
-static ANY: Shape = Shape::Any;
-
 /// The shape of `$`.
 pub fn shape() -> &'static Shape {
     static SHAPE: LazyLock<Shape> = LazyLock::new(|| {
@@ -1101,24 +1085,6 @@ pub fn shape() -> &'static Shape {
         Shape::from_schema(&schema)
     });
     &SHAPE
-}
-
-/// Why a path does not resolve.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Miss {
-    /// The segments that resolved (the parent of the missing one).
-    pub resolved: usize,
-    pub reason: MissReason,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum MissReason {
-    /// No such key; the keys there are.
-    UnknownKey { key: String, keys: Vec<String> },
-    /// A key on a list, or an index on an object.
-    WrongSegment { expected: &'static str },
-    /// A segment below a string, number or boolean.
-    Scalar,
 }
 
 impl Shape {
@@ -1225,31 +1191,6 @@ impl Shape {
         }
     }
 
-    /// The item shape of a list shape (`Any` for anything else).
-    pub fn items(&self) -> &Shape {
-        match self {
-            Shape::Array(items) => items,
-            _ => &ANY,
-        }
-    }
-
-    /// The shape at `segments` below this one, if they resolve (`Any`
-    /// below `Any`; the first variant that resolves in a union).
-    pub fn at(&self, segments: &[Segment]) -> Option<&Shape> {
-        let Some((seg, rest)) = segments.split_first() else {
-            return Some(self);
-        };
-        match (self, seg) {
-            (Shape::Any, _) => Some(&ANY),
-            (Shape::Object { fields, .. }, Segment::Key(k)) => fields.get(k)?.at(rest),
-            (Shape::Map(inner), Segment::Key(_)) | (Shape::Array(inner), Segment::Index(_)) => {
-                inner.at(rest)
-            }
-            (Shape::Union(variants), _) => variants.iter().find_map(|v| v.at(segments)),
-            _ => None,
-        }
-    }
-
     /// The variants of a list item shape whose `kind` is `kind` (every
     /// variant for `*`).
     pub fn variants(&self, kind: &str) -> Vec<&Shape> {
@@ -1263,134 +1204,6 @@ impl Shape {
             })
             .collect()
     }
-
-    /// Resolves `segments` below this shape.
-    pub fn resolve(&self, segments: &[Segment]) -> Result<(), Miss> {
-        self.resolve_from(segments, 0)
-    }
-
-    fn resolve_from(&self, segments: &[Segment], at: usize) -> Result<(), Miss> {
-        let Some(seg) = segments.get(at) else {
-            return Ok(());
-        };
-        let miss = |reason| {
-            Err(Miss {
-                resolved: at,
-                reason,
-            })
-        };
-        match (self, seg) {
-            (Shape::Any, _) => Ok(()),
-            (Shape::Leaf(_), _) => miss(MissReason::Scalar),
-            (Shape::Object { fields, .. }, Segment::Key(k)) => match fields.get(k) {
-                Some(s) => s.resolve_from(segments, at + 1),
-                None => miss(MissReason::UnknownKey {
-                    key: k.clone(),
-                    keys: fields.keys().cloned().collect(),
-                }),
-            },
-            (Shape::Object { .. } | Shape::Map(_), Segment::Index(_)) => {
-                miss(MissReason::WrongSegment { expected: "a key" })
-            }
-            (Shape::Map(inner), Segment::Key(_)) => inner.resolve_from(segments, at + 1),
-            (Shape::Array(inner), Segment::Index(_)) => inner.resolve_from(segments, at + 1),
-            (Shape::Array(_), Segment::Key(_)) => miss(MissReason::WrongSegment {
-                expected: "an index `[n]`",
-            }),
-            (Shape::Union(variants), _) => {
-                let mut misses = Vec::new();
-                for v in variants {
-                    match v.resolve_from(segments, at) {
-                        Ok(()) => return Ok(()),
-                        Err(m) => misses.push(m),
-                    }
-                }
-                Err(merge(misses).unwrap_or(Miss {
-                    resolved: at,
-                    reason: MissReason::Scalar,
-                }))
-            }
-        }
-    }
-}
-
-/// The shape at `segments` in the first of `shapes` where they resolve.
-pub fn at<'a>(shapes: &[&'a Shape], segments: &[Segment]) -> Option<&'a Shape> {
-    shapes.iter().find_map(|s| s.at(segments))
-}
-
-/// The item shapes of the lists in `$` whose items have a `kind` (the
-/// lists templates render: transcript items, session rows, log lines).
-pub fn list_items() -> &'static [&'static Shape] {
-    static LISTS: LazyLock<Vec<&'static Shape>> = LazyLock::new(|| {
-        let mut out = Vec::new();
-        collect_lists(shape(), &mut out);
-        out
-    });
-    &LISTS
-}
-
-fn collect_lists(s: &'static Shape, out: &mut Vec<&'static Shape>) {
-    match s {
-        Shape::Array(items) => {
-            let kinded = items
-                .variants("*")
-                .iter()
-                .any(|v| matches!(v, Shape::Object { kind: Some(_), .. }));
-            if kinded {
-                out.push(items);
-            }
-            collect_lists(items, out);
-        }
-        Shape::Object { fields, .. } => fields.values().for_each(|f| collect_lists(f, out)),
-        Shape::Map(inner) => collect_lists(inner, out),
-        Shape::Union(variants) => variants.iter().for_each(|v| collect_lists(v, out)),
-        Shape::Any | Shape::Leaf(_) => {}
-    }
-}
-
-/// Resolves `segments` against any of `shapes`: the first that resolves
-/// wins; else the miss that got furthest (unknown keys merged).
-pub fn resolve_any(shapes: &[&Shape], segments: &[Segment]) -> Result<(), Miss> {
-    let mut misses = Vec::new();
-    for s in shapes {
-        match s.resolve(segments) {
-            Ok(()) => return Ok(()),
-            Err(m) => misses.push(m),
-        }
-    }
-    match merge(misses) {
-        Some(m) => Err(m),
-        None => Ok(()),
-    }
-}
-
-/// The miss that resolved most segments; unknown-key misses at the same
-/// depth merge their keys.
-fn merge(misses: Vec<Miss>) -> Option<Miss> {
-    let deepest = misses.iter().map(|m| m.resolved).max()?;
-    let mut at: Vec<Miss> = misses
-        .into_iter()
-        .filter(|m| m.resolved == deepest)
-        .collect();
-    let mut keys = BTreeSet::new();
-    let mut key = None;
-    for m in &at {
-        if let MissReason::UnknownKey { key: k, keys: ks } = &m.reason {
-            key = Some(k.clone());
-            keys.extend(ks.iter().cloned());
-        }
-    }
-    Some(match key {
-        Some(key) => Miss {
-            resolved: deepest,
-            reason: MissReason::UnknownKey {
-                key,
-                keys: keys.into_iter().collect(),
-            },
-        },
-        None => at.remove(0),
-    })
 }
 
 /// The key in `keys` closest to `key` (edit distance), if close enough to
@@ -1460,12 +1273,6 @@ mod tests {
             ("150%", false, false)
         );
     }
-    use crate::ui::path::Path;
-
-    fn resolve(path: &str) -> Result<(), Miss> {
-        let p = Path::parse(path).unwrap();
-        shape().resolve(&p.segments)
-    }
 
     #[test]
     fn a_transfer_says_how_far_it_is() {
@@ -1493,90 +1300,6 @@ mod tests {
         let mut roots: Vec<&str> = DATA_ROOTS.to_vec();
         roots.sort_unstable();
         assert_eq!(fields.keys().map(String::as_str).collect::<Vec<_>>(), roots);
-    }
-
-    #[test]
-    fn paths_resolve_through_lists_options_and_kinds() {
-        for ok in [
-            "$.session.can_stop",
-            "$.current.prepended",
-            "$.current.items[0].tool_name",
-            "$.current.items[0].result.content",
-            "$.current.pi.state.model.id",
-            "$.sessions[0].collapsed",
-            "$.sessions[0].raw.cmd",
-            "$.deck.notices[0].text",
-            "$.app.sheets.rename.title",
-            "$.view.toasts[0].percent_text",
-            "$.session.connection_note",
-            "$.deck.confirm_stop.kind",
-            "$.filter.host_items[1].checked",
-            "$.input.anything",
-            "$.log.lines[3].text",
-            "$.view.ui.errors[0].pointer",
-            "$.actions.send_prompt.enabled",
-            "$.actions.stop_session.reason",
-        ] {
-            assert_eq!(resolve(ok), Ok(()), "{ok}");
-        }
-        let unknown = |path: &str| match resolve(path) {
-            Err(Miss {
-                reason: MissReason::UnknownKey { key, keys },
-                resolved,
-            }) => {
-                let near = nearest_owned(&key, &keys);
-                (resolved, key, near)
-            }
-            other => panic!("{path}: {other:?}"),
-        };
-        assert_eq!(
-            unknown("$.session.can_stopp"),
-            (1, "can_stopp".into(), Some("can_stop".into()))
-        );
-        assert_eq!(
-            unknown("$.actions.send_promt.enabled"),
-            (1, "send_promt".into(), Some("send_prompt".into()))
-        );
-        assert_eq!(
-            unknown("$.current.items[0].tool_nam"),
-            (3, "tool_nam".into(), Some("tool_name".into()))
-        );
-        assert!(matches!(
-            resolve("$.session.id.x"),
-            Err(Miss {
-                reason: MissReason::Scalar,
-                resolved: 2
-            })
-        ));
-        assert!(matches!(
-            resolve("$.hosts.first"),
-            Err(Miss {
-                reason: MissReason::WrongSegment { .. },
-                ..
-            })
-        ));
-        // Item kinds.
-        let items = shape()
-            .field("current")
-            .unwrap()
-            .field("items")
-            .unwrap()
-            .items();
-        assert_eq!(list_items().len(), 3, "transcript, sessions, log lines");
-        let tool = items.variants("tool");
-        assert_eq!(tool.len(), 1);
-        let seg = |p: &str| Path::parse(p).unwrap().segments;
-        assert_eq!(resolve_any(&tool, &seg("item.tool_name")), Ok(()));
-        assert!(resolve_any(&tool, &seg("item.thinking")).is_err());
-        assert_eq!(
-            resolve_any(&items.variants("*"), &seg("item.thinking")),
-            Ok(())
-        );
-        assert!(items.variants("nope").is_empty());
-    }
-
-    fn nearest_owned(key: &str, keys: &[String]) -> Option<String> {
-        nearest(key, keys).map(str::to_owned)
     }
 
     #[test]

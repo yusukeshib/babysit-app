@@ -1096,7 +1096,7 @@ fn exchange_swaps_two_directories() {
 fn relaunch_passes_the_environment_and_arguments() {
     let env = |var: &str| (var == "HOME").then(|| OsString::from("/Users/me"));
     let bundle = Path::new("/Applications/babysit.app");
-    let args = [OsString::from("--ui"), OsString::from("/tmp/ui.json")];
+    let args = [OsString::from("--ui"), OsString::from("/tmp/ui.luau")];
     let cmd = relaunch_command(bundle, env, &args);
     assert_eq!(cmd.get_program(), OPEN);
     let got: Vec<_> = cmd
@@ -1111,7 +1111,7 @@ fn relaunch_passes_the_environment_and_arguments() {
             "/Applications/babysit.app",
             "--args",
             "--ui",
-            "/tmp/ui.json"
+            "/tmp/ui.luau"
         ]
     );
     // No arguments: no --args.
@@ -1229,16 +1229,16 @@ fn restart_warns_when_the_app_cannot_be_reopened() {
 }
 
 #[test]
-fn relaunch_keeps_only_the_ui_definition_made_absolute() {
+fn relaunch_keeps_only_the_ui_path_made_absolute() {
     let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
     let cwd = Path::new("/Users/me/src");
     assert_eq!(
-        relaunch_args(args(&["--ui", "ui.json", "--session", "abc"]), cwd),
-        args(&["--ui", "/Users/me/src/ui.json"])
+        relaunch_args(args(&["--ui", "ui.luau", "--session", "abc"]), cwd),
+        args(&["--ui", "/Users/me/src/ui.luau"])
     );
     assert_eq!(
-        relaunch_args(args(&["--host", "h", "--ui=/etc/ui.json"]), cwd),
-        args(&["--ui", "/etc/ui.json"])
+        relaunch_args(args(&["--host", "h", "--ui=/etc/ui.luau"]), cwd),
+        args(&["--ui", "/etc/ui.luau"])
     );
     assert!(relaunch_args(args(&["--session", "abc"]), cwd).is_empty());
     assert!(relaunch_args(args(&[]), cwd).is_empty());

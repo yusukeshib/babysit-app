@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::request::PendingRequest;
 use crate::framing::Framer;
-use crate::transcript::data::{cap_lines, edit_diff, format_duration, result_is_code, tool_kind};
+use crate::transcript::data::{cap_lines, edit_diff, format_duration};
 use crate::transcript::{SUB_BITS, SUB_MASK, one_line};
 use crate::ui::DataUses;
 
@@ -229,7 +229,6 @@ fn tools_fixture_tool_calls_errors_steering_and_abort() {
             .unwrap()
             .starts_with("ENOENT")
     );
-    assert_eq!(tools[1]["status_text"], "error · 2 ms");
     assert_eq!(tools[1]["args"]["path"], "/nonexistent/pi-deck-missing.txt");
     // The aborted tool reports an error result.
     assert!(
@@ -759,29 +758,22 @@ fn described_tool_calls_show_the_description_alone() {
         (
             v["summary"].as_str().unwrap().to_owned(),
             v["description"].as_str().unwrap().to_owned(),
-            v["has_preview"].as_bool().unwrap(),
         )
     };
     let rows: Vec<_> = tools.iter().map(row).collect();
-    let r = |s: &str, d: &str, p: bool| (s.to_owned(), d.to_owned(), p);
+    let r = |s: &str, d: &str| (s.to_owned(), d.to_owned());
     assert_eq!(
         rows,
         [
-            r("Build all…", "Build all\n targets", false),
-            r("make all", "", true),
-            r("make all", "", true),
-            r("make all", "", false),
-            r("a.txt", "", false),
-            r("a.txt", "", true),
-            r("a.txt", "", false),
+            r("Build all…", "Build all\n targets"),
+            r("make all", ""),
+            r("make all", ""),
+            r("make all", ""),
+            r("a.txt", ""),
+            r("a.txt", ""),
+            r("a.txt", ""),
         ]
     );
-    // A command is code; a description or a path is text to read.
-    let code: Vec<bool> = tools
-        .iter()
-        .map(|v| v["summary_is_code"].as_bool().unwrap())
-        .collect();
-    assert_eq!(code, [false, true, true, true, false, false, false]);
     // A path summary names its file; other summaries name none.
     let files: Vec<&str> = tools.iter().map(|v| v["file"].as_str().unwrap()).collect();
     assert_eq!(files, ["", "", "", "", "a.txt", "a.txt", "a.txt"]);
@@ -791,12 +783,6 @@ fn described_tool_calls_show_the_description_alone() {
         .map(|v| v["result_file"].as_str().unwrap())
         .collect();
     assert_eq!(result_files, ["", "", "", "", "a.txt", "", ""]);
-    // edit and write say what they did; the other results are output.
-    let result_code: Vec<bool> = tools
-        .iter()
-        .map(|v| v["result_is_code"].as_bool().unwrap())
-        .collect();
-    assert_eq!(result_code, [true, true, true, true, true, false, false]);
     // The described call keeps its arguments and result for the body.
     assert!(tools[0]["args_text"].as_str().unwrap().contains("make all"));
     assert!(
@@ -805,13 +791,6 @@ fn described_tool_calls_show_the_description_alone() {
             .unwrap()
             .starts_with("out 1\n")
     );
-    assert_eq!(tools[0]["preview_text"], "");
-    assert_eq!(tools[0]["preview_hint"], "");
-    // Without a description: bash's tail, write's head; another tool's
-    // result is not previewed.
-    assert_eq!(tools[2]["preview_hint"], "... (25 earlier lines)");
-    assert_eq!(tools[3]["preview_hint"], "");
-    assert_eq!(tools[5]["preview_hint"], "... (20 more lines, 30 total)");
     assert_eq!(tools[6]["has_diff"], true);
 }
 
@@ -1071,17 +1050,11 @@ fn one_tool_link_is_the_summary_and_more_are_shown_apart() {
         panic!("three tools: {all:?}");
     };
 
-    assert_eq!(none["summary_url"], "");
-    assert_eq!(none["links_shown"], json!([]));
     assert_eq!(none["links"], json!([]));
 
-    assert_eq!(one["summary_url"], "https://example.com/a");
-    assert_eq!(one["links_shown"], json!([]));
     assert_eq!(link_pairs(one), pairs(&[("a", "https://example.com/a")]));
     assert_eq!(one["has_links"], true);
 
-    assert_eq!(two["summary_url"], "");
-    assert_eq!(two["links_shown"], two["links"]);
     assert_eq!(
         link_pairs(two),
         pairs(&[
@@ -1090,14 +1063,13 @@ fn one_tool_link_is_the_summary_and_more_are_shown_apart() {
         ])
     );
 
-    // The latest links decide: one link after two makes it the summary's.
+    // The latest links replace the ones before.
     apply(
         &mut t,
         &end("c2", json!([{"text": "d", "url": "https://example.com/d"}])),
     );
     let two = tools(&t).pop().unwrap();
-    assert_eq!(two["summary_url"], "https://example.com/d");
-    assert_eq!(two["links_shown"], json!([]));
+    assert_eq!(link_pairs(&two), pairs(&[("d", "https://example.com/d")]));
 }
 
 #[test]
@@ -1117,20 +1089,7 @@ fn one_line_and_caps() {
 }
 
 #[test]
-fn tool_kinds_and_edit_diffs() {
-    assert_eq!(tool_kind("bash"), "shell");
-    assert_eq!(tool_kind("edit"), "file");
-    assert_eq!(tool_kind("ls"), "file");
-    // Only pi's built-in tools have a kind.
-    assert_eq!(tool_kind("my_tool"), "other");
-    assert_eq!(tool_kind("run_agent"), "other");
-    assert_eq!(tool_kind("web_search"), "other");
-    // edit and write say what they did; every other result is output.
-    assert!(!result_is_code("edit"));
-    assert!(!result_is_code("write"));
-    assert!(result_is_code("bash"));
-    assert!(result_is_code("read"));
-    assert!(result_is_code("my_tool"));
+fn edit_diffs() {
     let args = serde_json::json!({"path": "a", "edits": [
         {"oldText": "x\ny", "newText": "z"},
         {"oldText": "p", "newText": "q"}

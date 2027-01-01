@@ -13,12 +13,12 @@ use super::layout::{collect, sheet_focus, sheet_shown, shown_sheets, shown_texta
 
 impl WindowView {
     /// The composer's state (the first `autofocus` textarea of the
-    /// definition), shown or not: the queued messages go back to it even
+    /// built-in UI), shown or not: the queued messages go back to it even
     /// while a sheet hides it.
     pub(super) fn composer_state(&self) -> Option<Entity<TextareaState>> {
         let mut textareas = Vec::new();
         collect(
-            &self.definition.layout,
+            &self.layout,
             &mut textareas,
             &mut Vec::new(),
             &mut Vec::new(),
@@ -35,11 +35,11 @@ impl WindowView {
         }
         let input = self.input_values(cx);
         let scope = Scope::new(&self.data).with_input(&input);
-        if sheet_shown(&self.definition.layout, scope) {
+        if sheet_shown(&self.layout) {
             return None;
         }
         let mut shown = Vec::new();
-        shown_textareas(&self.definition.layout, scope, &mut shown);
+        shown_textareas(&self.layout, &mut shown);
         let (id, props) = shown.into_iter().find(|(_, p)| p.autofocus)?;
         let disabled = props.is_disabled(scope);
         if disabled {
@@ -55,7 +55,18 @@ impl WindowView {
     /// that is shown (the Filter, a sheet's field) keeps it. Without a
     /// composer, the window itself takes it.
     pub(super) fn keep_composer_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One beside the window's own session takes focus only from within.
+        if self.pane.is_some() && !self.focus_handle.contains_focused(window, cx) {
+            return;
+        }
         let pending = std::mem::take(&mut self.focus_pending);
+        // And keeps it, but for what covers the window.
+        if !pending && self.pane_focused(window, cx) {
+            if self.modal_shown(cx) {
+                window.focus(&self.focus_handle, cx);
+            }
+            return;
+        }
         if self.preview.is_some() || self.context_menu.is_some() {
             if !self.focus_handle.is_focused(window) {
                 window.focus(&self.focus_handle, cx);
@@ -67,9 +78,8 @@ impl WindowView {
         // (and the other text fields of the layout): the window holds
         // focus. A control of the sheet that took focus keeps it (the
         // search field of a select's list, in Settings).
-        let scope = Scope::new(&self.data);
         let mut sheets = Vec::new();
-        shown_sheets(&self.definition.layout, scope, &mut sheets);
+        shown_sheets(&self.layout, &mut sheets);
         if sheets.first().is_some_and(|s| sheet_focus(s).is_none()) {
             self.keyless_sheet_shown = true;
             if window.focused(cx).is_none() || self.focused_input(window, cx).is_some() {
@@ -122,21 +132,15 @@ impl WindowView {
         if let Some(shown) = self.item_input_shown(&focused, cx) {
             return !shown;
         }
-        let input = self.input_values(cx);
-        // The drawer shows the list the page hides (`$.view.hide_list`):
-        // its fields (Filter) are shown while it is.
-        let drawn;
-        let data = if self.drawer_shown() {
-            let mut d = (*self.data).clone();
-            d["view"]["hide_list"] = false.into();
-            drawn = d;
-            &drawn
-        } else {
-            &self.data
-        };
-        let scope = Scope::new(data).with_input(&input);
         let mut shown = Vec::new();
-        shown_textareas(&self.definition.layout, scope, &mut shown);
+        // The drawer shows the list the page hides, with its fields
+        // (Filter).
+        if self.drawer_shown()
+            && let Some(list) = self.drawer_page()
+        {
+            shown_textareas(&list, &mut shown);
+        }
+        shown_textareas(&self.layout, &mut shown);
         !shown
             .iter()
             .any(|(id, _)| self.inputs.get(id) == Some(&focused))

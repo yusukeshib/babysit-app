@@ -1,11 +1,11 @@
-//! Typed props of every primitive and templates (actions are in
+//! Typed props of every primitive (actions are in
 //! [`super::action`]).
 //!
 //! These types are the source of the JSON Schema printed by `babysit-app schema`
 //! (doc comments become descriptions), and validation deserializes node props
 //! into them.
 //!
-//! Styling is semantic: a definition names a role (a text style, a surface,
+//! Styling is semantic: a component names a role (a text style, a surface,
 //! a button variant), and the app's design system decides the font, color,
 //! size and shape for it, following macOS (system fonts, system colors,
 //! light and dark appearance). There are no free colors or font sizes.
@@ -15,11 +15,6 @@ use serde::{Deserialize, Serialize};
 
 use super::action::ActionProp;
 use super::path::{self, Scope};
-
-/// `cond` holds in `scope` (none: false).
-fn holds(cond: &Option<String>, scope: Scope<'_>) -> bool {
-    cond.as_ref().is_some_and(|c| path::condition(c, scope))
-}
 
 /// The engine refuses `action` now (`$.actions`, see
 /// [`ActionProp::refusal`]).
@@ -32,7 +27,7 @@ impl TextareaProps {
     /// engine refuses its `submit` now. The one rule the window and
     /// `view` follow.
     pub fn is_disabled(&self, scope: Scope<'_>) -> bool {
-        holds(&self.disabled, scope) || refused(self.submit.as_ref(), scope)
+        self.disabled || refused(self.submit.as_ref(), scope)
     }
 }
 
@@ -40,7 +35,7 @@ impl ButtonProps {
     /// The button is disabled in `scope`: its `disabled` holds, or the
     /// engine refuses its `action` now.
     pub fn is_disabled(&self, scope: Scope<'_>) -> bool {
-        holds(&self.disabled, scope) || refused(Some(&self.action), scope)
+        self.disabled || refused(Some(&self.action), scope)
     }
 }
 
@@ -48,8 +43,7 @@ impl Shortcut {
     /// The key runs its action in `scope`: its `when` holds (or it has
     /// none), and the engine does not refuse the action now.
     pub fn is_active(&self, scope: Scope<'_>) -> bool {
-        self.when.as_ref().is_none_or(|c| path::condition(c, scope))
-            && !refused(Some(&self.action), scope)
+        self.when.unwrap_or(true) && !refused(Some(&self.action), scope)
     }
 }
 
@@ -59,6 +53,43 @@ impl MenuEntry {
     pub fn is_disabled(&self, scope: Scope<'_>) -> bool {
         refused(self.action.as_ref(), scope)
     }
+}
+
+/// Data a node shows: where it is in the model, or itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Bound {
+    Path(String),
+    Value { value: serde_json::Value },
+}
+
+impl Default for Bound {
+    fn default() -> Self {
+        Self::Value {
+            value: serde_json::Value::Null,
+        }
+    }
+}
+
+impl Bound {
+    pub fn eval<'a>(&'a self, scope: Scope<'a>) -> &'a serde_json::Value {
+        match self {
+            Self::Path(p) => path::eval(p, scope),
+            Self::Value { value } => value,
+        }
+    }
+}
+
+/// The value and the label of a `select`'s option: its own `value` and
+/// `label`, or itself.
+pub fn select_option(v: &serde_json::Value) -> (String, String) {
+    let text = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let value = text(v.get("value").unwrap_or(v));
+    let label = v.get("label").map_or_else(|| value.clone(), text);
+    (value, label)
 }
 
 /// Spacing in logical pixels.
@@ -124,7 +155,7 @@ pub enum TextStyle {
 /// System colors for text and symbols that carry meaning (they adapt to
 /// light and dark). Use them for state and kind, not decoration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", remote = "Self")]
 pub enum Tint {
     /// The user's accent color (in progress, links, the user).
     Accent,
@@ -135,6 +166,45 @@ pub enum Tint {
     Green,
     Blue,
     Purple,
+    /// Any color: `#rrggbb` or `#rrggbbaa` (kept as `0xrrggbbaa`).
+    #[serde(skip)]
+    Color(u32),
+}
+
+/// `#rrggbb` or `#rrggbbaa` as `0xrrggbbaa`.
+pub fn parse_color(s: &str) -> Option<u32> {
+    let hex = s.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some(n << 8 | 0xff),
+        8 => Some(n),
+        _ => None,
+    }
+}
+
+impl<'de> Deserialize<'de> for Tint {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error as _, IntoDeserializer as _};
+        let s = String::deserialize(d)?;
+        if s.starts_with('#') {
+            return parse_color(&s)
+                .map(Tint::Color)
+                .ok_or_else(|| D::Error::custom(format!("`{s}` is not #rrggbb or #rrggbbaa")));
+        }
+        Tint::deserialize(s.into_deserializer())
+    }
+}
+
+impl Serialize for Tint {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Tint::Color(c) => s.serialize_str(&format!("#{c:08x}")),
+            _ => Tint::serialize(self, s),
+        }
+    }
 }
 
 /// Backgrounds of the design system.
@@ -171,7 +241,7 @@ pub enum Edge {
 
 /// Symbols of the design system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", remote = "Self")]
 pub enum Symbol {
     /// A top-level pi agent session, the app controls it (deck).
     Agent,
@@ -208,8 +278,8 @@ pub enum Symbol {
     DownloadCircle,
     /// An upward arrow (send).
     ArrowUp,
-    /// A window with a sidebar (kept for definitions that use it; the
-    /// default definition's session list buttons use `list`).
+    /// A window with a sidebar (kept for plugins that use it; the
+    /// built-in session list buttons use `list`).
     Sidebar,
     /// A bulleted list: three dots, each with a line to its right (show
     /// the session list).
@@ -243,10 +313,46 @@ pub enum Symbol {
     Summary,
     /// A paperclip (attach files).
     Paperclip,
+    /// An SVG document (`<svg ...>`), drawn in the icon's color.
+    #[serde(skip)]
+    Svg(&'static str),
+}
+
+/// `svg` for as long as the app runs, each kept once.
+fn kept_svg(svg: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = kept.get(svg) {
+        return s;
+    }
+    let s: &'static str = Box::leak(svg.to_owned().into_boxed_str());
+    kept.insert(s);
+    s
+}
+
+impl<'de> Deserialize<'de> for Symbol {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer as _;
+        let s = String::deserialize(d)?;
+        if s.trim_start().starts_with("<svg") {
+            return Ok(Symbol::Svg(kept_svg(s.trim())));
+        }
+        Symbol::deserialize(s.into_deserializer())
+    }
+}
+
+impl Serialize for Symbol {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Symbol::Svg(svg) => s.serialize_str(svg),
+            _ => Symbol::serialize(self, s),
+        }
+    }
 }
 
 impl Symbol {
-    /// The symbol named `name` (its snake_case name, as in a definition).
+    /// The symbol named `name` (its snake_case name, as in a component).
     pub fn from_name(name: &str) -> Option<Symbol> {
         serde_json::from_value(serde_json::Value::String(name.into())).ok()
     }
@@ -296,12 +402,12 @@ pub struct ContainerProps {
     /// then cut, e.g. truncated text) when its row has no room for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_width: Option<Px>,
-    /// A condition (`path` / `!path`). While it holds, the container takes
+    /// While true, the container takes
     /// the remaining space of its parent as `grow` does, instead of its
     /// `width` (and cannot be resized): e.g. a sidebar that fills a narrow
     /// window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fill: bool,
     /// Fixed height in logical pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Px>,
@@ -324,13 +430,20 @@ pub struct ContainerProps {
     /// dragged over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drop_files: Option<String>,
-    /// `row` and `column`: a condition (`path` / `!path`). While it holds,
-    /// the container keeps its place and size but is not drawn, and
+    /// In a compact window (`ctx.view.compact`), this container is the page
+    /// under the session: it is drawn there whatever its `visible` says,
+    /// and a swipe shows it. Only the first one counts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawer: bool,
+    /// The width this container is drawn with decides `ctx.view.narrow`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub measured: bool,
+    /// `row` and `column`: while true, the container keeps its place and size but is not drawn, and
     /// nothing in it takes clicks, keys or focus (unlike `visible`, which
     /// removes it from the layout). With an `overlay` sibling it lets
     /// something else take exactly its room.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hidden: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// `row` and `column`: drawn over its parent container, filling it,
     /// outside the parent's flow (it takes no room and no gap of its own).
     #[serde(default)]
@@ -350,6 +463,24 @@ pub struct Resizable {
     /// wider than the window less this (but never under `min`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leave: Option<Px>,
+    /// The edge that is dragged: the one towards the rest of the window
+    /// (`left` for a container on the right).
+    #[serde(default, skip_serializing_if = "ResizeEdge::is_right")]
+    pub edge: ResizeEdge,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResizeEdge {
+    Left,
+    #[default]
+    Right,
+}
+
+impl ResizeEdge {
+    fn is_right(&self) -> bool {
+        *self == Self::Right
+    }
 }
 
 impl Resizable {
@@ -385,7 +516,7 @@ pub enum PressStyle {
 }
 
 /// A container that runs an action when clicked (e.g. a list row). Inside a
-/// template the action sees the template's `item`.
+/// list item the action also has that item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PressableProps {
@@ -396,13 +527,12 @@ pub struct PressableProps {
     /// Look (default `row`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<PressStyle>,
-    /// Condition (`path` or `!path`); highlighted as selected while it holds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected: Option<String>,
-    /// Condition; the contents are drawn in the tertiary label color while
-    /// it holds (e.g. a finished session).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dimmed: Option<String>,
+    /// Highlighted as selected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+    /// The contents are drawn in the tertiary label color (e.g. a finished session).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dimmed: bool,
     /// Layout direction of the children (default `row`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<Direction>,
@@ -414,23 +544,23 @@ pub struct PressableProps {
     /// spans the full width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indent: Option<Px>,
-    /// Path to a whole number of levels the row is nested further (e.g.
-    /// `item.depth`): the contents start `indent` further in for each.
+    /// How many levels the row is nested further: the contents start
+    /// `indent` further in for each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub level: Option<String>,
+    pub level: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<Align>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justify: Option<Justify>,
     /// A context menu, opened by a right click (or a Control-click) on the
     /// container, as Finder's on a file. Entries as a `menu_button`'s;
-    /// inside a template they see the template's `item`.
+    /// in a list item they also have that item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_menu: Option<Vec<MenuEntry>>,
-    /// Inside a template: the container can be dragged (with the mouse;
+    /// In a list item: the container can be dragged (with the mouse;
     /// not on a touch screen, where a press scrolls the list) onto a
     /// `drop` target that accepts this type name (e.g. `session`). What is
-    /// dragged is the template's `item`.
+    /// dragged is the list item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drag: Option<String>,
     /// What dropping a dragged container (see `drag`) on this one does,
@@ -468,12 +598,11 @@ pub struct DropTarget {
 #[serde(deny_unknown_fields)]
 pub struct SpansProps {
     /// Path to the list of runs.
-    pub value: String,
+    pub value: Bound,
     /// Text role of the runs (default `caption`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<TextStyle>,
     /// Plain text drawn between runs in the tertiary color (e.g. ` · `).
-    /// Not interpolated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub separator: Option<String>,
     /// Fill the remaining width.
@@ -489,20 +618,12 @@ pub struct SelectProps {
     /// Path to an array of options (normally `$.hosts`). Strings are used as
     /// is; other values as their JSON text, unless `option_value` names
     /// their value.
-    pub options: String,
-    /// An option's value, with `item` the option (`{{ item.host }}`);
-    /// default: the option itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub option_value: Option<String>,
-    /// An option's label in the menu, with `item` the option
-    /// (`{{ item.label }}`); default: its value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub option_label: Option<String>,
+    pub options: Bound,
     /// Value selected while nothing has been chosen, if it is an option
-    /// (`{{ path }}` interpolation).
+    ///.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
-    /// Hint shown while empty. Plain text (not interpolated).
+    /// Hint shown while empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
     #[serde(default)]
@@ -520,7 +641,7 @@ pub struct SelectProps {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextProps {
-    /// Text with `{{ path }}` interpolation.
+    /// Text.
     pub text: String,
     /// Role (default `body`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,8 +657,7 @@ pub struct TextProps {
     /// Take the remaining space of the parent along its main axis.
     #[serde(default)]
     pub grow: bool,
-    /// A URL with `{{ path }}` interpolation (e.g. `{{ item.summary_url
-    /// }}`). When it is not empty, the text is a link: in the accent
+    /// A URL. When it is not empty, the text is a link: in the accent
     /// color, with the URL as its tooltip; a click opens it as a `spans`
     /// link does (`babysit://open` URLs in this window, others with the
     /// system) and does nothing else (inside a collapsible's toggle target
@@ -547,14 +667,13 @@ pub struct TextProps {
     pub url: Option<String>,
     /// Run on a click, as a link (without a `url`, or with an empty one):
     /// the text is in the accent color and a click runs the action and
-    /// does nothing else, as a `url` link's does. Inside a template the
-    /// action sees the template's `item` (e.g. `open_session` opens the
+    /// does nothing else, as a `url` link's does. In a list item the
+    /// action also has that item (e.g. `open_session` opens the
     /// item's `host`/`id` as the list keys them, where a `babysit://open`
     /// URL's `local` would mean the open session's host).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionProp>,
-    /// The path of a file on the open session's host, with `{{ path }}`
-    /// interpolation (e.g. `{{ item.file }}`). When it is not empty, the Mac
+    /// The path of a file on the open session's host. When it is not empty, the Mac
     /// app downloads the file when the text is dragged out of the window
     /// (to the Finder) or from its context menu (Download, to ~/Downloads).
     /// A relative path starts at the session's working directory. The text
@@ -563,22 +682,41 @@ pub struct TextProps {
     /// Empty: plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    /// The name of the file the text is code of, with `{{ path }}`
-    /// interpolation (e.g. `{{ item.file }}`): its language (from the
+    /// The name of the file the text is code of: its language (from the
     /// extension, or names such as `Makefile`) highlights the code in
     /// Xcode's colors. For a `diff` text, the code after each line's
     /// two-character marker (`- ` / `+ `). Empty, or a language not known:
     /// no highlighting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Ranges of the text with looks of their own, over the language's
+    /// colors; of two on the same text the later one counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+}
+
+/// A range of a text with its own look. Positions are bytes from 1, both
+/// ends in it, as `string.find` gives them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    pub from: usize,
+    pub to: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Tint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Tint>,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IconProps {
     pub symbol: Symbol,
-    /// A symbol's name chosen by the data (`{{ path }}` interpolation,
-    /// e.g. `{{ item.tool_symbol }}`): drawn instead of `symbol` when it
+    /// A symbol's name from the data: drawn instead of `symbol` when it
     /// names one; `symbol` otherwise (e.g. empty).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -597,8 +735,8 @@ pub struct IconProps {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MarkdownProps {
-    /// Markdown source with `{{ path }}` interpolation. HTML (except
-    /// `<br>`) and definitions nothing refers to show as written.
+    /// Markdown source. HTML (except
+    /// `<br>`) and link definitions nothing refers to show as written.
     pub text: String,
     /// Render single newlines as line breaks (outside code blocks), as chat
     /// replies usually mean them. Default: Markdown rules (soft breaks join
@@ -611,23 +749,22 @@ pub struct MarkdownProps {
 /// other children are the body, shown while open. A chevron before the
 /// header and the header's toggle target (`toggle`, else its leading
 /// element) toggle it; the rest of the header does not. The open state is
-/// kept per node id (per list item inside templates).
+/// kept per node id (per list item).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CollapsibleProps {
-    /// Condition (`path` or `!path`) for being open until the user toggles
+    /// Whether it is open until the user toggles
     /// it. Default: closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open: Option<String>,
+    pub open: Option<bool>,
     /// The first this many children after the header are a preview: shown
     /// while closed, instead of the other (body) children. Default: 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<u32>,
     /// The id of the node in the header that toggles the collapsible, with
-    /// the chevron (a button-like label such as a tool's name; not inside a
-    /// `for_each`). Default: the header's leading element (the header, or
+    /// the chevron (a button-like label such as a tool's name). Default: the header's leading element (the header, or
     /// for a `row` or `column` the leading element of its first shown
-    /// child; none when that is a `for_each`).
+    /// child).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle: Option<String>,
     /// The user's toggle is kept per session (by the node's id) in the
@@ -649,9 +786,9 @@ pub struct CollapsibleProps {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VirtualListProps {
-    /// Path to an array (normally `$.current.items`). Each element is rendered
-    /// with the first matching template; elements without one render as raw
-    /// JSON.
+    /// Path to an array (normally `$.current.items`). The component of an
+    /// element's `kind` draws it; an unknown kind shows as raw JSON.
+    #[serde(default)]
     pub items: String,
     /// Keep the view scrolled to the end while new items arrive.
     #[serde(default = "yes")]
@@ -685,15 +822,14 @@ pub enum TextareaVariant {
     Search,
 }
 
-/// A text field. Its text is `$.input.<id>`. Inside a template, each list
+/// A text field. Its text is `$.input.<id>`. In a list, each
 /// item has its own field (its `value` sees the `item`), and `$.input.<id>`
 /// in the item's actions (its buttons', its `submit`) is that item's text;
-/// such a textarea takes no `autofocus`, `keys`, `change` or `shortcut`,
-/// and none goes inside a `for_each`.
+/// such a textarea takes no `autofocus`, `keys`, `change` or `shortcut`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextareaProps {
-    /// Hint shown while empty. Plain text (not interpolated).
+    /// Hint shown while empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
     /// Look (default `field`).
@@ -716,14 +852,12 @@ pub struct TextareaProps {
     /// The first one in layout order wins.
     #[serde(default)]
     pub autofocus: bool,
-    /// Condition (`path` or `!path`); the textarea is disabled (and its
-    /// `submit` does not run) while it holds. It is disabled besides while
+    /// The textarea is disabled (and its `submit` does not run). It is disabled besides while
     /// the engine refuses its `submit` (`$.actions.<name>.enabled` false):
-    /// a definition narrows what the engine allows, never widens it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disabled: Option<String>,
-    /// Initial text (`{{ path }}` interpolation), set when the textarea is
-    /// created, e.g. `{{ $.filter.query }}`.
+    /// a component narrows what the engine allows, never widens it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    /// Initial text, set when the textarea is created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     /// Action run after every edit by the user (the text is
@@ -731,7 +865,7 @@ pub struct TextareaProps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<ActionProp>,
     /// A key that focuses the textarea while it is shown and enabled
-    /// (e.g. `cmd-f`; see `shortcuts` for the syntax).
+    /// (e.g. `cmd-f`; see [`super::shortcut`] for the syntax).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
     /// Keys that run actions while this textarea has focus and is enabled,
@@ -772,28 +906,27 @@ pub enum ButtonVariant {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ButtonProps {
-    /// Label with `{{ path }}` interpolation. Icon-only buttons omit it.
+    /// Label. Icon-only buttons omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Symbol>,
-    /// Help tag shown on hover (`{{ path }}` interpolation).
+    /// Help tag shown on hover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tooltip: Option<String>,
     pub action: ActionProp,
     /// Look (default `bordered`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<ButtonVariant>,
-    /// Condition (`path` or `!path`); the button is disabled while it holds,
-    /// and besides while the engine refuses its action
+    /// The button is disabled. It is besides while the engine refuses its action
     /// (`$.actions.<name>.enabled` false).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disabled: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     /// Shown only while the pointer is over the enclosing pressable.
     #[serde(default)]
     pub hover_only: bool,
     /// A key that presses the button while it is shown and enabled (e.g.
-    /// `cmd-.`; see `shortcuts` for the syntax). Not inside templates.
+    /// `cmd-.`; see [`super::shortcut`] for the syntax).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
 }
@@ -802,8 +935,7 @@ pub struct ButtonProps {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MenuEntry {
-    /// Item title (`{{ path }}` interpolation; inside `for_each`, `item` is
-    /// the element).
+    /// Item title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// A section title instead of an item.
@@ -812,23 +944,19 @@ pub struct MenuEntry {
     /// A separator line instead of an item.
     #[serde(default)]
     pub separator: bool,
-    /// Condition for the checkmark.
+    /// Whether it has a checkmark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checked: Option<String>,
-    /// Condition; the entry is left out of the menu unless it holds (e.g.
+    pub checked: Option<bool>,
+    /// False leaves the entry out of the menu (e.g.
     /// Stop only for a session that can be stopped).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visible: Option<String>,
+    pub visible: Option<bool>,
     /// The action the item runs; the item is disabled while the engine
     /// refuses it (`$.actions.<name>.enabled` false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionProp>,
-    /// Path to an array: one item per element, with the element as `item`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub for_each: Option<String>,
-    /// With `for_each` on a `label` entry: path to an element's group
-    /// (e.g. `item.group`). Each run of elements of one group is headed by
-    /// a header with the group's name (none for an empty one).
+    /// The group of a `label` entry: each run of entries of one group is
+    /// headed by a header with its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
 }
@@ -840,7 +968,7 @@ pub struct MenuButtonProps {
     /// The button's symbol (one of `icon` and `text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Symbol>,
-    /// The button's text instead of a symbol (`{{ path }}` interpolation):
+    /// The button's text instead of a symbol:
     /// one line, cut with an ellipsis when it does not fit, in `style`, a
     /// fill on hover (e.g. the status line's model).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -852,33 +980,17 @@ pub struct MenuButtonProps {
     /// long lists, such as models). Ignored on a touch screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub searchable: bool,
-    /// Help tag shown on hover (`{{ path }}` interpolation).
+    /// Help tag shown on hover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tooltip: Option<String>,
     /// Open the menu above the button (for buttons in a bottom bar).
     #[serde(default)]
     pub upward: bool,
-    /// Condition; the icon is drawn in the accent color while it holds
+    /// The icon is drawn in the accent color
     /// (e.g. a filter is active).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
     pub items: Vec<MenuEntry>,
-}
-
-/// Repeats its children once per element of a list, in place: they become
-/// children of the `for_each`'s parent container (e.g. a `row` with a
-/// `for_each` of buttons and a Cancel button after it). Inside, `item` is
-/// the element (as in a menu entry's `for_each`), so elements carry what
-/// their actions need (e.g. `item.choices` of a select dialog: its
-/// options, each with the dialog's `request_id`). Element ids get the
-/// element's index, so they stay unique. No textareas, selects or lists
-/// inside.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ForEachProps {
-    /// Path to an array (e.g. `item.choices`); nothing is shown for an
-    /// empty or missing one.
-    pub items: String,
 }
 
 /// A modal sheet over the window (shown while `visible` holds).
@@ -906,10 +1018,14 @@ pub struct SheetProps {
 /// the appearance) with its children in a row, then a small round close
 /// button when it has a `dismiss` action. Put it in the root to center it
 /// in the window. Toasts on their own overlap; inside a `toast_stack`
-/// (also in its `for_each`) they stack instead.
+/// they stack instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToastProps {
+    /// Which toast of `$.view.toasts` it shows (its `key`): that toast
+    /// stays while the pointer is on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Action run by the close button (✕); without one there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismiss: Option<ActionProp>,
@@ -923,9 +1039,9 @@ pub struct ToastProps {
 }
 
 /// Toasts stacked at the top center of its parent, over the content (it
-/// takes no room in the layout): its children (`toast` nodes, or a
-/// `for_each` of one, e.g. over `$.view.toasts`) one under the other, in
-/// order. Only in `layout`.
+/// takes no room in the layout): its children (`toast` nodes, e.g.
+/// one per entry of `$.view.toasts`) one under the other, in
+/// order.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToastStackProps {
@@ -934,13 +1050,40 @@ pub struct ToastStackProps {
     pub gap: Option<Px>,
 }
 
+/// The component `view` drawn for the session `session`, shown or not: in
+/// it `$` (`ctx.data`), the actions and the text fields are that session's.
+/// It fills the room it is given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionViewProps {
+    /// The session: `host/id`, or a row of `$.sessions` or
+    /// `$.all_sessions`.
+    pub session: String,
+    /// The component drawn (default `Main`: all the window shows of a
+    /// session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    /// Its props.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props: Option<serde_json::Value>,
+}
+
+impl SessionViewProps {
+    /// The session it names (`None`: neither a row nor `host/id`).
+    pub fn target(&self) -> Option<crate::transport::SessionRef> {
+        let (host, id) = self.session.rsplit_once('/')?;
+        (!host.is_empty() && !id.is_empty()).then(|| crate::transport::SessionRef::new(host, id))
+    }
+}
+
 /// A progress bar: `value` is the fraction done (0 to 1); a value that is
 /// not a number (null) draws an indeterminate bar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressProps {
-    /// Path to the fraction done, e.g. `item.fraction`.
-    pub value: String,
+    /// The fraction done; without one, the bar says that something runs.
+    #[serde(default)]
+    pub value: Option<f64>,
     /// Its width in logical pixels (default: it grows to fill the row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<Px>,
@@ -950,7 +1093,7 @@ pub struct ProgressProps {
 #[serde(deny_unknown_fields)]
 pub struct RawJsonProps {
     /// Path to the value to show as pretty-printed JSON.
-    pub value: String,
+    pub value: Bound,
     /// Show at most this many lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_lines: Option<u32>,
@@ -962,14 +1105,14 @@ pub struct ImagesProps {
     /// Path to an array of pi content blocks (e.g. `item.result.content`).
     /// Each `{"type": "image", "data": <base64>, "mimeType": ...}` block is
     /// shown; other blocks are skipped.
-    pub value: String,
+    pub value: Bound,
     /// Largest height of one image in logical pixels (default 300). Images
     /// are scaled down to fit, never up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_height: Option<Px>,
 }
 
-/// A key of the window bound to an action (a definition's `shortcuts`),
+/// A key of the window bound to an action,
 /// for actions no button shows; a button or textarea takes its own
 /// `shortcut` instead.
 ///
@@ -978,33 +1121,16 @@ pub struct ImagesProps {
 /// `cmd-.`, `ctrl-enter`, `f5`. It needs `cmd` or `ctrl` unless it is an
 /// F key, so typing is never taken. Keys the window keeps for itself (text
 /// editing, text size, Esc, the context menu, ⌘Q) cannot be bound, and a
-/// key is bound once per definition (`babysit-app ui check` reports both).
+/// key is bound once (`babysit-app ui check` reports both).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shortcut {
     /// The key, e.g. `cmd-n`.
     pub key: String,
-    /// The action it runs (bindings see `$`, no `item`).
+    /// The action it runs.
     pub action: ActionProp,
-    /// Condition (`path` or `!path`); the key does nothing unless it
-    /// holds, nor while the engine refuses its action
+    /// While false the key does nothing, nor while the engine refuses its action
     /// (`$.actions.<name>.enabled` false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<String>,
-}
-
-/// When a template applies to a transcript item.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TemplateMatch {
-    /// Item kind: user, assistant, message, tool, request, raw, text,
-    /// notice (transcript items), session (`$.sessions` rows), or `*`.
-    pub kind: String,
-    /// For `raw` items: the record `type`. For `message` items: the role.
-    /// For `tool` items: the tool name (e.g. `bash`).
-    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
-    pub record_type: Option<String>,
-    /// Extra condition (`path` or `!path`, usually on `item`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<String>,
+    pub when: Option<bool>,
 }

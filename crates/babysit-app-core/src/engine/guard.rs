@@ -96,6 +96,7 @@ action_kinds! {
     SetGroupBy = "set_group_by",
     SetSortBy = "set_sort_by",
     ToggleGroup = "toggle_group",
+    SetListRules = "set_list_rules",
     SetCollapsible = "set_collapsible",
     AddHost = "add_host",
     RenameHost = "rename_host",
@@ -189,6 +190,7 @@ impl ActionKind {
             // The app's own store, not a session.
             | K::Flush
             | K::DismissNotice
+            | K::SetListRules
             | K::SetView
             | K::LoadEarlier
             // The app's own state: sheets, settings, the app update, the
@@ -498,7 +500,11 @@ impl Engine {
                 (!self.outbox.has_entries(&open.session))
                     .then(|| Refusal::quiet("cancel_outbox: the outbox is empty"))
             }),
-            K::SetView | K::LoadEarlier => self.not_shown(target).or_else(|| no_session(open)),
+            // Also for a session a client displays beside the shown one.
+            K::SetView | K::LoadEarlier => match target {
+                Some(t) if self.is_displayed(t) => no_session(open),
+                _ => self.not_shown(target).or_else(|| no_session(open)),
+            },
             K::GoBack => self
                 .not_shown(target)
                 .or_else(|| no_session(open))
@@ -553,6 +559,7 @@ impl Engine {
             | K::NetworkChanged
             | K::Flush
             | K::DismissNotice
+            | K::SetListRules
             | K::BeginNewSession
             | K::CancelNewSession
             | K::BeginRename

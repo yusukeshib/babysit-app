@@ -1,7 +1,7 @@
 //! Session list filters and the state the app saves between runs.
 //!
 //! Pure functions: the app keeps one [`Filter`], changes it through the
-//! definition's `set_filter` / `toggle_filter` / `reset_filter` actions,
+//! UI's `set_filter` / `toggle_filter` / `reset_filter` actions,
 //! shows it as `$.filter` ([`Filter::to_value`]) and persists it as
 //! [`SavedState`] in `~/.config/babysit-app/state.json`.
 
@@ -385,7 +385,7 @@ impl Filter {
 pub struct FilterData<'a> {
     /// No host restriction (`hosts` is empty).
     all_hosts: bool,
-    /// One entry per known host, e.g. for a menu's `for_each`.
+    /// One entry per known host, e.g. for a menu.
     host_items: Vec<HostItemData>,
     /// Whitespace-separated terms, each matched (case-insensitively)
     /// against the id, title and command line.
@@ -493,7 +493,7 @@ pub struct SavedState {
 pub struct SavedCollapsible {
     pub host: String,
     pub id: String,
-    /// The collapsible's node id in the definition.
+    /// The collapsible's node id in the UI.
     pub key: String,
     pub open: bool,
 }

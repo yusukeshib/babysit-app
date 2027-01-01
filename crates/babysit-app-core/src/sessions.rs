@@ -273,12 +273,12 @@ const_str!(SpaceRowKind = "space");
 const_str!(SectionRowKind = "section");
 const_str!(SectionParentRowKind = "section_parent");
 
-/// A row of `$.sessions`; `kind` picks the template.
+/// A row of `$.sessions`; `kind` picks the component.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum SidebarItem<'a> {
     Host(HostRow<'a>),
-    Group(GroupRow),
+    Group(GroupRow<'a>),
     Section(SectionRow<'a>),
     Session(SessionRow<'a>),
     Space(SpaceRow),
@@ -402,14 +402,15 @@ pub struct SpaceRow {
 /// The heading of a section of sessions of one type, when the sidebar is
 /// grouped by type ([`GroupBy::Kind`]).
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct GroupRow {
+pub struct GroupRow<'a> {
     /// `group:<group>`.
     key: String,
     kind: GroupRowKind,
-    /// agents (agent), subagents (subagent) or processes (process).
-    group: SessionGroup,
-    /// `Agents`, `Subagents` or `Processes`.
-    label: &'static str,
+    /// agents (agent), subagents (subagent) or processes (process), or the
+    /// id of a group of `SessionGroup`.
+    group: &'a str,
+    /// `Agents`, `Subagents` or `Processes`, or the group's title.
+    label: &'a str,
     /// The first section of the list (no section above it).
     first: bool,
     /// The section is closed (its sessions are left out).
@@ -560,8 +561,8 @@ pub struct SessionRow<'a> {
     /// told that name (no serve, or not on the tailnet). An SSH
     /// destination stays as this machine names it.
     info: Option<String>,
-    /// The babysit list row as is. Only when the definition reads it
-    /// (see ui-definition.md).
+    /// The babysit list row as is. Only when the UI reads it
+    /// (see plugins.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     raw: Option<&'a Value>,
 }
@@ -607,7 +608,7 @@ pub struct RowMarks<'r> {
 /// processes, each group newest first. `selected` marks the open session, `stop_pending` the session
 /// whose Stop waits for its confirmation, `attention` those that
 /// `needs_attention`; `labels` names their hosts, and with `with_raw`
-/// each row has `raw` (the babysit row; large, so only when a definition
+/// each row has `raw` (the babysit row; large, so only when a plugin
 /// reads it, see [`crate::ui::DataUses`]).
 pub fn session_rows<'a>(
     list: impl IntoIterator<Item = &'a SessionInfo>,
@@ -618,6 +619,38 @@ pub fn session_rows<'a>(
     sorted(list, GroupBy::Host, SortBy::Recent)
         .into_iter()
         .map(|(class, s)| session_row(class, s, 0, false, marks, labels, with_raw))
+        .collect()
+}
+
+/// A row of `$.all_sessions`: every session babysit lists.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AnySessionRow<'a> {
+    #[serde(flatten)]
+    row: SessionRow<'a>,
+    /// It passes the filter (`$.filter`).
+    shown: bool,
+}
+
+/// The `$.all_sessions` rows of `list`, in the order chosen; `shown` are
+/// those that pass the filter.
+pub fn all_rows<'a>(
+    list: impl IntoIterator<Item = &'a SessionInfo>,
+    shown: &[&SessionInfo],
+    layout: Sections<'_>,
+    marks: RowMarks<'a>,
+    labels: &HostLabels,
+    with_raw: bool,
+) -> Vec<AnySessionRow<'a>> {
+    let shown: std::collections::HashSet<(&str, &str)> = shown
+        .iter()
+        .map(|s| (s.host.as_str(), s.id.as_str()))
+        .collect();
+    sorted(list, layout.group_by, layout.sort_by)
+        .into_iter()
+        .map(|(class, s)| AnySessionRow {
+            shown: shown.contains(&(s.host.as_str(), s.id.as_str())),
+            row: session_row(class, s, 0, true, marks, labels, with_raw),
+        })
         .collect()
 }
 
@@ -759,6 +792,74 @@ fn sorted<'a>(
     rows
 }
 
+/// What plugins say of a session of the list (`SessionFilter`,
+/// `SessionOrder` and `SessionGroup` of the UI), instead of the filter and
+/// the order chosen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRule {
+    pub host: String,
+    pub id: String,
+    /// Whether the list shows it.
+    pub shown: bool,
+    /// Its place among the sessions of its section; those without one come
+    /// after, in the order chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    /// The id of its group of [`ListRules::groups`]; without one it is in
+    /// the section the grouping chosen puts it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// A section plugins made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleGroup {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListRules {
+    pub sessions: Vec<SessionRule>,
+    /// In the order they show, below the user's sections.
+    pub groups: Vec<RuleGroup>,
+    #[serde(skip)]
+    by_session: HashMap<SessionRef, usize>,
+}
+
+impl ListRules {
+    pub fn new(sessions: Vec<SessionRule>, groups: Vec<RuleGroup>) -> Self {
+        let mut this = Self {
+            sessions,
+            groups,
+            by_session: HashMap::new(),
+        };
+        this.index();
+        this
+    }
+
+    /// Makes [`Self::rule`] find the rules (they came as JSON).
+    pub fn index(&mut self) {
+        let all = self.sessions.iter().enumerate();
+        self.by_session = all
+            .map(|(i, r)| (SessionRef::new(r.host.clone(), r.id.clone()), i))
+            .collect();
+    }
+
+    pub fn rule(&self, s: &SessionInfo) -> Option<&SessionRule> {
+        let of = SessionRef::new(s.host.clone(), s.id.clone());
+        self.by_session.get(&of).map(|i| &self.sessions[*i])
+    }
+
+    fn group(&self, s: &SessionInfo) -> Option<&str> {
+        let id = self.rule(s)?.group.as_deref()?;
+        self.groups.iter().any(|g| g.id == id).then_some(id)
+    }
+}
+
 /// How the sidebar is divided into sections (see [`sidebar_items`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Sections<'s> {
@@ -774,12 +875,16 @@ pub struct Sections<'s> {
     /// The kinds the filter shows: a type's section shows when it holds
     /// one of them ([`GroupBy::Kind`]).
     pub kinds: &'s [SessionKind],
+    /// What the window's plugins say of the sessions.
+    pub rules: Option<&'s ListRules>,
 }
 
 /// What a section is of.
 enum Heading<'a> {
     Host(&'a String),
     Group(SessionGroup),
+    /// One the plugins made.
+    Rule(&'a RuleGroup),
     /// A user section, with the ids of those above and below it.
     User {
         section: &'a UserSection,
@@ -914,8 +1019,19 @@ fn sections<'a>(
     shown: &[&'a SessionInfo],
     user: &[SectionRows<'a>],
     hosts: &'a [String],
-    sections: Sections<'_>,
+    sections: Sections<'a>,
 ) -> Vec<Section<'a>> {
+    let rules = sections.rules;
+    let sorted = |list: Vec<&'a SessionInfo>, group_by| {
+        let mut rows = sorted(list, group_by, sections.sort_by);
+        if let Some(rules) = rules {
+            // Stable: the others stay in the order chosen.
+            rows.sort_by_cached_key(|(_, s)| {
+                rules.rule(s).and_then(|r| r.order).unwrap_or(u32::MAX)
+            });
+        }
+        rows
+    };
     let id = |i: Option<usize>| i.and_then(|i| user.get(i)).map(|u| u.section.id.as_str());
     let user_sections = user.iter().enumerate().map(|(i, u)| Section {
         heading: Some(Heading::User {
@@ -924,13 +1040,37 @@ fn sections<'a>(
             next: id(Some(i + 1)),
         }),
         collapsed: u.section.collapsed,
-        rows: sorted(u.rows.iter().copied(), GroupBy::Kind, sections.sort_by)
+        rows: sorted(u.rows.clone(), GroupBy::Kind)
             .into_iter()
             .map(Entry::top)
             .collect(),
     });
-    let all_shown = shown;
-    let shown: Vec<&SessionInfo> = shown
+    // The plugins' groups, then the rest without their sessions.
+    let own = rules.map_or(&[][..], |r| &r.groups[..]);
+    let (grouped, all_shown): (Vec<&SessionInfo>, Vec<&SessionInfo>) = shown
+        .iter()
+        .copied()
+        .partition(|s| rules.and_then(|r| r.group(s)).is_some());
+    let own: Vec<Section<'a>> = own
+        .iter()
+        .map(|group| Section {
+            heading: Some(Heading::Rule(group)),
+            collapsed: sections.collapsed_groups.contains(&group.id),
+            rows: sorted(
+                grouped
+                    .iter()
+                    .copied()
+                    .filter(|s| rules.and_then(|r| r.group(s)) == Some(&group.id))
+                    .filter(|s| user_section_of(user, s).is_none())
+                    .collect(),
+                GroupBy::Kind,
+            )
+            .into_iter()
+            .map(Entry::top)
+            .collect(),
+        })
+        .collect();
+    let shown: Vec<&SessionInfo> = all_shown
         .iter()
         .copied()
         .filter(|s| user_section_of(user, s).is_none())
@@ -942,9 +1082,8 @@ fn sections<'a>(
                 heading: Some(Heading::Host(host)),
                 collapsed: sections.collapsed_hosts.contains(host),
                 rows: sorted(
-                    shown.iter().copied().filter(|s| &s.host == host),
+                    shown.iter().copied().filter(|s| &s.host == host).collect(),
                     GroupBy::Host,
-                    sections.sort_by,
                 )
                 .into_iter()
                 .map(Entry::top)
@@ -953,9 +1092,12 @@ fn sections<'a>(
             .collect(),
         GroupBy::Kind => {
             let on_hosts: Vec<(SessionClass, &SessionInfo)> = sorted(
-                shown.iter().copied().filter(|s| hosts.contains(&s.host)),
+                shown
+                    .iter()
+                    .copied()
+                    .filter(|s| hosts.contains(&s.host))
+                    .collect(),
                 GroupBy::Kind,
-                sections.sort_by,
             );
             SessionGroup::KINDS
                 .into_iter()
@@ -982,15 +1124,15 @@ fn sections<'a>(
                     all_shown
                         .iter()
                         .copied()
-                        .filter(|s| hosts.contains(&s.host)),
+                        .filter(|s| hosts.contains(&s.host))
+                        .collect(),
                     GroupBy::Parent,
-                    sections.sort_by,
                 )),
                 user,
             ),
         }],
     };
-    user_sections.chain(rest).collect()
+    user_sections.chain(own).chain(rest).collect()
 }
 
 /// The sessions of the sidebar's rows, in its order (see
@@ -1085,55 +1227,6 @@ pub fn short_id(id: &str) -> &str {
         }
         _ => id,
     }
-}
-
-/// `$.children_summary`: the running children of `open` in `list` by kind,
-/// e.g. `4 agents, 1 process running` (agents: the sessions of
-/// agents and subagents; a kind with none is left out). Empty without children.
-pub fn children_summary<'a>(
-    list: impl IntoIterator<Item = &'a SessionInfo>,
-    open: &SessionRef,
-) -> String {
-    let (mut agents, mut processes) = (0usize, 0usize);
-    for s in list.into_iter().filter(|s| is_running_child(s, open)) {
-        match classify(s) {
-            SessionKind::Process => processes += 1,
-            _ => agents += 1,
-        }
-    }
-    summary_text(agents, processes)
-}
-
-fn summary_text(agents: usize, processes: usize) -> String {
-    let part = |n: usize, one: &str, many: &str| match n {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        n => Some(format!("{n} {many}")),
-    };
-    let parts: Vec<String> = [
-        part(agents, "agent", "agents"),
-        part(processes, "process", "processes"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("{} running", parts.join(", "))
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn children_summary_wording() {
-    assert_eq!(summary_text(0, 0), "");
-    assert_eq!(summary_text(1, 0), "1 agent running");
-    assert_eq!(summary_text(2, 0), "2 agents running");
-    assert_eq!(summary_text(0, 1), "1 process running");
-    assert_eq!(summary_text(0, 2), "2 processes running");
-    assert_eq!(summary_text(4, 1), "4 agents, 1 process running");
-    assert_eq!(summary_text(1, 3), "1 agent, 3 processes running");
 }
 
 /// The `$.children` rows: the running sessions in `list` whose `parent` is
@@ -1282,7 +1375,7 @@ pub fn sidebar_items<'a>(
     shown: &[&'a SessionInfo],
     user: &[SectionRows<'a>],
     hosts: &'a [String],
-    layout: Sections<'_>,
+    layout: Sections<'a>,
     states: HostStates<'a>,
     marks: RowMarks<'a>,
     with_raw: bool,
@@ -1303,6 +1396,18 @@ pub fn sidebar_items<'a>(
                 kind: SpaceRowKind,
             }));
         }
+        let group_row = |group: &'a str, label: &'a str| {
+            SidebarItem::Group(GroupRow {
+                key: format!("group:{group}"),
+                kind: GroupRowKind,
+                group,
+                label,
+                first,
+                collapsed,
+                count,
+                empty: count == 0,
+            })
+        };
         out.extend(heading.map(|heading| match heading {
             Heading::Host(host) => {
                 let names = states.labels.item(host);
@@ -1327,16 +1432,8 @@ pub fn sidebar_items<'a>(
                     can_hide: host != "local" && !states.hidden.contains(host),
                 })
             }
-            Heading::Group(group) => SidebarItem::Group(GroupRow {
-                key: format!("group:{}", group.as_str()),
-                kind: GroupRowKind,
-                group,
-                label: group.label(),
-                first,
-                collapsed,
-                count,
-                empty: count == 0,
-            }),
+            Heading::Group(group) => group_row(group.as_str(), group.label()),
+            Heading::Rule(group) => group_row(&group.id, &group.title),
             Heading::User {
                 section,
                 prev,
@@ -1397,6 +1494,7 @@ mod tests {
             collapsed_hosts: collapsed,
             collapsed_groups: &[],
             kinds: &SessionKind::ALL,
+            rules: None,
         }
     }
 
@@ -1417,6 +1515,72 @@ mod tests {
         rows.iter()
             .map(|r| serde_json::to_value(r).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn rules_order_and_group_the_rows() {
+        let list = parse_list(
+            br#"[
+            {"id":"a","host":"local","state":"running","started_at":"2026-12-10T18:00:00Z"},
+            {"id":"b","host":"local","state":"running","started_at":"2026-12-10T17:00:00Z"},
+            {"id":"c","host":"local","state":"running","started_at":"2026-12-10T19:00:00Z"}
+        ]"#,
+        )
+        .unwrap();
+        let shown: Vec<&SessionInfo> = list.iter().collect();
+        let hosts = vec!["local".to_owned()];
+        let rule = |id: &str, order, group: Option<&str>| SessionRule {
+            host: "local".into(),
+            id: id.into(),
+            shown: true,
+            order,
+            group: group.map(Into::into),
+        };
+        let group = RuleGroup {
+            id: "g".into(),
+            title: "Mine".into(),
+        };
+        let rules = ListRules::new(
+            vec![
+                rule("a", None, None),
+                rule("b", Some(0), None),
+                rule("c", None, Some("g")),
+            ],
+            vec![group],
+        );
+        for (closed, want) in [
+            (
+                vec![],
+                vec!["group:g", "local/c", "host:local", "local/b", "local/a"],
+            ),
+            (
+                vec!["g".to_owned()],
+                vec!["group:g", "host:local", "local/b", "local/a"],
+            ),
+        ] {
+            let layout = Sections {
+                rules: Some(&rules),
+                collapsed_groups: &closed,
+                ..by_host(&[])
+            };
+            let items = values(sidebar_items(
+                &shown,
+                &[],
+                &hosts,
+                layout,
+                HostStates {
+                    labels: &HostLabels::default(),
+                    errors: &BTreeMap::new(),
+                    connected: &Default::default(),
+                    hidden: &[],
+                },
+                RowMarks::default(),
+                false,
+            ));
+            let keys: Vec<&str> = items.iter().map(|i| i["key"].as_str().unwrap()).collect();
+            assert_eq!(keys, want);
+            assert_eq!(items[0]["label"], "Mine");
+        }
     }
 
     #[test]
@@ -1576,6 +1740,7 @@ mod tests {
                 collapsed_hosts: &[],
                 collapsed_groups: &[],
                 kinds: &SessionKind::ALL,
+                rules: None,
             };
             sidebar_sessions(&shown, &[], &hosts, layout)
                 .into_iter()
@@ -1799,6 +1964,7 @@ mod tests {
                 collapsed_hosts: &[],
                 collapsed_groups: collapsed,
                 kinds,
+                rules: None,
             }
         }
         let items = |shown: &[&SessionInfo], layout| {

@@ -23,14 +23,15 @@ use std::rc::Rc;
 use babysit_app_core::control::protocol::WindowQuery;
 use babysit_app_core::engine::SessionHeader;
 use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
-use babysit_app_core::ui::path::{self, Scope};
+use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::{ActionProp, MenuEntry, Node, NodeKind};
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
 
-use crate::interpret::{Env, collapsible_open, item_key, pretty_json, shown};
+use crate::interpret::{Env, collapsible_open, item_key, pretty_json};
 use crate::menu::{self, MenuCommand, Row};
 use crate::window::WindowView;
+use babysit_app_core::ui::script;
 
 /// One node as it was drawn.
 struct Rec {
@@ -94,7 +95,7 @@ impl Recorder {
         cx: &App,
         draw: fn(&Node, &Env, &App) -> AnyElement,
     ) -> AnyElement {
-        let visible = shown(node, env);
+        let visible = node.visible;
         if !visible {
             self.hidden(node, env, cx);
             return draw(node, env, cx);
@@ -111,15 +112,15 @@ impl Recorder {
         .into_any_element()
     }
 
-    /// A list row drawn without a template.
-    pub fn untemplated(self: &Rc<Self>, item: &Value, env: &Env, el: AnyElement) -> AnyElement {
+    /// A list row drawn no component draws.
+    pub fn unknown_item(self: &Rc<Self>, item: &Value, env: &Env, el: AnyElement) -> AnyElement {
         let mut props = Map::new();
         props.insert("text".into(), json!(item.to_string()));
         let idx = self.push(Rec {
             parent: env.record_parent,
             id: String::new(),
             element_id: env.prefix.to_string(),
-            kind: "untemplated".into(),
+            kind: "unknown_item".into(),
             visible: true,
             disabled: false,
             props,
@@ -177,6 +178,10 @@ impl Recorder {
     fn action(&self, on: &str, prop: &ActionProp, env: &Env, textarea: Option<&str>) -> Value {
         let mut out = Map::new();
         out.insert("on".into(), json!(on));
+        if matches!(prop, ActionProp::Handler(_)) {
+            out.insert("kind".into(), json!("function"));
+            return Value::Object(out);
+        }
         let Some(spec) = prop.spec() else {
             out.insert("name".into(), json!(prop.name()));
             out.insert("kind".into(), json!("invalid"));
@@ -251,7 +256,7 @@ impl Recorder {
         };
         let kind = match &node.kind {
             NodeKind::Row(p) | NodeKind::Column(p) => {
-                if env.condition(&p.hidden) {
+                if p.hidden {
                     prop("hidden", json!(true));
                 }
                 if matches!(node.kind, NodeKind::Row(_)) {
@@ -275,10 +280,10 @@ impl Recorder {
             }
             NodeKind::ToastStack(_) => "toast_stack",
             NodeKind::Pressable(p) => {
-                if env.condition(&p.selected) {
+                if p.selected {
                     prop("selected", json!(true));
                 }
-                if env.condition(&p.dimmed) {
+                if p.dimmed {
                     prop("dimmed", json!(true));
                 }
                 if let Some(a) = &p.action {
@@ -290,11 +295,11 @@ impl Recorder {
                 "pressable"
             }
             NodeKind::Text(p) => {
-                prop("text", json!(env.text(&p.text)));
+                prop("text", json!(p.text.clone()));
                 if let Some(u) = p
                     .url
                     .as_deref()
-                    .map(|u| env.text(u))
+                    .map(|u| u.to_owned())
                     .filter(|u| !u.is_empty())
                 {
                     prop("url", json!(u));
@@ -305,7 +310,7 @@ impl Recorder {
                 if let Some(f) = p
                     .file
                     .as_deref()
-                    .map(|f| env.text(f))
+                    .map(|f| f.to_owned())
                     .filter(|f| !f.trim().is_empty())
                 {
                     prop("file", json!(f));
@@ -316,17 +321,17 @@ impl Recorder {
                 let symbol = p
                     .value
                     .as_deref()
-                    .and_then(|v| babysit_app_core::ui::Symbol::from_name(env.text(v).trim()))
+                    .and_then(|v| babysit_app_core::ui::Symbol::from_name(v.to_owned().trim()))
                     .unwrap_or(p.symbol);
                 prop("symbol", serde_json::to_value(symbol).unwrap_or_default());
                 "icon"
             }
             NodeKind::Progress(p) => {
-                prop("value", path::eval(&p.value, env.scope()).clone());
+                prop("value", json!(p.value));
                 "progress"
             }
             NodeKind::Markdown(p) => {
-                prop("text", json!(env.text(&p.text)));
+                prop("text", json!(p.text.clone()));
                 "markdown"
             }
             NodeKind::Collapsible(p) => {
@@ -336,12 +341,14 @@ impl Recorder {
             NodeKind::RawJson(p) => {
                 prop(
                     "text",
-                    json!(pretty_json(path::eval(&p.value, env.scope()), p.max_lines)),
+                    json!(pretty_json(p.value.eval(env.scope()), p.max_lines)),
                 );
                 "raw_json"
             }
             NodeKind::Images(p) => {
-                let n = path::eval(&p.value, env.scope())
+                let n = p
+                    .value
+                    .eval(env.scope())
                     .as_array()
                     .map_or(0, |a| a.iter().filter(|b| b["type"] == "image").count());
                 prop("images", json!(n));
@@ -372,7 +379,7 @@ impl Recorder {
                     let mut a =
                         self.action(&format!("key {}", k.key), &k.action, env, Some(&node.id));
                     if k.when.is_some() {
-                        a["when"] = json!(env.condition(&k.when));
+                        a["when"] = json!(k.when.unwrap_or(true));
                     }
                     actions.push(a);
                 }
@@ -390,10 +397,10 @@ impl Recorder {
             }
             NodeKind::Button(p) => {
                 if let Some(l) = &p.label {
-                    prop("label", json!(env.text(l)));
+                    prop("label", json!(l.to_owned()));
                 }
                 if let Some(t) = &p.tooltip {
-                    prop("tooltip", json!(env.text(t)));
+                    prop("tooltip", json!(t.to_owned()));
                 }
                 if let Some(i) = p.icon {
                     prop("icon", serde_json::to_value(i).unwrap_or_default());
@@ -413,10 +420,10 @@ impl Recorder {
             }
             NodeKind::MenuButton(p) => {
                 if let Some(t) = &p.text {
-                    prop("text", json!(env.text(t)));
+                    prop("text", json!(t.to_owned()));
                 }
                 if let Some(t) = &p.tooltip {
-                    prop("tooltip", json!(env.text(t)));
+                    prop("tooltip", json!(t.to_owned()));
                 }
                 if let Some(i) = p.icon {
                     prop("icon", serde_json::to_value(i).unwrap_or_default());
@@ -425,7 +432,9 @@ impl Recorder {
                 "menu_button"
             }
             NodeKind::Spans(p) => {
-                let runs = path::eval(&p.value, env.scope())
+                let runs = p
+                    .value
+                    .eval(env.scope())
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
@@ -451,10 +460,14 @@ impl Recorder {
                 }
                 "virtual_list"
             }
-            NodeKind::ForEach(_) => "for_each",
-            NodeKind::Unsupported { type_name, reason } => {
-                prop("unsupported", json!(format!("{type_name}: {reason}")));
-                "unsupported"
+            NodeKind::SessionView(p) => {
+                prop("session", json!(p.session));
+                "session_view"
+            }
+            NodeKind::Component(_) => "component",
+            NodeKind::Failed(name) => {
+                prop("unsupported", json!(name));
+                "failed"
             }
         };
         Rec {
@@ -851,24 +864,24 @@ pub fn screen_hash(image: &image::RgbaImage) -> String {
 }
 
 /// The window's own parts besides the layout, for `view`: the
-/// definition's keys and an open context menu.
+/// commands' keys and an open context menu.
 pub fn extras(
     rec: &Recorder,
     env: &Env,
-    shortcuts: &[babysit_app_core::ui::Shortcut],
     context_menu: Option<&menu::ContextMenuState>,
 ) -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
-    let keys: Vec<Value> = shortcuts
-        .iter()
-        .map(|k| {
-            let mut a = rec.action(&format!("key {}", k.key), &k.action, env, None);
-            if k.when.is_some() {
-                a["when"] = json!(env.condition(&k.when));
+    let script = script::current();
+    let mut keys = Vec::new();
+    for c in script.commands().iter() {
+        for key in &c.keys {
+            let mut a = rec.action(&format!("key {key}"), &c.run, env, None);
+            if !script.enabled(c, &env.data) {
+                a["when"] = json!(false);
             }
-            a
-        })
-        .collect();
+            keys.push(a);
+        }
+    }
     if !keys.is_empty() {
         out.push(("shortcuts", Value::Array(keys)));
     }
