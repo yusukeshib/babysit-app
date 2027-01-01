@@ -26,6 +26,11 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    /// Whether `word` is anywhere in its text.
+    pub(super) fn names(&self, word: &str) -> bool {
+        self.files.values().any(|text| text.contains(word))
+    }
+
     /// A plugin of one file.
     pub fn new(name: &str, text: &str) -> Self {
         Self {

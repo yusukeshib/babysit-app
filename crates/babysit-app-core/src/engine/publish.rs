@@ -16,6 +16,7 @@
 //! before.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Weak;
 use std::time::Duration;
 
@@ -31,7 +32,7 @@ use super::open::OpenSession;
 use super::{Actor, Engine, Event, Op, Reply, SessionHeader, patch};
 use crate::filter::Filter;
 use crate::host_labels::HostLabels;
-use crate::transport::SessionRef;
+use crate::transport::{SessionInfo, SessionRef};
 use crate::ui::DataUses;
 
 /// Changes are published at most this often (about 30 per second).
@@ -136,6 +137,14 @@ impl Publishing {
         self.views.iter().find(|v| v.uses == uses).map(|v| &v.value)
     }
 
+    /// How many rows of `$.all_sessions` were built, and how many sessions
+    /// classified for it, so far.
+    #[cfg(test)]
+    pub(super) fn all_sessions_work(&self, uses: DataUses) -> (usize, usize) {
+        let all = &self.views[self.view(uses).expect("a view")].cache.all;
+        (all.built, all.order.classified)
+    }
+
     /// Whether a subscription that has not ended names `session`.
     pub(super) fn names(&self, session: &SessionRef) -> bool {
         self.subscribers
@@ -191,6 +200,36 @@ struct SidebarInputs {
     attention: Vec<SessionRef>,
 }
 
+/// A row of `$.all_sessions`: the address of its session's row, which
+/// [`AllRows::order`] holds, and what it shows that is not in there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct AllRowId {
+    row: usize,
+    shown: bool,
+    selected: bool,
+    stop_pending: bool,
+    attention: bool,
+    /// The index of its user section.
+    section: Option<usize>,
+}
+
+/// The names of hosts, this machine, and the ids and names of the user
+/// sections.
+type AllCommon = (HostLabels, Option<String>, Vec<(String, String)>);
+
+/// What `$.all_sessions` was built from.
+#[derive(Debug, Default)]
+struct AllRows {
+    order: crate::sessions::AllOrder,
+    /// The id of each row (`None`: build it again).
+    ids: Vec<Option<AllRowId>>,
+    /// What every row shows.
+    common: Option<AllCommon>,
+    /// How many rows were built so far.
+    #[cfg(test)]
+    built: usize,
+}
+
 /// What the published data model was built from (see [`Engine::changes`]).
 /// `None`: build it again.
 #[derive(Debug, Default)]
@@ -200,6 +239,7 @@ struct PublishCache {
     /// The id of each row of `$.current.items`.
     rows: Vec<Option<RowId>>,
     sidebar: Option<SidebarInputs>,
+    all: AllRows,
     filter: Option<ListInputs>,
     /// What `$.children` was built from: the list, the open session, the
     /// clock and the names of hosts.
@@ -280,12 +320,12 @@ impl Engine {
             let before = view.value.clone();
             let view_ops = self.changes(view);
             // Every engine test checks the patch against the full rebuild
-            // and diff it replaces.
+            // and diff it replaces (the same ops, but for the long list).
             #[cfg(test)]
             {
                 let full = self.data_with(view.uses);
                 assert_eq!(view.value, full, "published data model");
-                assert_eq!(view_ops, patch::diff(&before, &full), "patch");
+                patch::assert_same(&before, &view_ops, &full);
             }
             ops.push(view_ops);
         }
@@ -561,6 +601,10 @@ impl Engine {
                     continue;
                 }
                 "sessions" | "all_sessions" if cache.sidebar.as_ref() == Some(&sidebar) => continue,
+                "all_sessions" if old.is_array() => {
+                    self.all_sessions_changes(old, &mut cache.all, uses, &mut ops);
+                    continue;
+                }
                 "filter" if cache.filter.as_ref() == Some(&list) => continue,
                 "log" if cache.log == Some(log) => continue,
                 "children" if cache.children.as_ref() == Some(&children) => continue,
@@ -575,6 +619,92 @@ impl Engine {
         cache.log = Some(log);
         cache.children = Some(children);
         ops
+    }
+
+    /// The ops for `$.all_sessions` (every session of every host, so a long
+    /// list): only the rows that changed are built.
+    fn all_sessions_changes(
+        &self,
+        old: &mut Value,
+        cache: &mut AllRows,
+        uses: DataUses,
+        ops: &mut Vec<Op>,
+    ) {
+        let list = &self.list;
+        let rows = old.as_array_mut().expect("`all_sessions` is a list");
+        let sections = list.user_sections.iter();
+        let common = Some((
+            list.host_labels.clone(),
+            list.this_host.clone(),
+            sections.map(|u| (u.id.clone(), u.name.clone())).collect(),
+        ));
+        if cache.ids.len() != rows.len() || cache.common != common {
+            cache.ids = vec![None; rows.len()];
+            cache.common = common;
+        }
+        // Held until the ids are compared: an id has an address.
+        let _gone = cache
+            .order
+            .update(&list.sessions, list.list_rev, list.group_by, list.sort_by);
+        let attention = self.attention_rows();
+        let marks = crate::sessions::RowMarks {
+            selected: self.shown.as_ref(),
+            stop_pending: self.pending_stop.as_ref().map(|p| &p.session),
+            attention: &attention,
+            sections: &list.user_sections,
+            this_host: list.this_host.as_deref(),
+        };
+        let shown: HashSet<*const SessionInfo> =
+            list.passing().into_iter().map(std::ptr::from_ref).collect();
+        let mut in_section: HashMap<(&str, &str), usize> = HashMap::new();
+        for (i, u) in list.user_sections.iter().enumerate() {
+            for s in &u.sessions {
+                in_section.entry((&s.host, &s.id)).or_insert(i);
+            }
+        }
+        let new = cache.order.rows();
+        let ids: Vec<AllRowId> = new
+            .iter()
+            .map(|r| {
+                let s = &r.session;
+                let is = |r: &SessionRef| r.id == s.id && r.host == s.host;
+                AllRowId {
+                    row: std::sync::Arc::as_ptr(s) as usize,
+                    shown: shown.contains(&std::sync::Arc::as_ptr(s)),
+                    selected: marks.selected.is_some_and(is),
+                    stop_pending: marks.stop_pending.is_some_and(is),
+                    attention: attention.iter().any(is),
+                    section: in_section.get(&(s.host.as_str(), s.id.as_str())).copied(),
+                }
+            })
+            .collect();
+        #[cfg(test)]
+        let built = &mut cache.built;
+        let make = |i: usize| {
+            #[cfg(test)]
+            {
+                *built += 1;
+            }
+            let (r, shown) = (&new[i], ids[i].shown);
+            let labels = &list.host_labels;
+            let row = crate::sessions::all_row(
+                r.class,
+                &r.session,
+                shown,
+                marks,
+                labels,
+                uses.session_raw,
+            );
+            serde_json::to_value(row).expect("the data model serializes")
+        };
+        ops.extend(patch::splice_runs(
+            "/all_sessions",
+            rows,
+            &mut cache.ids,
+            &ids,
+            |id| id.row,
+            make,
+        ));
     }
 
     /// The ops for `$.current` (an object holding a spliced list, see

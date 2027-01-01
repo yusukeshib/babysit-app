@@ -3489,8 +3489,8 @@ fn the_window_writes_only_view(cx: &mut TestAppContext) {
     settle(cx, &view, "the engine's `$`", |v, _| {
         let mut mine = v.data().clone();
         mine.as_object_mut().unwrap().remove("view");
-        // With every field, as the window has it.
-        let uses = Some(babysit_app_core::ui::DataUses::ALL);
+        // With the fields the window asks for.
+        let uses = Some(v.uses);
         let theirs =
             futures::executor::block_on(engine.call(babysit_app_core::engine::Method::State {
                 uses,
@@ -7325,4 +7325,43 @@ fn a_scroll_has_a_scrollbar(cx: &mut TestAppContext) {
     redraw(cx, &view);
     cx.simulate_mouse_up(at(170.), MouseButton::Left, none);
     assert!(top(cx) < px(-200.), "dragged to {:?}", top(cx));
+}
+
+/// The engine makes `$.all_sessions` only while a plugin needs it: loaded
+/// later, it gets every session and its rules hold; gone, they go.
+#[gpui_kit::test]
+fn all_sessions_are_there_for_a_plugin_that_reads_them(cx: &mut TestAppContext) {
+    use babysit_app_core::ui::script::{Plugin, Script, install};
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    assert!(data(cx, &view)["all_sessions"].is_null());
+    let shown = items_len(&data(cx, &view), "/sessions");
+    let load = |text: &str, cx: &mut VisualTestContext| {
+        let plugins: Vec<Plugin> = (!text.is_empty())
+            .then(|| Plugin::new("p.luau", text))
+            .into_iter()
+            .collect();
+        let script = Script::load(&plugins, None);
+        assert_eq!(script.problems(), []);
+        install(std::rc::Rc::new(script));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
+    };
+    load(
+        r#"
+        local ui = require("babysit/ui")
+        ui.replace("SessionFilter", function() return false end)
+        "#,
+        cx,
+    );
+    settle(cx, &view, "no session shows", |v, _| {
+        v.data()["all_sessions"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+            && items_len(v.data(), "/sessions") < shown
+    });
+    load("", cx);
+    settle(cx, &view, "the filter's sessions", |v, _| {
+        v.data()["all_sessions"].is_null() && items_len(v.data(), "/sessions") == shown
+    });
 }
