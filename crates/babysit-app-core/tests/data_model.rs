@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NewSessionData, NoticeKind, RenameData, RenameHostData, SectionSheetData,
-    SettingsData, Shape, SheetsData, TextSizeData, UiData, UpdateCheckData, UpdateCheckStage,
+    AppData, AppSettings, NewSessionData, NoticeKind, SectionSheetData, SettingsData, Shape,
+    SheetsData, TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData, UpdateCheckStage,
     UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::script::Problem;
@@ -138,9 +138,17 @@ fn view_states() -> Vec<ViewData> {
 /// open, an update ready, installing or failed, and Check for
 /// Updates… checking, up to date or failed.
 fn app_states() -> Vec<AppData> {
+    let text_size = || TextSizeData {
+        text: "13 pt".into(),
+        smaller: true,
+        larger: true,
+        normal: true,
+    };
     let none = AppData {
         sheets: SheetsData::default(),
+        requests: Vec::new(),
         settings: AppSettings::default(),
+        settings_info: SettingsData::new(text_size(), 100, &[], None, None),
         update: None,
         update_check: None,
     };
@@ -151,22 +159,26 @@ fn app_states() -> Vec<AppData> {
                 Some("ts://h"),
                 &[HostLabels::default().item("ts://h")],
             )),
-            rename: Some(RenameData::new(&session, Some("Title".into()))),
-            rename_host: Some(RenameHostData::new("ts://h", Some("Work".into()))),
             section: Some(SectionSheetData::new(None, None, Some(&session))),
-            settings: Some(SettingsData::new(
-                TextSizeData {
-                    text: "13 pt".into(),
-                    smaller: true,
-                    larger: true,
-                    normal: true,
-                },
-                100,
-                &["Lato".to_owned()],
-                Some("Lato"),
-                None,
-            )),
         },
+        requests: [
+            UiAction::begin_rename(session.clone(), Some("Title".into())),
+            UiAction::begin_rename_host("ts://h".into(), Some("Work".into())),
+            UiAction::CancelRename,
+            UiAction::ShowSettings,
+            UiAction::HideSettings,
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|(action, n)| UiRequest { n, action })
+        .collect(),
+        settings_info: SettingsData::new(
+            text_size(),
+            100,
+            &["Lato".to_owned()],
+            Some("Lato"),
+            None,
+        ),
         settings: AppSettings {
             ui_font: Some("Lato".into()),
             mono_font: Some("Menlo".into()),

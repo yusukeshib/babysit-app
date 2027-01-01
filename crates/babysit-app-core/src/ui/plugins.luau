@@ -405,6 +405,20 @@ return function(host)
         end
       end,
     },
+    -- An action the app leaves to the UI ran. Several can come at once.
+    action = {
+      function(ctx)
+        local all = ctx.data.app and ctx.data.app.requests
+        return if all and #all > 0 then all[#all].n else 0
+      end,
+      function(app, now, before, fire)
+        for _, r in if now > before then app.data.app.requests else {} do
+          if r.n > before then
+            fire { action = host.decode(host.encode(r.action)) }
+          end
+        end
+      end,
+    },
   }
 
   -- The `ui` that `plugin` gets.

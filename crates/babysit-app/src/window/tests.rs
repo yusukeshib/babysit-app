@@ -476,6 +476,33 @@ fn data(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> Value {
     view.read_with(cx, |v, _| v.data().clone())
 }
 
+/// The ids of the sheets shown.
+fn sheets(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> Vec<String> {
+    view.read_with(cx, |v, _| {
+        let mut shown = Vec::new();
+        super::layout::shown_sheets(&v.layout, &mut shown);
+        shown.into_iter().map(|n| n.id.clone()).collect()
+    })
+}
+
+/// What a sheet of the UI's own (`rename`, `rename_host` or `settings`) is
+/// about, null while it is not shown.
+fn ui_sheet(cx: &mut VisualTestContext, view: &Entity<WindowView>, name: &str) -> Value {
+    let id = format!("{}-sheet", name.replace('_', "-"));
+    if !sheets(cx, view).contains(&id) {
+        return Value::Null;
+    }
+    let app = data(cx, view)["app"].clone();
+    if name == "settings" {
+        return app["settings_info"].clone();
+    }
+    let requests = app["requests"].as_array().unwrap();
+    let asked = requests
+        .iter()
+        .rfind(|r| r["action"]["kind"] == format!("begin_{name}"));
+    asked.unwrap()["action"].clone()
+}
+
 fn input_text(cx: &mut VisualTestContext, view: &Entity<WindowView>, id: &str) -> String {
     view.read_with(cx, |v, cx| v.inputs[id].read(cx).value().to_string())
 }
@@ -1722,12 +1749,11 @@ fn rename_sheet(cx: &mut TestAppContext) {
     // Opened for a row; Cancel closes it without renaming.
     let r = row(cx);
     action(cx, &view, json!("begin_rename"), Some(r));
-    let d = data(cx, &view);
-    assert_eq!(d["app"]["sheets"]["rename"]["id"], "s1");
-    assert_eq!(d["app"]["sheets"]["rename"]["label"], "s1");
-    assert_eq!(d["app"]["sheets"]["rename"]["title"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename")["id"], "s1");
+    assert_eq!(ui_sheet(cx, &view, "rename")["label"], "s1");
+    assert_eq!(ui_sheet(cx, &view, "rename")["title"], Value::Null);
     action(cx, &view, json!("cancel_rename"), None);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename"), Value::Null);
     assert!(fake.log(|l| l.titles.is_empty()));
 
     // Renaming closes the sheet, sets the title, and the row shows it.
@@ -1739,7 +1765,7 @@ fn rename_sheet(cx: &mut TestAppContext) {
         json!({"name": "rename_session", "host": "local", "session": "s1", "value": "  Fix the build  "}),
         None,
     );
-    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename"), Value::Null);
     settle(cx, &view, "the new label", |v, _| {
         v.data()["sessions"]
             .as_array()
@@ -1754,10 +1780,7 @@ fn rename_sheet(cx: &mut TestAppContext) {
     // The sheet starts from the current title.
     let r = row(cx);
     action(cx, &view, json!("begin_rename"), Some(r));
-    assert_eq!(
-        data(cx, &view)["app"]["sheets"]["rename"]["title"],
-        "Fix the build"
-    );
+    assert_eq!(ui_sheet(cx, &view, "rename")["title"], "Fix the build");
 
     // An empty title removes it: the row shows the id again.
     action(
@@ -1803,14 +1826,13 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     // Opened for a host row; Cancel closes it without renaming.
     let row = host_row(&data(cx, &view));
     action(cx, &view, json!("begin_rename_host"), Some(row.clone()));
-    let d = data(cx, &view);
     assert_eq!(
-        d["app"]["sheets"]["rename_host"],
-        json!({"host": "local", "name": "This Mac", "label": "This Mac", "custom_label": null})
+        ui_sheet(cx, &view, "rename_host"),
+        json!({"kind": "begin_rename_host", "host": "local", "name": "This Mac", "label": "This Mac", "custom_label": null})
     );
-    assert_eq!(d["app"]["sheets"]["rename"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename"), Value::Null);
     action(cx, &view, json!("cancel_rename"), None);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["rename_host"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename_host"), Value::Null);
 
     // Renaming closes the sheet; the header shows the name, and its own
     // name beside it.
@@ -1823,7 +1845,7 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
                "value": "Studio"}),
         None,
     );
-    assert_eq!(data(cx, &view)["app"]["sheets"]["rename_host"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename_host"), Value::Null);
     settle(cx, &view, "the new name", |v, _| {
         host_row(v.data())["label"] == "Studio"
     });
@@ -1834,10 +1856,7 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     // The sheet starts from the name given.
     let row = host_row(&data(cx, &view));
     action(cx, &view, json!("begin_rename_host"), Some(row));
-    assert_eq!(
-        data(cx, &view)["app"]["sheets"]["rename_host"]["custom_label"],
-        "Studio"
-    );
+    assert_eq!(ui_sheet(cx, &view, "rename_host")["custom_label"], "Studio");
     assert_eq!(input_text(cx, &view, "rename-host-label"), "Studio");
 
     // An empty name gives the host its own name back.
@@ -2124,10 +2143,10 @@ fn interrupt_puts_the_queue_back_in_the_composer(cx: &mut TestAppContext) {
     // A sheet is open: Esc closes it and interrupts nothing.
     action(cx, &view, json!("begin_rename"), None);
     redraw(cx, &view);
-    assert_ne!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
+    assert_ne!(ui_sheet(cx, &view, "rename"), Value::Null);
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename"), Value::Null);
     assert_eq!(count("clear_queue") + count("abort"), 0);
     // The Filter has focus: Esc there does not interrupt either.
     cx.simulate_keystrokes("cmd-f");
@@ -2381,7 +2400,7 @@ fn the_composer_keeps_focus(cx: &mut TestAppContext) {
     assert!(focused(cx, &view, "rename-title"));
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename"), Value::Null);
     assert!(focused(cx, &view, "input"));
     // Cancel (a button or a click outside the sheet) does the same.
     action(cx, &view, json!("begin_rename"), None);
@@ -3340,10 +3359,10 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
     cx.update(|_, cx| super::bind_keys(cx));
     live_s1(cx, &view, &fake);
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "settings"), Value::Null);
     cx.simulate_keystrokes("cmd-,");
     answered(cx, &view);
-    let s = data(cx, &view)["app"]["sheets"]["settings"].clone();
+    let s = ui_sheet(cx, &view, "settings").clone();
     assert_eq!(
         s["text_size"],
         json!({"text": "13 pt", "smaller": true, "larger": true, "normal": true})
@@ -3357,7 +3376,7 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
     // The built-in UI's buttons step the window's text size.
     action(cx, &view, json!("make_text_bigger"), None);
     assert_eq!(cx.update(|_, cx| TextSize::global(cx).0), 14.);
-    let s = data(cx, &view)["app"]["sheets"]["settings"]["text_size"].clone();
+    let s = ui_sheet(cx, &view, "settings")["text_size"].clone();
     assert_eq!(
         (s["text"].clone(), s["normal"].clone()),
         (json!("14 pt"), json!(false))
@@ -3373,7 +3392,7 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
         json!({"name": "set_font", "role": "ui", "value": "No Such Font 4711"}),
         None,
     );
-    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"]["ui_font"], "");
+    assert_eq!(ui_sheet(cx, &view, "settings")["ui_font"], "");
     assert_eq!(crate::style::chosen_fonts().ui, None);
     let saved =
         || -> Value { serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap() };
@@ -3389,7 +3408,7 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
 
     // Done closes it.
     action(cx, &view, json!("hide_settings"), None);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "settings"), Value::Null);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3409,10 +3428,10 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
     let (view, cx) = open_window_with(cx, &fake, Some(state.clone()), legacy, true);
     let scale = |cx: &mut VisualTestContext| cx.update(|_, cx| TextScale::global(cx).0);
     assert_eq!(scale(cx), 120);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "settings"), Value::Null);
 
     action(cx, &view, json!("show_settings"), None);
-    let s = data(cx, &view)["app"]["sheets"]["settings"].clone();
+    let s = ui_sheet(cx, &view, "settings").clone();
     assert_eq!(s["text_scale"], 120);
     assert_eq!(s["text_scale_text"], "120%");
     assert_eq!(
@@ -3424,15 +3443,12 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
     // The built-in UI's buttons: larger up to the end, where it
     // has no next step.
     for _ in 0..2 {
-        let larger = data(cx, &view)["app"]["sheets"]["settings"]["larger"].to_string();
+        let larger = ui_sheet(cx, &view, "settings")["larger"].to_string();
         let larger = json!({"name": "set_text_scale", "value": larger});
         action(cx, &view, larger, None);
     }
     assert_eq!(scale(cx), 150);
-    assert_eq!(
-        data(cx, &view)["app"]["sheets"]["settings"]["larger"],
-        Value::Null
-    );
+    assert_eq!(ui_sheet(cx, &view, "settings")["larger"], Value::Null);
     let saved =
         || -> Value { serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap() };
     assert_eq!(saved()["settings"]["text_scale"], 150);
@@ -3444,16 +3460,13 @@ fn settings_sheet_steps_the_text_scale_and_saves_it(cx: &mut TestAppContext) {
         None,
     );
     assert_eq!(scale(cx), 100);
-    assert_eq!(
-        data(cx, &view)["app"]["sheets"]["settings"]["matches_system"],
-        true
-    );
+    assert_eq!(ui_sheet(cx, &view, "settings")["matches_system"], true);
     assert_eq!(saved()["settings"]["text_scale"], 100);
     // The Mac's text size is its own.
     assert_eq!(cx.update(|_, cx| TextSize::global(cx)), TextSize::default());
 
     action(cx, &view, json!("hide_settings"), None);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["settings"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "settings"), Value::Null);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3812,8 +3825,7 @@ fn opening_a_sheet_sets_and_focuses_its_field(cx: &mut TestAppContext) {
     let row = json!({"kind": "session", "host": "local", "id": "s2", "title": "Fix the build"});
     action(cx, &view, json!("begin_rename"), Some(row));
     redraw(cx, &view);
-    let d = data(cx, &view);
-    assert_eq!(d["app"]["sheets"]["rename"]["label"], "Fix the build");
+    assert_eq!(ui_sheet(cx, &view, "rename")["label"], "Fix the build");
     assert!(focused(cx, &view, "rename-title"));
     assert_eq!(input_text(cx, &view, "rename-title"), "Fix the build");
     let selected = view.read_with(cx, |v, cx| {
@@ -3824,6 +3836,241 @@ fn opening_a_sheet_sets_and_focuses_its_field(cx: &mut TestAppContext) {
     set_input(cx, &view, "rename-title", "New");
     redraw(cx, &view);
     assert_eq!(input_text(cx, &view, "rename-title"), "New");
+}
+
+/// An action another client runs (the command line, over the control socket)
+/// opens and closes the UI's sheets in the window, on the session and the
+/// host it names.
+#[gpui_kit::test]
+fn another_client_opens_and_closes_the_sheets(cx: &mut TestAppContext) {
+    use babysit_app_core::engine::Action;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    let engine = view.read_with(cx, |v, _| v.engine.clone().unwrap());
+    let run = |cx: &mut VisualTestContext, actions: Vec<Action>, shown: &[&str]| {
+        for a in actions {
+            drop(engine.action(a));
+        }
+        settle(cx, &view, &format!("{shown:?}"), |v, _| {
+            let mut sheets = Vec::new();
+            super::layout::shown_sheets(&v.layout, &mut sheets);
+            sheets.iter().map(|n| &n.id).eq(shown)
+        });
+    };
+    let rename = |id: &str, title: &str| Action::BeginRename {
+        host: "ts://far".into(),
+        id: id.into(),
+        title: Some(title.into()),
+    };
+    run(cx, vec![rename("s9", "Nine")], &["rename-sheet"]);
+    redraw(cx, &view);
+    assert_eq!(ui_sheet(cx, &view, "rename")["host"], "ts://far");
+    assert!(focused(cx, &view, "rename-title"));
+    assert_eq!(input_text(cx, &view, "rename-title"), "Nine");
+    run(cx, vec![Action::CancelRename], &[]);
+    let host = Action::BeginRenameHost {
+        host: "ts://far".into(),
+        label: None,
+    };
+    run(cx, vec![host.clone()], &["rename-host-sheet"]);
+    assert_eq!(ui_sheet(cx, &view, "rename_host")["host"], "ts://far");
+    // Another sheet's close leaves it open.
+    run(
+        cx,
+        vec![Action::HideSettings, Action::ShowSettings],
+        &["settings-sheet"],
+    );
+    run(
+        cx,
+        vec![Action::CancelRename, Action::HideSettings, host.clone()],
+        &["rename-host-sheet"],
+    );
+    // One sheet shows at a time, the app's or the UI's: the last asked for,
+    // also when the window hears of several at once.
+    let new = Action::BeginNewSession {
+        host: None,
+        given: false,
+    };
+    run(cx, vec![new.clone()], &["new-session-sheet"]);
+    run(cx, vec![Action::ShowSettings], &["settings-sheet"]);
+    run(
+        cx,
+        vec![new.clone(), host, new.clone()],
+        &["new-session-sheet"],
+    );
+    run(cx, vec![Action::CancelNewSession], &[]);
+    run(
+        cx,
+        vec![new, rename("s1", "One"), rename("s2", "Two")],
+        &["rename-sheet"],
+    );
+    assert_eq!(ui_sheet(cx, &view, "rename")["id"], "s2");
+    // A rename sent from anywhere closes it.
+    let sent = Action::RenameSession {
+        host: "local".into(),
+        id: "s1".into(),
+        title: Some("Done".into()),
+    };
+    run(cx, vec![sent], &[]);
+}
+
+/// ⌘, (the app menu's Settings…) opens the Settings sheet, Esc closes it;
+/// over a Stop that waits for its answer, Esc closes Settings first. The key
+/// does nothing over another sheet.
+#[gpui_kit::test]
+fn the_settings_key_opens_the_sheet_and_escape_closes_it(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    for _ in 0..2 {
+        // Again while it is open: it stays.
+        cx.simulate_keystrokes("cmd-,");
+        answered(cx, &view);
+        redraw(cx, &view);
+        assert_eq!(sheets(cx, &view), ["settings-sheet"]);
+    }
+    action(
+        cx,
+        &view,
+        json!({"name": "stop_session", "host": "local", "session": "s1"}),
+        None,
+    );
+    redraw(cx, &view);
+    assert_eq!(sheets(cx, &view), ["stop-sheet", "settings-sheet"]);
+    cx.simulate_keystrokes("escape");
+    answered(cx, &view);
+    redraw(cx, &view);
+    assert_eq!(sheets(cx, &view), ["stop-sheet"]);
+    cx.simulate_keystrokes("escape");
+    answered(cx, &view);
+    redraw(cx, &view);
+    assert!(sheets(cx, &view).is_empty());
+    assert!(focused(cx, &view, "input"), "the composer has focus again");
+    action(
+        cx,
+        &view,
+        json!({"name": "begin_rename", "host": "local", "session": "s1"}),
+        None,
+    );
+    redraw(cx, &view);
+    cx.simulate_keystrokes("cmd-,");
+    answered(cx, &view);
+    redraw(cx, &view);
+    assert_eq!(sheets(cx, &view), ["rename-sheet"]);
+    cx.simulate_keystrokes("escape");
+    answered(cx, &view);
+    redraw(cx, &view);
+    assert!(sheets(cx, &view).is_empty());
+}
+
+/// On a touch screen a closed sheet's field gives up focus (the keyboard
+/// goes), and the composer does not take it.
+#[gpui_kit::test]
+fn a_closed_sheet_gives_up_focus_on_a_touch_screen(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window_with(cx, &fake, None, None, true);
+    live_s1(cx, &view, &fake);
+    action(
+        cx,
+        &view,
+        json!({"name": "begin_rename", "host": "local", "session": "s1"}),
+        None,
+    );
+    redraw(cx, &view);
+    assert!(focused(cx, &view, "rename-title"));
+    action(cx, &view, json!("cancel_rename"), None);
+    redraw(cx, &view);
+    let window_focused = cx.update(|window, cx| view.read(cx).focus_handle.is_focused(window));
+    assert!(window_focused);
+}
+
+/// Opening the sheet for another session fills its field again.
+#[gpui_kit::test]
+fn a_sheet_opened_again_starts_again(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    for title in ["One", "Two"] {
+        let row = json!({"kind": "session", "host": "local", "id": title, "title": title});
+        action(cx, &view, json!("begin_rename"), Some(row));
+        redraw(cx, &view);
+        assert_eq!(input_text(cx, &view, "rename-title"), title);
+        set_input(cx, &view, "rename-title", "typed");
+    }
+}
+
+/// A plugin replaces a sheet, and hears of the actions itself.
+#[gpui_kit::test]
+fn a_plugin_replaces_a_sheet(cx: &mut TestAppContext) {
+    ui_of(
+        r#"
+        local heard = ui.state("heard", "")
+        ui.on("action", function(_, event)
+          heard.set(`{heard.get()} {event.name}:{event.action.kind}`)
+        end)
+        ui.replace("RenameSheet", function(p)
+          return sheet { id = "mine", dismiss = "cancel_rename", children = {
+            text { id = "about", text = `{p.host}/{p.id}{heard.get()}` },
+          } }
+        end)
+        ui.replace("SettingsSheet", function(_, ctx)
+          return sheet { id = "my-settings", dismiss = "hide_settings", children = {
+            text { id = "size", text = ctx.data.app.settings_info.text_size.text },
+          } }
+        end)
+        "#,
+    );
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    live_s1(cx, &view, &fake);
+    action(
+        cx,
+        &view,
+        json!({"name": "begin_rename", "host": "ts://far", "session": "s9"}),
+        None,
+    );
+    redraw(cx, &view);
+    assert_eq!(sheets(cx, &view), ["mine"]);
+    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    assert!(layout.contains("ts://far/s9 action:begin_rename"));
+    cx.simulate_keystrokes("escape");
+    answered(cx, &view);
+    redraw(cx, &view);
+    assert!(sheets(cx, &view).is_empty());
+    action(cx, &view, json!("show_settings"), None);
+    redraw(cx, &view);
+    assert_eq!(sheets(cx, &view), ["my-settings"]);
+    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    assert!(layout.contains("13 pt"));
+}
+
+/// An open sheet stays when the plugins load again, and the next action
+/// still reaches the new script.
+#[gpui_kit::test]
+fn a_sheet_stays_when_the_plugins_load_again(cx: &mut TestAppContext) {
+    use babysit_app_core::ui::script::{self, Script};
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    action(
+        cx,
+        &view,
+        json!({"name": "begin_rename", "host": "local", "session": "s1"}),
+        None,
+    );
+    redraw(cx, &view);
+    let again = Script::load(&[], Some(&script::current()));
+    script::install(std::rc::Rc::new(again));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx)));
+    redraw(cx, &view);
+    assert_eq!(sheets(cx, &view), ["rename-sheet"]);
+    action(cx, &view, json!("cancel_rename"), None);
+    redraw(cx, &view);
+    assert!(sheets(cx, &view).is_empty());
 }
 
 /// A virtual list's `on_reach_start` runs when its first item is drawn
@@ -5399,12 +5646,12 @@ fn keys_do_not_reach_behind_a_sheet(cx: &mut TestAppContext) {
         None,
     );
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"]["id"], "s1");
+    assert_eq!(ui_sheet(cx, &view, "rename")["id"], "s1");
     // ⌘., ⌘N and ⌘[ (`shortcuts`).
     cx.simulate_keystrokes("cmd-. cmd-n cmd-[");
     idle(cx);
     let d = data(cx, &view);
-    assert_eq!(d["app"]["sheets"]["rename"]["id"], "s1");
+    assert_eq!(ui_sheet(cx, &view, "rename")["id"], "s1");
     assert_eq!(d["app"]["sheets"]["new_session"], Value::Null);
     assert_eq!(d["session"]["id"], "s1");
     assert!(fake.log(|l| !l.writes.iter().any(|w| w["type"] == "abort")));
@@ -6095,7 +6342,7 @@ fn a_double_click_on_a_session_row_does_not_rename(cx: &mut TestAppContext) {
     settle(cx, &view, "s1", |v, _| v.data()["session"]["id"] == "s1");
     idle(cx);
     redraw(cx, &view);
-    assert_eq!(data(cx, &view)["app"]["sheets"]["rename"], Value::Null);
+    assert_eq!(ui_sheet(cx, &view, "rename"), Value::Null);
 }
 
 /// On a touch screen a long press on a row opens its context menu (a
@@ -7005,7 +7252,7 @@ fn a_font_is_chosen_with_one_click(cx: &mut TestAppContext) {
         v.report(babysit_app_core::engine::Report::Fonts(fonts))
     });
     settle(cx, &view, "the fonts", |v, _| {
-        v.data()["app"]["sheets"]["settings"]["fonts"]
+        v.data()["app"]["settings_info"]["fonts"]
             .as_array()
             .is_some_and(|f| f.len() == 201)
     });
@@ -7068,11 +7315,7 @@ fn a_font_is_chosen_with_one_click(cx: &mut TestAppContext) {
         answered(cx, &view);
         redraw(cx, &view);
         assert!(rows(cx).is_empty(), "{case}: the list closes");
-        assert_eq!(
-            data(cx, &view)["app"]["sheets"]["settings"]["ui_font"],
-            font,
-            "{case}"
-        );
+        assert_eq!(ui_sheet(cx, &view, "settings")["ui_font"], font, "{case}");
     }
 }
 

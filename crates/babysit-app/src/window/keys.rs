@@ -434,17 +434,22 @@ impl WindowView {
             }
         } else if let Some(cancel) = self.header.app.sheet.as_deref().map(|sheet| match sheet {
             "new_session" => EngineAction::CancelNewSession,
-            "settings" => EngineAction::HideSettings,
             _ => EngineAction::CancelRename,
         }) {
-            // The app's sheet (the engine's): closed there.
+            // A sheet of the engine's: closed there.
             self.send_action(cancel, super::actions::Then::Nothing, cx);
         } else if let Some(dismiss) = sheet_dismiss(&self.layout) {
-            // A sheet the data shows: its `dismiss` action closes it.
+            // Another: its `dismiss` action closes it.
             self.run_action(&dismiss, None, None, window, cx);
         } else {
             cx.propagate();
         }
+    }
+
+    /// The Settings sheet is the one shown.
+    pub(super) fn settings_shown(&self) -> bool {
+        sheet_dismiss(&self.layout)
+            .is_some_and(|d| matches!(d.spec(), Some(ActionSpec::HideSettings {})))
     }
 
     /// Return on the window: presses the default button (`variant:

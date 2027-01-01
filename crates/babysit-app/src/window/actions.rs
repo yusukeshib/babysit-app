@@ -354,17 +354,19 @@ impl WindowView {
     }
 
     /// Runs the watches of what changed, and the timers that are due.
-    pub(super) fn tick_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns whether any ran.
+    pub(super) fn tick_script(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let script = script::current();
         let now = std::time::Instant::now();
         let all = script.tick(now, &self.data, &self.input_values(cx));
         if all.is_empty() {
-            return;
+            return false;
         }
         for acts in all {
             self.run_acts(&script, acts, None, window, cx);
         }
         cx.notify();
+        true
     }
 
     /// Follows the timers of the plugins that run now.
@@ -376,7 +378,9 @@ impl WindowView {
                     let left = due.saturating_duration_since(std::time::Instant::now());
                     clock.timer(left).await;
                     if this
-                        .update_in(cx, |v, window, cx| v.tick_script(window, cx))
+                        .update_in(cx, |v, window, cx| {
+                            v.tick_script(window, cx);
+                        })
                         .is_err()
                     {
                         break;

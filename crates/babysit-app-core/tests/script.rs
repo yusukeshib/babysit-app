@@ -1461,7 +1461,7 @@ fn plugins_add_to_every_place() {
         "session": {"open": true, "writable": true, "show_transcript": true},
         "current": {"items": [], "footer": {"spans": []}},
         "sessions": [], "view": {}, "actions": {},
-        "app": {"sheets": {"settings": {}}, "settings": {}},
+        "app": {"sheets": {}, "settings": {}},
     }));
     let null = Rc::new(Value::Null);
     let mut shown = String::new();

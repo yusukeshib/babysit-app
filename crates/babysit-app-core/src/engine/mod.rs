@@ -135,6 +135,7 @@ use crate::agent::PendingRequest;
 use crate::filter::Filter;
 use crate::transport::{SessionRef, SharedTransport};
 use crate::ui::DataUses;
+use crate::ui::data::UiAction;
 use crate::wake::Wake;
 use actions::{Notice, PendingStop};
 use list::SessionList;
@@ -523,7 +524,7 @@ impl Engine {
         match &action {
             Action::NewSession { .. } => self.close_sheet(&["new_session"]),
             Action::RenameSession { .. } | Action::RenameHost { .. } => {
-                self.close_sheet(&["rename", "rename_host"])
+                self.ask_ui(UiAction::CancelRename)
             }
             Action::CreateSection { .. } | Action::RenameSection { .. } => {
                 self.close_sheet(&["section"])
@@ -780,14 +781,11 @@ impl Engine {
                 Ok(())
             }
             Action::BeginRename { host, id, title } => {
-                self.open_sheet(app::Sheet::Rename {
-                    session: SessionRef::new(host, id),
-                    title,
-                });
+                self.ask_ui(UiAction::begin_rename(SessionRef::new(host, id), title));
                 Ok(())
             }
             Action::BeginRenameHost { host, label } => {
-                self.open_sheet(app::Sheet::RenameHost { host, label });
+                self.ask_ui(UiAction::begin_rename_host(host, label));
                 Ok(())
             }
             Action::BeginNewSection { host, id } => {
@@ -811,7 +809,7 @@ impl Engine {
                 }
             }
             Action::ShowSettings => {
-                self.open_sheet(app::Sheet::Settings);
+                self.ask_ui(UiAction::ShowSettings);
                 Ok(())
             }
             Action::CancelNewSession => {
@@ -819,11 +817,12 @@ impl Engine {
                 Ok(())
             }
             Action::CancelRename => {
-                self.close_sheet(&["rename", "rename_host", "section"]);
+                self.close_sheet(&["section"]);
+                self.ask_ui(UiAction::CancelRename);
                 Ok(())
             }
             Action::HideSettings => {
-                self.close_sheet(&["settings"]);
+                self.ask_ui(UiAction::HideSettings);
                 Ok(())
             }
             Action::MakeTextBigger => {

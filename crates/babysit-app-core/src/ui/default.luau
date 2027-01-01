@@ -1977,6 +1977,58 @@ end)
 
 -- Sheets --------------------------------------------------------------------
 
+-- The sheet of these that is open, `{ name, about }`: "rename", "rename_host"
+-- or "settings", and for the first two what is renamed (the props of its
+-- component). The others are the app's: `ctx.data.app.sheets` and
+-- `ctx.data.deck.confirm_stop`.
+local open_sheet = ui.state("sheet", nil)
+
+local function is_open(name: string): boolean
+  local s = open_sheet.get()
+  return s ~= nil and s.name == name
+end
+
+-- One of the app's sheets is open. One sheet shows at a time.
+local function app_sheet_open(data): boolean
+  return at(data.app, "sheets", "new_session") ~= nil or at(data.app, "sheets", "section") ~= nil
+end
+
+local function close_sheet(...: string)
+  for _, name in { ... } do
+    if is_open(name) then
+      open_sheet.set(nil)
+    end
+  end
+end
+
+-- Whoever asks for a sheet (a button, the menu bar, a plugin, the command
+-- line), it opens and closes here.
+ui.on("action", function(app, event)
+  local a = event.action
+  if a.kind == "cancel_rename" then
+    close_sheet("rename", "rename_host")
+  elseif a.kind == "hide_settings" then
+    close_sheet("settings")
+  elseif app_sheet_open(app.data) then
+    -- The app's opened after it.
+    return
+  elseif a.kind == "begin_rename" then
+    open_sheet.set { name = "rename", about = a }
+  elseif a.kind == "begin_rename_host" then
+    open_sheet.set { name = "rename_host", about = a }
+  elseif a.kind == "show_settings" then
+    open_sheet.set { name = "settings" }
+  end
+end)
+
+ui.watch(function(ctx)
+  return app_sheet_open(ctx.data)
+end, function(_, now)
+  if now then
+    open_sheet.set(nil)
+  end
+end)
+
 -- The bar over a sheet on a touch screen: `cancel` and `confirm` around its
 -- title.
 ui.define("SheetBar", function(p)
@@ -2042,11 +2094,8 @@ ui.define("AskSheet", function(p, ctx)
   return sheet { id = `{p.sheet or id}-sheet`, dismiss = p.cancel, focus = p.focus, children = children }
 end)
 
-ui.define("RenameSheet", function(_, ctx)
-  local s = at(ctx.data.app, "sheets", "rename")
-  if not s then
-    return nil
-  end
+-- `s`: the session's `host`, `id`, `label` and `title`.
+ui.define("RenameSheet", function(s, ctx)
   local function save(app)
     app.rename_session { host = s.host, session = s.id, value = app.input("rename-title") or "" }
   end
@@ -2068,11 +2117,9 @@ ui.define("RenameSheet", function(_, ctx)
   }, ctx)
 end)
 
-ui.define("RenameHostSheet", function(_, ctx)
-  local h = at(ctx.data.app, "sheets", "rename_host")
-  if not h then
-    return nil
-  end
+-- `h`: the `host`, its own `name`, its `custom_label`, and the `label` that
+-- shows.
+ui.define("RenameHostSheet", function(h, ctx)
   local function save(app)
     app.rename_host { host = h.host, value = app.input("rename-host-label") or "" }
   end
@@ -2154,7 +2201,8 @@ ui.define("StopSheet", function(_, ctx)
   local where = `{s.id} on {s.host_label or ""}`
   return sheet {
     id = "stop-sheet",
-    dismiss = "cancel_stop",
+    -- Settings, which lies over this one, closes first.
+    dismiss = if is_open("settings") then "hide_settings" else "cancel_stop",
     children = {
       text { id = "stop-heading", text = `Stop “{s.label or ""}”?`, style = "title" },
       if s.owned_elsewhere
@@ -2231,7 +2279,7 @@ end)
 -- Settings -----------------------------------------------------------------
 
 ui.define("TextSizeSetting", function(_, ctx)
-  local size = at(ctx.data.app, "sheets", "settings", "text_size")
+  local size = at(ctx.data.app, "settings_info", "text_size")
   return column {
     id = "settings-text",
     gap = 8,
@@ -2273,7 +2321,7 @@ ui.define("TextSizeSetting", function(_, ctx)
 end)
 
 ui.define("FontSetting", function(_, ctx)
-  local settings = at(ctx.data.app, "sheets", "settings")
+  local settings = at(ctx.data.app, "settings_info")
   local fonts = map(at(settings, "fonts"), function(f)
     return { value = f.family, label = f.label }
   end)
@@ -2371,9 +2419,6 @@ ui.define("HiddenHostsSetting", function(_, ctx)
 end)
 
 ui.define("SettingsSheet", function(_, ctx)
-  if not at(ctx.data.app, "sheets", "settings") then
-    return nil
-  end
   local touch = ctx.view.touch
   return sheet {
     id = "settings-sheet",
@@ -2404,17 +2449,18 @@ end)
 -- The window -----------------------------------------------------------------
 
 ui.define("Sheets", function()
+  local s = open_sheet.get()
   return row {
     id = "sheets",
     overlay = true,
     children = {
-      component("RenameSheet"),
-      component("RenameHostSheet"),
+      is_open("rename") and component("RenameSheet", s.about),
+      is_open("rename_host") and component("RenameHostSheet", s.about),
       component("NewSectionSheet"),
       component("RenameSectionSheet"),
       component("StopSheet"),
       component("NewSessionSheet"),
-      component("SettingsSheet"),
+      is_open("settings") and component("SettingsSheet"),
       component("ImagePreview"),
     },
   }

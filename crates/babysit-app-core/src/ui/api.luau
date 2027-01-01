@@ -109,10 +109,17 @@ export type Ui = {
   }) -> (),
   view: (view: { id: string, title: string?, view: (ctx: Ctx) -> Node? }) -> (),
   watch: (read: (ctx: Ctx) -> any, run: (app: App, now: any, before: any) -> ()) -> (),
-  on: (
+  on: ((
     event: "run_started" | "run_finished" | "needs_attention" | "session_ended" | "session_opened",
     run: (app: App, event: { name: string, session: any }) -> ()
-  ) -> (),
+  ) -> ())
+    -- An action the UI carries out, by its `kind`: `begin_rename` (with `host`, `id`,
+    -- `label`, `title`), `begin_rename_host` (`host`, `name`, `label`,
+    -- `custom_label`), `cancel_rename`, `show_settings`, `hide_settings`.
+    & ((
+      event: "action",
+      run: (app: App, event: { name: string, action: any }) -> ()
+    ) -> ()),
   every: (seconds: number, run: (app: App) -> ()) -> (),
   keep_ended: (needs: (ctx: Ctx) -> boolean) -> (),
   state: <T>(name: string, first: T) -> Cell<T>,

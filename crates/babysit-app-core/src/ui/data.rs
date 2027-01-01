@@ -157,15 +157,21 @@ pub struct DataModel {
     drag: Option<Value>,
 }
 
-/// `$.app`: what the engine keeps of the app besides sessions: the sheets
-/// (one open at a time), the settings (saved in
+/// `$.app`: what the engine keeps of the app besides sessions: two sheets
+/// (one open at a time), the actions the UI carries out, the settings (saved in
 /// `~/.config/babysit-app/state.json`) and the app update.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct AppData {
-    /// The sheets, null while closed.
+    /// The sheets the engine keeps, null while closed.
     pub sheets: SheetsData,
+    /// The latest actions that are the UI's to carry out, the oldest first.
+    /// A UI runs those that come while it follows the data
+    /// (`ui.on("action")` in Luau), not those there were before.
+    pub requests: Vec<UiRequest>,
     /// The settings as saved.
     pub settings: AppSettings,
+    /// The settings as the Settings sheet shows them.
+    pub settings_info: SettingsData,
     /// A verified update of Babysit.app is ready (only when the app runs
     /// from its app bundle).
     pub update: Option<UpdateData>,
@@ -175,22 +181,91 @@ pub struct AppData {
     pub update_check: Option<UpdateCheckData>,
 }
 
-/// `$.app.sheets`: the sheets, at most one open.
+/// An item of `$.app.requests`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct UiRequest {
+    /// Counts the requests since the app started.
+    pub n: u64,
+    pub action: UiAction,
+}
+
+/// An action that is the UI's to carry out, whoever ran it: the window, a
+/// menu, a plugin or the control socket. The built-in UI opens and closes
+/// its sheets with them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UiAction {
+    /// Open the Rename sheet of a session.
+    BeginRename {
+        /// The session being renamed.
+        host: String,
+        id: String,
+        /// Its title, else its id.
+        label: String,
+        /// Its title, null without one.
+        title: Option<String>,
+    },
+    /// Open the Rename sheet of a host.
+    BeginRenameHost {
+        /// The host being renamed.
+        host: String,
+        /// Its own name (`This Mac`, node name, ...).
+        name: String,
+        /// The name the app shows now: `custom_label`, else `name`.
+        label: String,
+        /// Its label, null without one.
+        custom_label: Option<String>,
+    },
+    /// Close them, also when a rename is sent (`rename_session`,
+    /// `rename_host`).
+    CancelRename,
+    ShowSettings,
+    HideSettings,
+}
+
+impl UiAction {
+    /// Rename `session`, whose title is `title`.
+    pub fn begin_rename(session: SessionRef, title: Option<String>) -> Self {
+        UiAction::BeginRename {
+            label: title.clone().unwrap_or_else(|| session.id.clone()),
+            host: session.host,
+            id: session.id,
+            title,
+        }
+    }
+
+    /// Rename `host`, named `custom_label` by the user now.
+    pub fn begin_rename_host(host: String, custom_label: Option<String>) -> Self {
+        let name = crate::sessions::host_name(&host);
+        UiAction::BeginRenameHost {
+            label: custom_label.clone().unwrap_or_else(|| name.clone()),
+            host,
+            name,
+            custom_label,
+        }
+    }
+
+    /// It opens a sheet.
+    pub fn opens_sheet(&self) -> bool {
+        match self {
+            UiAction::BeginRename { .. }
+            | UiAction::BeginRenameHost { .. }
+            | UiAction::ShowSettings => true,
+            UiAction::CancelRename | UiAction::HideSettings => false,
+        }
+    }
+}
+
+/// `$.app.sheets`: the sheets the engine keeps, at most one open. Whether
+/// the Rename and Settings sheets are open is the UI's (`ui.state`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
 pub struct SheetsData {
     /// The new-session sheet is open (`begin_new_session`).
     pub new_session: Option<NewSessionData>,
-    /// The Rename sheet is open (`begin_rename`).
-    pub rename: Option<RenameData>,
-    /// The Rename sheet of a host is open (`begin_rename_host`).
-    pub rename_host: Option<RenameHostData>,
     /// The Section sheet is open: a new sidebar section
     /// (`begin_new_section`) or the rename of one
     /// (`begin_rename_section`).
     pub section: Option<SectionSheetData>,
-    /// The Settings sheet is open (`show_settings`; babysit > Settings… on
-    /// the Mac).
-    pub settings: Option<SettingsData>,
 }
 
 /// `$.app.settings`: the settings (the Settings sheet shows them), which
@@ -992,57 +1067,6 @@ impl SectionSheetData {
     }
 }
 
-/// `$.app.sheets.rename_host`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct RenameHostData {
-    /// The host being renamed.
-    host: String,
-    /// Its own name (`This Mac`, node name, ...).
-    name: String,
-    /// The name the app shows now: `custom_label`, else `name`.
-    label: String,
-    /// Its label (`begin_rename_host`'s `label`), null
-    /// without one.
-    custom_label: Option<String>,
-}
-
-impl RenameHostData {
-    /// The sheet renaming `host`, named `custom_label` by the user now.
-    pub fn new(host: &str, custom_label: Option<String>) -> Self {
-        let name = crate::sessions::host_name(host);
-        RenameHostData {
-            host: host.to_owned(),
-            label: custom_label.clone().unwrap_or_else(|| name.clone()),
-            name,
-            custom_label,
-        }
-    }
-}
-
-/// `$.app.sheets.rename`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct RenameData {
-    /// The session being renamed.
-    host: String,
-    id: String,
-    /// Its title, else its id.
-    label: String,
-    /// Its title (`begin_rename`'s `title`), null without one.
-    title: Option<String>,
-}
-
-impl RenameData {
-    /// The sheet renaming `session`, whose title is `title`.
-    pub fn new(session: &SessionRef, title: Option<String>) -> Self {
-        RenameData {
-            host: session.host.clone(),
-            id: session.id.clone(),
-            label: title.clone().unwrap_or_else(|| session.id.clone()),
-            title,
-        }
-    }
-}
-
 /// The text scales of the iOS app's Text Size setting, in percent of the
 /// system's Dynamic Type sizes.
 pub const TEXT_SCALES: [u16; 7] = [85, 90, 100, 110, 120, 135, 150];
@@ -1054,7 +1078,8 @@ pub fn is_text_scale(scale: u16) -> bool {
     TEXT_SCALES.contains(&scale)
 }
 
-/// `$.app.sheets.settings`: the Settings sheet, on the Mac and on iOS.
+/// `$.app.settings_info`: what the Settings sheet shows, on the Mac and on
+/// iOS.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct SettingsData {
     /// The text size, in the platform's unit (`make_text_bigger`,
@@ -1081,7 +1106,7 @@ pub struct SettingsData {
     matches_system: bool,
 }
 
-/// `$.app.sheets.settings.text_size`: the text size, whatever its unit (points
+/// `$.app.settings_info.text_size`: the text size, whatever its unit (points
 /// on the Mac, percent of the system's sizes on iOS).
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct TextSizeData {
@@ -1095,7 +1120,7 @@ pub struct TextSizeData {
     pub normal: bool,
 }
 
-/// A font of `$.app.sheets.settings.fonts`.
+/// A font of `$.app.settings_info.fonts`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct FontOption {
     /// The family (`set_font`'s `value`); empty for the system's font.

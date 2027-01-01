@@ -234,7 +234,11 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   on a touch screen `go_back` without a listed parent opens the drawer in a compact
   window, else it sends the engine's `go_back`). The app's own state is
   the engine's (`engine::app`, `$.app`, the header's `app`): the one
-  open sheet (New Session, Rename, Rename Host, Settings), where Back
+  open sheet of those it keeps (New Session, Section), the actions that
+  are the UI's to carry out (`$.app.requests`: the Rename sheets and
+  Settings open and close with them, and `default.luau` keeps which is
+  open in a `ui.state`; the engine only passes them on, so one from the
+  control socket opens a sheet as a click does), where Back
   and Forward go (`engine::history` on the Mac, the parent session on a
   touch screen), the settings (text size and scale, fonts) and
   the app update offered and checked. The engine reaches what only the

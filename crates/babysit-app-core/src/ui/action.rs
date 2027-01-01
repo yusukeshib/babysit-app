@@ -178,7 +178,7 @@ pub enum ActionSpec {
     /// Any other action drops it too.
     CancelStop {},
     /// Open the Rename sheet for a session (`session`/`host`, the list
-    /// item, or the open one); `$.app.sheets.rename` is set while it is open.
+    /// item, or the open one). `cancel_rename` closes it.
     BeginRename {
         /// Host of `session` (default `local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,7 +186,7 @@ pub enum ActionSpec {
         /// Session id. Default: the list item's, else the open session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<Text>,
-        /// Its current title (`$.app.sheets.rename.title`). Default: the list
+        /// Its current title, which the sheet starts with. Default: the list
         /// item's `title` (without `session`), or the open session's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<Text>,
@@ -195,20 +195,18 @@ pub enum ActionSpec {
     /// sheet.
     CancelRename {},
     /// Open the Rename sheet for a host (`host`, else the list item's
-    /// `host`); `$.app.sheets.rename_host` is set while it is open, and
-    /// `cancel_rename` closes it.
+    /// `host`). `cancel_rename` closes it.
     BeginRenameHost {
         /// The host (`local`, `ts://<name>`, ...). Default: the list
         /// item's `host`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<Text>,
-        /// Its label now
-        /// (`$.app.sheets.rename_host.custom_label`). Default: the list
+        /// Its label now, which the sheet starts with. Default: the list
         /// item's `custom_label` (without `host`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<Text>,
     },
-    /// Open the Settings sheet; `$.app.sheets.settings` is set while it is open.
+    /// Open the Settings sheet.
     ShowSettings {},
     /// Close the Settings sheet.
     HideSettings {},
@@ -230,7 +228,7 @@ pub enum ActionSpec {
         value: Text,
     },
     /// Set the font family of `role` to `value` (one of
-    /// `$.app.sheets.settings.fonts`; empty: the system's). The app keeps it
+    /// `$.app.settings_info.fonts`; empty: the system's). The app keeps it
     /// (`settings.json`).
     SetFont {
         /// ui (all text but code) or mono (code, diffs, raw JSON).
