@@ -12,7 +12,10 @@ use gpui_kit::component::input::{
 use gpui_kit::*;
 
 use super::WindowView;
-use super::layout::{sheet_dismiss, sheet_shown, shown_nodes, shown_sheets, shown_textareas};
+use super::layout::{
+    layer_dismiss, sheet_dismiss, sheet_shown, shown_layers, shown_nodes, shown_sheets,
+    shown_textareas,
+};
 use babysit_app_core::engine::Action as EngineAction;
 
 actions!(
@@ -424,8 +427,11 @@ impl WindowView {
     pub(super) fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.context_menu.is_some() {
             self.close_context_menu(cx);
-        } else if self.preview.is_some() {
-            self.close_preview(window, cx);
+        } else if self.layer_shown() {
+            // One without a `dismiss` keeps the key all the same.
+            if let Some(dismiss) = layer_dismiss(&self.layout) {
+                self.run_action(&dismiss, None, None, window, cx);
+            }
         } else if let Some(cancel) = self.header.app.sheet.as_deref().map(|sheet| match sheet {
             "new_session" => EngineAction::CancelNewSession,
             "settings" => EngineAction::HideSettings,
@@ -445,7 +451,7 @@ impl WindowView {
     /// "default"`, shown and enabled) of the topmost sheet, as a macOS
     /// dialog does, also from a focused closed select. Passed on while
     /// focus is elsewhere (a focused text field or button takes Return
-    /// itself), while a menu or the preview is open, or when no sheet or
+    /// itself), while a menu or a layer is open, or when no sheet or
     /// default button is shown.
     pub(super) fn on_confirm_sheet(
         &mut self,
@@ -466,7 +472,7 @@ impl WindowView {
                     .any(|s| s.read(cx).focus_handle(cx).is_focused(window))
         };
         if self.context_menu.is_some()
-            || self.preview.is_some()
+            || self.layer_shown()
             || !(self.focus_handle.is_focused(window) || on_closed_select())
         {
             return cx.propagate();
@@ -497,14 +503,14 @@ impl WindowView {
     }
 
     /// A key the UI binds: runs the focused textarea's `keys`
-    /// entry (while it is enabled and no menu, preview or sheet is open),
+    /// entry (while it is enabled and no menu, layer or sheet is open),
     /// else presses the button, or focuses the textarea, whose `shortcut`
     /// it is while it is shown and enabled, else runs the `shortcuts`
     /// entry's action. An entry runs only while its `when` holds. A sheet
     /// is modal, as on macOS: while one is shown only the nodes of the
     /// topmost take keys and `shortcuts` do not run (⌘. would interrupt the
-    /// session behind the Rename sheet, ⌘N drop the rename); while a menu
-    /// or the image preview is open nothing does. Passed on when nothing
+    /// session behind the Rename sheet, ⌘N drop the rename), and so is a
+    /// layer, over the sheets; while a menu is open nothing does. Passed on when nothing
     /// takes it (e.g. to Esc's Dismiss), and a caret key
     /// ([`shortcut::CARET_KEYS`]) while the focused text field has text,
     /// to move its caret.
@@ -530,12 +536,14 @@ impl WindowView {
             k.as_deref()
                 .is_some_and(|k| shortcut::parse(k).ok().as_ref() == Some(&key.key))
         };
-        let overlay = self.menu_or_preview_shown() || self.covered();
+        let overlay = self.context_menu.is_some() || self.covered();
         let mut sheets = Vec::new();
         shown_sheets(&self.layout, &mut sheets);
+        // Over the sheets.
+        shown_layers(&self.layout, &mut sheets);
         let mut shown = Vec::new();
         if !overlay {
-            // Later sheets draw on top of earlier ones.
+            // Later ones draw on top of earlier ones.
             let root = sheets.last().copied().unwrap_or(&self.layout);
             shown_nodes(root, &mut shown);
         }
@@ -594,15 +602,21 @@ impl WindowView {
         }
     }
 
-    /// Whether a menu or the image preview is open: over the sheets too.
-    pub(super) fn menu_or_preview_shown(&self) -> bool {
-        self.context_menu.is_some() || self.preview.is_some()
+    pub(super) fn layer_shown(&self) -> bool {
+        let mut layers = Vec::new();
+        shown_layers(&self.layout, &mut layers);
+        !layers.is_empty()
     }
 
-    /// Whether a sheet, a menu or the image preview is open: the window
+    /// Whether a menu or a layer is open: over the sheets too.
+    pub(super) fn menu_or_layer_shown(&self) -> bool {
+        self.context_menu.is_some() || self.layer_shown()
+    }
+
+    /// Whether a sheet, a menu or a layer is open: the window
     /// behind takes no keys or menu commands.
     pub(super) fn modal_shown(&self, _cx: &App) -> bool {
-        self.menu_or_preview_shown() || self.covered() || sheet_shown(&self.layout)
+        self.menu_or_layer_shown() || self.covered() || sheet_shown(&self.layout)
     }
 
     /// The focused textarea and the action of its `keys` entry for `key`,

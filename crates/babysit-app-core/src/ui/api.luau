@@ -53,6 +53,9 @@ export type AppApi = {
   json: Json,
   open_view: (id: string) -> (),
   close_view: () -> (),
+  -- Shows an image that `images` gave in the component `ImagePreview`.
+  open_image: (image: Image) -> (),
+  close_image: () -> (),
 }
 
 export type Json = { encode: (value: any) -> string, decode: (text: string) -> any }
@@ -119,6 +122,8 @@ export type Ui = {
   added: (place: string, ctx: Ctx, item: any) -> { Node },
   tool_field: (tool: string, field: string, item: any, ctx: Ctx) -> any,
   shown_view: () -> (string?, string?),
+  -- The image `app.open_image` shows; another value each time one opens.
+  shown_image: () -> Image?,
   json: Json,
 }
 

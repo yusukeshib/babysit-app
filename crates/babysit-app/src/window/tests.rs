@@ -15,7 +15,7 @@ use babysit_app_core::transport::{
     Attachment, LogStream, RunSpec, SessionInfo, SessionRef, SessionState, SessionStatus,
     SharedTransport, Transport, parse_list,
 };
-use babysit_app_core::ui::ActionProp;
+use babysit_app_core::ui::{ActionProp, Picture};
 use futures::Stream;
 use futures::channel::mpsc;
 use futures::io::{AsyncRead, AsyncWrite};
@@ -2724,23 +2724,14 @@ fn image_preview_opens_and_closes(cx: &mut TestAppContext) {
     cx.update(|_, cx| super::bind_keys(cx));
     live_s1(cx, &view, &fake);
     redraw(cx, &view);
-    let image = std::sync::Arc::new(gpui_kit::Image::from_bytes(
-        gpui_kit::ImageFormat::Png,
-        Vec::new(),
-    ));
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.open_preview(image, Some((40., 20.)), window, cx)
-        })
-    });
-    redraw(cx, &view);
-    view.read_with(cx, |v, _| assert!(v.preview_open()));
+    open_preview(cx, &view, (40., 20.));
+    view.read_with(cx, |v, _| assert!(v.layer_shown()));
     // Typing does not reach the composer behind the sheet.
     cx.simulate_keystrokes("x");
     assert_eq!(input_text(cx, &view, "input"), "");
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    view.read_with(cx, |v, _| assert!(!v.preview_open()));
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
     assert!(focused(cx, &view, "input"));
 }
 
@@ -2755,6 +2746,7 @@ fn only_the_picture_of_a_transcript_image_opens_it(cx: &mut TestAppContext) {
     let image = |data: &str| json!({"type": "image", "mimeType": "image/png", "data": data});
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
     live_s1(cx, &view, &fake);
     fake.output(&json!({"type": "tool_execution_start", "toolCallId": "c1",
         "toolName": "job", "args": {"description": "Draw", "command": "x"}}));
@@ -2796,15 +2788,15 @@ fn only_the_picture_of_a_transcript_image_opens_it(cx: &mut TestAppContext) {
     for x in [small.right() + px(4.), large.center().x] {
         cx.simulate_click(point(x, small.center().y), Modifiers::default());
         redraw(cx, &view);
-        view.read_with(cx, |v, _| assert!(!v.preview_open(), "opened at {x:?}"));
+        view.read_with(cx, |v, _| assert!(!v.layer_shown(), "opened at {x:?}"));
     }
     for at in [small.center(), large.center()] {
         cx.simulate_click(at, Modifiers::default());
         redraw(cx, &view);
-        view.read_with(cx, |v, _| assert!(v.preview_open()));
-        cx.update(|window, cx| view.update(cx, |v, cx| v.close_preview(window, cx)));
+        view.read_with(cx, |v, _| assert!(v.layer_shown()));
+        cx.simulate_keystrokes("escape");
         redraw(cx, &view);
-        view.read_with(cx, |v, _| assert!(!v.preview_open()));
+        view.read_with(cx, |v, _| assert!(!v.layer_shown()));
     }
 }
 
@@ -2815,21 +2807,12 @@ fn image_preview_zooms_with_a_pinch_and_pans_with_a_scroll(cx: &mut TestAppConte
     cx.update(|_, cx| super::bind_keys(cx));
     live_s1(cx, &view, &fake);
     redraw(cx, &view);
-    let image = std::sync::Arc::new(gpui_kit::Image::from_bytes(
-        gpui_kit::ImageFormat::Png,
-        Vec::new(),
-    ));
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.open_preview(image, Some((400., 300.)), window, cx)
-        })
-    });
-    redraw(cx, &view);
+    open_preview(cx, &view, (400., 300.));
     let center = cx.update(|window, _| {
         let v = window.viewport_size();
         point(v.width / 2., v.height / 2.)
     });
-    let zoom = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.preview_zoom().unwrap());
+    let zoom = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.viewer_state().unwrap().0);
     // A scroll at the fitted size moves nothing.
     cx.simulate_event(ScrollEvent {
         position: center,
@@ -2855,10 +2838,10 @@ fn image_preview_zooms_with_a_pinch_and_pans_with_a_scroll(cx: &mut TestAppConte
     assert_eq!(zoom(cx).offset, (-15., 10.));
     cx.simulate_click(point(px(2.), px(2.)), Modifiers::default());
     redraw(cx, &view);
-    view.read_with(cx, |v, _| assert!(v.preview_open()));
+    view.read_with(cx, |v, _| assert!(v.layer_shown()));
     cx.simulate_keystrokes("escape");
     redraw(cx, &view);
-    view.read_with(cx, |v, _| assert!(!v.preview_open()));
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
 }
 
 /// Opens the touch viewer (as on iOS) on a 400 x 300 image; returns the
@@ -2867,21 +2850,31 @@ fn open_touch_preview(
     cx: &mut VisualTestContext,
     view: &Entity<WindowView>,
 ) -> gpui_kit::Point<gpui_kit::Pixels> {
-    let image = std::sync::Arc::new(gpui_kit::Image::from_bytes(
-        gpui_kit::ImageFormat::Png,
-        Vec::new(),
-    ));
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.open_preview(image, Some((400., 300.)), window, cx);
-            v.set_preview_touch();
-        })
+    view.update(cx, |v, _| {
+        v.touch = true;
+        v.compose();
     });
-    redraw(cx, view);
+    open_preview(cx, view, (400., 300.));
     cx.update(|window, _| {
         let v = window.viewport_size();
         point(v.width / 2., v.height / 2.)
     })
+}
+
+/// Opens an image of `size` as a click on one in the transcript does.
+fn open_preview(cx: &mut VisualTestContext, view: &Entity<WindowView>, size: (f32, f32)) {
+    let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, Vec::new());
+    let picture = Picture::new("image/png", Some(size), std::sync::Arc::new(image));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| v.press_image(None, &picture, None, window, cx));
+    });
+    redraw(cx, view);
+}
+
+/// Where element `id` is drawn.
+fn drawn(cx: &mut VisualTestContext, id: &str) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    use gpui_kit::base::test_support::find;
+    cx.update(|window, _| find(window, &[], &id.to_owned().into()).map(|e| e.bounds()))
 }
 
 /// One finger's touch through `points` (window coordinates).
@@ -2929,16 +2922,17 @@ fn touch_preview_drags_away_to_close_and_springs_back_when_short(cx: &mut TestAp
             (x + 10., y + 40.),
         ],
     );
-    let (dismiss, _) = view.read_with(cx, |v, _| v.preview_touch_state().unwrap());
+    let (_, dismiss) = view.read_with(cx, |v, _| v.viewer_state().unwrap());
     assert!(dismiss.1 > 0., "{dismiss:?}");
     settle_preview(cx, &view);
-    let (dismiss, chrome) = view.read_with(cx, |v, _| v.preview_touch_state().unwrap());
+    let (_, dismiss) = view.read_with(cx, |v, _| v.viewer_state().unwrap());
+    let chrome = drawn(cx, "image-preview-close").is_some();
     assert_eq!(dismiss, (0., 0.));
     assert!(chrome, "a drag is not a tap");
     // Far down: it closes.
     finger(cx, &[(x, y), (x, y + 100.), (x, y + 250.), (x, y + 250.)]);
     settle_preview(cx, &view);
-    view.read_with(cx, |v, _| assert!(!v.preview_open()));
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
 }
 
 #[gpui_kit::test]
@@ -2952,16 +2946,16 @@ fn touch_preview_taps_toggle_the_close_button_and_double_taps_zoom(cx: &mut Test
     finger(cx, &[(x, y), (x, y)]);
     cx.executor().advance_clock(Duration::from_millis(400));
     redraw(cx, &view);
-    let (_, chrome) = view.read_with(cx, |v, _| v.preview_touch_state().unwrap());
+    let chrome = drawn(cx, "image-preview-close").is_some();
     assert!(!chrome);
     // A double tap zooms in at the point, and leaves the button as it was.
     finger(cx, &[(x, y), (x, y)]);
     cx.executor().advance_clock(Duration::from_millis(100));
     finger(cx, &[(x, y), (x, y)]);
     settle_preview(cx, &view);
-    let zoom = view.read_with(cx, |v, _| v.preview_zoom().unwrap());
+    let zoom = view.read_with(cx, |v, _| v.viewer_state().unwrap().0);
     assert_eq!(zoom.scale, 2.5);
-    let (_, chrome) = view.read_with(cx, |v, _| v.preview_touch_state().unwrap());
+    let chrome = drawn(cx, "image-preview-close").is_some();
     assert!(!chrome);
     // Zoomed in, one finger moves it in both directions at once.
     finger(
@@ -2973,9 +2967,9 @@ fn touch_preview_taps_toggle_the_close_button_and_double_taps_zoom(cx: &mut Test
             (x - 40., y - 30.),
         ],
     );
-    let zoom = view.read_with(cx, |v, _| v.preview_zoom().unwrap());
+    let zoom = view.read_with(cx, |v, _| v.viewer_state().unwrap().0);
     assert!(zoom.offset.0 < 0. && zoom.offset.1 < 0., "{zoom:?}");
-    view.read_with(cx, |v, _| assert!(v.preview_open()));
+    view.read_with(cx, |v, _| assert!(v.layer_shown()));
 }
 
 #[gpui_kit::test]
@@ -2998,7 +2992,7 @@ fn touch_preview_pinched_small_closes(cx: &mut TestAppContext) {
     pinch(cx, -0.3, TouchPhase::Moved);
     pinch(cx, 0., TouchPhase::Ended);
     settle_preview(cx, &view);
-    let zoom = view.read_with(cx, |v, _| v.preview_zoom().unwrap());
+    let zoom = view.read_with(cx, |v, _| v.viewer_state().unwrap().0);
     assert_eq!(zoom.scale, 1.);
     // Well below: it closes.
     pinch(cx, 0., TouchPhase::Started);
@@ -3006,7 +3000,257 @@ fn touch_preview_pinched_small_closes(cx: &mut TestAppContext) {
     pinch(cx, -0.5, TouchPhase::Moved);
     pinch(cx, 0., TouchPhase::Ended);
     settle_preview(cx, &view);
-    view.read_with(cx, |v, _| assert!(!v.preview_open()));
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
+}
+
+/// On a touch screen the close button is over the image: a touch on it is a
+/// tap on the button, not on the viewer.
+#[gpui_kit::test]
+fn touch_preview_closes_with_its_button(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    let c = open_touch_preview(cx, &view);
+    let b = drawn(cx, "image-preview-close").expect("the button");
+    assert_eq!((b.size.width, b.size.height), (px(44.), px(44.)));
+    assert_eq!((b.top(), c.x * 2. - b.right()), (px(1.), px(5.)));
+    let at = b.center();
+    finger(
+        cx,
+        &[(at.x.into(), at.y.into()), (at.x.into(), at.y.into())],
+    );
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
+    // The next one starts with its button, at the fitted size.
+    open_preview(cx, &view, (400., 300.));
+    assert!(drawn(cx, "image-preview-close").is_some());
+}
+
+#[gpui_kit::test]
+fn image_preview_closes_with_its_button_and_beside_the_image(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    open_preview(cx, &view, (400., 300.));
+    let window = cx.update(|window, _| window.viewport_size());
+    let b = drawn(cx, "image-preview-close").expect("the button");
+    assert_eq!((b.size.width, b.size.height), (px(28.), px(28.)));
+    assert_eq!((b.top(), window.width - b.right()), (px(16.), px(16.)));
+    // A click on the image leaves it open.
+    let center = point(window.width / 2., window.height / 2.);
+    cx.simulate_click(center, Modifiers::default());
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(v.layer_shown()));
+    cx.simulate_click(b.center(), Modifiers::default());
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
+    open_preview(cx, &view, (400., 300.));
+    cx.simulate_click(point(px(20.), px(300.)), Modifiers::default());
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
+}
+
+/// A plugin says what a click on an image does, and gets the image.
+#[gpui_kit::test]
+fn a_plugin_takes_the_click_on_an_image(cx: &mut TestAppContext) {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAUAQAAAADXPUIWAAAADklEQVR42mMIBQEGupMAyREhNcTpnscAAAAASUVORK5CYII=";
+    ui_of(&format!(
+        r#"
+        local got = ui.state("got", nil)
+        ui.replace("App", function()
+          local image = got.get()
+          return column {{ id = "root", grow = true, children = {{
+            images {{
+              id = "pics",
+              value = {{ {{ type = "image", mimeType = "image/png", data = "{png}" }} }},
+              on_press = function(app, image) got.set(image) end,
+            }},
+            image and text {{ id = "said", text = `{{image.width}}x{{image.height}} {{image.type}}` }},
+            image and image_viewer {{ id = "inline", image = image }},
+          }} }}
+        end)
+        "#
+    ));
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    redraw(cx, &view);
+    let at = drawn(cx, "pics-0").expect("the image").center();
+    cx.simulate_click(at, Modifiers::default());
+    redraw(cx, &view);
+    redraw(cx, &view);
+    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    assert!(layout.contains("40x20 image/png"));
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
+    // A viewer outside a layer takes the room its parent leaves.
+    assert!(drawn(cx, "inline").is_some());
+    assert!(view.read_with(cx, |v, _| v.viewer_state()).is_some());
+}
+
+/// `ImagePreview` is a component as any other: a plugin's takes its place,
+/// with its own controls, which hear of the zoom once per change.
+#[gpui_kit::test]
+fn a_plugin_replaces_the_image_preview(cx: &mut TestAppContext) {
+    ui_of(
+        r#"
+        local told = ui.state("told", "")
+        ui.replace("ImagePreview", function()
+          local image = ui.shown_image()
+          return image and layer {
+            id = "mine",
+            dim = 1,
+            dismiss_outside = false,
+            on_dismiss = function(app) app.close_image() end,
+            background = image_viewer {
+              id = "mine-image",
+              image = image,
+              on_zoom = function(_, zoomed) told.set(`{told.get()} {zoomed}`) end,
+            },
+            children = {
+              text { id = "told", text = `told{told.get()}.` },
+              button { id = "mine-done", label = "Done", on_press = function(app) app.close_image() end },
+            },
+          }
+        end)
+        "#,
+    );
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    open_preview(cx, &view, (400., 300.));
+    assert!(drawn(cx, "image-preview-close").is_none());
+    let window = cx.update(|window, _| window.viewport_size());
+    let center = point(window.width / 2., window.height / 2.);
+    for delta in [1., 0.1, 0.1, -0.5, -0.5] {
+        cx.simulate_event(PinchEvent {
+            position: center,
+            delta,
+            modifiers: Modifiers::default(),
+            phase: TouchPhase::Moved,
+        });
+        redraw(cx, &view);
+    }
+    redraw(cx, &view);
+    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    assert!(layout.contains("told true false."));
+    let done = drawn(cx, "mine-done").expect("its button").center();
+    cx.simulate_click(done, Modifiers::default());
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
+}
+
+/// What is under a layer gets no keys, clicks or scrolls, and the focus
+/// back once it goes.
+#[gpui_kit::test]
+fn a_layer_keeps_input_from_what_is_beneath(cx: &mut TestAppContext) {
+    ui_of(
+        r#"
+        local open = ui.state("open", false)
+        local presses = ui.state("presses", 0)
+        ui.command { id = "cover", title = "Cover", shortcut = "cmd-shift-l",
+          run = function() open.set(true) end }
+        ui.replace("App", function(_, ctx)
+          local lines = {}
+          for i = 1, 100 do lines[i] = button { id = `line-{i}`, label = `line {i}`, on_press = function() end } end
+          return column { id = "root", grow = true, children = {
+            button { id = "under", label = `pressed {presses.get()}`,
+              on_press = function() presses.set(presses.get() + 1) end },
+            scroll { id = "long", grow = true, children = lines },
+            textarea { id = "field" },
+            open.get() and layer { id = "over", on_dismiss = function() open.set(false) end },
+          } }
+        end)
+        "#,
+    );
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    redraw(cx, &view);
+    let field = view.read_with(cx, |v, _| v.inputs["field"].clone());
+    cx.update(|window, cx| {
+        use gpui_kit::Focusable as _;
+        window.focus(&field.read(cx).focus_handle(cx), cx)
+    });
+    redraw(cx, &view);
+    assert!(focused(cx, &view, "field"));
+    cx.simulate_input("a");
+    let under = drawn(cx, "under").expect("the button").center();
+    let wheel = |cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(100.), px(200.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            ..Default::default()
+        });
+        redraw(cx, &view);
+        drawn(cx, "line-5").expect("a line").top()
+    };
+    let line = drawn(cx, "line-5").expect("a line").top();
+    let scrolled = wheel(cx);
+    assert!(scrolled < line, "the list scrolls");
+    cx.simulate_keystrokes("cmd-shift-l");
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(v.layer_shown()));
+    assert!(!focused(cx, &view, "field"));
+    cx.simulate_keystrokes("x");
+    assert_eq!(wheel(cx), scrolled);
+    // The click beside what the layer shows dismisses it, and is not the
+    // button's.
+    cx.simulate_click(under, Modifiers::default());
+    redraw(cx, &view);
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
+    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    assert!(layout.contains("pressed 0"));
+    assert!(focused(cx, &view, "field"), "the focus is back");
+    cx.simulate_input("b");
+    assert_eq!(input_text(cx, &view, "field"), "ab");
+}
+
+/// Esc closes what is on top: a menu, then the layer, then a sheet.
+#[gpui_kit::test]
+fn escape_goes_to_the_menu_then_the_layer_then_the_sheet(cx: &mut TestAppContext) {
+    ui_of(
+        r#"
+        local sheet_open = ui.state("sheet", true)
+        ui.replace("App", function(_, ctx)
+          return column { id = "root", grow = true, children = {
+            sheet_open.get() and sheet { id = "low", on_dismiss = function() sheet_open.set(false) end,
+              children = { button { id = "low-done", label = "Done" , on_press = function() end } } },
+            component("Sheets"),
+          } }
+        end)
+        "#,
+    );
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    open_preview(cx, &view, (400., 300.));
+    let center = cx.update(|window, _| {
+        let v = window.viewport_size();
+        point(v.width / 2., v.height / 2.)
+    });
+    if cfg!(target_os = "macos") {
+        cx.simulate_mouse_down(center, gpui_kit::MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(center, gpui_kit::MouseButton::Right, Modifiers::default());
+    } else {
+        // Only the Mac has the image's own.
+        let picture = Picture::new("image/png", None, std::sync::Arc::new(()));
+        view.update(cx, |v, cx| {
+            v.open_download_menu(center, super::Download::Image(picture), cx)
+        });
+    }
+    redraw(cx, &view);
+    let state = |cx: &mut VisualTestContext| {
+        redraw(cx, &view);
+        let low = drawn(cx, "low-done").is_some();
+        view.read_with(cx, |v, _| (v.context_menu.is_some(), v.layer_shown(), low))
+    };
+    assert_eq!(state(cx), (true, true, true), "the menu is open");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (false, true, true));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (false, false, true));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (false, false, false));
 }
 
 #[gpui_kit::test]
@@ -4968,11 +5212,10 @@ fn the_button_to_a_lists_end_is_in_its_corner(cx: &mut TestAppContext) {
 fn a_plugin_replaces_the_download_menu(cx: &mut TestAppContext) {
     use super::Download;
     let image = |byte: u8| {
-        std::sync::Arc::new(gpui_kit::Image::from_bytes(
-            gpui_kit::ImageFormat::Png,
-            vec![byte],
-        ))
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, vec![byte]);
+        Picture::new("image/png", Some((40., 20.)), std::sync::Arc::new(image))
     };
+    let (first, second) = (image(1), image(2));
     let labels = |v: &WindowView| -> Vec<String> {
         v.context_menu
             .iter()
@@ -4981,27 +5224,32 @@ fn a_plugin_replaces_the_download_menu(cx: &mut TestAppContext) {
             .collect()
     };
     let (view, cx) = bare_window(cx);
-    let open = |cx: &mut VisualTestContext, byte: u8| {
+    let open = |cx: &mut VisualTestContext, picture: &Picture| {
         view.update(cx, |v, cx| {
             v.context_menu = None;
-            v.open_download_menu(Default::default(), Download::Image(image(byte)), cx);
+            v.open_download_menu(Default::default(), Download::Image(picture.clone()), cx);
         });
     };
-    open(cx, 1);
+    open(cx, &first);
     view.read_with(cx, |v, _| {
-        assert_eq!(labels(v), ["Download"]);
+        assert_eq!(
+            labels(v),
+            ["Download"],
+            "{:?}",
+            babysit_app_core::ui::script::current().problems()
+        );
         let action = v.context_menu.as_ref().unwrap().entries[0].action.as_ref();
         let action = serde_json::to_value(action).unwrap();
-        let name = action["image"].as_str().unwrap();
-        match v.menu_image(name) {
-            Some(Download::Image(i)) => assert_eq!(i.id, image(1).id),
-            _ => panic!("the image"),
-        }
-        assert!(v.menu_image("other").is_none());
+        assert_eq!(action, json!({"name": "download", "image": first}));
     });
     ui_of(
         r#"ui.replace("DownloadMenu", function(p, ctx, original)
-            if p.image then return nil end
+            if p.image then
+                return p.image.width == 40 and { {
+                    label = `Open {p.image.type}`,
+                    on_press = function(app) app.open_image(p.image) end,
+                } }
+            end
             local all = original()
             all[1].label = "Save"
             table.insert(all, { label = "Copy Path", on_press = function(app)
@@ -5010,7 +5258,10 @@ fn a_plugin_replaces_the_download_menu(cx: &mut TestAppContext) {
             return all
         end)"#,
     );
-    open(cx, 2);
+    open(cx, &second);
+    view.read_with(cx, |v, _| assert_eq!(labels(v), ["Open image/png"]));
+    let wide = Picture::new("image/png", Some((80., 20.)), second.data().clone());
+    open(cx, &wide);
     view.read_with(cx, |v, _| assert!(v.context_menu.is_none(), "no menu"));
     view.update(cx, |v, cx| {
         let file = Download::File {
@@ -7034,6 +7285,7 @@ fn a_plugin_shows_two_conversations_side_by_side(cx: &mut TestAppContext) {
           return row { id = "root", grow = true, children = {
             component("Main"),
             beside.get() and session_view { id = "second", session = beside.get() },
+            component("Sheets"),
           } }
         end)
         "#,
@@ -7092,6 +7344,21 @@ fn a_plugin_shows_two_conversations_side_by_side(cx: &mut TestAppContext) {
     });
     assert_eq!(fake.written("s2", "prompt")[0]["message"], "to two");
     assert!(fake.written("s1", "prompt").is_empty());
+
+    // An image opened in the second one shows once, over the whole window,
+    // and gives the focus back to the second one.
+    open_preview(cx, &second, (400., 300.));
+    view.read_with(cx, |v, _| assert!(v.layer_shown()));
+    second.read_with(cx, |v, _| assert!(!v.layer_shown()));
+    let image = drawn(cx, "image-preview-image").expect("the image");
+    assert!((image.center().x - px(700.)).abs() < px(1.));
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("escape");
+    redraw(cx, &view);
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| assert!(!v.layer_shown()));
+    assert!(focused(cx, &second, "input") && !focused(cx, &view, "input"));
+    assert_eq!(input_text(cx, &second, "input"), "");
     set_input(cx, &view, "input", "to one");
     cx.update(|window, cx| view.update(cx, |v, cx| v.submit("input", window, cx)));
     settle(cx, &view, "the prompt in s1", |_, _| {

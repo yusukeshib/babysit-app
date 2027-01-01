@@ -24,7 +24,7 @@
 //! - [`overlays`]: the new-session and rename sheets and the context menu;
 //! - [`downloads`]: downloading images and files (context menu, drags out
 //!   of the window);
-//! - [`preview`]: the image preview sheet, its zoom and pan;
+//! - [`viewer`]: the images of `image_viewer` nodes, their zoom and pan;
 //! - [`keys`]: the app's key bindings and menus, and the keys a plugin
 //!   binds;
 //! - [`focus`]: keeping keyboard focus on the composer;
@@ -47,10 +47,10 @@ pub(crate) mod layout;
 mod lists;
 mod overlays;
 mod panes;
-mod preview;
 mod stack;
 mod toasts;
 mod update_offer;
+pub(crate) mod viewer;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
@@ -86,10 +86,10 @@ use keys::{
     bind_layout_keys,
 };
 use lists::ListEntry;
-use preview::Preview;
 use stack::{Move, Page, Stack};
 use toasts::{Source, Toasts};
 use update_offer::Updates;
+use viewer::Viewer;
 
 pub use downloads::Download;
 #[cfg_attr(not(target_os = "ios"), allow(unused_imports))]
@@ -213,12 +213,12 @@ pub struct WindowView {
     /// Tests: the engine's platform (to give it an update thread).
     #[cfg(test)]
     test_platform: Option<std::sync::Arc<crate::platform::AppPlatform>>,
-    /// The image shown in the preview sheet, while it is open.
-    preview: Option<Preview>,
+    /// The states of the layout's `image_viewer` nodes, by node id.
+    viewers: HashMap<String, Viewer>,
+    /// What had focus when a `layer` was shown, which gets it back.
+    layer_return: Option<FocusHandle>,
     /// A row's context menu, while it is open.
     context_menu: Option<ContextMenuState>,
-    /// The image the component `DownloadMenu` was given last.
-    menu_image: Option<std::sync::Arc<Image>>,
     /// The text ⌃K, ⌃U and ⌃W cut last, for ⌃Y.
     kill_buffer: String,
     /// Textareas whose prompt (`send_prompt`) the engine has not answered
@@ -361,9 +361,9 @@ impl WindowView {
             in_flight: (0, 0),
             #[cfg(test)]
             test_platform: None,
-            preview: None,
+            viewers: HashMap::new(),
+            layer_return: None,
             context_menu: None,
-            menu_image: None,
             kill_buffer: String::new(),
             prompts_in_flight: HashSet::new(),
             window_state: None,
@@ -826,6 +826,7 @@ impl WindowView {
             self.sync_widgets(window, cx);
             self.sync_selects(window, cx);
             self.sync_panes(window, cx);
+            self.sync_viewers(window, cx);
         }
     }
 
@@ -934,8 +935,8 @@ impl WindowView {
     /// A swipe to the right from the leading edge (iOS) released: Back, as
     /// the button does ([`Self::go_back`]) in every window: the parent
     /// session slides in, else a compact window uncovers the list.
-    /// In a compact window it does nothing while the list, the image
-    /// preview, a sheet or a menu is shown.
+    /// In a compact window it does nothing while the list, a layer, a
+    /// sheet or a menu is shown.
     pub(crate) fn swipe_from_leading_edge(&mut self, cx: &mut Context<Self>) {
         if !self.compact || (!self.drawer_shown() && !self.modal_shown(cx)) {
             self.go_back(cx);
@@ -1212,6 +1213,8 @@ impl WindowView {
             inputs: self.inputs.clone(),
             item_inputs: self.item_input_states(),
             selects: self.selects.clone(),
+            viewers: self.viewer_frames(),
+            in_layer: false,
             lists: Rc::new(
                 self.lists
                     .iter()
@@ -1294,17 +1297,27 @@ impl WindowView {
             .on_action(|_: &Enter, _, _| {})
     }
 
-    /// The preview and the menu of a view, over the window.
+    /// The layers and the menu of a view, over the window.
     fn overlays(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let preview = self
-            .preview
-            .as_ref()
-            .map(|p| self.render_preview(p, window, cx).into_any_element());
+        let mut layers = Vec::new();
+        layout::shown_layers(&self.layout, &mut layers);
+        let layers: Vec<AnyElement> = if layers.is_empty() {
+            Vec::new()
+        } else {
+            let mut env = self.shown_env(window, cx);
+            // UIKit's selection would lie over a menu.
+            env.selectable = !self.touch || self.context_menu.is_none();
+            env.safe_area = safe_area(window);
+            layers
+                .into_iter()
+                .map(|l| crate::interpret::layer(l, &env, cx))
+                .collect()
+        };
         let menu = self.context_menu.as_ref().map(|m| {
             let env = self.shown_env(window, cx);
             menu::render(m, &env, window.viewport_size(), cx)
         });
-        preview.into_iter().chain(menu).collect()
+        layers.into_iter().chain(menu).collect()
     }
 
     /// [`Self::env`] of the view as it is drawn now.
@@ -1328,9 +1341,24 @@ impl WindowView {
     }
 }
 
+/// The window's insets: the status bar, the notch, and the home indicator
+/// or the keyboard (none on the Mac).
+fn safe_area(window: &mut Window) -> Edges<Pixels> {
+    let insets = window.insets();
+    let bottom = insets.safe_area.bottom.max(insets.ime.bottom);
+    #[cfg(target_os = "ios")]
+    let bottom = crate::ios_text_selection::steady_bottom(bottom, window);
+    Edges {
+        top: insets.safe_area.top,
+        bottom,
+        left: insets.safe_area.left,
+        right: insets.safe_area.right,
+    }
+}
+
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.tick_preview(window, cx);
+        self.tick_viewers(window, cx);
         if self.pane.is_some() {
             return self.render_pane(window, cx).into_any_element();
         }
@@ -1360,23 +1388,16 @@ impl Render for WindowView {
         env.view = Some(cx.entity().downgrade());
         env.window_active = window.is_window_active();
         if self.touch {
-            env.sheet_selectable = !self.menu_or_preview_shown();
+            env.sheet_selectable = !self.menu_or_layer_shown();
             env.selectable = !self.modal_shown(cx) && !self.drawer_shown();
         }
         env.window_width = f32::from(window.viewport_size().width);
         let p = *Palette::global(cx);
         // Clear of the status bar, the notch, the home indicator and the
         // keyboard (none on the Mac).
+        env.safe_area = safe_area(window);
         let insets = window.insets();
-        let bottom = insets.safe_area.bottom.max(insets.ime.bottom);
-        #[cfg(target_os = "ios")]
-        let bottom = crate::ios_text_selection::steady_bottom(bottom, window);
-        env.safe_area = Edges {
-            top: insets.safe_area.top,
-            bottom,
-            left: insets.safe_area.left,
-            right: insets.safe_area.right,
-        };
+        let bottom = env.safe_area.bottom;
         // The pages and the list leave the toasts out: drawn once over
         // them all, they stay put while a page slides.
         let page_env = Env {
@@ -1453,7 +1474,8 @@ impl Render for WindowView {
             })
             .children(self.render_drawer_shield())
             // Over the pages and the list (drawn after the resting list,
-            // at its priority), under sheets (priority 1) and menus (2).
+            // at its priority), under sheets and menus; over a layer, where
+            // a download from it says how it went.
             .children(
                 crate::interpret::find_toast_stack(&self.layout).map(|stack| {
                     deferred(
@@ -1472,6 +1494,11 @@ impl Render for WindowView {
                                     .child(render_node(stack, &env, cx)),
                             ),
                     )
+                    .with_priority(if self.layer_shown() {
+                        crate::interpret::priority::TOASTS_OVER_LAYER
+                    } else {
+                        0
+                    })
                 }),
             )
             .children(self.overlays(window, cx))

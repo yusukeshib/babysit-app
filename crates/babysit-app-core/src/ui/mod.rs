@@ -9,6 +9,7 @@
 //! - [`action`]: every action ([`ActionSpec`]) and its arguments, and
 //!   resolving actions in the window.
 //! - [`data`]: the data model `$` that components read as `ctx.data`.
+//! - [`image`]: the images components hold.
 //! - [`path`]: the paths of live data (`$.current.items`); [`uses`]: which
 //!   optional fields a client wants; [`shortcut`]: the keys that can be
 //!   bound.
@@ -17,6 +18,7 @@
 pub mod action;
 pub mod check;
 pub mod data;
+pub mod image;
 pub mod markdown;
 pub mod model;
 pub mod path;
@@ -27,6 +29,7 @@ pub mod uses;
 
 pub use action::{ActionProp, ActionSpec};
 pub use data::DataModel;
+pub use image::Picture;
 pub use model::*;
 pub use types::luau_types;
 pub use uses::DataUses;
@@ -86,6 +89,8 @@ pub const PRIMITIVES: &[&str] = &[
     "pressable",
     "collapsible",
     "session_view",
+    "image_viewer",
+    "layer",
 ];
 
 /// The type of a [`NodeKind::Component`], which only scripts make.
@@ -189,6 +194,9 @@ pub enum NodeKind {
     Select(SelectProps),
     Pressable(PressableProps),
     Collapsible(CollapsibleProps),
+    ImageViewer(ImageViewerProps),
+    /// Its `background`, when it has one, is the first child.
+    Layer(LayerProps),
     /// A component drawn for another session (see [`SessionViewProps`]).
     SessionView(SessionViewProps),
     /// A component of a script, drawn apart (see [`script`]).

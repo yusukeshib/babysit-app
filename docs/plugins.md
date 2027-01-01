@@ -100,7 +100,7 @@ The components (`babysit-app ui default` shows what each does):
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
-| Sheets | `RenameSheet`, `RenameHostSheet`, `NewSectionSheet`, `RenameSectionSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar` |
+| Sheets | `RenameSheet`, `RenameHostSheet`, `NewSectionSheet`, `RenameSectionSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
 | Added parts | `Place` |
 
 A list row's component goes by its item's `kind`; an item of a kind the app
@@ -135,7 +135,7 @@ A node is made by calling its function with a table: `row`, `column`,
 `scroll`, `pressable`, `collapsible`, `sheet`, `toast`, `toast_stack`,
 `text`, `spans`, `markdown`, `icon`, `raw_json`, `images`, `progress`,
 `virtual_list`, `textarea`, `select`, `button`, `menu_button` and
-`session_view`. `ui types` lists the props of each.
+`session_view`, `image_viewer`, `layer`. `ui types` lists the props of each.
 
 ```lua
 row {
@@ -195,6 +195,8 @@ end
   `list` (`{ name, folder }` each), `remove`. `~` is the home directory.
 - `app.sleep(seconds)`, `app.json.encode` / `decode`.
 - `app.open_view(id)` / `app.close_view()`: a page of `ui.view`.
+- `app.open_image(image)` / `app.close_image()`: an image in the component
+  `ImagePreview` (see [Images](#images)).
 
 What takes time stops the handler and never the window. What fails is an
 error, which `pcall` catches; otherwise the status shows it. When the
@@ -333,6 +335,43 @@ end }
 
 A page shows in the place of the session, with a Close button.
 
+## Images
+
+`images` draws the image blocks of a tool result. A click runs its
+`on_press(app, image)`; without one, `app.open_image(image)`. The component
+`ImagePreview` draws the image `ui.shown_image()` gives (nil: none), and a
+plugin can replace it:
+
+```lua
+ui.replace("ImagePreview", function()
+  local image = ui.shown_image()
+  return image and layer {
+    id = "viewer",
+    dim = 0.8,
+    on_dismiss = function(app) app.close_image() end,
+    background = image_viewer { id = "image", image = image, margin = 24 },
+    children = { text { id = "size", text = `{image.width} x {image.height}` } },
+  }
+end)
+```
+
+- An `image` has `width` and `height` in pixels (nil when they cannot be
+  read) and its `type` (`"image/png"`). It can be kept in a `ui.state`, not
+  in a `ui.saved`; its data is not in Luau. `app.download { image = image }`
+  saves it, and `DownloadMenu` gets it as `props.image`.
+- `image_viewer` zooms and moves an image in the room its parent leaves, in
+  a `layer` or any container (not in a list row): a pinch, a double click or
+  double tap, a scroll or a finger while it is zoomed in. Its component hears
+  only of `on_zoom(app, zoomed)`, when that changes, and of `on_tap(app)`.
+- `layer` covers the window from anywhere in the tree (not from a list row),
+  over the sheets and under menus. What is beneath gets no keys, clicks or
+  scrolls, and the focus back when the layer goes. `on_dismiss` runs on Esc,
+  on a click beside what it shows (unless `dismiss_outside = false`) and, on
+  a touch screen, when an `image_viewer` in it is dragged or pinched away.
+  The `background` fills the window; the children are a column over it,
+  clear of the notch and the home indicator.
+- A button over an image: `variant = "overlay"`, a round one with an `icon`.
+
 ## Which sessions show
 
 Three components say it, of each of `ctx.data.all_sessions`:
@@ -441,7 +480,7 @@ What the props in `ui types` do not say:
 - **Menus of the app.** `DownloadMenu` and `AttachMenu` return a list of
   menu entries, as `menu_button.items` takes, and not a node.
   `DownloadMenu` is the context menu of a file's name (`props.file`, its
-  path) or of an image (`props.image`, for `download` alone) on the Mac; nil
+  path) or of an image (`props.image`, see [Images](#images)) on the Mac; nil
   opens none. `AttachMenu` is what `attach_files` asks without a `from`
   (`props.input`, the text field's id); nil opens the file picker at once.
 - **Scrolls.** A `scroll` shows a scrollbar, as a `virtual_list` does, when

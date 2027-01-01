@@ -31,7 +31,7 @@ pub(super) struct Pane {
     /// What its script keys start with.
     scope: String,
     depth: usize,
-    /// A sheet, a menu or a preview covers the window.
+    /// A sheet, a menu or a layer covers the window.
     covered: bool,
     /// Connects its session.
     connecting: Option<Task<()>>,
@@ -219,7 +219,7 @@ impl WindowView {
         }
     }
 
-    /// The menus and previews of the views in it, which lie over the whole
+    /// The menus and layers of the views in it, which lie over the whole
     /// window.
     pub(super) fn pane_overlays(
         &self,

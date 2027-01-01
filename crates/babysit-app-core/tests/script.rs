@@ -478,6 +478,13 @@ fn plugins_replace_menus() {
         labels(&built_in, "AttachMenu", json!({"input": "input"})),
         ["Photo Library", "Files"]
     );
+    let picture = ui::Picture::new("image/png", None, std::sync::Arc::new(()));
+    let entries = built_in.menu("DownloadMenu", &picture, &data);
+    assert_eq!(built_in.problems(), []);
+    assert_eq!(
+        serde_json::to_value(&entries[0].action).unwrap(),
+        json!({"name": "download", "image": picture})
+    );
     let s = plugin(
         r#"ui.replace("DownloadMenu", function(p, ctx, original)
             local all = original()
@@ -1445,4 +1452,99 @@ fn the_documentation_is_right() {
     for color in babysit_app_core::ui::script::COLORS {
         assert!(doc.contains(&format!("`{color}`")), "{color}");
     }
+}
+
+/// An image can come long after the last call: making its value has time of
+/// its own.
+#[test]
+fn an_image_comes_after_the_time_of_the_last_call() {
+    let picture = ui::Picture::new("image/png", None, std::sync::Arc::new(()));
+    let data = Rc::new(json!({}));
+    let late = || {
+        let s = plugin(
+            r#"ui.command { id = "c", run = function(app, image)
+                app.copy_text { text = `is {image.type}` }
+            end }"#,
+        );
+        std::thread::sleep(Duration::from_millis(700));
+        s
+    };
+    let s = late();
+    assert_eq!(s.menu("DownloadMenu", &picture, &data).len(), 1);
+    assert_eq!(s.problems(), []);
+    let s = late();
+    s.open_image(&picture);
+    assert_eq!(s.problems(), []);
+    let s = late();
+    let all = s.commands();
+    let c = all.iter().find(|c| c.id == "c").expect("the command");
+    let ActionProp::Handler(id) = c.run else {
+        panic!("a function");
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    let acts = s.press(id, &data, Value::Null, &picture);
+    assert!(format!("{:?}", acts.actions).contains("is image/png"));
+}
+
+/// An image is a value components read the size of and keep, whose data
+/// never is in Luau.
+#[test]
+fn an_image_is_opened_and_read() {
+    use babysit_app_core::ui::Picture;
+    let s = plugin(
+        r#"
+        local kept = ui.state("kept", nil)
+        local saved = ui.saved("saved", nil)
+        ui.define("P", function()
+          local i = ui.shown_image()
+          return text { id = "t", text = if i
+            then `{i.width} {i.height} {i.type} {i == kept.get()}` else "none" }
+        end)
+        ui.command { id = "keep", run = function() kept.set(ui.shown_image()) end }
+        ui.command { id = "save", run = function(app)
+          local ok = pcall(saved.set, ui.shown_image())
+          app.copy_text { text = `saved {ok}` }
+        end }
+        ui.command { id = "wrong", run = function(app)
+          local ok = pcall(app.open_image, "x")
+          app.copy_text { text = `opened {ok}` }
+        end }
+        ui.command { id = "close", run = function(app) app.close_image() end }
+        ui.command { id = "download", run = function(app)
+          app.download { image = ui.shown_image() }
+          local ok = pcall(app.copy_text, { text = ui.shown_image() })
+          app.copy_text { text = `copied {ok}` }
+        end }
+        "#,
+    );
+    let data = Rc::new(json!({}));
+    let shown = || {
+        let node = s.draw("P", "p", &data, &data).expect("a node");
+        let NodeKind::Text(t) = &node.kind else {
+            panic!("{node:?}");
+        };
+        t.text.to_string()
+    };
+    assert!(shown().contains("none"));
+    let data_of = std::sync::Arc::new(());
+    let picture = Picture::new("image/png", Some((40., 20.)), data_of);
+    s.open_image(&picture);
+    assert!(shown().contains("40 20 image/png false"));
+    command(&s, "keep", &data);
+    assert!(shown().contains("image/png true"));
+    // Opened while it shows: the same value. Once closed: another one.
+    s.open_image(&picture);
+    assert!(shown().contains("image/png true"));
+    assert!(command(&s, "save", &data)[0].contains("saved false"));
+    assert!(command(&s, "wrong", &data)[0].contains("opened false"));
+    // `download` takes it, another action does not.
+    let acts = command(&s, "download", &data);
+    let image = serde_json::to_value(&picture).unwrap();
+    assert!(acts[0].contains(&format!("{picture:?}")) || acts[0].contains(&image.to_string()));
+    assert!(acts[1].contains("copied false"), "{acts:?}");
+    command(&s, "close", &data);
+    assert!(shown().contains("none"));
+    s.open_image(&picture);
+    assert!(shown().contains("image/png false"));
+    assert_eq!(s.problems(), []);
 }
