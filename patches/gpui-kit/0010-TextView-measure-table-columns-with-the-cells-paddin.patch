@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <patch-deps@localhost>
+Date: Fri, 1 Jan 2027 11:09:19 -0500
+Subject: [PATCH 10/11] TextView: measure table columns with the cells' padding
+ in rems
+
+A cell draws `px_3`, 1.5 rem in all, but a column was measured with the
+24 px that is at a 16 px rem: with a larger rem its text broke over two
+lines. Below it the columns keep the width they had.
+
+diff --git a/crates/base/src/text/node.rs b/crates/base/src/text/node.rs
+index fe3f48c679c2f88f2716452ef28608b74a053db7..1023fa64b9e58bee9f16c4a6246ad51ef4fd4808 100644
+--- a/crates/base/src/text/node.rs
++++ b/crates/base/src/text/node.rs
+@@ -3746,12 +3746,18 @@ fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
+     let padding = &style.table_cell().padding;
+     let side = |length: Option<DefiniteLength>| match length {
+         Some(DefiniteLength::Absolute(length)) => f32::from(length.to_pixels(rem_size)),
+-        _ => CELL_PAD_PX / 2.,
++        _ => cell_pad(rem_size) / 2.,
+     };
+     side(padding.left) + side(padding.right)
+ }
+ 
+-const CELL_PAD_PX: f32 = 24.0; // px_3 horizontal padding
++/// Room a column is measured with for its cells' default padding: `px_3` on
++/// both sides, which grows with the rem, and never under [`CELL_PAD_PX`].
++fn cell_pad(rem_size: Pixels) -> f32 {
++    f32::from(rems(1.5).to_pixels(rem_size)).max(CELL_PAD_PX)
++}
++
++const CELL_PAD_PX: f32 = 24.0; // `px_3` on both sides at the default rem
+ const CELL_MIN_PX: f32 = 48.0;
+ const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the last
+ 
+@@ -3817,7 +3823,7 @@ fn measure_table_columns(
+         } else {
+             0.
+         };
+-        col_w[ix] = col_w[ix].max(f32::from(width) + CELL_PAD_PX + border);
++        col_w[ix] = col_w[ix].max(f32::from(width) + cell_pad(rem_size) + border);
+     }
+     col_w
+ }
+@@ -3902,7 +3908,7 @@ fn measure_table_text_columns(
+             } else {
+                 0.
+             };
+-            *slot = slot.max(w + CELL_PAD_PX + border);
++            *slot = slot.max(w + cell_pad(window.rem_size()) + border);
+         }
+     }
+     (col_w, custom_cells)
+@@ -4432,7 +4438,7 @@ impl BlockNode {
+         let rem_size = window.rem_size();
+         let wrap_min_px = f32::from(rems(4.).to_pixels(rem_size));
+         // Widths were measured with the default cell padding.
+-        let padding_delta = table_cell_padding_x(style, rem_size) - CELL_PAD_PX;
++        let padding_delta = table_cell_padding_x(style, rem_size) - cell_pad(rem_size);
+         // Lengths are rounded to device pixels for layout. Round the content
+         // widths up, or a column can lose the fraction of a pixel that keeps
+         // its text on one line.
+@@ -6326,6 +6332,19 @@ mod tests {
+         );
+     }
+ 
++    /// A column is measured with the padding its cells draw, which grows with
++    /// the rem, so text that fits keeps to one line at any text size.
++    #[test]
++    fn a_column_has_room_for_padding_in_rems() {
++        for (rem, pad) in [(10., 24.), (16., 24.), (20., 30.), (32., 48.)] {
++            assert_eq!(cell_pad(px(rem)), pad);
++            assert_eq!(
++                table_cell_padding_x(&TextViewStyle::default(), px(rem)),
++                pad
++            );
++        }
++    }
++
+     /// A column must fit the images in its cells, as a browser's column fits
+     /// its `<img>`: an image adds no text, so its cell is measured again
+     /// outside the cache, where its explicit size counts. Measured at a

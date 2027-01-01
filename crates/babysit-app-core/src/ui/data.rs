@@ -287,10 +287,13 @@ pub struct ViewData {
     /// is a drawer over it.
     pub compact: bool,
     /// The session column (the node with id `main`) is drawn narrower
-    /// than 600 pt, on any device (the Mac too): the built-in UI
+    /// than 600 pt at the default text size (see `width`), on any device
+    /// (the Mac too): the built-in UI
     /// shows tools as icons instead of names.
     pub narrow: bool,
-    /// How wide the session column is drawn, in points (null until it was).
+    /// How wide the session column is drawn, in points at the default text
+    /// size, as the lengths of nodes: with larger text the same column is
+    /// less wide (null until it was drawn).
     /// `ctx.view.at_least(600)` asks for a width without being drawn again
     /// at every change of it.
     pub width: Option<f32>,

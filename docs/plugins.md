@@ -37,6 +37,7 @@ babysit-app ui types > babysit.d.luau  # the types of everything below
 babysit-app ui check PATH --json       # {ok, errors}; exit 1 when one does not load
 babysit-app ui render [PATH] --fixture records.jsonl [--sessions list.json] --out shot.png
 babysit-app ui render [PATH] --live [--session ts://host/ID] --out shot.png
+                                       # --text-size N: as after ⌘+ / ⌘- (10 to 20)
 ```
 
 `ui types` is the full reference: every node with its props, every action
@@ -116,7 +117,8 @@ does not know shows as raw JSON.
   (list errors, notices, a Stop that waits for its answer), `app` (open
   sheets, settings, updates).
 - `ctx.view`: the window: `narrow`, `compact`, `touch`, `width`, `toasts`.
-  `ctx.view.at_least(600)` says whether the session's column is that wide,
+  `ctx.view.at_least(600)` says whether the session's column is that wide
+  (in points at the default text size, see [Lengths](#lengths)),
   and draws again only when that answer changes (`width` at every change).
 - `ctx.actions.NAME`: `{ enabled, reason }`: whether the app takes an action
   now, and why not.
@@ -168,6 +170,35 @@ row {
 
 A node that is wrong (an unknown prop, a missing id) fails its component,
 with the reason in the status.
+
+### Lengths
+
+A length (`width`, `height`, `gap`, `padding`, `indent`, ...) is in points at
+the default text size (13 pt on the Mac) and grows with the text (⌘+ ⌘-), so
+what fits at one size fits at each. `px(n)` is the exception, for what the
+text does not decide:
+
+```lua
+row {
+  id = "titlebar",
+  height = px(52), -- the window's own buttons are in it, and never grow
+  children = {
+    row { id = "window-buttons", width = px(64) },
+    row { id = "name", width = 150, children = { ... } }, -- for its text
+  },
+}
+```
+
+- Widths, gaps and paddings also shrink with smaller text. Heights, and the
+  `margin` of an `image_viewer`, only grow: a control is never smaller than
+  at the default size.
+- Plain numbers that do not grow: `width`, `min`, `max` and `leave` of a
+  `resizable` container, which divide the window as the user drags them, and
+  the `max_height` of `images`.
+- `ctx.view.width` and `at_least(n)` count the same points, so they ask how
+  much fits: with larger text the same column is less wide.
+- On iOS lengths do not grow with the text yet.
+- See a page at other sizes with `ui render --text-size 20` (10 to 20).
 
 ## Handlers
 

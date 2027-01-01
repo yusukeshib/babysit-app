@@ -421,6 +421,9 @@ mod tests {
             "declare text: (props: {",
             "all_sessions: ",
             "export type Image = {",
+            "export type Length = (number | {",
+            "  gap: Length?,",
+            "declare px: (n: number) -> Length",
             "  image: Image,",
             "  on_zoom: Action?,",
         ] {

@@ -13,9 +13,9 @@ use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::script;
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, CollapsibleProps, ContainerProps, Direction, Edge, Justify,
-    Mark, MenuButtonProps, Node, NodeKind, Picture, PressStyle, Resizable, ResizeEdge, SelectProps,
-    SheetProps, Surface, Symbol, TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps,
-    markdown, select_option,
+    Length, Mark, MenuButtonProps, Node, NodeKind, Picture, PressStyle, Resizable, ResizeEdge,
+    SelectProps, SheetProps, Surface, Symbol, TextStyle, TextareaVariant, Tint, ToastProps,
+    ToastStackProps, markdown, select_option,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::collapsible::Collapsible;
@@ -28,8 +28,8 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::style::{
-    Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, control_text_size, mono_font, text_metrics,
-    touch, ui_font,
+    Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, TextSize, control_text_size, mono_font,
+    text_metrics, touch, type_scale, ui_font,
 };
 use crate::syntax;
 use crate::window::{Download, OptionSelect, WindowView, viewer};
@@ -211,6 +211,20 @@ impl Env {
     /// `size` points at the window's text size.
     fn size(&self, size: f32) -> Pixels {
         px(size * self.scale)
+    }
+    /// The height of a control, `size` points at the default text size: it
+    /// grows with the text and does not shrink with it.
+    fn control(&self, size: f32) -> Pixels {
+        px((size * self.scale.max(1.)).round())
+    }
+    /// A width, gap or padding a node gives. With [`Self::height`], the way
+    /// a [`Length`] is drawn.
+    fn len(&self, length: Length) -> Pixels {
+        px(length.at(self.scale))
+    }
+    /// A height a node gives.
+    fn height(&self, length: Length) -> Pixels {
+        px(length.height_at(self.scale))
     }
     /// A click handler running `action` with `item`.
     fn handler_for(
@@ -454,16 +468,16 @@ fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
     let p = Palette::global(cx);
     let mut d = base;
     if let Some(g) = props.gap {
-        d = d.gap(px(g));
+        d = d.gap(env.len(g));
     }
     if let Some(v) = props.padding {
-        d = d.p(px(v));
+        d = d.p(env.len(v));
     }
     if let Some(v) = props.padding_x {
-        d = d.px(px(v));
+        d = d.px(env.len(v));
     }
     if let Some(v) = props.padding_y {
-        d = d.py(px(v));
+        d = d.py(env.len(v));
     }
     let fill = props.fill;
     if props.grow || fill {
@@ -473,13 +487,19 @@ fn container(base: Div, props: &ContainerProps, env: &Env, cx: &App) -> Div {
         d = d.flex_wrap();
     }
     if let Some(w) = props.width.filter(|_| !fill) {
-        d = d.w(px(w)).flex_none().min_h_0();
+        // The user divides the window with a `resizable` one (see
+        // [`container_node`]): its width does not follow the text.
+        let w = match props.resizable {
+            Some(_) => px(w.unscaled()),
+            None => env.len(w),
+        };
+        d = d.w(w).flex_none().min_h_0();
     }
     if let Some(w) = props.min_width {
-        d = d.min_w(px(w));
+        d = d.min_w(env.len(w));
     }
     if let Some(h) = props.height {
-        d = d.h(px(h)).flex_none();
+        d = d.h(env.height(h)).flex_none();
     }
     d = match props.align {
         Some(Align::Start) => d.items_start(),
@@ -566,15 +586,16 @@ struct ItemDragPreview {
 impl Render for ItemDragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::global(cx);
+        let scale = TextSize::global(cx).scale();
         div()
-            .px(px(8.))
-            .py(px(3.))
+            .px(px(8. * scale))
+            .py(px(3. * scale))
             .rounded(px(RADIUS))
             .bg(p.control)
             .border_1()
             .border_color(p.control_border)
             .text_color(p.label)
-            .text_size(px(control_text_size(1.)))
+            .text_size(px(control_text_size(scale)))
             .opacity(0.9)
             .child(self.label.clone())
     }
@@ -606,7 +627,10 @@ fn container_node(
         // The user's width stays saved; a narrower window narrows the
         // container only while it is that narrow.
         let width = limits.clamp(
-            env.widths.get(&node.id).copied().unwrap_or(default),
+            env.widths
+                .get(&node.id)
+                .copied()
+                .unwrap_or(default.unscaled()),
             env.window_width,
         );
         d = d.w(px(width)).relative();
@@ -865,8 +889,8 @@ fn raw_json(
         .text_color(p.secondary)
         .bg(p.code)
         .rounded(px(RADIUS))
-        .px(px(8.))
-        .py(px(6.));
+        .px(env.size(8.))
+        .py(env.size(6.));
     if env.selectable {
         d.child(SelectableText::new(id, text)).into_any_element()
     } else {
@@ -969,7 +993,7 @@ fn images(
     div()
         .flex()
         .flex_col()
-        .gap(px(8.))
+        .gap(env.size(8.))
         .children(
             blocks
                 .iter()
@@ -1163,6 +1187,8 @@ fn collapsible(
         Symbol::ChevronRight
     };
     let size = 11. * env.scale;
+    // The chevron's button, and the indent of the body under it.
+    let indent = px(size + 5.);
     let toggle = Rc::new(Toggle {
         key: key.clone(),
         open,
@@ -1179,7 +1205,7 @@ fn collapsible(
         )
         .flex_none()
         .self_stretch()
-        .w(px(size + 5.))
+        .w(indent)
         .pr(px(4.))
         .test_support();
     let head = div()
@@ -1192,13 +1218,13 @@ fn collapsible(
         .child(div().flex_1().min_w_0().child(header(toggle)));
     let mut c = Collapsible::new().open(open).child(head.test_support());
     for b in body(open) {
-        let b = div().pl(px(16.)).child(b);
+        let b = div().pl(indent).child(b);
         // Closed, the collapsible hides its content: a preview is a child.
         c = if open { c.content(b) } else { c.child(b) };
     }
-    c = c.gap(px(props.gap.unwrap_or(4.)));
+    c = c.gap(env.len(props.gap.unwrap_or(Length::Text(4.))));
     if let Some(v) = props.padding {
-        c = c.p(px(v));
+        c = c.p(env.len(v));
     }
     if let Some(s) = props.surface {
         c = c.bg(p.surface(s)).rounded(px(RADIUS));
@@ -1444,7 +1470,7 @@ fn text_with(
             };
             let band = color.map_or(transparent_black(), |c| c.opacity(0.12));
             div()
-                .px(px(4.))
+                .px(env.size(4.))
                 .rounded(px(2.))
                 .bg(band)
                 .text_color(if color.is_some() {
@@ -1607,7 +1633,7 @@ fn link_text(
 }
 
 /// A round accent button with a symbol (an iOS composer's send button):
-/// 28 pt drawn (30 on a touch screen) in a target of at least 44 pt there.
+/// 24 pt drawn (30 on a touch screen) in a target of at least 44 pt there.
 #[allow(clippy::too_many_arguments)]
 fn round_button(
     id: SharedString,
@@ -1615,18 +1641,19 @@ fn round_button(
     tooltip: Option<String>,
     disabled: bool,
     on_click: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    touch: bool,
     fg: Hsla,
+    env: &Env,
     cx: &App,
 ) -> Stateful<Div> {
     let p = Palette::global(cx);
+    let touch = env.touch;
     let (drawn, target, icon_size) = if touch {
-        (30., touch::TARGET, 18.)
+        (px(30.), px(touch::TARGET), 18.)
     } else {
-        (24., 24., 14.)
+        (env.control(24.), env.control(24.), 14. * env.scale)
     };
     let mut disc = div()
-        .size(px(drawn))
+        .size(drawn)
         .rounded_full()
         .bg(p.accent)
         .flex()
@@ -1641,7 +1668,7 @@ fn round_button(
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(target))
+        .size(target)
         .child(disc);
     if disabled {
         d = d.opacity(0.4);
@@ -1667,24 +1694,29 @@ fn floating_button(
     tooltip: Option<String>,
     disabled: bool,
     on_click: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    touch: bool,
+    env: &Env,
     cx: &App,
 ) -> Stateful<Div> {
     let p = Palette::global(cx);
-    let size = if touch { 40. } else { 32. };
+    let touch = env.touch;
+    let (size, icon_size) = if touch {
+        (px(40.), 18.)
+    } else {
+        (env.control(32.), 14.4 * env.scale)
+    };
     let mut d = div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(size))
+        .size(size)
         .rounded_full()
         .bg(p.window)
         .border_1()
         .border_color(p.separator)
         .shadow_md()
-        .children(icon.map(|s| icon_el(s, p.secondary, size * 0.45)));
+        .children(icon.map(|s| icon_el(s, p.secondary, icon_size)));
     if disabled {
         d = d.opacity(0.4);
     } else if let Some(h) = on_click {
@@ -1708,21 +1740,23 @@ fn overlay_button(
     tooltip: Option<String>,
     disabled: bool,
     on_click: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    touch: bool,
+    env: &Env,
     cx: &App,
 ) -> Stateful<Div> {
     let p = Palette::global(cx);
+    let touch = env.touch;
     let center = |d: Div| d.flex().flex_none().items_center().justify_center();
-    let (target, disc, fg) = if touch {
+    let (target, disc, fg, icon_size) = if touch {
         let disc = div().size(px(30.)).bg(hsla(0., 0., 0.2, 0.75));
-        (touch::TARGET, disc, white())
+        (px(touch::TARGET), disc, white(), 14.)
     } else {
-        let disc = div().size(px(28.)).bg(p.window).shadow_sm();
+        let size = env.control(28.);
+        let disc = div().size(size).bg(p.window).shadow_sm();
         let disc = disc.border_1().border_color(p.separator);
-        (28., disc, p.secondary)
+        (size, disc, p.secondary, 14. * env.scale)
     };
-    let disc = center(disc.rounded_full()).children(icon.map(|s| icon_el(s, fg, 14.)));
-    let mut d = center(div().size(px(target))).id(id).child(disc);
+    let disc = center(disc.rounded_full()).children(icon.map(|s| icon_el(s, fg, icon_size)));
+    let mut d = center(div().size(target)).id(id).child(disc);
     if disabled {
         d = d.opacity(0.4);
     } else if let Some(h) = on_click {
@@ -1744,12 +1778,13 @@ fn button(
     variant: ButtonVariant,
     disabled: bool,
     on_click: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    touch: bool,
+    env: &Env,
     cx: &App,
 ) -> Stateful<Div> {
     if variant == ButtonVariant::Overlay {
-        return overlay_button(id, icon, tooltip, disabled, on_click, touch, cx);
+        return overlay_button(id, icon, tooltip, disabled, on_click, env, cx);
     }
+    let touch = env.touch;
     let p = Palette::global(cx);
     let (fg, bg, border) = match variant {
         ButtonVariant::Default => (p.on_accent, Some(p.accent), None),
@@ -1760,20 +1795,20 @@ fn button(
         ButtonVariant::Plain => (p.label, None, None),
         ButtonVariant::Round | ButtonVariant::Overlay => (p.on_accent, Some(p.accent), None),
         ButtonVariant::Floating => {
-            return floating_button(id, icon, tooltip, disabled, on_click, touch, cx);
+            return floating_button(id, icon, tooltip, disabled, on_click, env, cx);
         }
     };
     let icon_only = label.is_none();
     if variant == ButtonVariant::Round {
-        return round_button(id, icon, tooltip, disabled, on_click, touch, fg, cx);
+        return round_button(id, icon, tooltip, disabled, on_click, fg, env, cx);
     }
     // A touch screen: a 44 pt target for an icon, a taller button with a
     // label (Apple's Human Interface Guidelines).
     let (height, icon_size, text_size) = match (touch, icon_only) {
-        (true, true) => (touch::TARGET, touch::ICON, 0.),
-        (true, false) => (touch::BUTTON_HEIGHT, touch::ICON, control_text_size(1.)),
-        (false, true) => (24., 14., 13.),
-        (false, false) => (22., 14., 13.),
+        (true, true) => (px(touch::TARGET), touch::ICON, 0.),
+        (true, false) => (px(touch::BUTTON_HEIGHT), touch::ICON, control_text_size(1.)),
+        (false, true) => (env.control(24.), 14. * env.scale, 13. * env.scale),
+        (false, false) => (env.control(22.), 14. * env.scale, 13. * env.scale),
     };
     let mut d = div()
         .id(id)
@@ -1782,8 +1817,8 @@ fn button(
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(4.))
-        .h(px(height))
+        .gap(env.size(4.))
+        .h(height)
         .rounded(px(if touch { 8. } else { RADIUS - 1. }))
         .text_size(px(text_size))
         .text_color(fg);
@@ -1806,8 +1841,8 @@ fn button(
             if dark { d.text_color(gpui::black()) } else { d }
         }
         (true, false) => d.px(px(16.)).min_w(px(64.)).font_weight(FontWeight::MEDIUM),
-        (false, true) => d.w(px(26.)),
-        (false, false) => d.px(px(10.)).min_w(px(64.)),
+        (false, true) => d.w(env.control(26.)),
+        (false, false) => d.px(env.size(10.)).min_w(env.size(64.)),
     };
     if let Some(bg) = bg {
         d = d.bg(bg).shadow_xs();
@@ -1984,7 +2019,7 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .px(px(4.))
+            .px(env.size(4.))
             .rounded(px(RADIUS - 1.))
             .whitespace_nowrap()
             .text_size(px(size))
@@ -2019,7 +2054,7 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             ButtonVariant::Tinted,
             false,
             None::<fn(&ClickEvent, &mut Window, &mut App)>,
-            true,
+            env,
             cx,
         );
         if active { b.text_color(color) } else { b }
@@ -2032,12 +2067,12 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             .flex_none()
             .items_center()
             .justify_center()
-            .w(px(26.))
-            .h(px(24.))
+            .w(env.control(26.))
+            .h(env.control(24.))
             .rounded(px(RADIUS - 1.))
             .hover(move |s| s.bg(pal.hover));
         if let Some(icon) = p.icon {
-            b = b.child(icon_el(icon, color, 14.));
+            b = b.child(icon_el(icon, color, 14. * env.scale));
         }
         if let Some(t) = &p.tooltip {
             let t = t.to_owned();
@@ -2313,7 +2348,7 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
     let card = div()
         .id(env.element_id(&format!("{}-card", node.id)))
         .mt(px(TITLEBAR_HEIGHT))
-        .w(px(p.width.unwrap_or(440.)))
+        .w(env.len(p.width.unwrap_or(Length::Text(440.))))
         .max_w(relative(1.))
         .flex_shrink_1()
         .min_h_0()
@@ -2329,7 +2364,7 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
             .bg(pal.card)
             .rounded(px(12.))
     } else {
-        card.p(px(20.)).bg(pal.window).rounded(px(10.))
+        card.p(env.size(20.)).bg(pal.window).rounded(px(10.))
     };
     let card = card
         .border_1()
@@ -2413,7 +2448,7 @@ fn sheet_content(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement
         .flex_col()
         .flex_shrink_1()
         .min_h_0()
-        .gap(px(p.gap.unwrap_or(12.)))
+        .gap(env.len(p.gap.unwrap_or(Length::Text(12.))))
         .overflow_y_scroll()
         .track_scroll(&sheet_scroll())
         .children(children(node, &env, cx));
@@ -2561,7 +2596,7 @@ fn toast_stack(node: &Node, p: &ToastStackProps, env: &Env, cx: &App) -> AnyElem
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(p.gap.unwrap_or(8.)))
+        .gap(env.len(p.gap.unwrap_or(Length::Text(8.))))
         .px(px(16.))
         .children(children(node, &inner, cx))
         .into_any_element()
@@ -2579,16 +2614,16 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(p.gap.unwrap_or(10.)))
+        .gap(env.len(p.gap.unwrap_or(Length::Text(10.))))
         .min_w_0()
-        .max_w(px(p.max_width.unwrap_or(560.)))
-        .min_h(px(36.))
-        .pl(px(10.))
-        .pr(px(if p.dismiss.is_some() { 8. } else { 16. }))
-        .py(px(6.))
+        .max_w(env.len(p.max_width.unwrap_or(Length::Text(560.))))
+        .min_h(env.control(36.))
+        .pl(env.size(10.))
+        .pr(env.size(if p.dismiss.is_some() { 8. } else { 16. }))
+        .py(env.size(6.))
         // A capsule on one line (its minimum height); wrapped onto more
         // lines on a narrow screen, a rounded rectangle.
-        .rounded(px(18.))
+        .rounded(env.control(36.) / 2.)
         .bg(pal.toast)
         .border_1()
         .border_color(pal.toast_border)
@@ -2603,14 +2638,14 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(20.))
+            .size(env.control(20.))
             .rounded_full()
             .bg(pal.quaternary)
             .hover(move |s| s.bg(pal.tertiary))
             .child(
                 Icon::default()
                     .data(CLOSE_SVG)
-                    .with_size(px(9.))
+                    .with_size(env.size(9.))
                     .text_color(pal.label),
             )
             .tooltip(|window, cx| Tooltip::new("Close").build(window, cx));
@@ -2918,6 +2953,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             let selected = p.selected;
             let dimmed = p.dimmed;
             let levels = p.level.map_or(1., |l| 1. + l as f32);
+            let padding_x = env.len(p.padding_x.unwrap_or(Length::Text(8.)));
             let mut d = match p.direction {
                 Some(Direction::Column) => div().flex().flex_col(),
                 Some(Direction::Row) | None => div().flex().flex_row().items_center(),
@@ -2926,11 +2962,9 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             // The gap and indent scale with the text, as the icons do: a
             // row indented by its section's chevron and gap stays aligned
             // with the section's name at any text size.
-            .gap(px(p.gap.unwrap_or(6.) * env.scale))
-            .px(px(p.padding_x.unwrap_or(8.)))
-            .pl(px(
-                p.padding_x.unwrap_or(8.) + p.indent.unwrap_or(0.) * levels * env.scale
-            ))
+            .gap(env.len(p.gap.unwrap_or(Length::Text(6.))))
+            .px(padding_x)
+            .pl(padding_x + p.indent.map_or(px(0.), |i| env.len(i) * levels))
             .min_w_0()
             .rounded(px(RADIUS));
             d = match p.align {
@@ -2950,11 +2984,11 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 // Taller with larger text (rows are never shorter than at
                 // the default size), and a touch target on a touch screen.
                 let height = if env.touch && !compact {
-                    touch::ROW_HEIGHT
+                    px(touch::ROW_HEIGHT)
                 } else {
-                    (ROW_HEIGHT * env.scale.max(1.)).round()
+                    env.control(ROW_HEIGHT)
                 };
-                d = d.h(px(height));
+                d = d.h(height);
             }
             if env.touch {
                 // An iOS list row: Body text (the transcript's size),
@@ -3164,7 +3198,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .value(value.unwrap_or(0.).clamp(0., 1.) as f32 * 100.);
             let d = div().flex().items_center().min_w_0();
             match p.width {
-                Some(w) => d.flex_none().w(px(w)),
+                Some(w) => d.flex_none().w(env.len(w)),
                 None => d.flex_1(),
             }
             .child(bar)
@@ -3194,7 +3228,13 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .text_color(pal.label)
                 .child(
                     TextView::markdown(env.element_id(&node.id), text)
-                        .style(TextViewStyle::default().table(table).table_head(table_head))
+                        .style(
+                            TextViewStyle::default()
+                                .table(table)
+                                .table_head(table_head)
+                                // The kit's own size does not follow the text.
+                                .code_language_size(env.size(type_scale::CODE)),
+                        )
                         .selectable(env.selectable)
                         // Links open as a `link` node's do: never by the
                         // system opener alone (GPUI Kit's default), which
@@ -3261,7 +3301,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
         NodeKind::Images(p) => images(
             node,
             p.value.eval(env.scope()),
-            p.max_height.unwrap_or(300.),
+            p.max_height.map_or(300., Length::unscaled),
             p.action.as_ref(),
             env,
         ),
@@ -3317,11 +3357,11 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(4.))
-                        .pl(px(6.))
+                        .gap(env.size(4.))
+                        .pl(env.size(6.))
                         .rounded(px(RADIUS))
                         .bg(pal.quaternary.opacity(0.6))
-                        .child(icon_el(Symbol::Search, pal.secondary, 13.))
+                        .child(icon_el(Symbol::Search, pal.secondary, 13. * env.scale))
                         .child(div().flex_1().min_w_0().child({
                             let f = field.appearance(false).bordered(false);
                             if env.touch {
@@ -3366,7 +3406,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 p.variant.unwrap_or(ButtonVariant::Bordered),
                 p.is_disabled(env.scope()),
                 env.on_action(&p.action),
-                env.touch,
+                env,
                 cx,
             )
             .test_support();
@@ -3387,8 +3427,8 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 return unsupported("virtual_list", "no list state", cx);
             };
             let item_env = env.clone();
-            let gap = p.gap.unwrap_or(0.);
-            let padding = p.padding.unwrap_or(0.);
+            let gap = p.gap.map_or(px(0.), |g| env.len(g));
+            let padding = p.padding.map_or(px(0.), |v| env.len(v));
             let list_id: SharedString = node.id.clone().into();
             let bar = gpui_kit::component::scroll::Scrollbar::vertical(&state);
             let jump = p
@@ -3448,16 +3488,16 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 // just the old and new first item when that changes, not
                 // the last one on every append.
                 div()
-                    .px(px(padding))
-                    .pt(px(if ix == 0 { 0. } else { gap }))
+                    .px(padding)
+                    .pt(if ix == 0 { px(0.) } else { gap })
                     .child(body)
                     .into_any_element()
             })
             .size_full()
             // The padding above the first item and below the last, which
             // scrolls with them.
-            .pt(px(padding))
-            .pb(px(padding));
+            .pt(padding)
+            .pb(padding);
             // Clipped: items scrolled out of the list must not draw over (or
             // take clicks from) the nodes around it.
             let mut d = div()
@@ -3592,7 +3632,9 @@ fn unsupported(type_name: &str, reason: &str, cx: &App) -> AnyElement {
         .border_dashed()
         .border_color(p.orange)
         .text_color(p.orange)
-        .text_size(px(text_metrics(TextStyle::Caption).0))
+        .text_size(px(
+            text_metrics(TextStyle::Caption).0 * TextSize::global(cx).scale()
+        ))
         .p(px(4.))
         .child(format!("unsupported: {type_name} ({reason})"))
         .into_any_element()
