@@ -93,8 +93,91 @@ pub fn select_option(v: &serde_json::Value) -> (String, String) {
     (value, label)
 }
 
-/// Spacing in logical pixels.
-pub type Px = f32;
+/// A length: a number is in points at the default text size and grows with
+/// the text; `px(n)` is `n` points whatever the text size.
+///
+/// It gives no number without saying how it follows the text, so a drawn
+/// length cannot forget to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Length {
+    /// Follows the text size.
+    Text(f32),
+    /// `px(n)`.
+    Px(f32),
+}
+
+impl Length {
+    /// In points, with the text `scale` times its default size.
+    pub fn at(self, scale: f32) -> f32 {
+        match self {
+            Self::Text(n) => n * scale,
+            Self::Px(n) => n,
+        }
+    }
+
+    /// As [`Self::at`] for a height, or room kept for a control: with
+    /// smaller text it stays what it is at the default size.
+    pub fn height_at(self, scale: f32) -> f32 {
+        self.at(scale.max(1.))
+    }
+
+    /// The number as written, for the few lengths that never follow the
+    /// text: those of a `resizable` container, and an image's.
+    pub fn unscaled(self) -> f32 {
+        match self {
+            Self::Text(n) | Self::Px(n) => n,
+        }
+    }
+}
+
+impl Serialize for Length {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        match self {
+            Self::Text(n) => s.serialize_f32(*n),
+            Self::Px(n) => {
+                let mut map = s.serialize_map(Some(1))?;
+                map.serialize_entry("px", n)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Length {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        let fixed = v.as_object().filter(|o| o.len() == 1);
+        match (v.as_f64(), fixed.and_then(|o| o.get("px")?.as_f64())) {
+            (Some(n), _) => Ok(Self::Text(n as f32)),
+            (_, Some(n)) => Ok(Self::Px(n as f32)),
+            _ => Err(serde::de::Error::custom(format!(
+                "a length is a number or `px(number)`, not {v}"
+            ))),
+        }
+    }
+}
+
+impl JsonSchema for Length {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Length".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "A number is in points at the default text size and grows with the text;\n`px(n)` is `n` points whatever the text size.",
+            "anyOf": [
+                { "type": "number" },
+                {
+                    "type": "object",
+                    "properties": { "px": { "type": "number" } },
+                    "required": ["px"],
+                    "additionalProperties": false,
+                },
+            ],
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -369,16 +452,16 @@ impl Symbol {
 pub struct ContainerProps {
     /// Space between children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gap: Option<Px>,
+    pub gap: Option<Length>,
     /// Inner padding on all sides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub padding: Option<Px>,
+    pub padding: Option<Length>,
     /// Horizontal inner padding (overrides `padding` left and right).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub padding_x: Option<Px>,
+    pub padding_x: Option<Length>,
     /// Vertical inner padding (overrides `padding` top and bottom).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub padding_y: Option<Px>,
+    pub padding_y: Option<Length>,
     /// Take the remaining space of the parent along its main axis.
     #[serde(default)]
     pub grow: bool,
@@ -398,24 +481,26 @@ pub struct ContainerProps {
     /// Hairline separators on these sides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub separator: Vec<Edge>,
-    /// Fixed width in logical pixels.
+    /// Fixed width. Of a `resizable` container, in points whatever the text
+    /// size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<Px>,
-    /// The least width in logical pixels: a container that grows (or
+    pub width: Option<Length>,
+    /// The least width: a container that grows (or
     /// shrinks to make room for its siblings) never gets narrower. `0` lets
     /// a container that does not grow shrink below its content (which is
     /// then cut, e.g. truncated text) when its row has no room for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_width: Option<Px>,
+    pub min_width: Option<Length>,
     /// While true, the container takes
     /// the remaining space of its parent as `grow` does, instead of its
     /// `width` (and cannot be resized): e.g. a sidebar that fills a narrow
     /// window.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fill: bool,
-    /// Fixed height in logical pixels.
+    /// Fixed height. It grows with larger text, and does not shrink with
+    /// smaller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub height: Option<Px>,
+    pub height: Option<Length>,
     /// Dragging this area moves the window (title bar areas).
     #[serde(default)]
     pub drag: bool,
@@ -455,19 +540,20 @@ pub struct ContainerProps {
     pub overlay: bool,
 }
 
-/// Width limits of a `resizable` container, in logical pixels.
+/// Width limits of a `resizable` container. They divide the window, so
+/// they are in points whatever the text size, as the width the user drags.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Resizable {
     /// Narrowest width.
-    pub min: Px,
+    pub min: Length,
     /// Widest width (none: as wide as `leave` allows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<Px>,
+    pub max: Option<Length>,
     /// Width kept for the rest of the window: the container is never
     /// wider than the window less this (but never under `min`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leave: Option<Px>,
+    pub leave: Option<Length>,
     /// The edge that is dragged: the one towards the rest of the window
     /// (`left` for a container on the right).
     #[serde(default, skip_serializing_if = "ResizeEdge::is_right")]
@@ -490,16 +576,16 @@ impl ResizeEdge {
 
 impl Resizable {
     /// The widest width in a window `window` wide.
-    pub fn widest(&self, window: Px) -> Px {
-        let max = self.max.unwrap_or(Px::INFINITY);
-        let room = self.leave.map_or(Px::INFINITY, |l| window - l);
-        max.min(room).max(self.min)
+    pub fn widest(&self, window: f32) -> f32 {
+        let max = self.max.map_or(f32::INFINITY, Length::unscaled);
+        let room = self.leave.map_or(f32::INFINITY, |l| window - l.unscaled());
+        max.min(room).max(self.min.unscaled())
     }
 
     /// `width` limited to `min` and [`Self::widest`] in a window `window`
     /// wide.
-    pub fn clamp(&self, width: Px, window: Px) -> Px {
-        width.max(self.min).min(self.widest(window))
+    pub fn clamp(&self, width: f32, window: f32) -> f32 {
+        width.max(self.min.unscaled()).min(self.widest(window))
     }
 }
 
@@ -542,13 +628,13 @@ pub struct PressableProps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<Direction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gap: Option<Px>,
+    pub gap: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub padding_x: Option<Px>,
+    pub padding_x: Option<Length>,
     /// Extra space before the contents (a nested row); the selection still
     /// spans the full width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub indent: Option<Px>,
+    pub indent: Option<Length>,
     /// How many levels the row is nested further: the contents start
     /// `indent` further in for each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -781,9 +867,9 @@ pub struct CollapsibleProps {
     pub remember: bool,
     /// Space between the header and the body children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gap: Option<Px>,
+    pub gap: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub padding: Option<Px>,
+    pub padding: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<Surface>,
 }
@@ -801,10 +887,10 @@ pub struct VirtualListProps {
     pub follow_tail: bool,
     /// Space between items.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gap: Option<Px>,
+    pub gap: Option<Length>,
     /// Inner padding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub padding: Option<Px>,
+    pub padding: Option<Length>,
     #[serde(default = "yes")]
     pub grow: bool,
     /// Action run when the list's first item is drawn (scrolled into
@@ -1020,9 +1106,9 @@ pub struct SheetProps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gap: Option<Px>,
+    pub gap: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<Px>,
+    pub width: Option<Length>,
 }
 
 /// A notice floating at the top center of its parent, over the content
@@ -1044,11 +1130,11 @@ pub struct ToastProps {
     pub dismiss: Option<ActionProp>,
     /// Space between children (default 10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gap: Option<Px>,
-    /// Widest width in logical pixels (default 560); longer text should
+    pub gap: Option<Length>,
+    /// Widest width (default 560); longer text should
     /// `truncate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_width: Option<Px>,
+    pub max_width: Option<Length>,
 }
 
 /// Toasts stacked at the top center of its parent, over the content (it
@@ -1060,7 +1146,7 @@ pub struct ToastProps {
 pub struct ToastStackProps {
     /// Space between the toasts (default 8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gap: Option<Px>,
+    pub gap: Option<Length>,
 }
 
 /// The component `view` drawn for the session `session`, shown or not: in
@@ -1097,9 +1183,9 @@ pub struct ProgressProps {
     /// The fraction done; without one, the bar says that something runs.
     #[serde(default)]
     pub value: Option<f64>,
-    /// Its width in logical pixels (default: it grows to fill the row).
+    /// Its width (default: it grows to fill the row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<Px>,
+    pub width: Option<Length>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1119,10 +1205,10 @@ pub struct ImagesProps {
     /// Each `{"type": "image", "data": <base64>, "mimeType": ...}` block is
     /// shown; other blocks are skipped.
     pub value: Bound,
-    /// Largest height of one image in logical pixels (default 300). Images
-    /// are scaled down to fit, never up.
+    /// Largest height of one image, in points whatever the text size
+    /// (default 300). Images are scaled down to fit, never up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_height: Option<Px>,
+    pub max_height: Option<Length>,
     /// Run on a click on an image, with that image:
     /// `function(app, image)`. Default: `app.open_image(image)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1140,9 +1226,10 @@ pub struct ImagesProps {
 pub struct ImageViewerProps {
     /// An image `images` gave (its `on_press`, or `ui.shown_image()`).
     pub image: Picture,
-    /// Room kept around the image at its fitted size (default 0).
-    #[serde(default)]
-    pub margin: Px,
+    /// Room kept around the image at its fitted size (default 0). As a
+    /// height, it does not shrink with smaller text: a button fits in it.
+    #[serde(default = "no_length")]
+    pub margin: Length,
     /// Run when the image goes from its fitted size to zoomed in or back:
     /// `function(app, zoomed)`. Never for each step of a gesture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1174,6 +1261,10 @@ pub struct LayerProps {
     /// The node's first child is its `background`.
     #[serde(skip)]
     pub background: bool,
+}
+
+fn no_length() -> Length {
+    Length::Text(0.)
 }
 
 fn layer_dim() -> f32 {

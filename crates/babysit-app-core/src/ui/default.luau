@@ -868,7 +868,7 @@ ui.define("SidebarActions", function(_, ctx)
   if not ctx.view.touch then
     return row {
       id = "sidebar-titlebar",
-      height = 52,
+      height = px(52), -- the window's buttons are in it
       padding_x = 10,
       align = "center",
       justify = "end",
@@ -1198,7 +1198,7 @@ ui.define("Header", function(_, ctx)
   local session = ctx.data.session
   return row {
     id = "header",
-    height = 52,
+    height = px(52), -- as the sidebar's title bar
     padding_x = 16,
     gap = 8,
     align = "center",

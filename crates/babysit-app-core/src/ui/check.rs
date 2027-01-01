@@ -175,19 +175,27 @@ fn menu_entries(items: &[MenuEntry]) -> Checked {
     Ok(())
 }
 
-fn resizable(ty: &str, width: Option<Px>, r: &Resizable) -> Checked {
-    let max = r.max.unwrap_or(Px::INFINITY);
+fn resizable(ty: &str, width: Option<Length>, r: &Resizable) -> Checked {
+    // None of them follows the text size.
+    let min = r.min.unscaled();
+    let max = r.max.map_or(f32::INFINITY, Length::unscaled);
     let wrong = if ty == "scroll" {
         "is for rows and columns".to_owned()
-    } else if !(r.min.is_finite() && r.max.is_none_or(Px::is_finite) && r.min > 0. && r.min <= max)
-    {
-        format!("needs 0 < min <= max, not min {} and max {max}", r.min)
+    } else if !(min.is_finite() && (r.max.is_none() || max.is_finite()) && min > 0. && min <= max) {
+        format!("needs 0 < min <= max, not min {min} and max {max}")
     } else if r.max.is_none() && r.leave.is_none() {
         "needs `max` or `leave` (it would grow over the whole window)".into()
-    } else if r.leave.is_some_and(|l| !(l.is_finite() && l >= 0.)) {
+    } else if r
+        .leave
+        .map(Length::unscaled)
+        .is_some_and(|l| !(l.is_finite() && l >= 0.))
+    {
         "needs a `leave` of 0 or more".into()
-    } else if !width.is_some_and(|w| r.min <= w && w <= max) {
-        format!("needs a fixed `width` between {} and {max}", r.min)
+    } else if !width
+        .map(Length::unscaled)
+        .is_some_and(|w| min <= w && w <= max)
+    {
+        format!("needs a fixed `width` between {min} and {max}")
     } else {
         return Ok(());
     };
@@ -317,7 +325,10 @@ impl Checker {
             "toast_stack" => NodeKind::ToastStack(props(ty, p)?),
             "toast" => {
                 let t: ToastProps = props(ty, p)?;
-                if t.max_width.is_some_and(|w| !(w.is_finite() && w > 0.)) {
+                if t.max_width
+                    .map(Length::unscaled)
+                    .is_some_and(|w| !(w.is_finite() && w > 0.))
+                {
                     return Err("`max_width` must be positive".into());
                 }
                 opt_action(&t.dismiss)?;
@@ -353,7 +364,8 @@ impl Checker {
             }
             "image_viewer" => {
                 let t: ImageViewerProps = props(ty, p)?;
-                if !(t.margin.is_finite() && t.margin >= 0.) {
+                let margin = t.margin.unscaled();
+                if !(margin.is_finite() && margin >= 0.) {
                     return Err("`margin` must be 0 or more".into());
                 }
                 opt_action(&t.on_zoom)?;
@@ -457,6 +469,35 @@ mod tests {
         .unwrap();
         assert!(!n.visible && n.children.len() == 2);
         assert_eq!(n.children[1].pointer, "/children/1");
+    }
+
+    #[test]
+    fn a_length_follows_the_text_unless_it_is_px() {
+        use crate::ui::{Length, NodeKind};
+        let n = check_node(&json!({"type": "row", "id": "r",
+            "gap": 8, "width": {"px": 64}, "height": 30, "padding": {"px": 4.5}}))
+        .unwrap();
+        let NodeKind::Row(p) = &n.kind else {
+            panic!("{n:?}");
+        };
+        let (gap, width) = (p.gap.unwrap(), p.width.unwrap());
+        assert_eq!((gap, width), (Length::Text(8.), Length::Px(64.)));
+        assert_eq!((gap.at(1.5), width.at(1.5)), (12., 64.));
+        assert_eq!((gap.at(0.5), width.at(0.5)), (4., 64.));
+        // A height does not shrink.
+        let height = p.height.unwrap();
+        assert_eq!((height.height_at(1.5), height.height_at(0.5)), (45., 30.));
+        assert_eq!(width.height_at(0.5), 64.);
+        for l in [gap, width, height, p.padding.unwrap()] {
+            let json = serde_json::to_value(l).unwrap();
+            assert_eq!(serde_json::from_value::<Length>(json).unwrap(), l);
+        }
+        // What the user drags divides the window: either is real points.
+        for width in [json!(260), json!({"px": 260})] {
+            check_node(&json!({"type": "row", "id": "r", "width": width,
+                "resizable": {"min": 200, "leave": {"px": 400}}}))
+            .unwrap();
+        }
     }
 
     #[test]
@@ -581,6 +622,14 @@ mod tests {
             (
                 json!({"type": "session_view", "id": "v", "session": "x"}),
                 "host/id",
+            ),
+            (
+                json!({"type": "row", "id": "r", "gap": "8"}),
+                "a length is a number or `px(number)`, not \"8\"",
+            ),
+            (
+                json!({"type": "row", "id": "r", "gap": {"px": 8, "x": 1}}),
+                "a length is a number",
             ),
             (json!({"type": "layer", "id": "l", "dim": 2}), "`dim` must"),
             (

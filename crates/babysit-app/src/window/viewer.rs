@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use babysit_app_core::ui::{ActionProp, Node, NodeKind, Picture};
+use babysit_app_core::ui::{ActionProp, Length, Node, NodeKind, Picture};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -42,7 +42,10 @@ const DOUBLE_TAP_SLOP: f32 = 40.;
 /// The state of an `image_viewer`.
 pub(super) struct Viewer {
     picture: Picture,
-    margin: f32,
+    margin: Length,
+    /// The window's text size relative to the default, which `margin`
+    /// follows.
+    scale: f32,
     on_zoom: Option<ActionProp>,
     on_tap: Option<ActionProp>,
     /// The `dismiss` of the layer around it.
@@ -104,7 +107,8 @@ impl Viewer {
     fn new(picture: Picture) -> Self {
         Self {
             picture,
-            margin: 0.,
+            margin: Length::Text(0.),
+            scale: 1.,
             on_zoom: None,
             on_tap: None,
             dismiss_action: None,
@@ -127,8 +131,20 @@ impl Viewer {
         size_of(self.bounds)
     }
 
+    /// The margin drawn. It keeps clear of the buttons beside the image,
+    /// which do not shrink with smaller text, so neither does it.
+    fn margin(&self) -> f32 {
+        self.margin.height_at(self.scale)
+    }
+
+    /// Tests: how large the image is before any zoom.
+    #[cfg(test)]
+    pub(super) fn fitted_size(&self) -> (f32, f32) {
+        self.fitted()
+    }
+
     fn fitted(&self) -> (f32, f32) {
-        fitted(self.picture.size(), self.view(), self.margin)
+        fitted(self.picture.size(), self.view(), self.margin())
     }
 
     /// `p` (window coordinates) from the viewer's center.
@@ -166,7 +182,7 @@ impl Viewer {
         };
         Frame {
             picture: self.picture.clone(),
-            margin: self.margin,
+            margin: self.margin(),
             zoom: self.zoom,
             dismiss: self.dismiss,
             touch: self.touch,
@@ -366,6 +382,7 @@ impl WindowView {
     /// another image, and goes with its node.
     pub(super) fn sync_viewers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let layout = self.layout.clone();
+        let scale = style::TextSize::global(cx).scale();
         let mut nodes = Vec::new();
         shown_viewers(&layout, None, &mut nodes);
         self.viewers
@@ -387,6 +404,7 @@ impl WindowView {
                 v.told_zoomed = told;
             }
             v.margin = p.margin;
+            v.scale = scale;
             v.touch = self.touch;
             v.on_zoom.clone_from(&p.on_zoom);
             v.on_tap.clone_from(&p.on_tap);
@@ -439,11 +457,13 @@ impl WindowView {
     /// renders), asking for another frame while one moves.
     pub(super) fn tick_viewers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
+        let scale = style::TextSize::global(cx).scale();
         let ids: Vec<String> = self.viewers.keys().cloned().collect();
         for id in ids {
             let Some(v) = self.viewers.get_mut(&id) else {
                 continue;
             };
+            v.scale = scale;
             if v.tick(now) {
                 v.closing = false;
                 v.motion = Motion::default();

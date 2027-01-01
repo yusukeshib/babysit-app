@@ -13,7 +13,8 @@ export type Action = ((app: App, value: any) -> ()) | string | { name: string, [
 export type Ctx = {
   data: Data,
   -- `data.view`: the window. `at_least` asks for a width of the session's
-  -- column without drawing again at every change of it.
+  -- column (as `width`, at the default text size) without drawing again at
+  -- every change of it.
   view: ViewData & { at_least: (width: number) -> boolean },
   -- `data.actions`: whether each action can run now, and why not.
   actions: { [string]: { enabled: boolean, reason: string? } },
@@ -133,3 +134,7 @@ declare component: (name: string, props: any?, key: string?) -> Node
 
 -- The first `max` lines of `text` (`tail`: the last ones), and how many it has.
 declare lines: (text: string, max: number, tail: boolean?) -> ({ string }, number)
+
+-- A length that does not follow the text size: `n` points at any size, for
+-- what the text does not decide (`height = px(52)`, the window's title bar).
+declare px: (n: number) -> Length

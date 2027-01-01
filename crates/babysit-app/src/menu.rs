@@ -1,6 +1,6 @@
 //! The app's menus, a row's context menu (a `pressable`'s `context_menu`)
 //! and a `menu_button`'s menu, drawn as a macOS menu: menu material, 6 pt corners, a hairline border and a soft shadow,
-//! 13 pt items 22 pt high whose highlight is a rounded accent band with
+//! 13 pt items 22 pt high (at the default text size) whose highlight is a rounded accent band with
 //! white text and inset separators.
 //!
 //! On iOS the same menu takes iOS's sizes (see [`Metrics`]).
@@ -199,7 +199,7 @@ pub fn selectable(r: &Row) -> bool {
     )
 }
 
-/// Sizes of the menu: a macOS menu, or on iOS 26 its menus (measured on
+/// Sizes of the menu at the default text size: a macOS menu, or on iOS 26 its menus (measured on
 /// the Human Interface Guidelines' Calendar screenshot: a 250 pt panel,
 /// 24 pt corners, 42 pt rows of 17 pt text, no lines between items, a
 /// hairline in a 20 pt gap between groups, a gray highlight).
@@ -222,6 +222,28 @@ struct Metrics {
     item_lines: bool,
     /// Height of a group separator.
     separator: f32,
+}
+
+impl Metrics {
+    /// The sizes with the text `scale` times its default size (always 1 on
+    /// iOS, whose text follows Dynamic Type): all but the corners and the
+    /// widest width grow with it, and the heights never shrink.
+    fn at(&self, scale: f32) -> Self {
+        let height = |v: f32| (v * scale.max(1.)).round();
+        Self {
+            item_height: height(self.item_height),
+            separator: height(self.separator),
+            panel_padding: self.panel_padding * scale,
+            panel_padding_x: self.panel_padding_x * scale,
+            item_inset: self.item_inset * scale,
+            text: self.text * scale,
+            header_text: self.header_text * scale,
+            min_width: self.min_width * scale,
+            check: self.check * scale,
+            check_gap: self.check_gap * scale,
+            ..*self
+        }
+    }
 }
 
 const METRICS: Metrics = if cfg!(target_os = "ios") {
@@ -272,7 +294,7 @@ pub fn render(
     cx: &mut Context<WindowView>,
 ) -> AnyElement {
     let p = *Palette::global(cx);
-    let m = &METRICS;
+    let m = &METRICS.at(env.scale);
     let rows = state.rows(env);
     let mut panel = div()
         .id("context-menu")
@@ -518,7 +540,7 @@ fn header_text(m: &Metrics) -> f32 {
 
 /// The items' text size: the controls' (the Body step: Body of Dynamic
 /// Type on iOS, 17 pt at the default setting, as the native menu's
-/// items), 13 pt on the Mac.
+/// items), 13 pt on the Mac at the default text size.
 fn menu_text(m: &Metrics) -> f32 {
     if cfg!(target_os = "ios") {
         crate::style::control_text_size(1.)
