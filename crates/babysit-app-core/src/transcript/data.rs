@@ -180,6 +180,10 @@ pub struct ToolItemData<'a> {
     /// How many lines `result_text` leaves out: more than 0, and its last
     /// line says so.
     result_more_lines: usize,
+    /// The lines of `result_text` that stand for an image, in plain words
+    /// there. Absent without one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    result_image_lines: Vec<ImageLine>,
     /// The file `result_text` is the content of (pi's `read`, without an
     /// error), whose language highlights it (a `text` node's `language`);
     /// empty for other results.
@@ -543,7 +547,10 @@ impl ToolItem {
             .or(self.partial.as_ref())
             .map(result_content_text)
             .unwrap_or_default();
+        let (result_text, mut result_image_lines) = result_text;
         let (capped_result, result_more_lines) = cap_lines(&result_text, 200, 20_000);
+        let kept = result_text.lines().count() - result_more_lines;
+        result_image_lines.retain(|i| i.line <= kept);
         let duration = self.duration_ms.map(format_duration);
         let images: Vec<&Value> = self
             .result
@@ -587,6 +594,7 @@ impl ToolItem {
             result,
             result_text: capped_result,
             result_more_lines,
+            result_image_lines,
             result_file: if self.tool_name == "read" && !self.is_error {
                 file
             } else {
@@ -730,26 +738,46 @@ pub(crate) fn format_duration(ms: u64) -> String {
     }
 }
 
-/// Text of a tool result's `content` blocks.
-fn result_content_text(r: &Value) -> String {
-    let Some(c) = r.get("content") else {
-        return String::new();
+/// A line of a tool result's text that stands for an image.
+#[derive(Debug, Serialize, JsonSchema)]
+struct ImageLine {
+    /// From 1.
+    line: usize,
+    mime_type: String,
+}
+
+/// Text of a tool result's `content` blocks, and its lines that stand for
+/// an image.
+fn result_content_text(r: &Value) -> (String, Vec<ImageLine>) {
+    let mut images = Vec::new();
+    let text = match r.get("content") {
+        None => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => {
+            let mut out = String::new();
+            let mut line = 1;
+            for (i, b) in a.iter().cloned().map(ContentBlock::from_value).enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                    line += 1;
+                }
+                let text = match b {
+                    ContentBlock::Text { text } => text,
+                    ContentBlock::Image { mime_type } => {
+                        let text = format!("[image {mime_type}]");
+                        images.push(ImageLine { line, mime_type });
+                        text
+                    }
+                    other => other.value().to_string(),
+                };
+                line += text.matches('\n').count();
+                out.push_str(&text);
+            }
+            out
+        }
+        Some(other) => other.to_string(),
     };
-    match c {
-        Value::String(s) => s.clone(),
-        Value::Array(a) => a
-            .iter()
-            .cloned()
-            .map(ContentBlock::from_value)
-            .map(|b| match b {
-                ContentBlock::Text { text } => text,
-                ContentBlock::Image { mime_type } => format!("[image {mime_type}]"),
-                other => other.value().to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        other => other.to_string(),
-    }
+    (text, images)
 }
 
 impl ToolItem {

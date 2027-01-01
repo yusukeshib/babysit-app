@@ -191,6 +191,14 @@ fn item_states() -> Value {
     ask("2", Some(json!({"confirmed": true})));
     ask("3", Some(json!({"value": "x"})));
     ask("4", None);
+    for line in [
+        json!({"type": "tool_execution_start", "toolCallId": "c", "toolName": "read", "args": {}}),
+        json!({"type": "tool_execution_end", "toolCallId": "c", "toolName": "read",
+            "result": {"content": [{"type": "image", "data": "", "mimeType": "image/png"}]},
+            "isError": false}),
+    ] {
+        t.apply_line(line.to_string().as_bytes());
+    }
     t.session_ended();
     t.items
         .iter()

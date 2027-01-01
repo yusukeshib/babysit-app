@@ -102,7 +102,7 @@ The components (`babysit-app ui default` shows what each does):
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
 | Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
-| Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
+| Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `ImageLine`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
 | Added parts | `Place` |
 
 Each component of the row "Words" returns a string:
@@ -116,6 +116,7 @@ Each component of the row "Words" returns a string:
 | `HostLabel` | a host: its label, else its `HostName` | `host`, `label` |
 | `GroupLabel` | a group of the list | its item: `group` is `agents`, `subagents`, `processes` or a plugin's, `label` |
 | `MoreLines` | the end of a tool's text that was cut | how many lines are left out |
+| `ImageLine` | the line of a tool's result that stands for an image (`result_image_lines` of its item) | the image's MIME type |
 | `WindowTitle` | the window's title | nil; see `ctx.data` |
 | `NoticeText` | a notice of the transcript | its item: `about` (the type `NoticeAbout`), or only `text` when the words came from elsewhere, such as an extension |
 | `DialogEnd` | how a request ended | its item: `ended` (the type `Ended`) |
@@ -132,8 +133,8 @@ the `text` of the text size.
 
 `session.status_text`, `session.stale_text`, `deck.list_stale_text`,
 `deck.busy`, a notice's `text`, a request's `response`, `state_text` of an
-outbox entry, `text` of the queue, `model_text` and the last line of a cut `args_text`, `result_text` or
-`diff_text` say the same in the app's plain words, whatever these return.
+outbox entry, `text` of the queue, `model_text`, the last line of a cut `args_text`, `result_text` or
+`diff_text` and the lines of `result_text` for images say the same in the app's plain words, whatever these return.
 
 A list row's component goes by its item's `kind`; an item of a kind the app
 does not know shows as raw JSON.
