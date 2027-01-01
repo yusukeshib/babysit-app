@@ -102,6 +102,17 @@ impl WindowEvents {
     }
 }
 
+/// Events that do not come from an engine, so nothing bounds them.
+impl From<mpsc::UnboundedReceiver<Event>> for WindowEvents {
+    fn from(rx: mpsc::UnboundedReceiver<Event>) -> Self {
+        Self {
+            rx,
+            backlog: Backlog::default(),
+            ask: Box::new(|| {}),
+        }
+    }
+}
+
 impl Stream for WindowEvents {
     type Item = Event;
 

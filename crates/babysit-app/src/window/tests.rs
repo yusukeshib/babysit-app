@@ -2252,7 +2252,7 @@ fn an_ended_event_stream_is_shown(cx: &mut TestAppContext) {
         view.update(cx, |v, cx| {
             let (tx, rx) = mpsc::unbounded();
             drop(tx);
-            v.follow_events(rx, window, cx);
+            v.follow_events(rx.into(), window, cx);
         })
     });
     settle(cx, &view, "the notice", |v, _| {
