@@ -627,6 +627,78 @@ fn container_node(
     d.into_any_element()
 }
 
+/// A `scroll`: a frame with the node's size, background and separators,
+/// which stay in place, around the children and the scrollbar over them.
+fn scroll(node: &Node, props: &ContainerProps, env: &Env, cx: &App) -> AnyElement {
+    let inner = ContainerProps {
+        gap: props.gap,
+        padding: props.padding,
+        padding_x: props.padding_x,
+        padding_y: props.padding_y,
+        wrap: props.wrap,
+        align: props.align,
+        justify: props.justify,
+        ..Default::default()
+    };
+    let outer = ContainerProps {
+        gap: None,
+        padding: None,
+        padding_x: None,
+        padding_y: None,
+        wrap: false,
+        align: None,
+        justify: None,
+        ..props.clone()
+    };
+    let id = env.element_id(&node.id);
+    container(div().flex().flex_col(), &outer, env, cx)
+        .relative()
+        .overflow_hidden()
+        .child(ScrollArea {
+            id,
+            area: container(div().flex().flex_col(), &inner, env, cx)
+                .children(children(node, env, cx)),
+        })
+        .into_any_element()
+}
+
+/// What a `scroll` scrolls, with its scrollbar. The position is the
+/// window's state under the node's element id.
+#[derive(IntoElement)]
+struct ScrollArea {
+    id: SharedString,
+    area: Div,
+}
+
+impl RenderOnce for ScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window
+            .use_keyed_state(
+                SharedString::from(format!("{}-scroll", self.id)),
+                cx,
+                |_, _| ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
+        let bar = gpui_kit::component::scroll::Scrollbar::vertical(&handle)
+            .id(SharedString::from(format!("{}-scrollbar", self.id)));
+        div()
+            .flex()
+            .flex_col()
+            .flex_auto()
+            .min_h_0()
+            .child(
+                self.area
+                    .id(self.id)
+                    .flex_auto()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle),
+            )
+            .child(bar)
+    }
+}
+
 fn resize_handle(
     node: &Node,
     width: f32,
@@ -2537,11 +2609,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             };
             container_node(base, node, p, env, cx)
         }
-        NodeKind::Scroll(p) => container(div().flex().flex_col(), p, env, cx)
-            .id(env.element_id(&node.id))
-            .overflow_y_scroll()
-            .children(children(node, env, cx))
-            .into_any_element(),
+        NodeKind::Scroll(p) => scroll(node, p, env, cx),
         NodeKind::Sheet(p) => sheet(node, p, env, cx),
         NodeKind::Toast(p) => toast(node, p, env, cx),
         NodeKind::ToastStack(_) if env.in_page => Empty.into_any_element(),
