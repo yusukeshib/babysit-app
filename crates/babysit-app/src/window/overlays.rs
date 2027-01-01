@@ -166,6 +166,7 @@ impl WindowView {
             highlighted: None,
             commands: Vec::new(),
             filter: None,
+            search: Default::default(),
             of_session: false,
         });
         cx.notify();
@@ -173,9 +174,10 @@ impl WindowView {
 
     /// Makes the open menu searchable (a `menu_button`'s `searchable`):
     /// typing filters its items (see [`Self::menu_type`]).
-    pub fn set_menu_searchable(&mut self, searchable: bool, cx: &mut Context<Self>) {
+    pub fn set_menu_searchable(&mut self, search: Option<menu::Search>, cx: &mut Context<Self>) {
         if let Some(m) = &mut self.context_menu {
-            m.filter = searchable.then(String::new);
+            m.filter = search.is_some().then(String::new);
+            m.search = search.unwrap_or_default();
             cx.notify();
         }
     }
@@ -267,6 +269,7 @@ impl WindowView {
             highlighted: None,
             commands,
             filter: None,
+            search: Default::default(),
             of_session: false,
         });
         cx.notify();

@@ -1446,8 +1446,12 @@ fn actions_say_what_can_run_now() {
     assert_eq!(d["actions"]["dequeue"]["enabled"], true);
 
     // Busy: New and Stop wait.
-    deck.h
-        .with(|e| e.busy = Some("starting pi on local…".into()));
+    deck.h.with(|e| {
+        e.busy = Some(super::data::Started {
+            agent: Some("pi"),
+            ..super::data::Started::new(super::data::StartedKind::Start, "local")
+        })
+    });
     let d = deck.data();
     assert_eq!(
         d["actions"]["new_session"],
@@ -4386,7 +4390,10 @@ fn patches_equal_the_full_diff_across_kinds_and_actions() {
         let _ = e.fail("it failed");
     });
     step(&deck, &mut rx, &mut client, |e| {
-        e.busy = Some("stopping…".into())
+        e.busy = Some(super::data::Started::new(
+            super::data::StartedKind::Connect,
+            "h",
+        ))
     });
     step(&deck, &mut rx, &mut client, |e| e.busy = None);
     step(&deck, &mut rx, &mut client, |e| {

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use serde_json::json;
 
+use super::data::{Started, StartedKind};
 use super::{Engine, Reply};
 use crate::agent::{Access, AgentId, SessionClass};
 use crate::driver::NoticeLevel;
@@ -281,7 +282,10 @@ impl Engine {
             child: false,
         };
         let label = class.label();
-        self.busy = Some(format!("starting {label} on {host}…"));
+        self.busy = Some(Started {
+            agent: Some(label),
+            ..Started::new(StartedKind::Start, &host)
+        });
         self.mark();
         let wake = self.wake.clone();
         self.spawn_task(|weak| async move {
@@ -339,7 +343,10 @@ impl Engine {
             }
         }
         self.pending_stop = None;
-        self.busy = Some(format!("stopping {} on {}…", session.id, session.host));
+        self.busy = Some(Started {
+            id: Some(session.id.clone()),
+            ..Started::new(StartedKind::Stop, &session.host)
+        });
         self.mark();
         self.spawn_task(|weak| async move {
             let r = transport.kill(&session).await;

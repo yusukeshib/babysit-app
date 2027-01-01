@@ -30,6 +30,23 @@ ui.define("Duration", function(ms: number): string
   return string.format("%dh %02dm", s // 3600, s % 3600 // 60)
 end)
 
+-- An age in seconds (under a minute, whole minutes, hours or days).
+ui.define("Ago", function(secs: number): string
+  if secs < 60 then
+    return "just now"
+  elseif secs < 3600 then
+    return `{secs // 60} min ago`
+  elseif secs < 86400 then
+    return `{secs // 3600} h ago`
+  end
+  return `{secs // 86400} d ago`
+end)
+
+-- The line after a text that was cut: `n` more lines.
+ui.define("MoreLines", function(n: number): string
+  return `… ({n} more lines)`
+end)
+
 -- What plugins put at a place (`ui.add`); nothing while that is nothing.
 ui.define("Place", function(p, ctx)
   local added = ui.added(p.at, ctx, p.item)
@@ -247,6 +264,15 @@ ui.define("ToolHeader", function(item, ctx)
   }
 end)
 
+-- `text`, whose last line says in plain words that `more` lines are left out
+-- when some are, with that line in the words of `MoreLines`.
+local function capped(text: string, more: number?, ctx): string
+  if not more or more == 0 then
+    return text
+  end
+  return text:gsub("[^\n]*$", "") .. ui.call("MoreLines", more, ctx)
+end
+
 ui.define("ToolBody", function(item, ctx)
   local body = ui.tool_field(item.tool_name, "body", item, ctx)
   if body then
@@ -256,14 +282,24 @@ ui.define("ToolBody", function(item, ctx)
   local out = {}
   if item.has_diff then
     table.insert(out, code("tool-diff", {
-      text { id = "tool-diff-text", text = item.diff_text, style = "diff", language = item.file },
+      text {
+        id = "tool-diff-text",
+        text = capped(item.diff_text, item.diff_more_lines, ctx),
+        style = "diff",
+        language = item.file,
+      },
     }, ctx))
   else
     table.insert(out, code("tool-args", {
-      text { id = "tool-args-text", text = item.args_text, style = "code_secondary", language = "args.json" },
+      text {
+        id = "tool-args-text",
+        text = capped(item.args_text, item.args_more_lines, ctx),
+        style = "code_secondary",
+        language = "args.json",
+      },
     }, ctx))
   end
-  local result = item.result_text
+  local result = capped(item.result_text, item.result_more_lines, ctx)
   if result ~= "" then
     -- edit and write say what they did; every other result is output.
     if item.tool_name ~= "edit" and item.tool_name ~= "write" then
@@ -844,6 +880,54 @@ ui.define("SessionGroups", function()
   return out
 end)
 
+-- What a host is called that has no label: `{ host, name }`.
+ui.define("HostName", function(p): string
+  return if p.host == "local" then "This Mac" else p.name or ""
+end)
+
+-- What a host is called: `{ host, label }`, its label (or its name).
+ui.define("HostLabel", function(p, ctx): string
+  if p.host == "local" then
+    for _, h in ctx.data.host_items or {} do
+      if h.host == "local" and has(h.custom_label) then
+        return h.custom_label
+      end
+    end
+    return ui.call("HostName", { host = p.host, name = p.label }, ctx)
+  end
+  return p.label or ""
+end)
+
+local function host_label(host: string?, label: string?, ctx): string
+  return ui.call("HostLabel", { host = host, label = label }, ctx)
+end
+
+-- How the connection of the session is doing.
+ui.define("ConnectionText", function(session): string
+  local status = session.status
+  if status == "connecting" then
+    return "connecting…"
+  elseif status == "loading" then
+    return `loading history… {session.loading_percent or 0}%`
+  elseif status == "live" then
+    return "live"
+  elseif status == "reconnecting" then
+    return "reconnecting…"
+  elseif status == "exited" then
+    local code = if session.exit_code then `, exit code {session.exit_code}` else ""
+    return `session {session.exit_state}{code}`
+  elseif status == "error" then
+    return `error: {session.error}`
+  end
+  return ""
+end)
+
+-- The title of the window (in Mission Control and the Window menu).
+ui.define("WindowTitle", function(_, ctx): string
+  local session = ctx.data.session
+  return if at(session, "open") then `Babysit — {session.id} on {session.host}` else "Babysit"
+end)
+
 -- The session list -----------------------------------------------------
 
 -- Dropping a session here moves it to folder `id` (nil: out of its folder).
@@ -870,7 +954,7 @@ ui.define("ListHeading", function(p)
     if item.collapsed
       then icon { id = `{id}-closed`, symbol = "chevron_right", style = "tertiary" }
       else icon { id = `{id}-open`, symbol = "chevron_down", style = "tertiary" },
-    text { id = `{id}-label`, text = item.label, truncate = true },
+    text { id = `{id}-label`, text = p.label or item.label, truncate = true },
   }
   for _, c in p.after or {} do
     table.insert(children, c)
@@ -903,6 +987,7 @@ ui.define("ListHeading", function(p)
 end)
 
 ui.define("HostRow", function(item, ctx)
+  local label = host_label(item.host, item.label, ctx)
   local state = nil
   if item.connected then
     state = icon { id = "host-connected", symbol = "dot", style = "caption", tint = "green" }
@@ -916,11 +1001,17 @@ ui.define("HostRow", function(item, ctx)
     table.insert(after, state)
   end
   if has(item.custom_label) then
-    table.insert(after, text { id = "host-name", text = item.name, style = "tertiary", truncate = true })
+    table.insert(after, text {
+      id = "host-name",
+      text = ui.call("HostName", { host = item.host, name = item.name }, ctx),
+      style = "tertiary",
+      truncate = true,
+    })
   end
   return ui.call("ListHeading", {
     id = "host",
     item = item,
+    label = label,
     action = "toggle_host",
     after = after,
     drop = { takes_sessions(nil) },
@@ -935,7 +1026,7 @@ ui.define("HostRow", function(item, ctx)
       icon = "plus",
       variant = "borderless",
       hover_only = true,
-      tooltip = `New Session on {item.label}`,
+      tooltip = `New Session on {label}`,
       action = { name = "new_session", host = item.host },
     },
   }, ctx)
@@ -1026,6 +1117,14 @@ ui.define("FolderRow", function(item, ctx)
 end)
 
 -- The heading of a type of session, of a folder, or of a group a plugin made.
+local KIND_GROUPS = { agents = "Agents", subagents = "Subagents", processes = "Processes" }
+
+-- What a group of sessions is called: one of the app's (by type), or a
+-- plugin's, which has a label.
+ui.define("GroupLabel", function(item): string
+  return KIND_GROUPS[item.group] or item.label
+end)
+
 ui.define("GroupRow", function(item, ctx)
   if folder_of_group(item.group) then
     return ui.call("FolderRow", item, ctx)
@@ -1033,6 +1132,7 @@ ui.define("GroupRow", function(item, ctx)
   return ui.call("ListHeading", {
     id = "group",
     item = item,
+    label = ui.call("GroupLabel", item, ctx),
     action = "toggle_group",
     drop = { takes_sessions(nil) },
     menu = { NEW_FOLDER },
@@ -1112,7 +1212,7 @@ ui.define("SessionRow", function(item, ctx)
       row { id = "session-icon", align = "center", children = { kind_icon("session", item, "secondary") } },
       text { id = "session-label", text = item.label or "", truncate = true, grow = true },
       item.mixed_hosts
-        and text { id = "session-host", text = item.host_label or "", style = "tertiary", truncate = true },
+        and text { id = "session-host", text = host_label(item.host, item.host_label, ctx), style = "tertiary", truncate = true },
       item.busy and icon { id = "session-busy", symbol = "busy", style = "secondary" },
       item.needs_attention and icon { id = "session-attention", symbol = "dot", tint = "orange" },
       item.failed and icon { id = "session-failed", symbol = "dot", tint = "red" },
@@ -1189,11 +1289,11 @@ end)
 -- What the list says about itself, over it.
 ui.define("ListState", function(_, ctx)
   local deck = ctx.data.deck
-  local stale = at(deck, "list_stale_text")
+  local stale = at(deck, "list_stale_secs")
   return column {
     id = "list-state",
     children = {
-      has(stale) and row {
+      stale and row {
         id = "list-stale",
         padding_x = 18,
         padding_y = 4,
@@ -1201,7 +1301,13 @@ ui.define("ListState", function(_, ctx)
         align = "center",
         children = {
           icon { id = "list-stale-dot", symbol = "dot", style = "caption", tint = "red" },
-          text { id = "list-stale-text", text = stale, style = "caption", truncate = true, grow = true },
+          text {
+            id = "list-stale-text",
+            text = `list updated {ui.call("Ago", stale, ctx)}`,
+            style = "caption",
+            truncate = true,
+            grow = true,
+          },
         },
       },
       not at(deck, "list_loaded") and row {
@@ -1220,14 +1326,24 @@ ui.define("ListState", function(_, ctx)
   }
 end)
 
+-- What the app says while it does `busy`, which the user asked for.
+ui.define("BusyText", function(busy): string
+  if busy.kind == "start" then
+    return `starting {busy.agent} on {busy.host}…`
+  elseif busy.kind == "stop" then
+    return `stopping {busy.id} on {busy.host}…`
+  end
+  return `connecting to {busy.host}…`
+end)
+
 -- What the app is doing, under the list.
 ui.define("ListBusy", function(_, ctx)
-  local busy = at(ctx.data.deck, "busy")
-  return has(busy) and row {
+  local busy = at(ctx.data.deck, "busy_with")
+  return busy and row {
     id = "sidebar-busy",
     padding_x = 18,
     padding_y = 4,
-    children = { text { id = "sidebar-busy-text", text = busy, style = "tertiary", truncate = true } },
+    children = { text { id = "sidebar-busy-text", text = ui.call("BusyText", busy, ctx), style = "tertiary", truncate = true } },
   }
 end)
 
@@ -1259,7 +1375,7 @@ ui.define("FilterMenu", function(_, ctx)
   }
   for _, h in at(filter, "host_items") or {} do
     table.insert(menu, {
-      label = h.label,
+      label = host_label(h.host, h.label, ctx),
       checked = h.checked,
       action = { name = "toggle_filter", field = "hosts", value = h.host },
     })
@@ -1430,7 +1546,7 @@ ui.define("NavBar", function(_, ctx)
                 justify = "center",
                 children = {
                   link_icon("nav", session),
-                  text { id = "nav-subtitle", text = session.host_label or "", style = "caption", truncate = true },
+                  text { id = "nav-subtitle", text = host_label(session.host, session.host_label, ctx), style = "caption", truncate = true },
                 },
               },
             },
@@ -1504,7 +1620,7 @@ ui.define("Header", function(_, ctx)
             align = "center",
             children = {
               link_icon("header", session),
-              text { id = "header-subtitle", text = session.host_label or "", style = "caption", truncate = true },
+              text { id = "header-subtitle", text = host_label(session.host, session.host_label, ctx), style = "caption", truncate = true },
             },
           },
         },
@@ -1648,7 +1764,7 @@ ui.define("ChildSessions", function(_, ctx)
   return collapsible { id = "children", gap = 2, open = not ctx.view.touch, remember = true, children = children }
 end)
 
-ui.define("ChildSession", function(p)
+ui.define("ChildSession", function(p, ctx)
   local c = p.child
   return row {
     id = "child-row",
@@ -1664,7 +1780,7 @@ ui.define("ChildSession", function(p)
         style = "caption",
         action = { name = "open_session", host = c.host, session = c.id },
       },
-      has(c.host_label) and text { id = "child-host", text = c.host_label, style = "tertiary" },
+      has(c.host_label) and text { id = "child-host", text = host_label(c.host, c.host_label, ctx), style = "tertiary" },
       text { id = "child-duration", text = c.duration or "", style = "tertiary" },
     },
   }
@@ -2004,7 +2120,7 @@ ui.define("Main", function(_, ctx)
         grow = true,
         align = "center",
         justify = "center",
-        children = { text { id = "loading-text", text = session.status_text or "", style = "tertiary" } },
+        children = { text { id = "loading-text", text = ui.call("ConnectionText", session, ctx), style = "tertiary" } },
       },
       component("Transcript"),
       component("ProcessCommand"),
@@ -2082,7 +2198,7 @@ local function and_more(n): string
 end
 
 -- The title of each kind of notice, and its detail.
-local NOTICES: { [string]: (any) -> (string, string?) } = {
+local NOTICES: { [string]: (any, any) -> (string, string?) } = {
   engine_stopped = function()
     return "The engine stopped", "Nothing here updates any more. Restart Babysit."
   end,
@@ -2159,20 +2275,20 @@ local NOTICES: { [string]: (any) -> (string, string?) } = {
   link_unknown_host = function(n)
     return `unknown host {n.host}: session {n.id} not opened`
   end,
-  link_not_found = function(n)
-    return `session {n.id} not found on {n.name}`
+  link_not_found = function(n, ctx)
+    return `session {n.id} not found on {ui.call("HostName", n, ctx)}`
   end,
-  link_lookup_failed = function(n)
-    return `cannot look up session {n.id} on {n.name}: {n.error}`
+  link_lookup_failed = function(n, ctx)
+    return `cannot look up session {n.id} on {ui.call("HostName", n, ctx)}: {n.error}`
   end,
 }
 
 -- What the toast of a notice says: its title, and a detail below it. Nil (or
 -- an error) leaves it to the `ToastText` before, so that no notice is lost.
-ui.define("ToastText", function(notice): (string?, string?)
+ui.define("ToastText", function(notice, ctx): (string?, string?)
   local say = NOTICES[notice.kind]
   if say then
-    return say(notice)
+    return say(notice, ctx)
   end
   return notice.text
 end)
@@ -2446,7 +2562,7 @@ ui.define("StopSheet", function(_, ctx)
   if not s then
     return nil
   end
-  local where = `{s.id} on {s.host_label or ""}`
+  local where = `{s.id} on {host_label(s.host, s.host_label, ctx)}`
   return sheet {
     id = "stop-sheet",
     -- Settings, which lies over this one, closes first.
@@ -2508,7 +2624,7 @@ ui.define("NewSessionSheet", function(_, ctx)
         placeholder = "Host",
         default = s.host or "",
         options = map(s.hosts, function(h)
-          return { value = h.host, label = h.label }
+          return { value = h.host, label = host_label(h.host, h.label, ctx) }
         end),
       },
       select {
@@ -2571,7 +2687,8 @@ end)
 ui.define("FontSetting", function(_, ctx)
   local settings = at(ctx.data.app, "settings_info")
   local fonts = map(at(settings, "fonts"), function(f)
-    return { value = f.family, label = f.label }
+    -- The system's own has no name.
+    return { value = f.family, label = if f.family == "" then "System Font" else f.label }
   end)
   local function choose(role: string, label: string, chosen: string?)
     local id = `settings-{role}-font`

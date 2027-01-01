@@ -211,7 +211,7 @@ fn made_items() -> Vec<Rc<Value>> {
     for (i, on) in ["agent", "subagent", "process"].into_iter().enumerate() {
         let session = json!({"kind": "session", "key": "local/s", "host": "local", "id": "s",
             "label": "Do {{ it }}", "depth": i, "selected": i == 0, "running": i != 1,
-            "mixed_hosts": i == 1, "host_label": "Mac", "busy": i == 0, "needs_attention": i == 1,
+            "mixed_hosts": i == 1, "host_label": "This Mac", "busy": i == 0, "needs_attention": i == 1,
             "failed": i == 2, "can_stop": i != 1, "info": "i", "group": if i == 0 { json!("folder:s1") } else { json!(null) }, on: true});
         all.push(session);
     }
@@ -1426,10 +1426,10 @@ fn a_plugin_says_the_notices_and_a_bad_one_loses_none() {
 
     for (bad, why) in [
         ("error('broken')", "broken"),
-        ("return nil", "must return a title"),
-        ("return ''", "must return a title"),
-        ("return {}", "must return a title"),
-        ("return 'a', {}", "must return a title"),
+        ("return nil", "must return a text"),
+        ("return ''", "must return a text"),
+        ("return {}", "must return a text"),
+        ("return 'a', {}", "must return a text"),
         ("while true do end", "took too long"),
     ] {
         let s = load(&[(
@@ -1742,6 +1742,200 @@ fn plugins_add_to_every_place() {
     ] {
         assert!(shown.contains(at), "nothing at {at}");
     }
+}
+
+/// The data of a window where `session`, `deck` and hosts say something.
+fn state(session: Value, deck: Value) -> Rc<Value> {
+    Rc::new(json!({
+        "session": session, "deck": deck, "view": {}, "actions": {}, "sessions": [],
+        "host_items": [
+            {"host": "local", "name": "This Mac", "label": "This Mac", "custom_label": null},
+            {"host": "ts://a", "name": "a", "label": "Box", "custom_label": "Box"},
+        ],
+        "filter": {}, "app": {},
+    }))
+}
+
+/// Every text and help tag of what `component` draws of `item`.
+fn said(s: &Script, component: &str, item: Value, data: &Rc<Value>) -> Vec<String> {
+    let d = s.draw(component, component, &Rc::new(item), data);
+    let mut out = Vec::new();
+    if let Some(n) = d {
+        leaves(&n, Scope::new(data), &mut out);
+    }
+    out.retain(|l| !l.starts_with("container"));
+    out
+}
+
+/// The states of the connection, ages, what the app does and the names the
+/// app gives: in the words they had when Rust made them.
+#[test]
+fn the_states_say_what_they_said() {
+    let s = Script::builtin();
+    let idle = json!({"list_loaded": true});
+    let connection = |session: Value| {
+        let mut session = session;
+        session["open"] = json!(true);
+        session["loading"] = json!(true);
+        said(&s, "Main", Value::Null, &state(session, idle.clone())).join("|")
+    };
+    for (session, want) in [
+        (json!({"status": "connecting"}), "connecting…"),
+        (
+            json!({"status": "loading", "loading_percent": 40}),
+            "loading history… 40%",
+        ),
+        (json!({"status": "live"}), "live"),
+        (json!({"status": "reconnecting"}), "reconnecting…"),
+        (
+            json!({"status": "exited", "exit_state": "killed", "exit_code": 143}),
+            "session killed, exit code 143",
+        ),
+        (
+            json!({"status": "exited", "exit_state": "killed", "exit_code": null}),
+            "session killed",
+        ),
+        (
+            json!({"status": "error", "error": "no babysit"}),
+            "error: no babysit",
+        ),
+    ] {
+        let said = connection(session);
+        assert!(said.contains(want), "{want}: {said}");
+    }
+
+    let list = |deck: Value| said(&s, "ListState", Value::Null, &state(json!({}), deck)).join("|");
+    for (secs, want) in [
+        (60, "list updated 1 min ago"),
+        (59 * 60, "list updated 59 min ago"),
+        (2 * 3600, "list updated 2 h ago"),
+        (4 * 86400, "list updated 4 d ago"),
+    ] {
+        let said = list(json!({"list_loaded": true, "list_stale_secs": secs}));
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    assert_eq!(
+        list(json!({"list_loaded": true, "list_stale_secs": null})),
+        ""
+    );
+
+    let busy = |b: Value| {
+        let data = state(json!({}), json!({"busy": "x", "busy_with": b}));
+        said(&s, "ListBusy", Value::Null, &data).join("|")
+    };
+    for (b, want) in [
+        (
+            json!({"kind": "start", "host": "local", "agent": "pi"}),
+            "starting pi on local…",
+        ),
+        (
+            json!({"kind": "stop", "host": "ts://a", "id": "x1"}),
+            "stopping x1 on ts://a…",
+        ),
+        (
+            json!({"kind": "connect", "host": "ts://b"}),
+            "connecting to ts://b…",
+        ),
+    ] {
+        let said = busy(b);
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    assert_eq!(busy(Value::Null), "");
+
+    // A name of the app's own, and one somebody gave.
+    let data = state(json!({}), idle);
+    for (component, item, want) in [
+        (
+            "HostRow",
+            json!({"host": "local", "label": "x", "count": 1}),
+            "This Mac",
+        ),
+        (
+            "HostRow",
+            json!({"host": "ts://a", "label": "Box", "count": 1}),
+            "Box",
+        ),
+        (
+            "GroupRow",
+            json!({"group": "subagents", "label": "x", "count": 1}),
+            "Subagents",
+        ),
+        (
+            "GroupRow",
+            json!({"group": "mine", "label": "Mine", "count": 1}),
+            "Mine",
+        ),
+    ] {
+        let said = said(&s, component, item, &data).join("|");
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    let mut named = (*data).clone();
+    named["host_items"][0]["custom_label"] = json!("Studio");
+    let item = json!({"host": "local", "label": "Studio", "custom_label": "Studio", "name": "x", "count": 1});
+    let said = said(&s, "HostRow", item, &Rc::new(named)).join("|");
+    assert!(
+        said.contains("Studio") && said.contains("This Mac"),
+        "{said}"
+    );
+
+    let title = |session: Value| s.window_title(&state(session, json!({}))).unwrap();
+    assert_eq!(
+        title(json!({"open": true, "id": "x1", "host": "local"})),
+        "Babysit — x1 on local"
+    );
+    assert_eq!(title(json!({"open": false})), "Babysit");
+    assert_eq!(s.problems(), []);
+}
+
+/// Each of them is a plugin's to say, and one that fails gives way.
+#[test]
+fn a_plugin_says_the_states() {
+    let s = plugin(
+        r#"
+        ui.replace("ConnectionText", function(session) return `Zustand {session.status}` end)
+        ui.replace("Ago", function(secs) return `vor {secs // 60} min` end)
+        ui.replace("BusyText", function(busy) return `tut {busy.kind}` end)
+        ui.replace("GroupLabel", function(item) return item.group:upper() end)
+        ui.replace("HostName", function(p, ctx, original)
+            return if p.host == "local" then "Dieser Mac" else original()
+        end)
+        ui.replace("MoreLines", function(n) return `noch {n}` end)
+        ui.replace("WindowTitle", function(_, ctx) return ctx.data.session.id or error("none") end)
+        "#,
+    );
+    let data = state(
+        json!({"open": true, "loading": true, "status": "connecting", "id": "x1"}),
+        json!({"list_loaded": true, "list_stale_secs": 180, "busy_with": {"kind": "stop"}}),
+    );
+    let tool = json!({"key": "k", "tool_name": "x", "args": {}, "status": "done",
+        "description": "", "summary": "", "args_text": "a\nb\n… (7 more lines)",
+        "args_more_lines": 7, "result_text": "", "result_more_lines": 0});
+    for (component, item, want) in [
+        ("Main", Value::Null, "Zustand connecting"),
+        ("ListState", Value::Null, "list updated vor 3 min"),
+        ("ListBusy", Value::Null, "tut stop"),
+        (
+            "GroupRow",
+            json!({"group": "agents", "label": "Agents", "count": 1}),
+            "AGENTS",
+        ),
+        (
+            "HostRow",
+            json!({"host": "local", "label": "This Mac", "count": 1}),
+            "Dieser Mac",
+        ),
+        ("ToolRow", tool, r"a\nb\nnoch 7"),
+    ] {
+        let said = said(&s, component, item, &data).join("|");
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    assert_eq!(s.window_title(&data).unwrap(), "x1");
+    assert_eq!(s.problems(), []);
+    assert_eq!(
+        s.window_title(&state(json!({}), json!({}))).unwrap(),
+        "Babysit"
+    );
+    assert_eq!(s.problems().len(), 1);
 }
 
 /// A width asked for with `at_least` counts only when the answer changes.

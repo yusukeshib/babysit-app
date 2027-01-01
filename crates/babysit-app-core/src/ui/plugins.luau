@@ -243,21 +243,21 @@ return function(host)
     return out
   end
 
-  -- The title and detail of a notice's toast, from the last `ToastText`
-  -- that gives a title; nil when none does.
-  function registry.toast_text(notice, ctx)
-    local list = implementations("ToastText")
+  -- What the last `name` that gives a text says of `about`: the text and
+  -- its detail, if any; nil when none does.
+  function registry.words(name: string, about, ctx)
+    local list = implementations(name)
     local i = #list
     while i > 0 do
-      local ok, used, title, detail = pcall(run, "ToastText", list, i, notice, ctx)
+      local ok, used, text, detail = pcall(run, name, list, i, about, ctx)
       if not ok then
         return nil
       end
-      if type(title) == "string" and title ~= "" and (detail == nil or type(detail) == "string") then
-        return title, detail
+      if type(text) == "string" and text ~= "" and (detail == nil or type(detail) == "string") then
+        return text, detail
       end
-      local said = `{type(title)}, {type(detail)}`
-      host.failed(list[used].plugin, "ToastText", `it must return a title and, if any, a detail, not {said}`)
+      local said = `{type(text)}, {type(detail)}`
+      host.failed(list[used].plugin, name, `it must return a text and, if any, a detail, not {said}`)
       i = used - 1
     end
     return nil

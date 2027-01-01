@@ -626,7 +626,7 @@ entry Some("Copy Session Info") None false checked=false acts=true
 container 4
 icon  None
 text None None trunc=true file="" lang="" "Do {{ it }}"
-text Some(Tertiary) None trunc=true file="" lang="" "Mac"
+text Some(Tertiary) None trunc=true file="" lang="" "This Mac"
 icon  Some(Orange)
 # 38 session narrow=true
 pressable None selected=false dimmed=true level=1 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
@@ -641,7 +641,7 @@ entry Some("Copy Session Info") None false checked=false acts=true
 container 4
 icon  None
 text None None trunc=true file="" lang="" "Do {{ it }}"
-text Some(Tertiary) None trunc=true file="" lang="" "Mac"
+text Some(Tertiary) None trunc=true file="" lang="" "This Mac"
 icon  Some(Orange)
 # 39 session narrow=false
 pressable None selected=false dimmed=false level=2 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]

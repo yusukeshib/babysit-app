@@ -584,7 +584,7 @@ impl Engine {
     fn busy_refusal(&self) -> Option<Refusal> {
         self.busy
             .as_ref()
-            .map(|busy| Refusal::error(format!("busy: {busy}")))
+            .map(|busy| Refusal::error(format!("busy: {}", busy.text())))
     }
 
     /// The guard of a command on the live path: `open`'s agent takes it

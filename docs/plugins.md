@@ -102,7 +102,25 @@ The components (`babysit-app ui default` shows what each does):
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
 | Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
+| Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `WindowTitle` |
 | Added parts | `Place` |
+
+Each component of the row "Words" returns a string:
+
+| Component | What it says | It gets |
+|---|---|---|
+| `ConnectionText` | how the session's connection is doing | `ctx.data.session`: `status`, `loading_percent`, `exit_state`, `exit_code`, `error` |
+| `Ago` | an age | seconds. Ages in the data are whole minutes, hours or days, so they change only when these words do |
+| `BusyText` | what the app is doing | `ctx.data.deck.busy_with`: `kind` (`start`, `stop`, `connect`), `host`, `agent` or `id` |
+| `HostName` | a host without a label | `host`, `name` |
+| `HostLabel` | a host: its label, else its `HostName` | `host`, `label` |
+| `GroupLabel` | a group of the list | its item: `group` is `agents`, `subagents`, `processes` or a plugin's, `label` |
+| `MoreLines` | the end of a tool's text that was cut | how many lines are left out |
+| `WindowTitle` | the window's title | nil; see `ctx.data` |
+
+`session.status_text`, `session.stale_text`, `deck.list_stale_text`,
+`deck.busy` and the last line of a cut `args_text`, `result_text` or
+`diff_text` say the same in the app's plain words, whatever these return.
 
 A list row's component goes by its item's `kind`; an item of a kind the app
 does not know shows as raw JSON.

@@ -133,6 +133,9 @@ pub struct ToolItemData<'a> {
     args: Option<&'a Value>,
     /// The arguments as pretty JSON, or the streamed argument text.
     args_text: Cow<'a, str>,
+    /// How many lines `args_text` leaves out: more than 0, and its last
+    /// line says so.
+    args_more_lines: usize,
     /// One line from the arguments: the `description`, else the
     /// command, path, ..., else the first string, else the first list of
     /// strings (joined with `, `), else the arguments as JSON.
@@ -172,6 +175,9 @@ pub struct ToolItemData<'a> {
     result: Option<ToolResultData<'a>>,
     /// Text of the result (or partial result), at most 200 lines.
     result_text: String,
+    /// How many lines `result_text` leaves out: more than 0, and its last
+    /// line says so.
+    result_more_lines: usize,
     /// The file `result_text` is the content of (pi's `read`, without an
     /// error), whose language highlights it (a `text` node's `language`);
     /// empty for other results.
@@ -188,6 +194,9 @@ pub struct ToolItemData<'a> {
     has_diff: bool,
     /// edit: the changes as `- old` / `+ new` lines.
     diff_text: &'a str,
+    /// How many lines `diff_text` leaves out: more than 0, and its last
+    /// line says so.
+    diff_more_lines: usize,
     /// The result has image blocks (show them with an `images` node on
     /// `item.result.content`).
     has_images: bool,
@@ -505,10 +514,14 @@ impl ToolItem {
         let args = self.args();
         // Made once per arguments, not on every view of the item.
         let derived = self.derived();
-        let args_text = if args.is_null() {
-            Cow::Owned(cap_lines(&self.args_stream, 200, 20_000))
+        let (args_text, args_more_lines) = if args.is_null() {
+            let (text, more) = cap_lines(&self.args_stream, 200, 20_000);
+            (Cow::Owned(text), more)
         } else {
-            Cow::Borrowed(derived.args_text.as_str())
+            (
+                Cow::Borrowed(derived.args_text.as_str()),
+                derived.args_more_lines,
+            )
         };
         let result_text = self
             .result
@@ -516,6 +529,7 @@ impl ToolItem {
             .or(self.partial.as_ref())
             .map(result_content_text)
             .unwrap_or_default();
+        let (capped_result, result_more_lines) = cap_lines(&result_text, 200, 20_000);
         let duration = self.duration_ms.map(format_duration);
         let images: Vec<&Value> = self
             .result
@@ -544,6 +558,7 @@ impl ToolItem {
             tool_name: &self.tool_name,
             args: uses.args.then_some(args),
             args_text,
+            args_more_lines,
             summary,
             file,
             description: tool_description(args).unwrap_or(""),
@@ -556,7 +571,8 @@ impl ToolItem {
             succeeded: self.phase == ToolPhase::Done && !self.is_error,
             partial: uses.partial.then(|| self.partial.as_ref().unwrap_or(&NULL)),
             result,
-            result_text: cap_lines(&result_text, 200, 20_000),
+            result_text: capped_result,
+            result_more_lines,
             result_file: if self.tool_name == "read" && !self.is_error {
                 file
             } else {
@@ -568,6 +584,7 @@ impl ToolItem {
             duration,
             has_diff: derived.has_diff,
             diff_text: &derived.diff_text,
+            diff_more_lines: derived.diff_more_lines,
             has_images,
         }
     }
@@ -600,9 +617,9 @@ impl Block {
 }
 
 /// At most `max_lines` lines and about `max_chars` bytes of `s`, with a
-/// note on what was left out. A first line longer than `max_chars` is cut
+/// last line on what was left out, and how many lines that is. A first line longer than `max_chars` is cut
 /// (`…`) rather than dropped.
-pub(crate) fn cap_lines(s: &str, max_lines: usize, max_chars: usize) -> String {
+pub(crate) fn cap_lines(s: &str, max_lines: usize, max_chars: usize) -> (String, usize) {
     let total = s.lines().count();
     let mut out = String::new();
     let mut shown = 0;
@@ -631,7 +648,7 @@ pub(crate) fn cap_lines(s: &str, max_lines: usize, max_chars: usize) -> String {
     if shown < total {
         out.push_str(&format!("\n… ({} more lines)", total - shown));
     }
-    out
+    (out, total - shown)
 }
 
 /// A tool call's one-line summary (see [`tool_summary`]).

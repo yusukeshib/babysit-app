@@ -158,6 +158,8 @@ pub struct WindowView {
     /// controls it had.
     keyless_sheet_shown: bool,
     title: String,
+    /// The title the system's window has.
+    title_shown: String,
     /// A sheet was asked to open (again): once the data is of this
     /// revision, its field and selects start again, even if it was open.
     sheet_opened_at: Option<u64>,
@@ -343,6 +345,7 @@ impl WindowView {
             drafts: HashMap::new(),
             keyless_sheet_shown: false,
             title: String::new(),
+            title_shown: String::new(),
             sheet_opened_at: None,
             dropped_update: false,
             font_families: None,
@@ -795,6 +798,13 @@ impl WindowView {
             hide_list: self.compact,
         };
         self.data_mut()["view"] = serde_json::to_value(view).expect("`$.view` serializes");
+        self.title =
+            script
+                .window_title(&self.data)
+                .unwrap_or_else(|| match self.current_session() {
+                    Some(s) => format!("Babysit — {} on {}", s.id, s.host),
+                    None => "Babysit".to_owned(),
+                });
     }
 
     /// The data, to change in place: the script's hold on it would make
@@ -1433,13 +1443,9 @@ impl Render for WindowView {
         self.cover_panes(cx);
         #[cfg(target_os = "ios")]
         self.hold_lists();
-        let title = match self.current_session() {
-            Some(s) => format!("Babysit — {} on {}", s.id, s.host),
-            None => "Babysit".to_owned(),
-        };
-        if title != self.title {
-            window.set_window_title(&title);
-            self.title = title;
+        if self.title != self.title_shown {
+            window.set_window_title(&self.title);
+            self.title_shown.clone_from(&self.title);
         }
         let mut env = self.env(cx);
         env.view = Some(cx.entity().downgrade());

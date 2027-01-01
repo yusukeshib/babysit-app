@@ -297,7 +297,7 @@ pub struct Engine {
     /// `restore_session` waiting for the last session's list row.
     pending_restore: Option<SessionRef>,
     /// A started action in progress (`$.deck.busy`).
-    busy: Option<String>,
+    busy: Option<data::Started>,
     /// The outcomes of the user's actions not dismissed yet, oldest first
     /// (`$.deck.notices`, at most [`actions::MAX_NOTICES`]).
     notices: std::collections::VecDeque<Notice>,
@@ -856,7 +856,7 @@ impl Engine {
     /// old the transcript or the list is reads differently (once a minute
     /// at most).
     fn tick(&mut self, now: u64) {
-        let before = self.stale_texts();
+        let before = self.ages();
         let gap = now > self.clock + stale::CLOCK_GAP;
         self.clock = now;
         let up = self.list.up;
@@ -865,7 +865,7 @@ impl Engine {
             let live = open.conn.is_live();
             open.seen.tick(now, live, gap);
         }
-        if self.has_children() || self.stale_texts() != before {
+        if self.has_children() || self.ages() != before {
             self.mark();
         }
     }

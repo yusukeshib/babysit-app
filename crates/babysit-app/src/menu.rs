@@ -12,12 +12,12 @@
 
 use std::rc::Rc;
 
-use babysit_app_core::ui::{ActionProp, MenuEntry};
-use gpui_kit::component::{Icon, IconName, Sizable as _};
+use babysit_app_core::ui::{ActionProp, MenuButtonProps, MenuEntry, Symbol};
+use gpui_kit::component::Sizable as _;
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::interpret::Env;
+use crate::interpret::{Env, symbol_icon};
 use crate::style::{Palette, ui_font};
 use crate::window::WindowView;
 
@@ -39,9 +39,46 @@ pub struct ContextMenuState {
     /// searchable). While it is not empty, only the items whose label has
     /// it (any case) show, under their group's header.
     pub filter: Option<String>,
+    /// The words and symbol of a searchable menu.
+    pub search: Search,
     /// It is about a file of the open session: it closes when another
     /// session opens.
     pub of_session: bool,
+}
+
+/// What a searchable menu says, and its field's symbol.
+#[derive(Clone)]
+pub struct Search {
+    /// In the empty search field.
+    pub placeholder: SharedString,
+    /// When no item has what was typed.
+    pub no_results: SharedString,
+    pub icon: Symbol,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            placeholder: "Type to search".into(),
+            no_results: "No Results".into(),
+            icon: Symbol::Search,
+        }
+    }
+}
+
+impl Search {
+    /// As the `menu_button` says it, what it leaves out as the default.
+    pub fn of(p: &MenuButtonProps) -> Self {
+        let plain = Self::default();
+        Self {
+            placeholder: p
+                .search_placeholder
+                .clone()
+                .map_or(plain.placeholder, Into::into),
+            no_results: p.no_results.clone().map_or(plain.no_results, Into::into),
+            icon: p.search_icon.unwrap_or(plain.icon),
+        }
+    }
 }
 
 /// What a menu item does.
@@ -66,7 +103,8 @@ pub enum Row {
         action: Option<MenuCommand>,
         /// The menu's item (the entry's action runs with it).
         item: Option<Rc<Value>>,
-        checked: bool,
+        /// The symbol of its checkmark, when it is checked.
+        checked: Option<Symbol>,
         /// The engine refuses the entry's action now (`$.actions`, see
         /// [`MenuEntry::is_disabled`]): shown dimmed, it runs nothing.
         disabled: bool,
@@ -86,6 +124,7 @@ pub fn entry_rows(entries: &[MenuEntry], item: Option<Rc<Value>>, env: &Env) -> 
         highlighted: None,
         commands: Vec::new(),
         filter: None,
+        search: Search::default(),
         of_session: false,
     }
     .all_rows(env)
@@ -97,7 +136,7 @@ impl ContextMenuState {
     pub fn rows(&self, env: &Env) -> Vec<Row> {
         let rows = self.all_rows(env);
         match self.filter.as_deref().filter(|f| !f.is_empty()) {
-            Some(f) => filtered(rows, f),
+            Some(f) => filtered(rows, f, &self.search),
             None => rows,
         }
     }
@@ -112,7 +151,8 @@ impl ContextMenuState {
                 label: label.clone(),
                 action: Some(command.clone()),
                 item: None,
-                checked: matches!(command, MenuCommand::Select { current: true, .. }),
+                checked: matches!(command, MenuCommand::Select { current: true, .. })
+                    .then_some(Symbol::Check),
                 disabled: false,
             })
             .collect();
@@ -149,7 +189,8 @@ impl ContextMenuState {
                     label: l.to_owned(),
                     action: e.action.clone().map(MenuCommand::Action),
                     item: self.item.clone(),
-                    checked: e.checked == Some(true),
+                    checked: (e.checked == Some(true))
+                        .then(|| e.check_icon.unwrap_or(Symbol::Check)),
                     disabled: e.is_disabled(env.scope()),
                 });
             }
@@ -160,7 +201,7 @@ impl ContextMenuState {
 
 /// The items of `rows` whose label has `filter` (any case), each under the
 /// header it was under; separators go.
-fn filtered(rows: Vec<Row>, filter: &str) -> Vec<Row> {
+fn filtered(rows: Vec<Row>, filter: &str, search: &Search) -> Vec<Row> {
     let filter = filter.to_lowercase();
     let mut out = Vec::new();
     let mut header = None;
@@ -176,10 +217,10 @@ fn filtered(rows: Vec<Row>, filter: &str) -> Vec<Row> {
     }
     if out.is_empty() {
         out.push(Row::Item {
-            label: "No Results".into(),
+            label: search.no_results.to_string(),
             action: None,
             item: None,
-            checked: false,
+            checked: None,
             disabled: false,
         });
     }
@@ -356,9 +397,9 @@ pub fn render(
     };
     let filter_row = state.filter.as_ref().map(|f| {
         let (text, color) = if f.is_empty() {
-            ("Type to search".to_owned(), p.tertiary)
+            (state.search.placeholder.clone(), p.tertiary)
         } else {
-            (f.clone(), p.label)
+            (f.clone().into(), p.label)
         };
         div()
             .h(px(m.item_height))
@@ -369,7 +410,7 @@ pub fn render(
             .gap(px(m.check_gap))
             .text_color(color)
             .child(
-                Icon::new(IconName::Search)
+                symbol_icon(state.search.icon)
                     .with_size(px(m.check))
                     .text_color(p.secondary),
             )
@@ -445,9 +486,9 @@ pub fn render(
                 // in front of every item, as the system's menus do.
                 if has_checks {
                     let mark = div().w(px(m.check)).flex_none().flex().items_center();
-                    d = d.child(if checked {
+                    d = d.child(if let Some(symbol) = checked {
                         mark.child(
-                            Icon::new(IconName::Check)
+                            symbol_icon(symbol)
                                 .with_size(px(m.check))
                                 .text_color(p.label),
                         )
@@ -551,7 +592,7 @@ fn menu_text(m: &Metrics) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActionProp, MenuCommand, Row, filtered, step};
+    use super::{ActionProp, MenuCommand, Row, Search, filtered, step};
 
     fn labels(rows: &[Row]) -> Vec<String> {
         rows.iter()
@@ -576,15 +617,19 @@ mod tests {
             Row::Header("openai".into()),
             item("GPT"),
         ];
+        let said = Search {
+            no_results: "Nichts".into(),
+            ..Search::default()
+        };
         assert_eq!(
-            labels(&filtered(rows.clone(), "haiku")),
+            labels(&filtered(rows.clone(), "haiku", &said)),
             ["# anthropic", "Claude Haiku"]
         );
         assert_eq!(
-            labels(&filtered(rows.clone(), "p")),
+            labels(&filtered(rows.clone(), "p", &said)),
             ["# anthropic", "Claude Opus", "# openai", "GPT"]
         );
-        assert_eq!(labels(&filtered(rows, "zz")), ["(No Results)"]);
+        assert_eq!(labels(&filtered(rows, "zz", &said)), ["(Nichts)"]);
     }
 
     fn item(l: &str) -> Row {
@@ -592,7 +637,7 @@ mod tests {
             label: l.into(),
             action: Some(MenuCommand::Action(ActionProp::parse("x".into()))),
             item: None,
-            checked: false,
+            checked: None,
             disabled: false,
         }
     }
