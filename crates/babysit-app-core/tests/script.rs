@@ -1080,6 +1080,22 @@ fn judging_follows_changes() {
 /// `$.all_sessions` is only there for a plugin that may read it, and a
 /// watch waits for it.
 #[test]
+fn a_plugin_keeps_the_ended_sessions() {
+    let data = Rc::new(json!({}));
+    assert!(!Script::builtin().needs_ended_sessions(&data));
+    let keeps = |needs: &str| {
+        let s = plugin(&format!(
+            r#"local on = ui.state("on", true)
+            ui.keep_ended(function(ctx) {needs} end)"#
+        ));
+        (s.needs_ended_sessions(&data), s.problems().len())
+    };
+    assert_eq!(keeps("return on.get()"), (true, 0));
+    assert_eq!(keeps("return not on.get()"), (false, 0));
+    assert_eq!(keeps("error('no')"), (false, 1));
+}
+
+#[test]
 fn a_plugin_says_whether_it_needs_every_session() {
     let needs = |text: &str| plugin(text).needs_all_sessions();
     assert!(!Script::builtin().needs_all_sessions());

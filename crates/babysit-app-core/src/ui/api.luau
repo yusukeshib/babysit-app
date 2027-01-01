@@ -112,6 +112,7 @@ export type Ui = {
     run: (app: App, event: { name: string, session: any }) -> ()
   ) -> (),
   every: (seconds: number, run: (app: App) -> ()) -> (),
+  keep_ended: (needs: (ctx: Ctx) -> boolean) -> (),
   state: <T>(name: string, first: T) -> Cell<T>,
   saved: <T>(name: string, first: T) -> Cell<T>,
   limits: (limits: { draw: number?, load: number?, memory: number? }) -> (),

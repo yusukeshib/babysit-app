@@ -32,6 +32,11 @@ pub struct DataUses {
     pub outbox: bool,
     /// `$.all_sessions`: every session babysit lists (null without it).
     pub all_sessions: bool,
+    /// The sessions that ended lately are needed in it, whatever the filter
+    /// shows. Not a field: a client has to say so, as they are read from
+    /// every host.
+    #[serde(default)]
+    pub ended_sessions: bool,
 }
 
 impl Default for DataUses {
@@ -52,6 +57,7 @@ impl DataUses {
         session_raw: true,
         outbox: true,
         all_sessions: true,
+        ended_sessions: false,
     };
     /// No optional field.
     pub const NONE: DataUses = DataUses {
@@ -63,5 +69,6 @@ impl DataUses {
         session_raw: false,
         outbox: false,
         all_sessions: false,
+        ended_sessions: false,
     };
 }

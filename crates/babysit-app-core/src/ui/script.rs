@@ -1138,6 +1138,17 @@ impl Script {
             || self.judges()
     }
 
+    /// Whether a plugin needs the sessions that ended lately in
+    /// `$.all_sessions` now (`ui.keep_ended`), whatever the filter shows.
+    pub fn needs_ended_sessions(&self, data: &Rc<Value>) -> bool {
+        self.data.set(data);
+        self.watch.allow(self.watch.budget.get());
+        self.registry
+            .get::<Function>("keeps_ended")
+            .and_then(|f| f.call::<bool>(&self.ctx))
+            .unwrap_or(false)
+    }
+
     /// Whether a plugin says which sessions the list shows, and how.
     pub fn judges(&self) -> bool {
         // The time of what ran last may be over.

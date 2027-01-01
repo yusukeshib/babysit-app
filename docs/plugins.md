@@ -314,6 +314,15 @@ ui.every(60, function(app) ... end)
 - Events: `run_started`, `run_finished`, `needs_attention`, `session_ended`
   (of any session) and `session_opened`.
 - `ui.every` runs at least 0.1 s apart.
+- `all_sessions` has a session that ended for about a minute, and longer
+  while something needs it: it is open, in a section, or shown by the Filter
+  or by your `SessionFilter`. A plugin that shows ended sessions itself says
+  when with `ui.keep_ended`; those of the last six hours are then read and
+  kept:
+
+  ```lua
+  ui.keep_ended(function(ctx) return with_ended.get() end)
+  ```
 
 ## Pages
 

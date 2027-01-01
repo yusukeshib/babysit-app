@@ -24,6 +24,7 @@ return function(host)
   -- { plugin, light, dark }, in order.
   local themes = {}
   local timers = {}
+  local ended = {}
   -- What the plugin being loaded registered. Applied when it loaded.
   local pending = nil
 
@@ -195,6 +196,19 @@ return function(host)
 
   registry.watches = watches
   registry.timers = timers
+
+  -- Whether a plugin needs the sessions that ended lately.
+  function registry.keeps_ended(ctx): boolean
+    for _, entry in ended do
+      local ok, needs = pcall(entry.run, ctx)
+      if not ok then
+        host.failed(entry.plugin, "keep_ended", tostring(needs))
+      elseif needs then
+        return true
+      end
+    end
+    return false
+  end
 
   local shown_view = host.cell("babysit/ui", "view", nil, false)
   local shown_image = host.cell("babysit/ui", "image", nil, false)
@@ -445,6 +459,15 @@ return function(host)
       end)
     end
 
+    -- While `needs(ctx)` is true, `all_sessions` has the sessions that
+    -- ended lately also when the filter does not show them.
+    function ui.keep_ended(needs)
+      check(needs, "function", "ui.keep_ended")
+      register(function()
+        table.insert(ended, { plugin = plugin, run = needs })
+      end)
+    end
+
     -- A value of the plugin that components read with `get()` and handlers
     -- change with `set(v)`.
     function ui.state(name: string, first)
@@ -558,7 +581,7 @@ return function(host)
         end
       end
     end
-    for _, list in { watches, timers, themes } do
+    for _, list in { watches, timers, ended, themes } do
       for i = #list, 1, -1 do
         if list[i].plugin == plugin then
           table.remove(list, i)
