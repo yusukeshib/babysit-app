@@ -3229,15 +3229,23 @@ fn escape_goes_to_the_menu_then_the_layer_then_the_sheet(cx: &mut TestAppContext
         let v = window.viewport_size();
         point(v.width / 2., v.height / 2.)
     });
-    cx.simulate_mouse_down(center, gpui_kit::MouseButton::Right, Modifiers::default());
-    cx.simulate_mouse_up(center, gpui_kit::MouseButton::Right, Modifiers::default());
+    if cfg!(target_os = "macos") {
+        cx.simulate_mouse_down(center, gpui_kit::MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(center, gpui_kit::MouseButton::Right, Modifiers::default());
+    } else {
+        // Only the Mac has the image's own.
+        let picture = Picture::new("image/png", None, std::sync::Arc::new(()));
+        view.update(cx, |v, cx| {
+            v.open_download_menu(center, super::Download::Image(picture), cx)
+        });
+    }
     redraw(cx, &view);
     let state = |cx: &mut VisualTestContext| {
         redraw(cx, &view);
         let low = drawn(cx, "low-done").is_some();
         view.read_with(cx, |v, _| (v.context_menu.is_some(), v.layer_shown(), low))
     };
-    assert_eq!(state(cx), (true, true, true), "Download is in its menu");
+    assert_eq!(state(cx), (true, true, true), "the menu is open");
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (false, true, true));
     cx.simulate_keystrokes("escape");
