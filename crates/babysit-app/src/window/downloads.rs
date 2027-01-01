@@ -20,9 +20,9 @@ use babysit_app_core::download;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::ViewNotice;
 use gpui_kit::*;
+use serde_json::json;
 
 use super::WindowView;
-use crate::menu::MenuCommand;
 
 /// How far the pointer moves with the button down before a press on a
 /// downloadable item drags it.
@@ -59,6 +59,11 @@ impl Download {
             Download::File { path, .. } => download::file_name(path),
         }
     }
+}
+
+/// What components know an image by.
+fn image_name(image: &Image) -> String {
+    format!("{:016x}", image.id)
 }
 
 fn extension(format: ImageFormat) -> &'static str {
@@ -224,9 +229,31 @@ impl WindowView {
         })
     }
 
-    /// Opens the context menu of a downloadable item at `at`.
+    /// Opens the context menu of a downloadable item at `at`: what the
+    /// component `DownloadMenu` gives for it.
     pub fn open_download_menu(&mut self, at: Point<Pixels>, d: Download, cx: &mut Context<Self>) {
-        self.open_command_menu(at, vec![("Download".into(), MenuCommand::Download(d))], cx);
+        let about = match &d {
+            Download::File { path, .. } => json!({ "file": path }),
+            Download::Image(image) => json!({ "image": image_name(image) }),
+        };
+        let of_session = matches!(d, Download::File { .. });
+        if let Download::Image(image) = d {
+            self.menu_image = Some(image);
+        }
+        let entries = self.component_menu("DownloadMenu", &about);
+        if entries.is_empty() {
+            return;
+        }
+        self.open_menu_at(at, gpui::Anchor::TopLeft, entries, None, cx);
+        if let Some(m) = &mut self.context_menu {
+            m.of_session = of_session;
+        }
+    }
+
+    /// The image `DownloadMenu` was given last, when it is `name`.
+    pub(super) fn menu_image(&self, name: &str) -> Option<Download> {
+        let image = self.menu_image.as_ref()?;
+        (image_name(image) == name).then(|| Download::Image(image.clone()))
     }
 
     /// Saves `d` to ~/Downloads (as `name 2.ext` when `name.ext` is

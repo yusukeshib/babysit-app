@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use babysit_app_core::ui::{MenuEntry, script};
 use gpui_kit::*;
 use serde_json::Value;
 
@@ -73,7 +74,7 @@ impl WindowView {
     pub fn open_context_menu(
         &mut self,
         at: Point<Pixels>,
-        entries: Vec<babysit_app_core::ui::MenuEntry>,
+        entries: Vec<MenuEntry>,
         item: Option<Rc<Value>>,
         cx: &mut Context<Self>,
     ) {
@@ -155,7 +156,7 @@ impl WindowView {
         &mut self,
         at: Point<Pixels>,
         corner: gpui::Anchor,
-        entries: Vec<babysit_app_core::ui::MenuEntry>,
+        entries: Vec<MenuEntry>,
         item: Option<Rc<Value>>,
         cx: &mut Context<Self>,
     ) {
@@ -167,6 +168,7 @@ impl WindowView {
             highlighted: None,
             commands: Vec::new(),
             filter: None,
+            of_session: false,
         });
         cx.notify();
     }
@@ -241,8 +243,15 @@ impl WindowView {
         }
     }
 
-    /// Opens the app's own menu at `at`: `commands` alone.
-    pub fn open_command_menu(
+    /// The entries shown of the menu that `component` gives for `about`.
+    pub(super) fn component_menu(&self, component: &str, about: &Value) -> Vec<MenuEntry> {
+        let mut entries = script::current().menu(component, about, &self.data);
+        entries.retain(|e| e.visible != Some(false));
+        entries
+    }
+
+    /// Opens a menu of `commands` alone at `at`.
+    fn open_command_menu(
         &mut self,
         at: Point<Pixels>,
         commands: Vec<(String, MenuCommand)>,
@@ -256,6 +265,7 @@ impl WindowView {
             highlighted: None,
             commands,
             filter: None,
+            of_session: false,
         });
         cx.notify();
     }
@@ -271,7 +281,6 @@ impl WindowView {
     ) {
         match command {
             MenuCommand::Action(a) => self.run_action(a, None, item, window, cx),
-            MenuCommand::Download(d) => self.download(d.clone(), cx),
             MenuCommand::Select { id, value, .. } => {
                 if let Some(state) = self.selects.get(id).cloned() {
                     state.update(cx, |s, cx| s.set_selected_value(value, window, cx));
@@ -279,8 +288,6 @@ impl WindowView {
                     cx.notify();
                 }
             }
-            #[cfg(target_os = "ios")]
-            MenuCommand::Attach { input, from } => self.attach_from(input, *from, window, cx),
         }
     }
 

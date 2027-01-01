@@ -215,6 +215,8 @@ pub struct WindowView {
     preview: Option<Preview>,
     /// A row's context menu, while it is open.
     context_menu: Option<ContextMenuState>,
+    /// The image the component `DownloadMenu` was given last.
+    menu_image: Option<std::sync::Arc<Image>>,
     /// The text ⌃K, ⌃U and ⌃W cut last, for ⌃Y.
     kill_buffer: String,
     /// Textareas whose prompt (`send_prompt`) the engine has not answered
@@ -359,6 +361,7 @@ impl WindowView {
             test_platform: None,
             preview: None,
             context_menu: None,
+            menu_image: None,
             kill_buffer: String::new(),
             prompts_in_flight: HashSet::new(),
             window_state: None,

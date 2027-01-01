@@ -321,8 +321,8 @@ Forward (see iOS below).
   fading as it goes: released far enough up or down, or thrown, the
   preview closes, else the image springs back. A double tap toggles
   2.5x at that point. Esc or the close button always closes it. On the Mac an image, and a file path a tool
-  names, has Download in its context menu (to ~/Downloads, as Safari
-  saves) and can be dragged out of the window to the Finder, where the
+  names, has Download in its context menu (the component `DownloadMenu`;
+  to ~/Downloads, as Safari saves) and can be dragged out of the window to the Finder, where the
   file is downloaded from the session's host once it is dropped. A file
   path is underlined under the pointer (with the pointing hand), and a
   click downloads it and opens it with its default app when it is a
@@ -667,7 +667,7 @@ the same on both. The UI names the differing ones by role
   tapped, not when a session opens.
 - **Attaching**: the paperclip button before the field opens the app's
   menu (as an iOS pull-down menu, from where it was tapped) with two
-  choices. "Photo Library" opens PhotosUI's picker (images and videos,
+  choices (the component `AttachMenu`). "Photo Library" opens PhotosUI's picker (images and videos,
   several at once; no permission prompt, since the picker runs outside
   the app): an image goes as JPEG (the system converts HEIC), a video as
   its movie file, unconverted, each copied into the app's temporary

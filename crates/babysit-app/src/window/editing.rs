@@ -5,11 +5,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use babysit_app_core::transport::SessionRef;
+use babysit_app_core::ui::action::AttachSource;
 use babysit_app_core::ui::data::ViewNotice;
 use babysit_app_core::ui::path::Scope;
 use babysit_app_core::upload;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
+use serde_json::json;
 
 use super::WindowView;
 use super::keys::{KillToEndOfLine, KillToStartOfLine, KillWordBackward, Yank};
@@ -135,73 +137,71 @@ impl WindowView {
         }
     }
 
-    /// Asks for files to attach with a file picker (`attach_files`) and
-    /// puts the files chosen into the textarea `input` as
-    /// [`Self::drop_paths`] puts dropped ones. On iOS a menu asks where
-    /// from first, "Photo Library" or "Files" ([`Self::attach_from`]);
-    /// elsewhere GPUI's prompt opens (an Open panel on the Mac). Nothing
+    /// Asks for files to attach (`attach_files`) and puts the files chosen
+    /// into the textarea `input` as [`Self::drop_paths`] puts dropped ones.
+    /// Without `from`, the menu the component `AttachMenu` gives asks where
+    /// from first; a picker opens at once when it gives none. Nothing
     /// happens while the textarea is hidden or disabled, when the picker
     /// opens or when it answers.
     pub(super) fn attach_files(
         &mut self,
         input: &str,
+        from: Option<AttachSource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.droppable_input(input, cx).is_none() {
             return;
         }
-        let input = input.to_owned();
-        #[cfg(target_os = "ios")]
-        {
-            use crate::menu::{AttachFrom, MenuCommand};
-            // The app's menu, as an iOS pull-down menu from the button
-            // just tapped (where the touch was).
-            let at = window.mouse_position();
-            let (at, corner) = crate::interpret::menu_placement(
-                Bounds::new(at, Size::default()),
-                window.viewport_size(),
-                false,
-                true,
-            );
-            let command = |from| MenuCommand::Attach {
-                input: input.clone(),
-                from,
-            };
-            let commands = vec![
-                ("Photo Library".to_owned(), command(AttachFrom::Photos)),
-                ("Files".to_owned(), command(AttachFrom::Files)),
-            ];
-            self.open_command_menu(at, commands, cx);
-            if let Some(m) = &mut self.context_menu {
-                m.corner = corner;
+        if from.is_none() {
+            let entries = self.component_menu("AttachMenu", &json!({ "input": input }));
+            if !entries.is_empty() {
+                // As a pull-down menu from the button just pressed (where
+                // the pointer or the touch was).
+                let (at, corner) = crate::interpret::menu_placement(
+                    Bounds::new(window.mouse_position(), Size::default()),
+                    window.viewport_size(),
+                    false,
+                    self.env(cx).touch,
+                );
+                return self.open_menu_at(at, corner, entries, None, cx);
             }
         }
-        #[cfg(not(target_os = "ios"))]
-        {
-            let chosen = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: true,
-                prompt: None,
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let paths = match chosen.await {
-                    Ok(Ok(Some(paths))) => paths,
-                    // Cancelled, or the prompt went away.
-                    Ok(Ok(None)) | Err(_) => return,
-                    Ok(Err(e)) => {
-                        let _ = this.update(cx, |v, cx| {
-                            v.set_local_notice(format!("attach_files: {e:#}"), cx)
-                        });
-                        return;
-                    }
-                };
-                let _ =
-                    this.update_in(cx, |v, window, cx| v.drop_paths(&input, &paths, window, cx));
-            })
-            .detach();
-        }
+        self.attach_from(input, from.unwrap_or(AttachSource::Files), window, cx);
+    }
+
+    /// Attaches files chosen in GPUI's prompt (an Open panel on the Mac),
+    /// whatever `from` says: there is no picker of photos here.
+    #[cfg(not(target_os = "ios"))]
+    fn attach_from(
+        &mut self,
+        input: &str,
+        _from: AttachSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = input.to_owned();
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = match chosen.await {
+                Ok(Ok(Some(paths))) => paths,
+                // Cancelled, or the prompt went away.
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |v, cx| {
+                        v.set_local_notice(format!("attach_files: {e:#}"), cx)
+                    });
+                    return;
+                }
+            };
+            let _ = this.update_in(cx, |v, window, cx| v.drop_paths(&input, &paths, window, cx));
+        })
+        .detach();
     }
 
     /// Attaches files chosen `from` the photo library or the Files app
@@ -211,23 +211,18 @@ impl WindowView {
     /// document picker's ([`crate::ios_files`]) and the photo picker's
     /// ([`crate::ios_photos`]). A photo or video that could not be copied
     /// gives an error notice; the others still go in. Nothing happens
-    /// while the textarea is hidden or disabled, when the picker opens or
     /// when it is cancelled.
     #[cfg(target_os = "ios")]
-    pub(super) fn attach_from(
+    fn attach_from(
         &mut self,
         input: &str,
-        from: crate::menu::AttachFrom,
+        from: AttachSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::menu::AttachFrom;
-        if self.droppable_input(input, cx).is_none() {
-            return;
-        }
         let input = input.to_owned();
         match from {
-            AttachFrom::Files => {
+            AttachSource::Files => {
                 let Some(chosen) = crate::ios_files::pick(window) else {
                     return self.set_local_notice("attach_files: the file picker cannot open", cx);
                 };
@@ -243,7 +238,7 @@ impl WindowView {
                 })
                 .detach();
             }
-            AttachFrom::Photos => {
+            AttachSource::Photos => {
                 let Some(chosen) = crate::ios_photos::pick(window) else {
                     return self.set_local_notice("attach_files: the photo picker cannot open", cx);
                 };

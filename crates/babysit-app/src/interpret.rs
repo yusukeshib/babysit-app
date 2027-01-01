@@ -25,7 +25,7 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::style::{
     Palette, RADIUS, ROW_HEIGHT, TITLEBAR_HEIGHT, control_text_size, mono_font, text_metrics,
@@ -384,6 +384,7 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::CheckCircle => Icon::default().data(CHECK_CIRCLE_SVG),
         Symbol::DownloadCircle => Icon::default().data(DOWNLOAD_CIRCLE_SVG),
         Symbol::ArrowUp => Icon::new(IconName::ArrowUp),
+        Symbol::ArrowDown => Icon::new(IconName::ArrowDown),
         Symbol::Sidebar => Icon::new(IconName::PanelLeft),
         Symbol::List => Icon::default().data(LIST_SVG),
         Symbol::Settings => Icon::default().data(SETTINGS_SVG),
@@ -910,8 +911,8 @@ fn file_text(
 /// may have changed since it was drawn).
 pub type DownloadOf = Rc<dyn Fn(&WindowView) -> Option<Download>>;
 
-/// Makes `d` downloadable on the Mac: its context menu has Download (to
-/// ~/Downloads), and a press dragged out of the window drops the file
+/// Makes `d` downloadable on the Mac: its context menu is the component
+/// `DownloadMenu`'s, and a press dragged out of the window drops the file
 /// where it lands. Other clicks still reach `d` and what is under it.
 pub fn downloadable(
     d: Stateful<Div>,
@@ -1627,6 +1628,48 @@ fn round_button(
     keep_mouse_down(d)
 }
 
+/// A round button that floats over content
+/// ([`ButtonVariant::Floating`]): 32 pt, 40 on a touch screen. Not a Tab
+/// stop, unlike the other buttons.
+fn floating_button(
+    id: SharedString,
+    icon: Option<Symbol>,
+    tooltip: Option<String>,
+    disabled: bool,
+    on_click: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    touch: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = Palette::global(cx);
+    let size = if touch { 40. } else { 32. };
+    let mut d = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(p.window)
+        .border_1()
+        .border_color(p.separator)
+        .shadow_md()
+        .children(icon.map(|s| icon_el(s, p.secondary, size * 0.45)));
+    if disabled {
+        d = d.opacity(0.4);
+    } else if let Some(h) = on_click {
+        d = d.cursor_pointer().on_click(move |e, window, cx| {
+            cx.stop_propagation();
+            h(e, window, cx);
+        });
+    }
+    // No hover on a touch screen: a tap would leave the tooltip up.
+    if let Some(t) = tooltip.filter(|_| !touch) {
+        d = d.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx));
+    }
+    keep_mouse_down(d)
+}
+
 /// A macOS push / borderless button.
 #[allow(clippy::too_many_arguments)]
 fn button(
@@ -1649,6 +1692,9 @@ fn button(
         ButtonVariant::Tinted => (p.accent, None, None),
         ButtonVariant::Plain => (p.label, None, None),
         ButtonVariant::Round => (p.on_accent, Some(p.accent), None),
+        ButtonVariant::Floating => {
+            return floating_button(id, icon, tooltip, disabled, on_click, touch, cx);
+        }
     };
     let icon_only = label.is_none();
     if variant == ButtonVariant::Round {
@@ -3093,7 +3139,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             let bar = gpui_kit::component::scroll::Scrollbar::vertical(&state);
             let jump = p
                 .follow_tail
-                .then(|| jump_to_end(&list_id, &state, env.touch, cx))
+                .then(|| jump_to_end(&list_id, &state, env, cx))
                 .flatten();
             let reach_start = p.on_reach_start.is_some();
             let l = list(state, move |ix, window, cx| {
@@ -3259,51 +3305,19 @@ fn scripted(component: &str, env: &Env) -> Option<Rc<Node>> {
     )
 }
 
-/// The button over a `follow_tail` list that scrolls it to its end and
-/// has it follow its tail again, shown while it is scrolled away from the
-/// end (a long session opened again, read from far back). `None` while the
-/// list is at its end. A scroll redraws the view, so it comes and goes
-/// with the scroll position.
-fn jump_to_end(list_id: &str, state: &ListState, touch: bool, cx: &App) -> Option<AnyElement> {
+/// What the component `JumpToEnd` draws over the `follow_tail` list
+/// `list_id`, told whether the list is at its end. A scroll redraws the
+/// view, so this follows the scroll position.
+fn jump_to_end(list_id: &str, state: &ListState, env: &Env, cx: &App) -> Option<AnyElement> {
     // Back at the end, the list follows again only at its next layout:
     // the position says so before then (`None` while items above are not
     // measured yet, as when scrolled far back).
-    if state.is_following_tail() || state.is_scrolled_to_end() == Some(true) {
-        return None;
-    }
-    let pal = Palette::global(cx);
-    let size = if touch { 40. } else { 32. };
-    let target = state.clone();
-    Some(
-        div()
-            .id(SharedString::from(format!("{list_id}-jump-to-end")))
-            .absolute()
-            .bottom(px(16.))
-            .right(px(16.))
-            .size(px(size))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(pal.window)
-            .border_1()
-            .border_color(pal.separator)
-            .shadow_md()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                target.set_follow_mode(FollowMode::Tail);
-                window.refresh();
-            })
-            .child(
-                Icon::new(IconName::ArrowDown)
-                    .with_size(px(size * 0.45))
-                    .text_color(pal.secondary),
-            )
-            .test_support()
-            .into_any_element(),
-    )
+    let at_end = state.is_following_tail() || state.is_scrolled_to_end() == Some(true);
+    let mut env = env.clone();
+    env.prefix = env.element_id(&format!("{list_id}-"));
+    env.item = Some(Rc::new(json!({ "list": list_id, "at_end": at_end })));
+    let node = scripted("JumpToEnd", &env)?;
+    node.visible.then(|| render_node(&node, &env, cx))
 }
 
 fn unsupported(type_name: &str, reason: &str, cx: &App) -> AnyElement {

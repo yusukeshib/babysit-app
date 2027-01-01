@@ -543,6 +543,12 @@ fn tree(nodes: &[Rec], kids: &HashMap<Option<usize>, Vec<usize>>, i: usize) -> V
     if n.kind == "virtual_list" {
         // The rows drawn on screen, once each (the last laid out), in order.
         let mut rows: std::collections::BTreeMap<usize, usize> = Default::default();
+        // What is drawn over them (`JumpToEnd`) comes last.
+        let over: Vec<usize> = children
+            .iter()
+            .copied()
+            .filter(|&c| nodes[c].index.is_none())
+            .collect();
         for c in children {
             let row = &nodes[c];
             let on_screen = row
@@ -562,7 +568,7 @@ fn tree(nodes: &[Rec], kids: &HashMap<Option<usize>, Vec<usize>>, i: usize) -> V
                 "count": n.props.get("count"),
             }),
         );
-        children = rows.into_values().collect();
+        children = rows.into_values().chain(over).collect();
     }
     if !children.is_empty() {
         out.insert(
@@ -593,19 +599,8 @@ fn rows_actions(rec: &Recorder, on: &str, rows: &[Row], env: &Env) -> Vec<Value>
                 env.item = item.clone();
                 rec.action(on, prop, &env, None)
             }
-            Some(MenuCommand::Download(_)) => {
-                json!({"on": on, "kind": "local", "action": {"name": "download"}})
-            }
             Some(MenuCommand::Select { id, value, .. }) => {
                 json!({"on": on, "kind": "local", "action": {"name": "select", "id": id, "value": value}})
-            }
-            #[cfg(target_os = "ios")]
-            Some(MenuCommand::Attach { input, from }) => {
-                let from = match from {
-                    menu::AttachFrom::Photos => "photos",
-                    menu::AttachFrom::Files => "files",
-                };
-                json!({"on": on, "kind": "local", "action": {"name": "attach", "input": input, "from": from}})
             }
             None => json!({"on": on, "kind": "none"}),
         };
@@ -623,7 +618,16 @@ fn local_json(local: &LocalAction) -> Value {
     match local {
         LocalAction::SendPrompt { input } => json!({"name": "send_prompt", "input": input}),
         LocalAction::DismissToast { key } => json!({"name": "dismiss_toast", "key": key}),
-        LocalAction::AttachFiles { input } => json!({"name": "attach_files", "input": input}),
+        LocalAction::AttachFiles { input, from } => {
+            let mut out = json!({"name": "attach_files", "input": input});
+            if let Some(from) = from {
+                out["from"] = json!(from);
+            }
+            out
+        }
+        LocalAction::DownloadFile { path } => json!({"name": "download", "file": path}),
+        LocalAction::DownloadImage { image } => json!({"name": "download", "image": image}),
+        LocalAction::ScrollToEnd { list } => json!({"name": "scroll_to_end", "list": list}),
         LocalAction::ShowList => json!({"name": "show_list"}),
         LocalAction::HideList => json!({"name": "hide_list"}),
     }

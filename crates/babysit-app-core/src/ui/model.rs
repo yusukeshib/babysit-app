@@ -278,6 +278,8 @@ pub enum Symbol {
     DownloadCircle,
     /// An upward arrow (send).
     ArrowUp,
+    /// A downward arrow (to the end).
+    ArrowDown,
     /// A window with a sidebar (kept for plugins that use it; the
     /// built-in session list buttons use `list`).
     Sidebar,
@@ -790,7 +792,8 @@ pub struct VirtualListProps {
     /// element's `kind` draws it; an unknown kind shows as raw JSON.
     #[serde(default)]
     pub items: String,
-    /// Keep the view scrolled to the end while new items arrive.
+    /// Keep the view scrolled to the end while new items arrive. The
+    /// component `JumpToEnd` is drawn over such a list.
     #[serde(default = "yes")]
     pub follow_tail: bool,
     /// Space between items.
@@ -901,6 +904,9 @@ pub enum ButtonVariant {
     /// A round button filled with the accent color holding a symbol: the
     /// send button of an iOS composer.
     Round,
+    /// A round button in the window's color with a hairline border and a
+    /// shadow, holding a symbol: it floats over content (to a list's end).
+    Floating,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

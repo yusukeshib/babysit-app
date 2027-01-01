@@ -36,6 +36,16 @@ impl Text {
     }
 }
 
+/// Where `attach_files` takes files from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachSource {
+    /// The photo library (iOS; elsewhere the file picker).
+    Photos,
+    /// The file picker.
+    Files,
+}
+
 /// The text a font setting is for (`set_font`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -528,10 +538,33 @@ pub enum ActionSpec {
     /// (the Files app's on iOS, an Open panel on the Mac) whose files go
     /// into the textarea `value` as files dropped on a `drop_files`
     /// container do (uploaded first to a session on another host). Nothing
-    /// goes in while that textarea is hidden or disabled.
+    /// goes in while that textarea is hidden or disabled. Without `from`,
+    /// the menu of the component `AttachMenu` asks first, when it has
+    /// entries.
     AttachFiles {
         /// Id of the textarea of `layout` the files go into.
         value: String,
+        /// Opens the picker of this source at once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<AttachSource>,
+    },
+    /// Save a file or an image to ~/Downloads, as `name 2.ext` when
+    /// `name.ext` is there; a toast says how it went. Only on the Mac.
+    /// Takes one of `file` and `image`.
+    Download {
+        /// The path of a file on the open session's host (relative: in the
+        /// session's working directory).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<Text>,
+        /// The `image` the component `DownloadMenu` was given last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<Text>,
+    },
+    /// Scroll a `virtual_list` to its end; one with `follow_tail` stays
+    /// there again as items arrive.
+    ScrollToEnd {
+        /// The list's id.
+        list: String,
     },
     /// Load the output before what the open transcript shows
     /// (its `earlier` row), e.g. as the transcript list's
@@ -947,6 +980,8 @@ impl ActionSpec {
             ActionSpec::DismissToast { .. } => "dismiss_toast",
             ActionSpec::CopyText { .. } => "copy_text",
             ActionSpec::AttachFiles { .. } => "attach_files",
+            ActionSpec::Download { .. } => "download",
+            ActionSpec::ScrollToEnd { .. } => "scroll_to_end",
             ActionSpec::LoadEarlier { .. } => "load_earlier",
         }
     }
@@ -1041,6 +1076,11 @@ impl ActionSpec {
             );
         }
         match self {
+            ActionSpec::Download { file, image } if file.is_some() == image.is_some() => problem(
+                None,
+                "download takes exactly one of `file` or `image`".into(),
+                r#""file": "..." or "image": "...""#,
+            ),
             ActionSpec::AnswerDialog {
                 value,
                 confirmed,
@@ -1130,8 +1170,17 @@ pub enum LocalAction {
     /// Close the toast with this key (`$.view.toasts`).
     DismissToast { key: String },
     /// Choose files with a file picker and put them into the textarea
-    /// `input` as dropped files.
-    AttachFiles { input: String },
+    /// `input` as dropped files. Without `from`, `AttachMenu` asks first.
+    AttachFiles {
+        input: String,
+        from: Option<AttachSource>,
+    },
+    /// Save the file at this path on the open session's host.
+    DownloadFile { path: String },
+    /// Save the image with this id (see `DownloadMenu`).
+    DownloadImage { image: String },
+    /// Scroll the virtual list with this id to its end.
+    ScrollToEnd { list: String },
     /// Open the session list drawer (compact windows).
     ShowList,
     /// Close the session list drawer.
@@ -1155,9 +1204,12 @@ impl ActionSpec {
             A::OpenAdjacentSession { .. } => K::OpenAdjacentSession,
             A::GoBack {} => K::GoBack,
             A::GoForward {} => K::GoForward,
-            A::ShowList {} | A::HideList {} | A::DismissToast { .. } | A::AttachFiles { .. } => {
-                return None;
-            }
+            A::ShowList {}
+            | A::HideList {}
+            | A::DismissToast { .. }
+            | A::AttachFiles { .. }
+            | A::Download { .. }
+            | A::ScrollToEnd { .. } => return None,
             A::Reconnect {} => K::Reconnect,
             A::NewSession { .. } => K::NewSession,
             A::BeginNewSession { .. } => K::BeginNewSession,
@@ -1579,9 +1631,16 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
         ActionSpec::CopyText { text } => Engine(Action::CopyText {
             text: text.text().ok_or("copy_text: `text` is empty")?,
         }),
-        ActionSpec::AttachFiles { value } => Local(LocalAction::AttachFiles {
+        ActionSpec::AttachFiles { value, from } => Local(LocalAction::AttachFiles {
             input: value.clone(),
+            from: *from,
         }),
+        ActionSpec::Download { file, image } => match (text(file), text(image)) {
+            (Some(path), None) => Local(LocalAction::DownloadFile { path }),
+            (None, Some(image)) => Local(LocalAction::DownloadImage { image }),
+            _ => return Err("download: needs one of `file` and `image`".into()),
+        },
+        ActionSpec::ScrollToEnd { list } => Local(LocalAction::ScrollToEnd { list: list.clone() }),
         ActionSpec::DismissToast { .. } => Local(LocalAction::DismissToast {
             key: from_item("no `key` (needs one or a toast item)")?,
         }),
@@ -1790,6 +1849,8 @@ mod tests {
                 "dismiss_toast",
                 "copy_text",
                 "attach_files",
+                "download",
+                "scroll_to_end",
                 "load_earlier",
             ]
         );
@@ -1861,7 +1922,28 @@ mod tests {
         );
         assert_eq!(
             args("attach_files"),
-            [("value".into(), true, ArgKind::Text)]
+            [
+                (
+                    "from".into(),
+                    false,
+                    ArgKind::Choice {
+                        what: "attach source".into(),
+                        values: ["photos", "files"].map(String::from).to_vec()
+                    }
+                ),
+                ("value".into(), true, ArgKind::Text),
+            ]
+        );
+        assert_eq!(
+            args("download"),
+            [
+                ("file".into(), false, ArgKind::Text),
+                ("image".into(), false, ArgKind::Text)
+            ]
+        );
+        assert_eq!(
+            args("scroll_to_end"),
+            [("list".into(), true, ArgKind::Text)]
         );
         assert_eq!(args("send_rpc"), [("rpc".into(), true, ArgKind::Json)]);
         assert_eq!(
@@ -2302,9 +2384,35 @@ mod tests {
                 None
             ),
             LocalAction::AttachFiles {
-                input: "input".into()
+                input: "input".into(),
+                from: None
             }
         );
+        assert_eq!(
+            local(
+                json!({"name": "attach_files", "value": "input", "from": "photos"}),
+                scope,
+                None
+            ),
+            LocalAction::AttachFiles {
+                input: "input".into(),
+                from: Some(AttachSource::Photos)
+            }
+        );
+        // download: a file or an image, not both or neither.
+        assert_eq!(
+            local(json!({"name": "download", "file": "a.txt"}), scope, None),
+            LocalAction::DownloadFile {
+                path: "a.txt".into()
+            }
+        );
+        for wrong in [
+            json!("download"),
+            json!({"name": "download", "file": "a", "image": "b"}),
+        ] {
+            let prop = ActionProp::parse(wrong);
+            assert_eq!(prop.spec().unwrap().problems().len(), 1);
+        }
         assert_eq!(
             engine(
                 json!("begin_rename"),
