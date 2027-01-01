@@ -3964,7 +3964,7 @@ fn step(
     }
     match &got[..] {
         [] => assert!(expected.is_empty(), "no patch for {expected:#?}"),
-        [ops] => assert_eq!(ops, &expected),
+        [ops] => patch::assert_same(&before, ops, &after),
         more => panic!("{} patches for one step", more.len()),
     }
     assert_eq!(client, &after);

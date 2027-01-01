@@ -5,7 +5,8 @@
 //! data model with [`sidebar_items`], in sections by host or by type
 //! ([`GroupBy`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -647,11 +648,26 @@ pub fn all_rows<'a>(
         .collect();
     sorted(list, layout.group_by, layout.sort_by)
         .into_iter()
-        .map(|(class, s)| AnySessionRow {
-            shown: shown.contains(&(s.host.as_str(), s.id.as_str())),
-            row: session_row(class, s, 0, true, marks, labels, with_raw),
+        .map(|(class, s)| {
+            let shown = shown.contains(&(s.host.as_str(), s.id.as_str()));
+            all_row(class, s, shown, marks, labels, with_raw)
         })
         .collect()
+}
+
+/// One row of [`all_rows`].
+pub(crate) fn all_row<'a>(
+    class: SessionClass,
+    s: &'a SessionInfo,
+    shown: bool,
+    marks: RowMarks<'a>,
+    labels: &HostLabels,
+    with_raw: bool,
+) -> AnySessionRow<'a> {
+    AnySessionRow {
+        shown,
+        row: session_row(class, s, 0, true, marks, labels, with_raw),
+    }
 }
 
 /// The row of `s` (of class `class`, nested `depth` levels, in a section
@@ -765,31 +781,109 @@ fn sorted<'a>(
     group_by: GroupBy,
     sort_by: SortBy,
 ) -> Vec<(SessionClass, &'a SessionInfo)> {
-    let mut rows: Vec<(SessionClass, &SessionInfo)> = list
+    let mut rows: Vec<OrderedRow<&SessionInfo>> = list
         .into_iter()
-        .map(|s| (crate::agent::detect(s), s))
+        .map(|s| OrderedRow::new(s, sort_by))
         .collect();
-    // Kinds in their order (agent, subagent, process) in a host's
-    // section; then by label (case-insensitively) when `sort_by` says
-    // so; then RFC 3339 UTC timestamps sort as strings, and rows without
-    // one go last.
-    let label = |s: &SessionInfo| s.title.as_deref().unwrap_or(&s.id).to_lowercase();
-    rows.sort_by(|(ca, a), (cb, b)| {
+    rows.sort_by(|a, b| a.order(b, group_by));
+    rows.into_iter().map(|r| (r.class, r.session)).collect()
+}
+
+/// A session with what its place in the list comes from.
+#[derive(Debug)]
+pub(crate) struct OrderedRow<S> {
+    pub(crate) class: SessionClass,
+    /// What it is sorted by first, when that is its label.
+    label: Option<String>,
+    pub(crate) session: S,
+}
+
+impl<S: std::ops::Deref<Target = SessionInfo>> OrderedRow<S> {
+    fn new(session: S, sort_by: SortBy) -> Self {
+        let label = || session.title.as_deref().unwrap_or(&session.id);
+        Self {
+            class: crate::agent::detect(&session),
+            label: (sort_by == SortBy::Label).then(|| label().to_lowercase()),
+            session,
+        }
+    }
+
+    /// Kinds in their order (agent, subagent, process) in a host's section;
+    /// then by label (case-insensitively) when so sorted; then RFC 3339 UTC
+    /// timestamps sort as strings, and rows without one go last.
+    fn order(&self, other: &Self, group_by: GroupBy) -> std::cmp::Ordering {
         let by_kind = match group_by {
-            GroupBy::Host | GroupBy::Parent => SessionKind::from(*ca).cmp(&SessionKind::from(*cb)),
+            GroupBy::Host | GroupBy::Parent => {
+                SessionKind::from(self.class).cmp(&SessionKind::from(other.class))
+            }
             GroupBy::Kind => std::cmp::Ordering::Equal,
         };
-        let by_label = || match sort_by {
-            SortBy::Label => label(a).cmp(&label(b)),
-            SortBy::Recent => std::cmp::Ordering::Equal,
-        };
+        let (a, b) = (&*self.session, &*other.session);
         by_kind
-            .then_with(by_label)
+            .then_with(|| self.label.cmp(&other.label))
             .then_with(|| b.started_at.cmp(&a.started_at))
             .then_with(|| a.host.cmp(&b.host))
             .then_with(|| a.id.cmp(&b.id))
-    });
-    rows
+    }
+}
+
+/// Every session in the order of `$.all_sessions`, kept as the list
+/// changes: only new rows are classified and find their place.
+#[derive(Debug, Default)]
+pub(crate) struct AllOrder {
+    /// The list's revision and how it is sorted.
+    of: Option<(u64, GroupBy, SortBy)>,
+    rows: Vec<OrderedRow<Arc<SessionInfo>>>,
+    /// How many rows were classified so far.
+    #[cfg(test)]
+    pub(crate) classified: usize,
+}
+
+impl AllOrder {
+    /// Makes it that of `list`, at its revision `rev`. Returns the rows
+    /// that left: until they are dropped, no new row has their address.
+    pub(crate) fn update(
+        &mut self,
+        list: &[Arc<SessionInfo>],
+        rev: u64,
+        group_by: GroupBy,
+        sort_by: SortBy,
+    ) -> Vec<Arc<SessionInfo>> {
+        let of = Some((rev, group_by, sort_by));
+        if self.of == of {
+            return Vec::new();
+        }
+        if self.of.is_some_and(|(_, g, s)| (g, s) != (group_by, sort_by)) {
+            self.rows.clear();
+        }
+        self.of = of;
+        let listed: HashSet<*const SessionInfo> = list.iter().map(Arc::as_ptr).collect();
+        let known: HashSet<*const SessionInfo> =
+            self.rows.iter().map(|r| Arc::as_ptr(&r.session)).collect();
+        let (stay, gone) = std::mem::take(&mut self.rows)
+            .into_iter()
+            .partition::<Vec<_>, _>(|r| listed.contains(&Arc::as_ptr(&r.session)));
+        self.rows = stay;
+        let sorted = self.rows.len();
+        self.rows.extend(
+            list.iter()
+                .filter(|s| !known.contains(&Arc::as_ptr(s)))
+                .map(|s| OrderedRow::new(s.clone(), sort_by)),
+        );
+        #[cfg(test)]
+        {
+            self.classified += self.rows.len() - sorted;
+        }
+        if self.rows.len() > sorted {
+            // The rows that stayed are one sorted run.
+            self.rows.sort_by(|a, b| a.order(b, group_by));
+        }
+        gone.into_iter().map(|r| r.session).collect()
+    }
+
+    pub(crate) fn rows(&self) -> &[OrderedRow<Arc<SessionInfo>>] {
+        &self.rows
+    }
 }
 
 /// What plugins say of a session of the list (`SessionFilter`,

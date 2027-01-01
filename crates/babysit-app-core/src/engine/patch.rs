@@ -5,7 +5,7 @@
 //! left out), and the other keys of an object holding one are `set` one by
 //! one, so a streaming transcript only sends its last item.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use serde_json::{Map, Value};
@@ -13,7 +13,12 @@ use serde_json::{Map, Value};
 use super::protocol::Op;
 
 /// Lists that are spliced rather than set.
-pub const LIST_PATHS: [&str; 3] = ["/current/items", "/sessions", "/log/lines"];
+pub const LIST_PATHS: [&str; 4] = [
+    "/current/items",
+    "/sessions",
+    "/all_sessions",
+    "/log/lines",
+];
 
 /// The ops that turn `old` into `new`.
 pub fn diff(old: &Value, new: &Value) -> Vec<Op> {
@@ -245,6 +250,103 @@ pub fn splice_vec(
         .ok_or_else(|| format!("splice {start}+{delete} out of range ({})", list.len()))?;
     list.splice(start..end, insert.iter().cloned());
     Ok(())
+}
+
+/// As [`splice_rows`], for a long list whose changes lie apart: a splice
+/// for each run of rows that changed, to apply in order, rather than one
+/// over everything between the first and the last. `row` is what of an id
+/// stays while its row only looks different (no two rows of a list share
+/// it). Rows that changed places give one splice.
+pub fn splice_runs<I: Copy + Eq + Hash>(
+    path: &str,
+    old: &mut Vec<Value>,
+    old_ids: &mut Vec<Option<I>>,
+    new_ids: &[I],
+    row: impl Fn(&I) -> usize,
+    mut make: impl FnMut(usize) -> Value,
+) -> Vec<Op> {
+    assert_eq!(old.len(), old_ids.len(), "one id per row");
+    let before: HashSet<usize> = old_ids.iter().flatten().map(&row).collect();
+    let after: HashSet<usize> = new_ids.iter().map(&row).collect();
+    let mut ops = Vec::new();
+    // Up to here the list is the new one.
+    let mut at = 0;
+    loop {
+        while at < old.len() && at < new_ids.len() && old_ids[at] == Some(new_ids[at]) {
+            at += 1;
+        }
+        if at == old.len() && at == new_ids.len() {
+            return ops;
+        }
+        let (mut o, mut n) = (at, at);
+        loop {
+            let (was, is) = (old_ids.get(o), new_ids.get(n));
+            let gone = was.is_some_and(|i| i.is_none_or(|i| !after.contains(&row(&i))));
+            let came = is.is_some_and(|i| !before.contains(&row(i)));
+            let looks = match (was, is) {
+                (Some(Some(a)), Some(b)) => a != b && row(a) == row(b),
+                _ => false,
+            };
+            if !(gone || came || looks) {
+                break;
+            }
+            o += usize::from(gone || looks);
+            n += usize::from(came || looks);
+        }
+        if (o, n) == (at, at) {
+            ops.extend(splice_rows(path, old, old_ids, new_ids, make));
+            return ops;
+        }
+        let mut insert: Vec<Value> = (at..n).map(&mut make).collect();
+        // Rows read again can be as they were.
+        let prefix = old[at..o]
+            .iter()
+            .zip(&insert)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = old[at + prefix..o]
+            .iter()
+            .rev()
+            .zip(insert[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        insert.truncate(insert.len() - suffix);
+        insert.drain(..prefix);
+        old_ids.splice(at..o, new_ids[at..n].iter().map(|i| Some(*i)));
+        let (start, delete) = (at + prefix, o - at - prefix - suffix);
+        if delete > 0 || !insert.is_empty() {
+            old.splice(start..start + delete, insert.iter().cloned());
+            ops.push(Op::Splice {
+                path: path.to_owned(),
+                start,
+                delete,
+                insert,
+            });
+        }
+        at = n;
+    }
+}
+
+/// `ops` are what [`diff`] gives for `old` and `new`, but for those of
+/// `$.all_sessions` ([`splice_runs`]), which turn the one into the other.
+#[cfg(test)]
+pub fn assert_same(old: &Value, ops: &[Op], new: &Value) {
+    let of_all = |op: &&Op| matches!(op, Op::Splice { path, .. } if path == "/all_sessions");
+    let but_all = |ops: &[Op]| -> Vec<Op> {
+        let rest = ops.iter().filter(|op| !of_all(op));
+        rest.cloned().collect()
+    };
+    let full = diff(old, new);
+    assert_eq!(but_all(ops), but_all(&full), "patch");
+    let mut all = serde_json::json!({"all_sessions": old["all_sessions"]});
+    for op in ops.iter().filter(of_all) {
+        apply(&mut all, op).unwrap();
+    }
+    if full.iter().any(|op| of_all(&op)) {
+        assert_eq!(all["all_sessions"], new["all_sessions"], "patch");
+    } else {
+        assert!(!ops.iter().any(|op| of_all(&op)), "ops for no change");
+    }
 }
 
 #[cfg(test)]
