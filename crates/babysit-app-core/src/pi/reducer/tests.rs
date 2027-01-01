@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::request::PendingRequest;
 use crate::framing::Framer;
 use crate::transcript::data::{cap_lines, edit_diff, format_duration};
+use crate::transcript::request::Ended;
 use crate::transcript::{SUB_BITS, SUB_MASK, one_line};
 use crate::ui::DataUses;
 
@@ -2210,7 +2211,7 @@ fn an_answer_marks_only_a_pending_dialog() {
         ItemBody::Request { response, .. } => response.clone(),
         _ => None,
     });
-    assert_eq!(d2.as_deref(), Some("confirmed: true"));
+    assert_eq!(d2, Some(Ended::Confirmed { yes: true }));
 }
 
 /// What a tool item's data derives from its arguments (the pretty

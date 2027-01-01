@@ -3544,7 +3544,7 @@ fn mac_settings_sheet_has_the_text_size_and_fonts(cx: &mut TestAppContext) {
     let s = ui_sheet(cx, &view, "settings").clone();
     assert_eq!(
         s["text_size"],
-        json!({"text": "13 pt", "smaller": true, "larger": true, "normal": true})
+        json!({"text": "13 pt", "size": 13, "unit": "pt", "smaller": true, "larger": true, "normal": true})
     );
     assert_eq!(s["fonts"][0], json!({"family": "", "label": "System Font"}));
     assert_eq!(

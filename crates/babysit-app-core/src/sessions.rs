@@ -1202,6 +1202,8 @@ pub struct ChildRow<'a> {
     /// How long it has run: `45s`, `3m 05s`, `2h 07m` (empty without a
     /// start time).
     duration: String,
+    /// `duration` in seconds; null without a start time.
+    duration_secs: Option<u64>,
 }
 
 /// `id` as pi-babysit names the session: pi-babysit makes a session's
@@ -1244,6 +1246,11 @@ pub fn child_rows<'a>(
     rows.into_iter()
         .map(|s| {
             let kind = classify(s);
+            let secs = s
+                .started_at
+                .as_deref()
+                .and_then(epoch_secs)
+                .map(|t| now.saturating_sub(t));
             ChildRow {
                 key: format!("{}/{}", s.host, s.id),
                 host: &s.host,
@@ -1259,12 +1266,8 @@ pub fn child_rows<'a>(
                 },
                 host_label: (s.host != open.host).then(|| labels.label(&s.host)),
                 started_at: s.started_at.as_deref(),
-                duration: s
-                    .started_at
-                    .as_deref()
-                    .and_then(epoch_secs)
-                    .map(|t| duration_text(now.saturating_sub(t)))
-                    .unwrap_or_default(),
+                duration: secs.map(duration_text).unwrap_or_default(),
+                duration_secs: secs,
             }
         })
         .collect()

@@ -33,10 +33,10 @@ use crate::pi::rpc::{
 };
 use crate::pi::state::{PiModel, Queue, Widget};
 use crate::transcript::content::ContentBlock;
-use crate::transcript::request::RequestHead;
+use crate::transcript::request::{Ended, RequestHead};
 use crate::transcript::{
-    Block, Item, ItemBody, RawHead, ToolItem, ToolLink, ToolPhase, Transcript, next_rev,
-    record_type,
+    Block, Item, ItemBody, NoticeAbout, RawHead, ToolItem, ToolLink, ToolPhase, Transcript,
+    next_rev, record_type,
 };
 
 /// How far past an assistant message's blocks a `message_update`'s
@@ -76,6 +76,7 @@ impl Transcript {
         self.push(ItemBody::Notice {
             level: NoticeLevel::Info,
             text: message.to_owned(),
+            about: None,
             status: true,
         });
     }
@@ -174,7 +175,7 @@ impl Transcript {
                 let first = *followed_at.get_or_insert(at);
                 *elapsed = (*elapsed).max(at.saturating_sub(first));
                 if *elapsed >= *timeout {
-                    *response = Some("timed out".to_owned());
+                    *response = Some(Ended::TimedOut);
                     item.rev = next_rev();
                 }
             }
@@ -554,19 +555,20 @@ impl Transcript {
             }
             "setTitle" => {
                 let title = s("title").unwrap_or_default().to_owned();
-                self.push_notice(
+                self.push_about(
                     NoticeLevel::Info,
-                    format!("extension set the title: {title}"),
+                    NoticeAbout::ExtensionTitle {
+                        title: title.clone(),
+                    },
                 );
                 self.pi_mut().extension.title = Some(title);
             }
             "set_editor_text" => {
-                self.push_notice(
+                self.push_about(
                     NoticeLevel::Info,
-                    format!(
-                        "extension set the editor text: {}",
-                        s("text").unwrap_or_default()
-                    ),
+                    NoticeAbout::ExtensionEditorText {
+                        text: s("text").unwrap_or_default().to_owned(),
+                    },
                 );
             }
             _ if req.is_dialog() => {
@@ -709,13 +711,12 @@ pub fn apply(t: &mut Transcript, line: &Line) {
                             .collect()
                     });
             } else if !r.success {
-                t.push_notice(
+                t.push_about(
                     NoticeLevel::Error,
-                    format!(
-                        "{} failed: {}",
-                        r.command.as_deref().unwrap_or("command"),
-                        r.error.as_deref().unwrap_or("unknown error")
-                    ),
+                    NoticeAbout::CommandFailed {
+                        command: r.command.clone(),
+                        error: r.error.clone(),
+                    },
                 );
             } else if r.command.as_deref() == Some("get_state")
                 && let Some(d) = &r.data
@@ -734,7 +735,7 @@ pub fn apply(t: &mut Transcript, line: &Line) {
         Kind::AgentSettled { aborted } => {
             t.run_settled();
             if *aborted {
-                t.push_notice(NoticeLevel::Info, "aborted");
+                t.push_about(NoticeLevel::Info, NoticeAbout::Aborted);
             }
         }
         Kind::AgentEnd | Kind::TurnStart | Kind::TurnEnd => {}

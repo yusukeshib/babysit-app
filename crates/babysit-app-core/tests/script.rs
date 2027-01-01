@@ -1887,6 +1887,206 @@ fn the_states_say_what_they_said() {
     assert_eq!(s.problems(), []);
 }
 
+/// What `component` says of `about`, a component that returns a string.
+fn words(s: &Script, component: &str, about: &Value) -> String {
+    let data = state(json!({}), json!({}));
+    s.words(component, about, &data)
+        .map_or_else(String::new, |(text, _)| text)
+}
+
+/// What the transcript, its status line and the messages on their way say
+/// is what Rust says of them in plain words.
+#[test]
+fn the_transcript_says_what_it_said() {
+    use babysit_app_core::transcript::{NoticeAbout, request::Ended};
+    let s = Script::builtin();
+    let some = |t: &str| Some(t.to_owned());
+    for about in [
+        NoticeAbout::Exited {
+            state: "killed".into(),
+            exit_code: Some(0),
+        },
+        NoticeAbout::Exited {
+            state: "exited".into(),
+            exit_code: None,
+        },
+        NoticeAbout::Aborted,
+        NoticeAbout::Interrupted,
+        NoticeAbout::RunFailed {
+            error: "no money".into(),
+        },
+        NoticeAbout::CommandFailed {
+            command: some("set_model"),
+            error: some("no such model"),
+        },
+        NoticeAbout::CommandFailed {
+            command: None,
+            error: None,
+        },
+        NoticeAbout::ExtensionTitle { title: "T".into() },
+        NoticeAbout::ExtensionEditorText { text: "x".into() },
+    ] {
+        let item = json!({"text": "plain", "about": about});
+        assert_eq!(words(&s, "NoticeText", &item), about.plain());
+    }
+    assert_eq!(words(&s, "NoticeText", &json!({"text": "hi"})), "hi");
+
+    for ended in [
+        Ended::Cancelled,
+        Ended::Confirmed { yes: true },
+        Ended::Confirmed { yes: false },
+        Ended::Answered { value: some("a") },
+        Ended::Answered { value: None },
+        Ended::Closed,
+        Ended::TimedOut,
+    ] {
+        let item = json!({"response": "plain", "ended": ended});
+        assert_eq!(words(&s, "DialogEnd", &item), ended.plain());
+    }
+
+    for (entry, want) in [
+        (json!({"state": "queued"}), "waiting to send"),
+        (
+            json!({"state": "queued", "detail": "needs_open"}),
+            "waiting for the session to be opened (its babysit has no keyed send)",
+        ),
+        (
+            json!({"state": "queued", "detail": "needs_connection"}),
+            "waiting for the connection",
+        ),
+        (
+            json!({"state": "queued", "detail": "again", "error": "busy"}),
+            "waiting to send again (busy)",
+        ),
+        (
+            json!({"state": "queued", "detail": "retrying", "error": "no route"}),
+            "waiting to send (last try: no route)",
+        ),
+        (json!({"state": "sending"}), "sending…"),
+        (
+            json!({"state": "sending", "detail": "cancelling"}),
+            "sending… (cancel requested)",
+        ),
+        (json!({"state": "sent"}), "sent"),
+        (
+            json!({"state": "sent", "detail": "not_cancelled"}),
+            "sent: it could not be cancelled",
+        ),
+        (json!({"state": "failed", "error": "gone"}), "gone"),
+    ] {
+        assert_eq!(words(&s, "OutboxText", &entry), want);
+    }
+
+    let queue = json!({"pending": true, "steering": ["a\nb", "c"], "steering_text": "a…\nc",
+        "follow_up": ["d"], "follow_up_text": "d"});
+    let mut data = (*state(json!({}), json!({}))).clone();
+    data["current"] = json!({"pi": {"queue": queue}});
+    let shown = said(&s, "Queue", Value::Null, &Rc::new(data)).join("|");
+    assert!(
+        shown.contains(r"Steering: a…\nSteering: c\nFollow-up: d"),
+        "{shown}"
+    );
+
+    // The status line, for each state its parts can be in.
+    let model = |reasoning: bool| {
+        json!({"id": "m", "provider": "p", "reasoning": reasoning,
+        "contextWindow": 200_000})
+    };
+    let mut seen = Vec::new();
+    for state in [
+        Value::Null,
+        json!({"autoCompactionEnabled": false}),
+        json!({"model": model(false)}),
+        json!({"model": model(true), "thinkingLevel": "high"}),
+        json!({"model": model(true)}),
+    ] {
+        for tokens in [None, Some(None), Some(Some(45_000))] {
+            for stats in [
+                None,
+                Some(json!({"cost": 1.5})),
+                Some(
+                    json!({"contextUsage": {"percent": null, "contextWindow": 1000, "tokens": null}}),
+                ),
+            ] {
+                let observed = babysit_app_core::pi::stats::Observed {
+                    context_tokens: tokens,
+                    model: Some("seen".into()),
+                    ..Default::default()
+                };
+                let state = Some(&state).filter(|s| !s.is_null());
+                let stats = babysit_app_core::pi::stats::data(stats.as_ref(), state, &observed);
+                let about = serde_json::to_value(&stats).unwrap();
+                if !stats.context_text.is_empty() {
+                    assert_eq!(words(&s, "ContextText", &about), stats.context_text);
+                }
+                assert_eq!(words(&s, "ModelText", &about), stats.model_text);
+                seen.push(stats.text + "|" + &stats.model_text);
+            }
+        }
+    }
+    for want in [
+        "45k context (auto)|seen",
+        "? context|seen",
+        "22.5%/200k (auto)|p/m • thinking off",
+    ] {
+        assert!(seen.iter().any(|s| s == want), "{want}: {seen:?}");
+    }
+    assert_eq!(words(&s, "ModelText", &json!({"model": null})), "no-model");
+    assert_eq!(s.problems(), []);
+}
+
+/// A plugin says what the transcript and its status line say.
+#[test]
+fn a_plugin_says_the_transcript() {
+    let s = plugin(
+        r#"
+        ui.replace("NoticeText", function(item, ctx, original)
+            return if item.about and item.about.kind == "aborted" then "abgebrochen" else original()
+        end)
+        ui.replace("DialogEnd", function(item) return `Ende {item.ended.kind}` end)
+        ui.replace("OutboxText", function(entry) return `Post {entry.state}` end)
+        ui.replace("QueuedMessage", function(p) return `{p.kind}> {p.text}` end)
+        ui.replace("ThinkingText", function(level) return `denkt {level}` end)
+        ui.replace("ContextText", function(stats) return `{stats.context_tokens} Token` end)
+        "#,
+    );
+    let mut data = (*state(json!({"open": true}), json!({}))).clone();
+    data["current"] = json!({
+        "pi": {"queue": {"pending": true, "steering": [], "steering_text": "",
+            "follow_up": ["d"], "follow_up_text": "d"}},
+        "stats": {"available": true, "model": "m", "thinking": "off", "context_tokens": 45_000,
+            "context_text": "45k context", "cost_text": "$1"},
+        "footer": {"spans": [{"text": "$1 "}, {"text": "45k context", "tint": "orange"},
+            {"text": " · ext", "quiet": true}]},
+    });
+    let data = Rc::new(data);
+    for (component, item, want) in [
+        (
+            "NoticeRow",
+            json!({"text": "aborted", "is_info": true, "about": {"kind": "aborted"}}),
+            "abgebrochen",
+        ),
+        (
+            "DialogRow",
+            json!({"response": "closed", "ended": {"kind": "closed"}}),
+            "Ende closed",
+        ),
+        (
+            "OutboxEntry",
+            json!({"entry": {"state": "sending", "text": "hi"}}),
+            "Post sending",
+        ),
+        ("Queue", Value::Null, "follow_up> d"),
+        ("StatusLine", Value::Null, "45000 Token"),
+        ("StatusLine", Value::Null, " · ext"),
+        ("ModelStatus", Value::Null, "m • denkt off"),
+    ] {
+        let said = said(&s, component, item, &data).join("|");
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    assert_eq!(s.problems(), []);
+}
+
 /// Each of them is a plugin's to say, and one that fails gives way.
 #[test]
 fn a_plugin_says_the_states() {

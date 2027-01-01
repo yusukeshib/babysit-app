@@ -275,6 +275,14 @@ impl SessionStatus {
     pub fn is_running(&self) -> bool {
         self.state == SessionState::Running
     }
+
+    /// Its state in a word: how it ended, or `running`.
+    pub fn state_text(&self) -> String {
+        match &self.state {
+            SessionState::Running => "running".to_owned(),
+            SessionState::Stopped(how) => how.clone(),
+        }
+    }
 }
 
 /// What a session's program reports it is doing: a session row's

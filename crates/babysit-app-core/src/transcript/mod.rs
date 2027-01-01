@@ -23,6 +23,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use self::request::Ended;
+
 use crate::agent::{AgentData, AgentId, AgentState};
 use crate::driver::NoticeLevel;
 
@@ -130,7 +132,7 @@ pub enum ItemBody {
         /// `confirmed: true`, `answered: <value>`), `closed` (its run
         /// settled or the session ended, so the agent no longer waits) or
         /// `timed out`. `None` while it is pending.
-        response: Option<String>,
+        response: Option<Ended>,
         /// Asked inside a run: that run ends only once the agent no longer
         /// waits for it (pi: after its `agent_start`, before its
         /// `agent_settled`). One asked outside any run (pi: an extension
@@ -171,10 +173,67 @@ pub enum ItemBody {
     Notice {
         level: NoticeLevel,
         text: String,
+        /// What it says, when the app words it: `text` is that in plain
+        /// words.
+        about: Option<NoticeAbout>,
         /// An info `notify` from an extension, shown as pi's status line:
         /// the next one replaces it while it is the last item.
         status: bool,
     },
+}
+
+/// What a notice of the transcript says, for the UI to word.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NoticeAbout {
+    /// The session ended.
+    Exited {
+        /// How it ended, e.g. `exited` or `killed`.
+        state: String,
+        exit_code: Option<i64>,
+    },
+    /// The run was aborted.
+    Aborted,
+    /// The run was interrupted.
+    Interrupted,
+    /// The run failed.
+    RunFailed { error: String },
+    /// The agent refused a command.
+    CommandFailed {
+        /// Absent when the agent did not say which.
+        command: Option<String>,
+        /// Absent when the agent did not say why.
+        error: Option<String>,
+    },
+    /// An extension set the title.
+    ExtensionTitle { title: String },
+    /// An extension set the text of the editor.
+    ExtensionEditorText { text: String },
+}
+
+impl NoticeAbout {
+    /// It in plain words: what the CLI prints, and what shows when no
+    /// component words it.
+    pub fn plain(&self) -> String {
+        match self {
+            Self::Exited { state, exit_code } => match exit_code {
+                Some(c) => format!("session {state}, exit code {c}"),
+                None => format!("session {state}"),
+            },
+            Self::Aborted => "aborted".to_owned(),
+            Self::Interrupted => "interrupted".to_owned(),
+            Self::RunFailed { error } => format!("the run failed: {error}"),
+            Self::CommandFailed { command, error } => format!(
+                "{} failed: {}",
+                command.as_deref().unwrap_or("command"),
+                error.as_deref().unwrap_or("unknown error")
+            ),
+            Self::ExtensionTitle { title } => format!("extension set the title: {title}"),
+            Self::ExtensionEditorText { text } => {
+                format!("extension set the editor text: {text}")
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -533,6 +592,17 @@ impl Transcript {
         self.push(ItemBody::Notice {
             level,
             text: text.into(),
+            about: None,
+            status: false,
+        });
+    }
+
+    /// A notice the app words.
+    pub fn push_about(&mut self, level: NoticeLevel, about: NoticeAbout) {
+        self.push(ItemBody::Notice {
+            level,
+            text: about.plain(),
+            about: Some(about),
             status: false,
         });
     }

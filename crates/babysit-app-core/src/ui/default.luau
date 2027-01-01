@@ -446,7 +446,30 @@ ui.define("MessageRow", function(item, ctx)
   }
 end)
 
-ui.define("NoticeRow", function(item)
+-- What a notice of the transcript says. `about` is missing for a text that the
+-- app did not make (an extension's message, an error).
+ui.define("NoticeText", function(item): string
+  local about = item.about
+  local kind = about and about.kind
+  if kind == "exited" then
+    return `session {about.state}{if about.exit_code then `, exit code {about.exit_code}` else ""}`
+  elseif kind == "aborted" then
+    return "aborted"
+  elseif kind == "interrupted" then
+    return "interrupted"
+  elseif kind == "run_failed" then
+    return `the run failed: {about.error}`
+  elseif kind == "command_failed" then
+    return `{about.command or "command"} failed: {about.error or "unknown error"}`
+  elseif kind == "extension_title" then
+    return `extension set the title: {about.title}`
+  elseif kind == "extension_editor_text" then
+    return `extension set the editor text: {about.text}`
+  end
+  return item.text
+end)
+
+ui.define("NoticeRow", function(item, ctx)
   local id, style, tint = nil, nil, nil
   if item.is_error then
     id, style = "notice-error", "error"
@@ -457,7 +480,7 @@ ui.define("NoticeRow", function(item)
   end
   return row {
     id = "notice",
-    children = { id and text { id = id, text = item.text, style = style, tint = tint, grow = true } },
+    children = { id and text { id = id, text = ui.call("NoticeText", item, ctx), style = style, tint = tint, grow = true } },
   }
 end)
 
@@ -586,6 +609,24 @@ ui.define("DialogAnswer", function(item, ctx)
 end)
 
 -- A question of an extension, and how it was answered.
+-- How a request ended.
+ui.define("DialogEnd", function(item): string
+  local ended = item.ended
+  local kind = ended and ended.kind
+  if kind == "cancelled" then
+    return "cancelled"
+  elseif kind == "confirmed" then
+    return `confirmed: {ended.yes}`
+  elseif kind == "answered" then
+    return if ended.value then `answered: {ended.value}` else "answered"
+  elseif kind == "closed" then
+    return "closed"
+  elseif kind == "timed_out" then
+    return "timed out"
+  end
+  return item.response
+end)
+
 ui.define("DialogRow", function(item, ctx)
   local session = ctx.data.session
   local writable = session and session.writable
@@ -625,7 +666,8 @@ ui.define("DialogRow", function(item, ctx)
             },
           },
         },
-      has(item.response) and text { id = "ext-response", text = item.response, style = "tertiary" },
+      has(item.response)
+        and text { id = "ext-response", text = ui.call("DialogEnd", item, ctx), style = "tertiary" },
     },
   }
 end)
@@ -1787,13 +1829,29 @@ ui.define("ChildSession", function(p, ctx)
 end)
 
 -- The messages the agent has not taken yet.
+-- A message that waits for the agent: `{ kind, text }`.
+ui.define("QueuedMessage", function(p): string
+  return if p.kind == "steering" then `Steering: {p.text}` else `Follow-up: {p.text}`
+end)
+
 ui.define("Queue", function(_, ctx)
   local queue = at(ctx.data.current, "pi", "queue")
-  return at(queue, "pending") and column {
+  if not at(queue, "pending") then
+    return nil
+  end
+  local lines = {}
+  for _, kind in { "steering", "follow_up" } do
+    if #queue[kind] > 0 then
+      for _, line in queue[kind .. "_text"]:split("\n") do
+        table.insert(lines, ui.call("QueuedMessage", { kind = kind, text = line }, ctx))
+      end
+    end
+  end
+  return column {
     id = "pi-queue",
     gap = 2,
     children = {
-      text { id = "queue-text", text = queue.text or "", style = "caption" },
+      text { id = "queue-text", text = table.concat(lines, "\n"), style = "caption" },
       not ctx.view.touch
         and at(ctx.data.session, "writable")
         and text { id = "queue-hint", text = "↳ ⌥↑ to edit all queued messages", style = "caption" },
@@ -1820,7 +1878,29 @@ ui.define("Outbox", function(_, ctx)
   return column { id = "outbox", gap = 6, children = children }
 end)
 
-ui.define("OutboxEntry", function(p)
+-- How a message on its way to the session is doing.
+ui.define("OutboxText", function(entry): string
+  local detail = entry.detail
+  if entry.state == "queued" then
+    if detail == "needs_open" then
+      return "waiting for the session to be opened (its babysit has no keyed send)"
+    elseif detail == "needs_connection" then
+      return "waiting for the connection"
+    elseif detail == "again" then
+      return `waiting to send again ({entry.error})`
+    elseif detail == "retrying" then
+      return `waiting to send (last try: {entry.error})`
+    end
+    return "waiting to send"
+  elseif entry.state == "sending" then
+    return if detail == "cancelling" then "sending… (cancel requested)" else "sending…"
+  elseif entry.state == "sent" then
+    return if detail == "not_cancelled" then "sent: it could not be cancelled" else "sent"
+  end
+  return entry.error or entry.state_text or ""
+end)
+
+ui.define("OutboxEntry", function(p, ctx)
   local entry = p.entry
   return row {
     id = "outbox-row",
@@ -1834,8 +1914,8 @@ ui.define("OutboxEntry", function(p)
         children = {
           text { id = "outbox-text", text = entry.text or "", style = "secondary", truncate = true },
           if entry.failed
-            then text { id = "outbox-error", text = entry.state_text or "", style = "error" }
-            else text { id = "outbox-state", text = entry.state_text or "", style = "caption", truncate = true },
+            then text { id = "outbox-error", text = ui.call("OutboxText", entry, ctx), style = "error" }
+            else text { id = "outbox-state", text = ui.call("OutboxText", entry, ctx), style = "caption", truncate = true },
         },
       },
       entry.can_cancel
@@ -1977,17 +2057,41 @@ local function model_entries(settings)
   end)
 end
 
+-- A thinking level.
+ui.define("ThinkingText", function(level: string): string
+  return if level == "off" then "thinking off" else level
+end)
+
+-- The model and its thinking level: `ctx.data.current.stats`.
+ui.define("ModelText", function(stats, ctx): string
+  local model = stats.model or "no-model"
+  return if stats.thinking then `{model} • {ui.call("ThinkingText", stats.thinking, ctx)}` else model
+end)
+
+-- How much of the context is used: `ctx.data.current.stats`.
+ui.define("ContextText", function(stats): string
+  if not has(stats.context_text) or stats.context_window then
+    return stats.context_text or ""
+  end
+  local tokens = if stats.context_tokens then stats.context_tokens_text else "?"
+  return `{tokens} context{if stats.auto_compact then " (auto)" else ""}`
+end)
+
+local function model_text(stats, ctx): string
+  return if at(stats, "available") then ui.call("ModelText", stats, ctx) else ""
+end
+
 -- The model and the thinking level, as menus where they can be changed.
 ui.define("ModelStatus", function(_, ctx)
   local current = ctx.data.current
   if not can(ctx, "set_model") then
     local stats = at(current, "stats")
     return at(stats, "available")
-      and text { id = "status-model", text = stats.model_text or "", style = "numeric", truncate = true }
+      and text { id = "status-model", text = model_text(stats, ctx), style = "numeric", truncate = true }
   end
   local settings = at(current, "model_settings")
   local thinking = at(settings, "thinking")
-  local label = at(thinking, "label") or ""
+  local label = if thinking then ui.call("ThinkingText", thinking.value, ctx) else ""
   return row {
     id = "status-model-settings",
     align = "center",
@@ -2020,7 +2124,7 @@ end)
 ui.define("TouchModelStatus", function(_, ctx)
   local current = ctx.data.current
   local stats = at(current, "stats")
-  local said = at(stats, "model_text") or ""
+  local said = model_text(stats, ctx)
   if not can(ctx, "set_model") then
     return at(stats, "available")
       and text { id = "status-touch-model", text = said, style = "numeric", truncate = true }
@@ -2065,11 +2169,36 @@ ui.define("ContextStatus", function(_, ctx)
             text { id = "status-touch-context-label", text = "context", style = "tertiary" },
           },
         }
-        else text { id = "status-touch-context-tokens", text = at(stats, "context_text") or "", style = "numeric" },
+        else text {
+          id = "status-touch-context-tokens",
+          text = if stats then ui.call("ContextText", stats, ctx) else "",
+          style = "numeric",
+        },
       has(cost) and text { id = "status-touch-cost", text = cost, style = "numeric" },
     },
   }
 end)
+
+-- The cost and the context, then what extensions say: the footer's spans,
+-- with the context in the words of `ContextText`.
+local function footer_spans(ctx)
+  local current = ctx.data.current
+  local spans, stats = at(current, "footer", "spans"), at(current, "stats")
+  local plain = at(stats, "context_text")
+  local said = if has(plain) then ui.call("ContextText", stats, ctx) else plain
+  if said == plain then
+    return spans or {}
+  end
+  local out = {}
+  for i, s in spans do
+    out[i] = s
+    if s.text == plain then
+      out[i] = { text = said, tint = s.tint, quiet = s.quiet }
+      plain = nil
+    end
+  end
+  return out
+end
 
 ui.define("StatusLine", function(_, ctx)
   local children
@@ -2080,9 +2209,8 @@ ui.define("StatusLine", function(_, ctx)
       component("TouchModelStatus"),
     }
   else
-    local footer = at(ctx.data.current, "footer", "spans")
     children = {
-      spans { id = "status-spans", value = footer or {}, style = "numeric", grow = true },
+      spans { id = "status-spans", value = footer_spans(ctx), style = "numeric", grow = true },
       component("ModelStatus"),
     }
   end

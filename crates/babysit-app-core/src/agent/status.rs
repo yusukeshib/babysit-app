@@ -97,6 +97,24 @@ pub struct StatsData {
     /// The session's cost (`$246.322`, `$0.000 (sub)` on a subscription);
     /// empty while the agent has not told one.
     pub cost_text: String,
+    /// The cost in US dollars; null while the agent has not told one.
+    pub cost: Option<f64>,
+    /// The model is used on a subscription.
+    pub subscription: bool,
+    /// The context tokens in use; null when unknown.
+    pub context_tokens: Option<u64>,
+    /// `context_tokens` in short (`45k`); empty when unknown.
+    pub context_tokens_text: String,
+    /// The context window in tokens; null when unknown.
+    pub context_window: Option<u64>,
+    /// The agent compacts the context on its own when it is full.
+    pub auto_compact: bool,
+    /// The model, with its provider when there are several; null when
+    /// unknown.
+    pub model: Option<String>,
+    /// The thinking level (`off`: none); null for a model without one, and
+    /// while unknown.
+    pub thinking: Option<String>,
     /// `anthropic/claude-opus-5-5 • high`: the model and thinking level.
     pub model_text: String,
     /// `text` and `model_text` on one line.
@@ -137,7 +155,20 @@ impl StatsData {
             Some(tokens) => (format!("{} context{suffix}", format_tokens(tokens)), None),
             None => (String::new(), None),
         };
-        Self::from_parts(cost_text, context_text, percent, model_text)
+        Self {
+            context_window: context.window.filter(|w| *w > 0),
+            ..Self::from_parts(cost_text, context_text, percent, model_text)
+        }
+        .with_tokens(context.tokens)
+    }
+
+    /// With the context tokens in use.
+    pub fn with_tokens(self, tokens: Option<u64>) -> Self {
+        Self {
+            context_tokens: tokens,
+            context_tokens_text: tokens.map(format_tokens).unwrap_or_default(),
+            ..self
+        }
     }
 
     /// The line of its texts and the context percent.
@@ -165,6 +196,7 @@ impl StatsData {
                 .map_or_else(String::new, |p| format!("{}%", js_fixed(p, 0))),
             context_warning: p > CONTEXT_WARNING_PERCENT && p <= CONTEXT_ERROR_PERCENT,
             context_error: p > CONTEXT_ERROR_PERCENT,
+            ..Self::default()
         }
     }
 }
