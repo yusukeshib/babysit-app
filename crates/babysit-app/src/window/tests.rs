@@ -6778,3 +6778,62 @@ fn a_plugin_keeps_a_log_beside(cx: &mut TestAppContext) {
     // The window's own session is another.
     view.read_with(cx, |v, _| assert_ne!(v.data()["session"]["id"], "job"));
 }
+
+/// A `scroll` has a scrollbar: dragging its thumb scrolls the children,
+/// as the wheel does.
+#[gpui_kit::test]
+fn a_scroll_has_a_scrollbar(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    use gpui_kit::{Modifiers, MouseButton, point, px, size};
+    ui_of(
+        r#"ui.replace("App", function()
+            local rows = {}
+            for i = 1, 50 do
+                table.insert(rows, row { id = `r{i}`, height = 40 })
+            end
+            return column { id = "root", grow = true, children = {
+                row { id = "above", height = 50 },
+                scroll { id = "rows", grow = true, children = rows },
+            } }
+        end)"#,
+    );
+    let (view, cx) = bare_window(cx);
+    cx.simulate_resize(size(px(400.), px(450.)));
+    redraw(cx, &view);
+    let top = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            find(window, &[], &"r1".into())
+                .expect("the first row")
+                .bounds()
+                .top()
+        })
+    };
+    assert_eq!(top(cx), px(50.));
+
+    // The wheel.
+    cx.simulate_event(ScrollEvent {
+        position: point(px(100.), px(200.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+        ..Default::default()
+    });
+    redraw(cx, &view);
+    assert_eq!(top(cx), px(-70.));
+    cx.simulate_event(ScrollEvent {
+        position: point(px(100.), px(200.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+        ..Default::default()
+    });
+    redraw(cx, &view);
+    assert_eq!(top(cx), px(50.));
+
+    // The thumb, at the right edge.
+    let none = Modifiers::default();
+    let at = |y: f32| point(px(395.), px(y));
+    cx.simulate_mouse_move(at(70.), None, none);
+    redraw(cx, &view);
+    cx.simulate_mouse_down(at(70.), MouseButton::Left, none);
+    cx.simulate_mouse_move(at(170.), Some(MouseButton::Left), none);
+    redraw(cx, &view);
+    cx.simulate_mouse_up(at(170.), MouseButton::Left, none);
+    assert!(top(cx) < px(-200.), "dragged to {:?}", top(cx));
+}

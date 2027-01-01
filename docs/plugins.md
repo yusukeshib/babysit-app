@@ -429,6 +429,9 @@ What the props in `ui types` do not say:
 - **Lists.** A `virtual_list` with `follow_tail` stays at its end, and shows
   a button to go back there. `on_reach_start` runs when the first item comes
   into view.
+- **Scrolls.** A `scroll` shows a scrollbar, as a `virtual_list` does, when
+  its children are taller than it. Its background and separators stay in
+  place.
 - **Drag and context menus** work with the mouse; on a touch screen a long
   press opens the `context_menu`.
 - **Toasts.** `ctx.view.toasts` has at most three, newest first. Info and
