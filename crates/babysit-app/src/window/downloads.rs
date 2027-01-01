@@ -19,7 +19,7 @@ use std::time::Duration;
 use babysit_app_core::download;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::Picture;
-use babysit_app_core::ui::data::ViewNotice;
+use babysit_app_core::ui::data::{NoticeKind, ToastLevel, ViewNotice};
 use gpui_kit::*;
 use serde_json::json;
 
@@ -125,25 +125,19 @@ fn open_file(path: &Path) -> anyhow::Result<Done> {
 /// What a toast says about download `saved` that ended as `done`; `None`
 /// when the app that opened it says enough.
 fn done_notice(saved: &str, done: Done) -> Option<ViewNotice> {
-    match done {
-        Done::Saved => Some(ViewNotice::success(format!(
-            "Downloaded {saved} to Downloads"
-        ))),
-        Done::Opened | Done::Preview => None,
-        Done::Revealed => Some(ViewNotice {
-            detail: "Babysit opens only documents, images, audio and video. \
-                     Open it from the Finder if you trust it."
-                .into(),
-            ..ViewNotice::info(format!("Showing {saved} in the Finder"))
-        }),
-    }
+    let (kind, level) = match done {
+        Done::Saved => (NoticeKind::Downloaded, ToastLevel::Success),
+        Done::Revealed => (NoticeKind::Revealed, ToastLevel::Info),
+        Done::Opened | Done::Preview => return None,
+    };
+    Some(ViewNotice::file(kind, level, saved))
 }
 
 /// How the background part of a download ended: with a notice to show,
 /// or downloaded (as the name given) and to be previewed on the main
 /// thread (iOS).
 enum Ended {
-    Notice(ViewNotice),
+    Notice(Box<ViewNotice>),
     Preview(String),
 }
 
@@ -176,8 +170,9 @@ fn preview_on(
         let _ = (handle, path, cx);
         anyhow::anyhow!("previews are shown on iOS only")
     };
-    Some(ViewNotice::error_with(
-        format!("Couldn't open {saved}"),
+    Some(ViewNotice::file_failed(
+        NoticeKind::OpenFailed,
+        saved,
         format!("{e:#}"),
     ))
 }
@@ -298,8 +293,9 @@ impl WindowView {
                     let name = download::file_name(&file.to_string_lossy());
                     Some(match open_file(&file) {
                         Ok(done) => done_notice(&name, done),
-                        Err(e) => Some(ViewNotice::error_with(
-                            format!("Couldn't open {name}"),
+                        Err(e) => Some(ViewNotice::file_failed(
+                            NoticeKind::OpenFailed,
+                            name,
                             format!("{e:#}"),
                         )),
                     })
@@ -327,7 +323,7 @@ impl WindowView {
             Ok(dest) => dest,
             Err(e) => {
                 let failed =
-                    ViewNotice::error_with(format!("Couldn't download {name}"), format!("{e:#}"));
+                    ViewNotice::file_failed(NoticeKind::DownloadFailed, name, format!("{e:#}"));
                 self.show_local_notice(failed, cx);
                 return;
             }
@@ -361,7 +357,7 @@ impl WindowView {
                 let transport = engine.transport().clone();
                 let dest = dest.clone();
                 let progress = Arc::new(download::Progress::default());
-                let shown = self.show_transfer(format!("Downloading {name}…"), &progress, cx);
+                let shown = self.show_transfer(name.clone(), &progress, cx);
                 (
                     Box::pin(async move {
                         download::fetch(&transport, &session, &path, &dest, &progress)
@@ -382,10 +378,11 @@ impl WindowView {
                         if cfg!(target_os = "ios") && open {
                             let _ = std::fs::remove_dir(dest.parent().expect("a parent"));
                         }
-                        return Some(Ended::Notice(ViewNotice::error_with(
-                            format!("Couldn't download {name}"),
+                        return Some(Ended::Notice(Box::new(ViewNotice::file_failed(
+                            NoticeKind::DownloadFailed,
+                            name,
                             format!("{e:#}"),
-                        )));
+                        ))));
                     }
                     let done = if open {
                         open_file(&dest)
@@ -394,17 +391,18 @@ impl WindowView {
                     };
                     match done {
                         Ok(Done::Preview) => Some(Ended::Preview(saved)),
-                        Ok(done) => done_notice(&saved, done).map(Ended::Notice),
-                        Err(e) => Some(Ended::Notice(ViewNotice::error_with(
-                            format!("Couldn't open {saved}"),
+                        Ok(done) => done_notice(&saved, done).map(Box::new).map(Ended::Notice),
+                        Err(e) => Some(Ended::Notice(Box::new(ViewNotice::file_failed(
+                            NoticeKind::OpenFailed,
+                            saved,
                             format!("{e:#}"),
-                        ))),
+                        )))),
                     }
                 })
                 .await;
             let notice = match notice {
                 Some(Ended::Preview(saved)) => preview_on(handle, &preview, &saved, cx),
-                Some(Ended::Notice(notice)) => Some(notice),
+                Some(Ended::Notice(notice)) => Some(*notice),
                 None => None,
             };
             // The toast's updates end with the download.
@@ -430,17 +428,17 @@ impl WindowView {
         .detach();
     }
 
-    /// A toast saying `text` and how far `progress` is; returns its id and
-    /// the task that keeps it up to date until dropped or the toast is
+    /// A toast of the download of `name` and how far `progress` is; returns
+    /// its id and the task that keeps it up to date until dropped or the toast is
     /// closed.
     fn show_transfer(
         &mut self,
-        text: String,
+        name: String,
         progress: &Arc<download::Progress>,
         cx: &mut Context<Self>,
     ) -> (u64, Task<()>) {
         let mut said = progress.now();
-        let id = self.show_local_notice(ViewNotice::transfer(text.clone(), said), cx);
+        let id = self.show_local_notice(ViewNotice::downloading(name.clone(), said), cx);
         let progress = progress.clone();
         let updates = cx.spawn(async move |this, cx| {
             loop {
@@ -451,7 +449,9 @@ impl WindowView {
                 }
                 said = now;
                 let open = this.update(cx, |v, cx| {
-                    let open = v.toasts.update(id, ViewNotice::transfer(text.clone(), now));
+                    let open = v
+                        .toasts
+                        .update(id, ViewNotice::downloading(name.clone(), now));
                     if open {
                         v.compose();
                         cx.notify();
@@ -577,12 +577,26 @@ mod tests {
 
     #[test]
     fn a_file_shown_in_the_finder_says_why() {
+        use babysit_app_core::ui::data::{NoticeKind, ToastLevel, ViewNotice};
         assert_eq!(done_notice("a.txt", Done::Opened), None);
         let saved = done_notice("a.txt", Done::Saved).unwrap();
-        assert_eq!(saved.text(), "Downloaded a.txt to Downloads");
         let shown = done_notice("run.sh", Done::Revealed).unwrap();
-        assert_eq!(shown.text(), "Showing run.sh in the Finder");
-        assert!(!shown.is_error());
-        assert!(shown.detail.contains("only documents"), "{}", shown.detail);
+        let told = |n: ViewNotice| (n.notice.kind, n.notice.level, n.notice.name);
+        assert_eq!(
+            told(saved),
+            (
+                NoticeKind::Downloaded,
+                ToastLevel::Success,
+                Some("a.txt".into())
+            )
+        );
+        assert_eq!(
+            told(shown),
+            (
+                NoticeKind::Revealed,
+                ToastLevel::Info,
+                Some("run.sh".into())
+            )
+        );
     }
 }

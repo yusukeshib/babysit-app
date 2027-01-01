@@ -1759,6 +1759,172 @@ end)
 
 -- Toasts --------------------------------------------------------------------
 
+-- `bytes` in decimal units, as the Finder shows sizes.
+local function size(bytes: number): string
+  if bytes < 1000 then
+    return `{bytes} bytes`
+  elseif bytes < 999500 then
+    -- Up to what still rounds below 1000 KB (and 1000.0 MB).
+    return string.format("%.0f KB", bytes / 1e3)
+  elseif bytes < 999950000 then
+    return string.format("%.1f MB", bytes / 1e6)
+  end
+  return string.format("%.2f GB", bytes / 1e9)
+end
+
+-- What an agent did, by its action.
+local AGENT_DID = {
+  open_session = function(n, session)
+    return `opened {session}`
+  end,
+  open_adjacent_session = function(n, session)
+    return `opened the {n.direction} session ({session})`
+  end,
+  go_back = function(n, session)
+    return `went back to {session}`
+  end,
+  go_forward = function(n, session)
+    return `went forward to {session}`
+  end,
+  begin_new_session = function(n)
+    return if n.host then `opened New Session on {n.host}` else "opened New Session"
+  end,
+  begin_rename = function(n, session)
+    return `opened Rename for {session}`
+  end,
+  begin_rename_host = function(n)
+    return `opened Rename for host {n.host}`
+  end,
+  begin_new_section = function()
+    return "opened New Section"
+  end,
+  begin_rename_section = function(n)
+    return `opened Rename for section {n.title}`
+  end,
+  show_settings = function()
+    return "opened Settings"
+  end,
+  new_session = function(n, session)
+    return if n.id then `started {session}` else `started a session on {n.host}`
+  end,
+  stop_session = function(n, session)
+    return if n.confirm then `asks to stop {session}` else `stopped {session}`
+  end,
+  rename_session = function(n, session)
+    return if n.title then `renamed {session} to “{n.title}”` else `removed the title of {session}`
+  end,
+  rename_host = function(n)
+    return if n.title then `renamed host {n.host} to “{n.title}”` else `removed the name of host {n.host}`
+  end,
+  send_prompt = function(n, session)
+    return `sent a prompt to {session}`
+  end,
+  abort = function(n, session)
+    return `interrupted {session}`
+  end,
+}
+AGENT_DID.open_link = AGENT_DID.open_session
+
+local function and_more(n): string
+  return if n.more then ` (and {n.more} more)` else ""
+end
+
+-- The title of each kind of notice, and its detail.
+local NOTICES: { [string]: (any) -> (string, string?) } = {
+  engine_stopped = function()
+    return "The engine stopped", "Nothing here updates any more. Restart Babysit."
+  end,
+  nothing_to_restore = function()
+    return "No queued messages to restore"
+  end,
+  downloading = function(n)
+    local done = size(n.received)
+    return `Downloading {n.name}…`, if n.total then `{done} / {size(n.total)}` else done
+  end,
+  downloaded = function(n)
+    return `Downloaded {n.name} to Downloads`
+  end,
+  revealed = function(n)
+    return `Showing {n.name} in the Finder`,
+      "Babysit opens only documents, images, audio and video. Open it from the Finder if you trust it."
+  end,
+  download_failed = function(n)
+    return `Couldn't download {n.name}`, n.error
+  end,
+  open_failed = function(n)
+    return `Couldn't open {n.name}`, n.error
+  end,
+  uploading = function(n)
+    return `Uploading {n.name}…`
+  end,
+  uploaded_not_inserted = function(n)
+    return `Uploaded to {n.host} (not inserted): {n.paths}`
+  end,
+  upload_failed = function(n)
+    local why = if n.folder then "it is a folder; only files can be uploaded" else n.error
+    return `Couldn't upload {n.name}: {why}{and_more(n)}`
+  end,
+  attach_failed = function(n)
+    local what = if n.name then `Couldn't attach {n.name}: {n.error}` else "a photo did not load"
+    return `attach_files: {what}{and_more(n)}`
+  end,
+  update_ready = function(n)
+    return `Babysit {n.version} is ready`
+  end,
+  update_installing = function(n)
+    return `Installing Babysit {n.version}…`
+  end,
+  update_failed = function(n)
+    return `Babysit {n.version} could not be installed`, n.error
+  end,
+  update_checking = function()
+    return "Checking for Updates…"
+  end,
+  update_downloading = function(n)
+    return `Downloading Babysit {n.version}…`
+  end,
+  update_verifying = function(n)
+    return `Verifying Babysit {n.version}…`
+  end,
+  up_to_date = function(n)
+    return `Babysit {n.version} is up to date`
+  end,
+  update_check_failed = function(n)
+    return "Could not check for updates", n.error
+  end,
+  agent_action = function(n)
+    local did = AGENT_DID[n.action]
+    local session = if n.id then `{n.id} on {n.host}` else "no session"
+    return `{n.agent}: {if did then did(n, session) else `ran {n.action}`}`
+  end,
+  maybe_sent = function(n)
+    local what = if n.action == "answer_dialog" then "dialog answer" else "message"
+    return `The cancelled {what} may have been sent already: a try had no clear answer`
+  end,
+  maybe_written = function(n)
+    return `{n.action} may not have been written: {n.error}`
+  end,
+  link_unknown_host = function(n)
+    return `unknown host {n.host}: session {n.id} not opened`
+  end,
+  link_not_found = function(n)
+    return `session {n.id} not found on {n.name}`
+  end,
+  link_lookup_failed = function(n)
+    return `cannot look up session {n.id} on {n.name}: {n.error}`
+  end,
+}
+
+-- What the toast of a notice says: its title, and a detail below it. Nil (or
+-- an error) leaves it to the `ToastText` before, so that no notice is lost.
+ui.define("ToastText", function(notice): (string?, string?)
+  local say = NOTICES[notice.kind]
+  if say then
+    return say(notice)
+  end
+  return notice.text
+end)
+
 ui.define("Toast", function(p, ctx)
   local t = p.toast
   local symbol, tint = "info", nil
@@ -2377,8 +2543,23 @@ end)
 
 -- Commands -------------------------------------------------------------------
 
--- File > New Session is always there.
-ui.command { id = "new-session", shortcut = "cmd-n", run = "begin_new_session" }
+-- The menus stand in the order they are first named here. macOS has menus and
+-- items of its own besides: Services, Hide, Quit, Edit and Window.
+ui.command { id = "check-for-updates", title = "Check for Updates…", menu = "Babysit", run = "check_for_updates" }
+ui.command {
+  id = "restart-to-update",
+  title = function(ctx)
+    local update = at(ctx.data.app, "update")
+    if not update then
+      return nil
+    end
+    return if update.installing then "Installing Update…" else `Restart to Update ({update.version})…`
+  end,
+  menu = "Babysit",
+  run = "apply_update",
+}
+ui.command { id = "settings", title = "Settings…", menu = "Babysit", line_above = true, run = "show_settings" }
+ui.command { id = "new-session", title = "New Session", menu = "File", shortcut = "cmd-n", run = "begin_new_session" }
 ui.command {
   id = "interrupt",
   title = "Interrupt",
@@ -2388,16 +2569,6 @@ ui.command {
     return at(ctx.data.current, "streaming")
   end,
   run = "abort",
-}
-ui.command {
-  id = "quiet-records",
-  title = "Show Gray Rows",
-  menu = "View",
-  shortcut = "cmd-shift-.",
-  checked = function(ctx)
-    return at(ctx.data.current, "quiet_shown")
-  end,
-  run = "toggle_quiet_records",
 }
 ui.command { id = "back", title = "Back", menu = "Go", shortcut = { "cmd-[", "cmd-left" }, run = "go_back" }
 ui.command { id = "forward", title = "Forward", menu = "Go", shortcut = { "cmd-]", "cmd-right" }, run = "go_forward" }
@@ -2415,4 +2586,18 @@ ui.command {
   menu = "Go",
   shortcut = "cmd-down",
   run = { name = "open_adjacent_session", direction = "next" },
+}
+ui.command { id = "text-bigger", title = "Make Text Bigger", menu = "View", run = "make_text_bigger" }
+ui.command { id = "text-smaller", title = "Make Text Smaller", menu = "View", run = "make_text_smaller" }
+ui.command { id = "text-normal", title = "Make Text Normal Size", menu = "View", run = "make_text_normal_size" }
+ui.command {
+  id = "quiet-records",
+  title = "Show Gray Rows",
+  menu = "View",
+  line_above = true,
+  shortcut = "cmd-shift-.",
+  checked = function(ctx)
+    return at(ctx.data.current, "quiet_shown")
+  end,
+  run = "toggle_quiet_records",
 }

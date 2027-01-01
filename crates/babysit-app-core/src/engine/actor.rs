@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::{Action, Engine};
 use crate::sessions::Direction;
+use crate::ui::data::{Notice, NoticeKind, ToastLevel};
 
 /// The agent's `action` changes what the human sees: it gets a notice.
 pub(super) fn changes_what_the_human_sees(action: &Action) -> bool {
@@ -36,7 +37,66 @@ pub(super) fn changes_what_the_human_sees(action: &Action) -> bool {
 
 impl Engine {
     /// What the agent `name` did with `action`, which succeeded with
-    /// `result`, as its notice says it.
+    /// `result`, for the UI's words.
+    pub(super) fn agent_facts(&self, name: &str, action: &Action, result: &Value) -> Notice {
+        let mut n = Notice {
+            agent: Some(name.to_owned()),
+            action: Some(action.kind().name().to_owned()),
+            ..Notice::new(NoticeKind::AgentAction, ToastLevel::Info)
+        };
+        let named = |s: &Option<String>| {
+            let s = s.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            s.map(str::to_owned)
+        };
+        match action {
+            Action::OpenSession { host, id }
+            | Action::OpenLink { host, id, .. }
+            | Action::BeginRename { host, id, .. }
+            | Action::SendPrompt { host, id, .. }
+            | Action::Abort { host, id } => {
+                (n.host, n.id) = (Some(host.clone()), Some(id.clone()));
+            }
+            Action::OpenAdjacentSession { .. }
+            | Action::GoBack { .. }
+            | Action::GoForward { .. } => {
+                if let Some(s) = &self.shown {
+                    (n.host, n.id) = (Some(s.host.clone()), Some(s.id.clone()));
+                }
+                if let Action::OpenAdjacentSession { direction } = action {
+                    n.direction = Some(
+                        match direction {
+                            Direction::Next => "next",
+                            Direction::Previous => "previous",
+                        }
+                        .into(),
+                    );
+                }
+            }
+            Action::BeginNewSession { host, .. } => n.host.clone_from(host),
+            Action::BeginRenameHost { host, .. } => n.host = Some(host.clone()),
+            Action::BeginRenameSection { section } => n.title = Some(section.to_string()),
+            Action::NewSession { host, .. } => {
+                n.host = Some(host.clone());
+                n.id = result["session"]["id"].as_str().map(str::to_owned);
+            }
+            Action::StopSession { host, id, .. } => {
+                (n.host, n.id) = (Some(host.clone()), Some(id.clone()));
+                n.confirm = Some(result["confirm"] == true);
+            }
+            Action::RenameSession { host, id, title } => {
+                (n.host, n.id) = (Some(host.clone()), Some(id.clone()));
+                n.title = named(title);
+            }
+            Action::RenameHost { host, label } => {
+                n.host = Some(host.clone());
+                n.title = named(label);
+            }
+            _ => {}
+        }
+        n
+    }
+
+    /// The same as the CLI says it, and the toast when the UI has no words.
     pub(super) fn agent_notice(&self, name: &str, action: &Action, result: &Value) -> String {
         let session = |host: &str, id: &str| format!("{id} on {host}");
         let open = || {

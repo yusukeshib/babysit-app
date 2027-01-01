@@ -328,6 +328,63 @@ fn hello_actions_state_and_schemas() {
     );
 }
 
+/// The UI's words for an agent's action are those the CLI prints (which
+/// `notify_about` checks in tests), for every action that has a notice.
+#[test]
+fn every_action_of_an_agent_has_its_words() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    let s = json!({"host": "ts://h1", "id": "s1"});
+    let named = [
+        ("open_session", json!({})),
+        ("open_link", json!({})),
+        ("open_adjacent_session", json!({"direction": "next"})),
+        ("open_adjacent_session", json!({"direction": "previous"})),
+        ("go_back", json!({})),
+        ("go_forward", json!({})),
+        ("begin_new_session", json!({"host": null})),
+        ("begin_new_session", json!({})),
+        ("begin_rename", json!({})),
+        ("begin_rename_host", json!({})),
+        ("begin_new_section", json!({})),
+        ("begin_rename_section", json!({"section": "Work"})),
+        ("show_settings", json!({})),
+        ("new_session", json!({})),
+        ("stop_session", json!({})),
+        ("rename_session", json!({"title": " New \"{name}\" "})),
+        ("rename_session", json!({"title": null})),
+        ("rename_host", json!({"label": "Studio"})),
+        ("rename_host", json!({"label": null})),
+        ("send_prompt", json!({"text": "secret"})),
+        ("abort", json!({})),
+        // Without words of its own.
+        ("cancel_stop", json!({})),
+    ];
+    for shown in [None, Some(crate::transport::SessionRef::new("local", "s2"))] {
+        deck.h.with(move |e| e.shown = shown);
+        for (name, args) in &named {
+            let mut raw = s.clone();
+            raw["name"] = json!(name);
+            for (k, v) in args.as_object().unwrap() {
+                raw[k] = v.clone();
+            }
+            let action: crate::engine::Action = serde_json::from_value(raw).unwrap();
+            for result in [
+                json!({}),
+                json!({"confirm": true, "session": {"id": "new"}}),
+            ] {
+                let action = action.clone();
+                deck.h.with(move |e| {
+                    let text = e.agent_notice("cli", &action, &result);
+                    let about = e.agent_facts("cli", &action, &result);
+                    assert!(!format!("{about:?}").contains("secret"));
+                    e.notify_about(crate::driver::NoticeLevel::Info, text, about);
+                });
+            }
+        }
+    }
+}
+
 #[test]
 fn subscribers_learn_who_acted_and_agents_actions_show_notices() {
     let fake = Fake::new();

@@ -24,6 +24,7 @@ use crate::sessions;
 use crate::transport::{
     ProcessFailed, RunSpec, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
+use crate::ui::data::Notice as UiNotice;
 use crate::wake::Wake;
 
 /// How often [`run_once`] repeats a `run` whose answer was lost, after
@@ -108,6 +109,8 @@ pub(super) struct Notice {
     pub(super) id: u64,
     pub(super) level: NoticeLevel,
     pub(super) text: String,
+    /// What it tells, for the UI's words (see [`Engine::notify_about`]).
+    pub(super) about: Option<Box<UiNotice>>,
 }
 
 /// A Stop waiting for its confirming call
@@ -132,11 +135,34 @@ impl Engine {
     /// Adds a notice saying `text` to `$.deck.notices` (the oldest goes
     /// beyond [`MAX_NOTICES`]).
     pub(super) fn notify(&mut self, level: NoticeLevel, text: impl Into<String>) {
+        self.add_notice(level, text.into(), None);
+    }
+
+    /// Adds a notice of what happened: the UI says it in its own words
+    /// (`ToastText`), `text` is what the CLI prints.
+    pub(super) fn notify_about(
+        &mut self,
+        level: NoticeLevel,
+        text: impl Into<String>,
+        about: UiNotice,
+    ) {
+        let text = text.into();
+        // The built-in UI says what the CLI prints.
+        #[cfg(test)]
+        assert_eq!(
+            crate::ui::script::Script::builtin().toast_text(&about, &Default::default()),
+            Some((text.clone(), String::new()))
+        );
+        self.add_notice(level, text, Some(Box::new(about)));
+    }
+
+    fn add_notice(&mut self, level: NoticeLevel, text: String, about: Option<Box<UiNotice>>) {
         self.next_notice += 1;
         self.notices.push_back(Notice {
             id: self.next_notice,
             level,
-            text: text.into(),
+            text,
+            about,
         });
         while self.notices.len() > MAX_NOTICES {
             self.notices.pop_front();

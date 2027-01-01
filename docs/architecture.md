@@ -228,7 +228,9 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   (scroll, expanded blocks, focus, hover, draft text, its toasts
   (`$.view.toasts`: the engine's notices from the header, its own
   notices, the app update from `$.app`; their order, the 3 shown, info
-  timers paused under the pointer), and the compact window's drawer:
+  timers paused under the pointer; the words of each come from `ToastText`,
+  given what happened as a `ui::data::Notice`, with `Notice::plain` for when
+  no script has words), and the compact window's drawer:
   on a touch screen `go_back` without a listed parent opens the drawer in a compact
   window, else it sends the engine's `go_back`). The app's own state is
   the engine's (`engine::app`, `$.app`, the header's `app`): the one

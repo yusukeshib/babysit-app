@@ -5,7 +5,7 @@
 use babysit_app_core::engine::Action;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
-use babysit_app_core::ui::data::ViewNotice;
+use babysit_app_core::ui::data::{NoticeKind, ToastLevel, ViewNotice};
 use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::script::{self, Acts, Given, Reply, Request, Script};
 use babysit_app_core::ui::{ActionProp, Picture};
@@ -123,9 +123,13 @@ impl WindowView {
     /// Shows an error toast saying `text` (an action the window could not
     /// carry out). The same error shown already is not shown twice.
     pub(super) fn set_local_notice(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        let notice = ViewNotice::error(text);
+        self.show_once(ViewNotice::error(text), cx);
+    }
+
+    /// Shows `notice` as a toast, unless the same one is shown already.
+    fn show_once(&mut self, notice: ViewNotice, cx: &mut Context<Self>) {
         if let Some(parent) = self.parent() {
-            return parent.update(cx, |v, cx| v.set_local_notice(notice.text, cx));
+            return parent.update(cx, |v, cx| v.show_once(notice, cx));
         }
         if !self.toasts.has_local(&notice) {
             self.show_local_notice(notice, cx);
@@ -232,7 +236,8 @@ impl WindowView {
                 let texts = queued_texts(&r);
                 if texts.is_empty() {
                     if dequeue {
-                        self.set_local_notice("No queued messages to restore", cx);
+                        let none = NoticeKind::NothingToRestore;
+                        self.show_once(ViewNotice::of(none, ToastLevel::Error), cx);
                     }
                     return;
                 }

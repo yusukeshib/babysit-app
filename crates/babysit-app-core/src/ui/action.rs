@@ -515,6 +515,9 @@ pub enum ActionSpec {
     /// Babysit.app) and restart the app. Only from a click: the app never
     /// restarts on its own.
     ApplyUpdate {},
+    /// Check for a newer version of the app at once
+    /// (`$.app.update_check`); only a release app on the Mac can.
+    CheckForUpdates {},
     /// Close the result of Check for Updates… when
     /// `$.app.update_check` shows one; else hide the update toast for the
     /// version in `$.app.update` (its `toast` turns false) until a newer
@@ -977,6 +980,7 @@ impl ActionSpec {
             ActionSpec::ToggleQuietRecords {} => "toggle_quiet_records",
             ActionSpec::SetView { .. } => "set_view",
             ActionSpec::ApplyUpdate { .. } => "apply_update",
+            ActionSpec::CheckForUpdates { .. } => "check_for_updates",
             ActionSpec::DismissUpdate { .. } => "dismiss_update",
             ActionSpec::DismissToast { .. } => "dismiss_toast",
             ActionSpec::CopyText { .. } => "copy_text",
@@ -1265,6 +1269,7 @@ impl ActionSpec {
             A::ToggleQuietRecords {} => K::ToggleQuietRecords,
             A::SetView { .. } => K::SetView,
             A::ApplyUpdate {} => K::ApplyUpdate,
+            A::CheckForUpdates {} => K::CheckForUpdates,
             A::DismissUpdate {} => K::DismissUpdate,
             A::CopyText { .. } => K::CopyText,
             A::LoadEarlier {} => K::LoadEarlier,
@@ -1637,6 +1642,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             Engine(Action::SetTextScale { scale })
         }
         ActionSpec::ApplyUpdate {} => Engine(Action::ApplyUpdate),
+        ActionSpec::CheckForUpdates {} => Engine(Action::CheckForUpdates),
         ActionSpec::DismissUpdate {} => Engine(Action::DismissUpdate),
         ActionSpec::CopyText { text } => Engine(Action::CopyText {
             text: text.text().ok_or("copy_text: `text` is empty")?,
@@ -1855,6 +1861,7 @@ mod tests {
                 "toggle_quiet_records",
                 "set_view",
                 "apply_update",
+                "check_for_updates",
                 "dismiss_update",
                 "dismiss_toast",
                 "copy_text",
@@ -2526,6 +2533,10 @@ mod tests {
         assert_eq!(
             engine(json!("apply_update"), scope, None),
             Action::ApplyUpdate
+        );
+        assert_eq!(
+            engine(json!("check_for_updates"), scope, None),
+            Action::CheckForUpdates
         );
         assert_eq!(
             engine(json!("dismiss_update"), scope, None),

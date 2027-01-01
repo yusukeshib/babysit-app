@@ -61,7 +61,9 @@ use babysit_app_core::engine::{
     Action as EngineAction, AppHeader, EngineHandle, Event, Op, Report, SessionHeader, patch,
 };
 use babysit_app_core::transport::SessionRef;
-use babysit_app_core::ui::data::{AppSettings, UiData, ViewData, ViewNotice};
+use babysit_app_core::ui::data::{
+    AppSettings, NoticeKind, ToastLevel, UiData, ViewData, ViewNotice,
+};
 use babysit_app_core::ui::script;
 use babysit_app_core::ui::script::Problem;
 use babysit_app_core::ui::{ActionProp, ActionSpec, DataUses, Node, Resizable, ResizeEdge};
@@ -441,10 +443,15 @@ impl WindowView {
         &self.data
     }
 
-    /// The newest of the window's own notices.
+    /// The toast of the newest of the window's own notices.
     #[cfg(test)]
-    pub fn newest_local_notice(&self) -> Option<&ViewNotice> {
-        self.toasts.newest_local()
+    pub fn newest_local_toast(&self) -> Option<babysit_app_core::ui::data::ToastData> {
+        let toast = self.toasts.newest_local()?.toast("window");
+        let said = script::current().toast_text(&toast.notice, &self.data);
+        Some(match said {
+            Some((title, detail)) => toast.say(title, detail),
+            None => toast,
+        })
     }
 
     /// A redraw for the `busy` icons drawn is asked for.
@@ -508,10 +515,8 @@ impl WindowView {
 
     fn set_engine_stopped(&mut self, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.engine_stopped, true) {
-            self.toasts.push(ViewNotice::error_with(
-                "The engine stopped",
-                "Nothing here updates any more. Restart Babysit.",
-            ));
+            let stopped = ViewNotice::of(NoticeKind::EngineStopped, ToastLevel::Error);
+            self.toasts.push(stopped);
         }
         self.compose();
         cx.notify();
@@ -551,6 +556,7 @@ impl WindowView {
             pane.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx));
         }
         if self.pane.is_none() {
+            cx.set_global(self.app_menu_state());
             set_menus(&self.layout, cx);
             self.start_script_timers(window, cx);
         }
@@ -759,9 +765,20 @@ impl WindowView {
                 Source::Local(_) => {}
             }
         }
+        // In the UI's words; in plain ones when it has none (see
+        // `Notice::plain`): no notice is lost.
+        let script = script::current();
+        let said =
+            arranged
+                .shown
+                .into_iter()
+                .map(|t| match script.toast_text(&t.notice, &self.data) {
+                    Some((title, detail)) => t.say(title, detail),
+                    None => t,
+                });
         let width = self.text_width();
         let view = ViewData {
-            toasts: arranged.shown,
+            toasts: said.collect(),
             ui: UiData::new(self.ui_errors.clone()),
             touch: self.touch,
             compact: self.compact,

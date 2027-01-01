@@ -120,6 +120,7 @@ use crate::agent::{
 };
 use crate::driver::{ConnState, NoticeLevel, exit_text};
 use crate::transport::{KeyedSend, SessionInfo, SessionRef, Transport as _, is_usage_error};
+use crate::ui::data::{Notice, NoticeKind, ToastLevel};
 
 /// The longest command (its JSON line) the outbox sends: `babysit send`
 /// takes the text as one argument, and Linux takes at most 128 KiB in one.
@@ -1178,13 +1179,17 @@ impl Engine {
     fn cancelled(&mut self, i: usize, reply: Reply) {
         let e = self.remove_entry(i);
         if e.may_be_sent() {
-            let what = match e.kind {
-                EntryKind::Prompt => "The cancelled message",
-                EntryKind::Answer { .. } => "The cancelled dialog answer",
+            let (what, action) = match e.kind {
+                EntryKind::Prompt => ("The cancelled message", "send_prompt"),
+                EntryKind::Answer { .. } => ("The cancelled dialog answer", "answer_dialog"),
             };
-            self.notify(
+            self.notify_about(
                 NoticeLevel::Warning,
                 format!("{what} may have been sent already: a try had no clear answer"),
+                Notice {
+                    action: Some(action.into()),
+                    ..Notice::new(NoticeKind::MaybeSent, ToastLevel::Warning)
+                },
             );
         }
         let text = (e.kind == EntryKind::Prompt).then_some(e.text);

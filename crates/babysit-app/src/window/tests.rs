@@ -1518,12 +1518,12 @@ fn update_toast(cx: &mut TestAppContext) {
     redraw(cx, &view);
     assert!(tb(cx, "toast").is_some(), "the error shows");
     // While installing: Installing Update…, disabled, not handled.
-    // (As the engine's header says while it installs.)
+    // (As the engine's data and header say while it installs.)
     let stage = |cx: &mut VisualTestContext, stage| {
         view.update(cx, |v, cx| {
-            v.header.app.update = Some(babysit_app_core::ui::data::UpdateData::new(
-                "0.1.99", stage, true,
-            ));
+            let update = babysit_app_core::ui::data::UpdateData::new("0.1.99", stage, true);
+            v.data_mut()["app"]["update"] = serde_json::to_value(&update).unwrap();
+            v.header.app.update = Some(update);
             v.update_changed(cx);
         })
     };
@@ -2180,7 +2180,7 @@ fn interrupt_puts_the_queue_back_in_the_composer(cx: &mut TestAppContext) {
     });
     answer(json!([]), json!([]));
     settle(cx, &view, "the notice", |v, _| {
-        v.newest_local_notice().map(|n| n.text()) == Some("No queued messages to restore")
+        v.newest_local_toast().map(|n| n.title).as_deref() == Some("No queued messages to restore")
     });
     assert_eq!(input_text(cx, &view, "input"), "three");
 
@@ -2580,8 +2580,7 @@ fn toast_element(
 
 fn notice(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> Option<(bool, String)> {
     view.read_with(cx, |v, _| {
-        v.newest_local_notice()
-            .map(|n| (n.is_error(), n.text().to_owned()))
+        v.newest_local_toast().map(|n| (n.error, n.title))
     })
 }
 
@@ -2658,8 +2657,8 @@ fn files_dropped_for_another_host_are_uploaded_there(cx: &mut TestAppContext) {
     let before = input_text(cx, &view, "input");
     drop_files(cx, &[dir.join("old.txt")]);
     settle(cx, &view, "the failure", |v, _| {
-        v.newest_local_notice()
-            .is_some_and(|n| n.text().contains("old.txt") && n.is_error())
+        v.newest_local_toast()
+            .is_some_and(|n| n.title.contains("old.txt") && n.error)
     });
     assert_eq!(
         notice(cx, &view),
@@ -3549,7 +3548,11 @@ fn layout_keys(cx: &mut TestAppContext) {
     let (view, cx) = open_window(cx, &fake, None);
     cx.update(|_, cx| super::bind_keys(cx));
     assert_eq!(
-        super::keys::new_session_key(&super::empty_window()).as_deref(),
+        super::keys::action_key(
+            &super::empty_window(),
+            &babysit_app_core::ui::ActionSpec::BeginNewSession { host: None }
+        )
+        .as_deref(),
         Some("cmd-n")
     );
     let mut keys = super::keys::layout_keys(&super::empty_window());
@@ -5880,7 +5883,8 @@ fn window_notices_stack_and_info_ones_go(cx: &mut TestAppContext) {
     );
     // An info toast goes after its time; the errors stay.
     view.update(cx, |v, cx| {
-        v.show_local_notice(babysit_app_core::ui::data::ViewNotice::success("done"), cx);
+        use babysit_app_core::ui::data::{Notice, ToastLevel};
+        v.show_local_notice(Notice::message(ToastLevel::Success, "done").into(), cx);
     });
     redraw(cx, &view);
     assert_eq!(data(cx, &view)["view"]["toasts"][0]["title"], "done");
@@ -5893,6 +5897,154 @@ fn window_notices_stack_and_info_ones_go(cx: &mut TestAppContext) {
         data(cx, &view)["view"]["toasts"].as_array().unwrap().len(),
         2
     );
+}
+
+/// The menus the app shows: each item's name and whether it is disabled,
+/// `-` for a line.
+fn menus(cx: &mut VisualTestContext) -> Vec<(String, Vec<String>)> {
+    use gpui_kit::OwnedMenuItem as Item;
+    cx.update(|_, cx| {
+        let menus = cx.get_menus().expect("menus");
+        let item = |i: &Item| match i {
+            Item::Action { name, disabled, .. } => {
+                format!("{name}{}", if *disabled { " (off)" } else { "" })
+            }
+            Item::Submenu(m) => m.name.to_string(),
+            Item::SystemMenu(m) => m.name.to_string(),
+            Item::Separator => "-".into(),
+        };
+        menus
+            .iter()
+            .map(|m| (m.name.to_string(), m.items.iter().map(item).collect()))
+            .collect()
+    })
+}
+
+/// The menu bar as it is without plugins, from the commands of the UI.
+#[gpui_kit::test]
+fn the_menu_bar_without_plugins(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    view.update(cx, |v, cx| v.update_changed(cx));
+    cx.update(|_, cx| super::set_menus(&super::empty_window(), cx));
+    let all: Vec<(&str, &[&str])> = vec![
+        (
+            "Babysit",
+            &[
+                "Check for Updates… (off)",
+                "-",
+                "Settings…",
+                "-",
+                "Services",
+                "-",
+                "Hide Babysit",
+                "Hide Others",
+                "Show All",
+                "-",
+                "Quit Babysit",
+            ],
+        ),
+        ("File", &["New Session"]),
+        ("Session", &["Interrupt"]),
+        (
+            "Go",
+            &["Back", "Forward", "-", "Previous Session", "Next Session"],
+        ),
+        (
+            "Edit",
+            &["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"],
+        ),
+        (
+            "View",
+            &[
+                "Make Text Bigger",
+                "Make Text Smaller",
+                "Make Text Normal Size",
+                "-",
+                "Show Gray Rows",
+            ],
+        ),
+        ("Window", &["Minimize", "Zoom"]),
+    ];
+    let want: Vec<(String, Vec<String>)> = all
+        .into_iter()
+        .map(|(m, items)| (m.into(), items.iter().map(|i| (*i).into()).collect()))
+        .collect();
+    assert_eq!(menus(cx), want);
+    // The keys the window keeps show in the menu: the items run its own
+    // actions, as the keys do.
+    cx.update(|_, cx| {
+        let all = cx.get_menus().unwrap();
+        let runs = |name: &str, action: &dyn gpui_kit::Action| {
+            all.iter().flat_map(|m| &m.items).any(|i| {
+                matches!(i, gpui_kit::OwnedMenuItem::Action { name: n, action: a, .. }
+                    if n == name && a.partial_eq(action))
+            })
+        };
+        assert!(runs("Settings…", &super::keys::OpenSettings));
+        assert!(runs("Make Text Bigger", &super::keys::MakeTextBigger));
+        assert!(runs("Check for Updates…", &super::keys::CheckForUpdates));
+    });
+}
+
+/// A plugin changes the words of a toast and the app's own menu items; one
+/// that fails leaves the built-in ones.
+#[gpui_kit::test]
+fn a_plugin_says_the_toasts_and_the_menu_items(cx: &mut TestAppContext) {
+    use babysit_app_core::ui::data::{NoticeKind, ToastLevel, ViewNotice};
+    use babysit_app_core::ui::script::{Plugin, Script, install};
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    view.update(cx, |v, cx| {
+        let n = ViewNotice::file_failed(NoticeKind::OpenFailed, "a.png", "no app");
+        assert_eq!(n.notice.level, ToastLevel::Error);
+        v.show_local_notice(n, cx);
+    });
+    let mut with = |plugin: &str| {
+        let text = format!("local ui = require('babysit/ui') {plugin}");
+        let script = std::rc::Rc::new(Script::load(&[Plugin::new("t.luau", &text)], None));
+        cx.update(|window, cx| {
+            install(script.clone());
+            view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx));
+        });
+        let toast = data(cx, &view)["view"]["toasts"][0].clone();
+        let said = format!("{}: {}", toast["title"], toast["error_detail"]);
+        let menus = menus(cx);
+        let titles: Vec<String> = menus.iter().map(|(m, _)| m.clone()).collect();
+        (
+            said,
+            titles,
+            menus[0].1[..3].to_vec(),
+            script.problems().len(),
+        )
+    };
+    let names = ["Babysit", "File", "Session", "Go", "Edit", "View", "Window"];
+    let (said, menus, app, problems) = with(
+        r#"ui.replace("ToastText", function(n) return `{n.kind} {n.name}`, n.error:upper() end)
+        ui.command { id = "settings", title = function(ctx) return `Prefs ({#ctx.data.hosts})` end, line_above = false }
+        ui.command { id = "new-session", menu = "Mine" }
+        ui.command { id = "hide", title = "Mine", menu = "File", run = "hide_settings" }"#,
+    );
+    assert_eq!(said, r#""open_failed a.png": "NO APP""#);
+    assert_eq!(app[0], "Check for Updates… (off)");
+    assert!(app[1].starts_with("Prefs ("), "{app:?}");
+    assert_eq!(
+        menus,
+        [
+            "Babysit", "File", "Session", "Go", "Edit", "View", "Mine", "Window"
+        ]
+    );
+    assert_eq!(problems, 0);
+
+    let (said, menus, app, problems) = with(
+        r#"ui.replace("ToastText", function(n) error("broken") end)
+        ui.command { id = "settings", title = function(ctx) error("broken") end }"#,
+    );
+    assert_eq!(said, r#""Couldn't open a.png": "no app""#);
+    assert_eq!(app, ["Check for Updates… (off)", "-", "Settings…"]);
+    assert_eq!(menus, names);
+    assert_eq!(problems, 2);
+    install(std::rc::Rc::new(Script::builtin()));
 }
 
 /// A double click on a session row opens the session once and does not

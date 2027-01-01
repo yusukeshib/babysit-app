@@ -677,6 +677,7 @@ impl Engine {
                 id: n.id,
                 level: n.level,
                 text: n.text.clone(),
+                about: n.about.clone(),
             })
             .collect();
         let listed = self.list.listed.clone();

@@ -668,6 +668,9 @@ pub struct EngineNotice {
     pub id: u64,
     pub level: NoticeLevel,
     pub text: String,
+    /// What it tells, where the UI finds the words; `None`: only `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<Box<crate::ui::data::Notice>>,
 }
 
 impl SessionHeader {
@@ -1141,6 +1144,7 @@ mod tests {
                     id: 7,
                     level: NoticeLevel::Error,
                     text: "failed".into(),
+                    about: None,
                 }],
                 listed: Arc::new(
                     [
