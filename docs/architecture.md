@@ -136,8 +136,15 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     revision), with
     the same result as the full diff (checked in every engine test, as is
     the header against the `$` it comes with and the list).
-    `uses` names the large raw fields a client reads (the window: all of them,
-    since a plugin may read any); the others are left out of its `$`. Each
+    `$.all_sessions` can be thousands of rows: only the rows that changed
+    are classified, placed and built, and each run of them is a `splice` of
+    its own (so a switch sends two rows, not those between them).
+    `uses` names the large raw fields a client reads; the others are left
+    out of its `$`. The window reads all of them, since a plugin may read
+    any, but `all_sessions`: only while a plugin that runs names it, read
+    it, or says which sessions the list shows
+    (`Script::needs_all_sessions`); `Script::judge` then asks the plugins
+    again only about the rows whose patches came. Each
     client (an `EngineHandle` and its clones; `EngineHandle::client` makes
     another) has its own: `$` is published once for each set of fields its
     subscribers read, each with its own cache, so the window alone costs

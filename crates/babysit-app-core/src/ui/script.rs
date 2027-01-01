@@ -27,6 +27,7 @@ pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
 use super::action::{ActionProp, HANDLER};
 use super::data::Notice;
 use super::{COMPONENT, MenuEntry, Node, NodeKind, Picture, path, shortcut};
+use crate::engine::Op;
 use crate::sessions::{ListRules, RuleGroup, SessionRule};
 use saved::Saved;
 use std::cmp::Ordering;
@@ -37,6 +38,10 @@ pub const DEFAULT_SCRIPT: &str = include_str!("default.luau");
 const REGISTRY: &str = include_str!("plugins.luau");
 /// The built-in plugin's name; no file's name has a slash.
 const BUILTIN: &str = "babysit/default";
+
+/// The field of `$` with every session, which is only there for a plugin
+/// that reads it ([`Script::needs_all_sessions`]).
+const ALL_SESSIONS: &str = "all_sessions";
 
 /// Longest one component may run.
 const BUDGET: Duration = Duration::from_millis(20);
@@ -114,6 +119,10 @@ struct Source {
     value: RefCell<Rc<Value>>,
     /// Its path as live data.
     root: &'static str,
+    /// `all_sessions` was read from it.
+    all_read: Cell<bool>,
+    /// It was, and it was not there.
+    all_missing: Cell<bool>,
 }
 
 impl Source {
@@ -121,6 +130,8 @@ impl Source {
         Rc::new(Self {
             value: RefCell::new(v),
             root,
+            all_read: Cell::new(false),
+            all_missing: Cell::new(false),
         })
     }
     fn set(&self, v: &Rc<Value>) {
@@ -139,7 +150,7 @@ struct StateCell {
     version: Cell<u64>,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Seg {
     Key(Rc<str>),
     Index(usize),
@@ -253,6 +264,12 @@ impl Proxy {
         path.push(seg);
         let data = self.source.get();
         let v = walk(&data, &path);
+        if matches!(&*path, [Seg::Key(k)] if &**k == ALL_SESSIONS) {
+            self.source.all_read.set(true);
+            if v.is_null() {
+                self.source.all_missing.set(true);
+            }
+        }
         let (seen, out) = match v {
             Value::Null => (Seen::Scalar(Value::Null), LuaValue::Nil),
             Value::Bool(b) => (Seen::Scalar(v.clone()), LuaValue::Boolean(*b)),
@@ -283,6 +300,9 @@ impl Proxy {
 
     /// A copy of all of it.
     fn whole(&self) -> Value {
+        if self.path.is_empty() {
+            self.source.all_read.set(true);
+        }
         let v = walk(&self.source.value.borrow(), &self.path).clone();
         self.recorder.push(|| Read::Data {
             source: self.source.clone(),
@@ -512,6 +532,8 @@ pub struct Stats {
     pub hits: u64,
     pub runs: u64,
     pub failures: u64,
+    /// How often the plugins were asked about a session of the list.
+    pub judged: u64,
     pub run_time: Duration,
 }
 
@@ -621,8 +643,8 @@ pub struct Script {
     timers: RefCell<Vec<Timer>>,
     /// Handlers that wait for a [`Job`], by its id.
     waiting: RefCell<HashMap<u64, (Thread, String)>>,
-    /// What was said of each session, by its key (see [`Self::judge`]).
-    judged: RefCell<HashMap<String, Judged>>,
+    /// What was said of each session (see [`Self::judge`]).
+    judged: RefCell<Judging>,
     next_job: Cell<u64>,
     /// What the handler that runs asked for as it stopped.
     asked: Rc<RefCell<Option<Request>>>,
@@ -674,14 +696,119 @@ impl Command {
     }
 }
 
+/// How the rows of `$.all_sessions` changed since [`Script::judge`] was
+/// last asked about them.
+#[derive(Debug, Clone, Default)]
+pub enum RowChanges {
+    /// In any way.
+    #[default]
+    Any,
+    /// By these splices, in order: where, how many rows went and came.
+    Splices(Vec<(usize, usize, usize)>),
+}
+
+impl RowChanges {
+    /// Notes what `op`, a patch of `$`, changes.
+    pub fn note(&mut self, op: &Op) {
+        let list = "/all_sessions";
+        match op {
+            Op::Splice {
+                path,
+                start,
+                delete,
+                insert,
+            } if path == list => {
+                if let Self::Splices(all) = self {
+                    all.push((*start, *delete, insert.len()));
+                }
+            }
+            Op::Set { path, .. } | Op::Remove { path } | Op::Splice { path, .. } => {
+                if path.is_empty() || path.starts_with(list) {
+                    *self = Self::Any;
+                }
+            }
+        }
+    }
+
+    /// What was noted; nothing is from now on.
+    pub fn take(&mut self) -> Self {
+        std::mem::replace(self, Self::Splices(Vec::new()))
+    }
+}
+
+/// What the plugins said of the sessions.
+#[derive(Default)]
+struct Judging {
+    /// By row of `$.all_sessions`.
+    rows: Vec<Row>,
+    /// What they read that is not of the session itself, which is mostly
+    /// the same for all.
+    shared: HashMap<ReadKey, Rc<Shared>>,
+    /// `None` before the first time.
+    rules: Option<Rc<ListRules>>,
+}
+
+enum Row {
+    /// It came since.
+    New,
+    /// It is no session.
+    Other,
+    Judged(Box<Judged>),
+}
+
 /// What the plugins said of a session.
 struct Judged {
+    host: String,
+    id: String,
     source: Rc<Source>,
+    /// What they read of the session.
     reads: Vec<Read>,
+    shared: Vec<Rc<Shared>>,
     verdict: Verdict,
 }
 
-#[derive(Clone, Default)]
+impl Judged {
+    fn unchanged(&self) -> bool {
+        self.reads.iter().all(Read::unchanged) && !self.shared.iter().any(|s| s.changed.get())
+    }
+}
+
+/// Something read for one session or more.
+struct Shared {
+    read: Read,
+    changed: Cell<bool>,
+}
+
+/// Which value a [`Read`] is of, and what of it. The value itself is held
+/// by the read, so its address is no other's.
+#[derive(PartialEq, Eq, Hash)]
+enum ReadKey {
+    Data(*const Source, Vec<Seg>, std::mem::Discriminant<Seen>),
+    State(*const StateCell),
+    Width(*const Source, u64),
+}
+
+impl Read {
+    fn key(&self) -> ReadKey {
+        match self {
+            Read::Data { source, path, seen } => ReadKey::Data(
+                Rc::as_ptr(source),
+                path.clone(),
+                std::mem::discriminant(seen),
+            ),
+            Read::State(cell, _) => ReadKey::State(Rc::as_ptr(cell)),
+            Read::Width { source, least, .. } => {
+                ReadKey::Width(Rc::as_ptr(source), least.to_bits())
+            }
+        }
+    }
+
+    fn is_of(&self, of: &Rc<Source>) -> bool {
+        matches!(self, Read::Data { source, .. } if Rc::ptr_eq(source, of))
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
 struct Verdict {
     shown: bool,
     order: Value,
@@ -715,6 +842,44 @@ fn compare(a: &Value, b: &Value) -> Ordering {
         }
         _ => rank(a).cmp(&rank(b)),
     }
+}
+
+/// The rules for the sessions `all` (host, id and what was said).
+fn list_rules(all: Vec<(String, String, Verdict)>) -> ListRules {
+    let mut order: Vec<usize> = (0..all.len())
+        .filter(|&i| !all[i].2.order.is_null())
+        .collect();
+    order.sort_by(|&a, &b| compare(&all[a].2.order, &all[b].2.order));
+    let mut ranks: Vec<Option<u32>> = vec![None; all.len()];
+    let mut rank = 0;
+    for (n, &i) in order.iter().enumerate() {
+        // The same place: in the order chosen.
+        if n > 0 && compare(&all[order[n - 1]].2.order, &all[i].2.order).is_ne() {
+            rank += 1;
+        }
+        ranks[i] = Some(rank);
+    }
+    let mut groups: Vec<(String, String, Value)> = Vec::new();
+    for g in all.iter().filter_map(|(_, _, v)| v.group.as_ref()) {
+        if !groups.iter().any(|o| o.0 == g.0) {
+            groups.push(g.clone());
+        }
+    }
+    groups.sort_by(|a, b| compare(&a.2, &b.2).then_with(|| a.1.cmp(&b.1)));
+    let rules = all
+        .into_iter()
+        .zip(ranks)
+        .map(|((host, id, v), order)| SessionRule {
+            host,
+            id,
+            shown: v.shown,
+            order,
+            group: v.group.map(|g| g.0),
+        });
+    let groups = groups
+        .into_iter()
+        .map(|(id, title, _)| RuleGroup { id, title });
+    ListRules::new(rules.collect(), groups.collect())
 }
 
 /// One of `ui.watch`.
@@ -1043,85 +1208,177 @@ impl Script {
         }
     }
 
+    /// Whether a plugin that runs may read `$.all_sessions`: it names it, it
+    /// did, or it says which sessions the list shows.
+    pub fn needs_all_sessions(&self) -> bool {
+        self.data.all_read.get()
+            || self.plugins.borrow().iter().any(|p| p.names(ALL_SESSIONS))
+            || self.judges()
+    }
+
+    /// Whether a plugin says which sessions the list shows, and how.
+    pub fn judges(&self) -> bool {
+        // The time of what ran last may be over.
+        self.watch.allow(self.watch.budget.get());
+        self.registry
+            .get::<Function>("judges")
+            .and_then(|f| f.call::<bool>(()))
+            .unwrap_or(false)
+    }
+
     /// What the plugins say of the sessions of the list; `None` when none
     /// says anything. Only sessions of which something read has changed are
-    /// judged again.
-    pub fn judge(&self, data: &Rc<Value>) -> Option<ListRules> {
-        let judges = self.registry.get::<Function>("judges").ok()?;
-        if !judges.call::<bool>(()).unwrap_or(false) {
-            self.judged.borrow_mut().clear();
+    /// judged again, and only the rows that `changes` names are looked at,
+    /// unless something else the plugins read changed. The same `Rc` as
+    /// before when they say the same.
+    pub fn judge(&self, data: &Rc<Value>, changes: RowChanges) -> Option<Rc<ListRules>> {
+        let mut judging = self.judged.borrow_mut();
+        if !self.judges() {
+            *judging = Judging::default();
             return None;
         }
         self.data.set(data);
         let judge = self.registry.get::<Function>("judge").ok()?;
-        let mut old = std::mem::take(&mut *self.judged.borrow_mut());
-        let mut all = Vec::new();
-        for s in data["all_sessions"].as_array().into_iter().flatten() {
-            let (Some(host), Some(id)) = (s["host"].as_str(), s["id"].as_str()) else {
-                continue;
-            };
-            let key = format!("{host}/{id}");
-            let known = old.remove(&key);
-            let source = match &known {
-                Some(k) => {
-                    if *k.source.value.borrow().as_ref() != *s {
-                        k.source.set(&Rc::new(s.clone()));
-                    }
-                    k.source.clone()
+        let list = data[ALL_SESSIONS].as_array().map_or(&[][..], Vec::as_slice);
+        let Judging {
+            rows,
+            shared,
+            rules,
+        } = &mut *judging;
+        // The rows that went, and where they were.
+        let mut old: HashMap<(String, String), (usize, Box<Judged>)> = HashMap::new();
+        let mut keep = |at: usize, row: Row| {
+            if let Row::Judged(j) = row {
+                old.insert((j.host.clone(), j.id.clone()), (at, j));
+            }
+        };
+        let mut new_rows = false;
+        // Every row that stays is where it was.
+        let mut in_place = rules.is_some();
+        let splices = match changes {
+            RowChanges::Splices(all) if rules.is_some() => Some(all),
+            _ => None,
+        };
+        let followed = splices.is_some_and(|all| {
+            for (start, went, came) in all {
+                if start + went > rows.len() {
+                    return false;
                 }
-                None => Source::new("item", Rc::new(s.clone())),
-            };
-            let judged = match known {
-                Some(k) if k.reads.iter().all(Read::unchanged) => k,
-                _ => {
-                    let (verdict, reads) = self.judge_one(&judge, &source, &key);
-                    Judged {
-                        source,
-                        reads,
-                        verdict,
-                    }
+                new_rows |= came > 0;
+                in_place &= went == came;
+                let new = std::iter::repeat_with(|| Row::New).take(came);
+                for (i, row) in rows.splice(start..start + went, new).enumerate() {
+                    keep(start + i, row);
                 }
-            };
-            all.push((host.to_owned(), id.to_owned(), judged.verdict.clone()));
-            self.judged.borrow_mut().insert(key, judged);
+            }
+            rows.len() == list.len()
+        });
+        if !followed {
+            (new_rows, in_place) = (true, false);
+            for (i, row) in rows.drain(..).enumerate() {
+                keep(i, row);
+            }
+            rows.extend(list.iter().map(|_| Row::New));
         }
-        let mut order: Vec<usize> = (0..all.len())
-            .filter(|&i| !all[i].2.order.is_null())
+        let mut same = in_place;
+        // The sessions known take their new rows first: others may have
+        // read them.
+        if new_rows {
+            for (i, (row, s)) in rows.iter_mut().zip(list).enumerate() {
+                if !matches!(row, Row::New) {
+                    continue;
+                }
+                let (Some(host), Some(id)) = (s["host"].as_str(), s["id"].as_str()) else {
+                    *row = Row::Other;
+                    continue;
+                };
+                match old.remove(&(host.to_owned(), id.to_owned())) {
+                    Some((at, j)) => {
+                        same &= at == i;
+                        if *j.source.value.borrow().as_ref() != *s {
+                            j.source.set(&Rc::new(s.clone()));
+                        }
+                        *row = Row::Judged(j);
+                    }
+                    None => same = false,
+                }
+            }
+        }
+        let mut stale = false;
+        shared.retain(|_, s| {
+            if Rc::strong_count(s) == 1 {
+                return false;
+            }
+            let unchanged = s.read.unchanged();
+            s.changed.set(!unchanged);
+            stale |= !unchanged;
+            unchanged
+        });
+        if new_rows || stale {
+            for (row, s) in rows.iter_mut().zip(list) {
+                let known = match row {
+                    Row::Other => continue,
+                    Row::Judged(j) if j.unchanged() => continue,
+                    Row::Judged(j) => Some((j.source.clone(), &j.verdict)),
+                    Row::New => None,
+                };
+                let text = |k: &str| s[k].as_str().unwrap_or_default().to_owned();
+                let (host, id) = (text("host"), text("id"));
+                let source = match &known {
+                    Some((source, _)) => source.clone(),
+                    None => Source::new("item", Rc::new(s.clone())),
+                };
+                let (verdict, reads) = self.judge_one(&judge, &source, &format!("{host}/{id}"));
+                same &= known.is_some_and(|(_, before)| *before == verdict);
+                let (reads, others): (Vec<_>, Vec<_>) =
+                    reads.into_iter().partition(|r| r.is_of(&source));
+                let mut of: Vec<Rc<Shared>> = Vec::new();
+                for read in others {
+                    // The first one read stays: when it changed since, those
+                    // judged before are judged again.
+                    let one = shared.entry(read.key()).or_insert_with(|| {
+                        Rc::new(Shared {
+                            read,
+                            changed: Cell::new(false),
+                        })
+                    });
+                    if !of.iter().any(|o| Rc::ptr_eq(o, one)) {
+                        of.push(one.clone());
+                    }
+                }
+                *row = Row::Judged(Box::new(Judged {
+                    host,
+                    id,
+                    source,
+                    reads,
+                    shared: of,
+                    verdict,
+                }));
+            }
+        }
+        if same && let Some(rules) = rules {
+            return Some(rules.clone());
+        }
+        let all: Vec<(String, String, Verdict)> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Judged(j) => Some((j.host.clone(), j.id.clone(), j.verdict.clone())),
+                _ => None,
+            })
             .collect();
-        order.sort_by(|&a, &b| compare(&all[a].2.order, &all[b].2.order));
-        let mut ranks: Vec<Option<u32>> = vec![None; all.len()];
-        let mut rank = 0;
-        for (n, &i) in order.iter().enumerate() {
-            // The same place: in the order chosen.
-            if n > 0 && compare(&all[order[n - 1]].2.order, &all[i].2.order).is_ne() {
-                rank += 1;
-            }
-            ranks[i] = Some(rank);
+        let new = list_rules(all);
+        if let Some(rules) = rules.as_ref().filter(|r| ***r == new) {
+            return Some(rules.clone());
         }
-        let mut groups: Vec<(String, String, Value)> = Vec::new();
-        for g in all.iter().filter_map(|(_, _, v)| v.group.as_ref()) {
-            if !groups.iter().any(|o| o.0 == g.0) {
-                groups.push(g.clone());
-            }
-        }
-        groups.sort_by(|a, b| compare(&a.2, &b.2).then_with(|| a.1.cmp(&b.1)));
-        let rules = all
-            .into_iter()
-            .zip(ranks)
-            .map(|((host, id, v), order)| SessionRule {
-                host,
-                id,
-                shown: v.shown,
-                order,
-                group: v.group.map(|g| g.0),
-            });
-        let groups = groups
-            .into_iter()
-            .map(|(id, title, _)| RuleGroup { id, title });
-        Some(ListRules::new(rules.collect(), groups.collect()))
+        let new = Rc::new(new);
+        *rules = Some(new.clone());
+        Some(new)
     }
 
     fn judge_one(&self, judge: &Function, source: &Rc<Source>, key: &str) -> (Verdict, Vec<Read>) {
+        let mut stats = self.stats.get();
+        stats.judged += 1;
+        self.stats.set(stats);
         type Said = (LuaValue, LuaValue, Option<String>, Option<String>, LuaValue);
         self.watch.allow(self.watch.budget.get());
         *self.recorder.key.borrow_mut() = Some(format!("session {key}"));
@@ -1196,9 +1453,15 @@ impl Script {
             };
             self.watch.allow(self.watch.budget.get());
             *self.recorder.key.borrow_mut() = Some(format!("watch {i}"));
+            self.data.all_missing.set(false);
             let value = read.call::<LuaValue>(&self.ctx);
             *self.recorder.key.borrow_mut() = None;
             let reads = std::mem::take(&mut *self.recorder.reads.borrow_mut());
+            // What it says without them is no value to compare with: it is
+            // asked again once they are there.
+            if self.data.all_missing.get() {
+                continue;
+            }
             let value = value.unwrap_or_else(|e| {
                 self.watch.failed(&plugin, "watch", &e.to_string());
                 LuaValue::Nil

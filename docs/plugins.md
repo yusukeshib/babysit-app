@@ -112,7 +112,8 @@ does not know shows as raw JSON.
   (the open one), `current` (its transcript: `items`, `streaming`, `footer`,
   `model_settings`, the agent's own section `pi` or `claude`), `children`,
   `log`, `screen`, `sessions` (the rows of the list), `all_sessions` (every
-  session, whatever the filter), `filter`, `hosts`, `host_items`, `deck`
+  session, whatever the filter; just after the first plugin that reads it
+  is loaded it can be nil for a moment), `filter`, `hosts`, `host_items`, `deck`
   (list errors, notices, a Stop that waits for its answer), `app` (open
   sheets, settings, updates).
 - `ctx.view`: the window: `narrow`, `compact`, `touch`, `width`, `toasts`.

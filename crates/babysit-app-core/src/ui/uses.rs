@@ -1,7 +1,8 @@
 //! The large optional parts of the data model. A client that says it does
 //! not read them ([`DataUses`]) gets the data without them, so a patch
-//! that changes only them is not sent at all. The window reads everything:
-//! its plugins may.
+//! that changes only them is not sent at all. The window reads everything
+//! its plugins may: all but `all_sessions`, which it asks for when one of
+//! them needs it ([`super::script::Script::needs_all_sessions`]).
 
 use serde::{Deserialize, Serialize};
 

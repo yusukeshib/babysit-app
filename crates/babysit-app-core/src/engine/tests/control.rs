@@ -539,7 +539,7 @@ fn each_client_gets_its_own_fields() {
         });
         // What the window alone would have got.
         if before != after {
-            assert_eq!(got, patch::diff(&before, &after), "step {i}");
+            patch::assert_same(&before, &got, &after);
         }
         assert_eq!(win, after, "step {i}");
         assert_eq!(all_rev, win_rev);
