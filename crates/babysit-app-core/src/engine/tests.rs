@@ -2598,6 +2598,59 @@ fn adjacent_sessions_follow_the_sidebar_rows() {
     assert_eq!(open_ref(&deck.data()), before);
 }
 
+/// A session in a group only because a member started it is there while the
+/// filter shows it, and nowhere else: not a process while the filter shows
+/// agents, nor one that ended while Running Only is on.
+#[test]
+fn the_filter_holds_for_what_a_groups_sessions_started() {
+    let fake = Fake::all_kinds();
+    for (id, state, cmd) in [
+        ("kid-agent", "running", vec!["pi", "--mode", "rpc"]),
+        ("kid-ended", "exited", vec!["pi", "--mode", "rpc"]),
+        ("kid-process", "running", vec!["cargo", "test"]),
+    ] {
+        let raw = json!({"id": id, "host": "local", "state": state, "cmd": cmd,
+            "parent": "worker-1-1b1802", "started_at": "2026-12-10T10:00:00Z"});
+        let row = SessionInfo::from_value(raw).unwrap();
+        fake.rows.lock().unwrap().push(row);
+    }
+    let deck = Deck::new(&fake);
+    let kids = || -> Vec<String> {
+        let d = deck.data();
+        let rows = d["sessions"].as_array().unwrap().iter();
+        let kids: Vec<&Value> = rows
+            .filter(|r| r["id"].as_str().is_some_and(|i| i.starts_with("kid-")))
+            .collect();
+        assert!(kids.iter().all(|k| k["group"] == "g"), "{kids:?}");
+        let mut ids: Vec<String> = kids
+            .iter()
+            .map(|k| k["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    deck.show_all();
+    deck.act(
+        json!({"name": "set_session_groups", "groups": [{"id": "g", "title": "G",
+        "sessions": [{"host": "local", "id": "worker-1-1b1802"}], "nested": true}]}),
+    )
+    .unwrap();
+    assert_eq!(kids(), ["kid-agent", "kid-ended", "kid-process"]);
+    let filter = |field: &str, value: &str| {
+        deck.act(json!({"name": "set_filter", "field": field, "value": value}))
+            .unwrap();
+    };
+    filter("running_only", "true");
+    assert_eq!(kids(), ["kid-agent", "kid-process"]);
+    filter("kinds", "agent,subagent");
+    assert_eq!(kids(), ["kid-agent"]);
+    assert!(walk(&deck, "next").iter().all(|s| s.id != "kid-process"));
+    // The member itself stays.
+    filter("query", "no such session");
+    assert_eq!(kids(), [""; 0]);
+    assert_eq!(row(&deck.data(), "local", "worker-1-1b1802")["group"], "g");
+}
+
 /// The groups the window names head the sidebar, in their order, however it is
 /// grouped and whatever the filter shows (an ended session too while Running
 /// Only would leave it out). An empty one shows too. The keyboard visits each

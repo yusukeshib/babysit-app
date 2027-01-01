@@ -96,7 +96,7 @@ The components (`babysit-app ui default` shows what each does):
 | Transcript | `Transcript`, `UserRow`, `AssistantRow`, `MessageRow`, `NoticeRow`, `RawRow`, `TextRow`, `DialogRow`, `DialogAnswer`, `EarlierRow`, `JumpToEnd` |
 | Session list | `SessionList`, `SessionRow`, `SessionMenu`, `HostRow`, `GroupRow`, `FolderRow`, `SpaceRow`, `ListHeading`, `SidebarActions`, `FilterBar`, `FilterMenu`, `NoHosts`, `ListState`, `ListBusy` |
 | Which sessions show | `SessionGroups`, `SessionFilter`, `SessionOrder`, `SessionGroup` |
-| Header | `Header`, `NavBar`, `ViewSwitch` |
+| Header | `Header`, `UiErrors`, `NavBar`, `ViewSwitch` |
 | Process views | `ProcessCommand`, `LogView`, `LogRow`, `LogEarlierRow`, `ScreenView` |
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
@@ -497,7 +497,8 @@ end)
 
 - The list shows the sessions whatever the filter shows, ended ones too. A
   group without sessions shows as well (its item has `empty`).
-- `nested = true` brings the sessions they started, under them. One that a
+- `nested = true` brings the sessions they started, under them, as far as the
+  filter shows those. One that a
   group names itself is in that group; of two that name it, the first has it.
 - `collapsed = true` or `false`: the plugin opens and closes the group, in
   its `GroupRow`. Left out, `toggle_group` does and the app remembers it.

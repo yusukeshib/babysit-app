@@ -9,7 +9,9 @@ local ui = require("babysit/ui")
 -- when there is more.
 local function one_line(s: string, max: number): string
   local first, rest = s:match("^%s*([^\r\n]*)(.*)$")
-  first = first:gsub("%s+$", "")
+  -- From the end: a pattern that looks for it from each place on takes the
+  -- square of the length.
+  first = first:match("^.*%S") or ""
   local cut = #first > max and utf8.offset(first, max + 1)
   if cut and cut <= #first then
     return first:sub(1, cut - 1) .. "…"
@@ -275,7 +277,7 @@ local function capped(text: string, more: number?, ctx): string
   if not more or more == 0 then
     return text
   end
-  return text:gsub("[^\n]*$", "") .. ui.call("MoreLines", more, ctx)
+  return (text:match("^.*\n") or "") .. ui.call("MoreLines", more, ctx)
 end
 
 -- `text` with its lines that stand for an image in the words of `ImageLine`.
@@ -924,7 +926,7 @@ end
 -- Groups of sessions at the top of the list, in order: `{ id, title,
 -- collapsed, sessions, nested }`. `sessions` are keys ("host/id"); the list
 -- shows them there whatever the filter shows, and with `nested` those they
--- started under them.
+-- started under them, if the filter shows those.
 ui.define("SessionGroups", function()
   local out = {}
   for i, f in folders.get().list do
@@ -1686,8 +1688,28 @@ ui.define("Header", function(_, ctx)
       },
       place("session.header", ctx),
       at(session, "is_process") and ui.call("ViewSwitch", { id = "view", row = "views" }, ctx),
-      has(at(ctx.view.ui, "errors")) and text { id = "header-ui-error", text = "A plugin has errors", style = "error" },
+      has(at(ctx.view.ui, "errors")) and ui.call("UiErrors", ctx.view.ui.errors, ctx),
     },
+  }
+end)
+
+-- What is wrong with the UI, in a menu; an entry copies its error.
+ui.define("UiErrors", function(errors)
+  local items, own = {}, true
+  for i, e in errors do
+    own = own and e.plugin:sub(1, 8) == "babysit/"
+    local what = if e.what then `{e.plugin}, {e.what}` else e.plugin
+    items[i] = {
+      label = `{what}: {one_line(e.message, 80)}`,
+      action = { name = "copy_text", text = `{what}: {e.message}` },
+    }
+  end
+  table.insert(items, 1, { header = "Choose an Error to Copy It" })
+  return menu_button {
+    id = "header-ui-error",
+    text = if own then "Babysit's UI has errors" else "A plugin has errors",
+    style = "error",
+    items = items,
   }
 end)
 

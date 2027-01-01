@@ -576,15 +576,32 @@ impl SessionList {
     }
 
     /// The groups the plugins name, each with the rows of its sessions
-    /// babysit lists, whatever the filter shows.
-    pub(super) fn group_rows(&self) -> Vec<GroupRows<'_>> {
+    /// babysit lists: those it names, whatever the filter shows, and of
+    /// those they started the ones in `shown` ([`Self::shown`]).
+    pub(super) fn group_rows<'a>(&'a self, shown: &[&SessionInfo]) -> Vec<GroupRows<'a>> {
+        if self.groups.is_empty() {
+            return Vec::new();
+        }
         let placed = self.placed();
+        let shown: HashSet<*const SessionInfo> =
+            shown.iter().copied().map(std::ptr::from_ref).collect();
+        let named: HashSet<(&str, &str)> = self
+            .group_members()
+            .map(|s| (s.host.as_str(), s.id.as_str()))
+            .collect();
         self.groups
             .iter()
             .zip(&placed.rows)
             .map(|(group, rows)| GroupRows {
                 group,
-                rows: rows.iter().map(|i| &*self.sessions[*i]).collect(),
+                rows: rows
+                    .iter()
+                    .map(|i| &*self.sessions[*i])
+                    .filter(|s| {
+                        shown.contains(&std::ptr::from_ref(*s))
+                            || named.contains(&(s.host.as_str(), s.id.as_str()))
+                    })
+                    .collect(),
             })
             .collect()
     }
@@ -1117,7 +1134,7 @@ impl Engine {
         let shown = list.shown();
         let rows = sessions::sidebar_sessions(
             &shown,
-            &list.group_rows(),
+            &list.group_rows(&shown),
             &list.sidebar_hosts(),
             list.sections(),
         );

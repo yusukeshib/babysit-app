@@ -297,8 +297,8 @@ pub struct ListGroup {
     /// Its sessions, also those babysit does not list now. They show
     /// whatever the filter shows.
     pub sessions: Vec<SessionRef>,
-    /// The sessions that its sessions started come with them, each under
-    /// its parent, unless a group names them too.
+    /// The sessions that its sessions started, of those the filter shows,
+    /// come with them, each under its parent, unless a group names them too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nested: bool,
 }
