@@ -1,6 +1,6 @@
 //! What opens over the layout: the focus of shown sheets (the engine's
 //! `$.app.sheets` and the UI's own),
-//! and the context menu of a row (the image preview is in `preview`).
+//! and the context menu of a row (the images of a `layer` are in `viewer`).
 
 use std::rc::Rc;
 
@@ -244,7 +244,11 @@ impl WindowView {
     }
 
     /// The entries shown of the menu that `component` gives for `about`.
-    pub(super) fn component_menu(&self, component: &str, about: &Value) -> Vec<MenuEntry> {
+    pub(super) fn component_menu<'a>(
+        &self,
+        component: &str,
+        about: impl Into<script::Given<'a>>,
+    ) -> Vec<MenuEntry> {
         let mut entries = script::current().menu(component, about, &self.data);
         entries.retain(|e| e.visible != Some(false));
         entries

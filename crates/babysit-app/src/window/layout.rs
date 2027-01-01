@@ -108,6 +108,16 @@ pub(super) fn sheet_dismiss(node: &Node) -> Option<ActionProp> {
     node.children.iter().find_map(sheet_dismiss)
 }
 
+/// The `dismiss` action of the layer on top.
+pub(super) fn layer_dismiss(node: &Node) -> Option<ActionProp> {
+    let mut layers = Vec::new();
+    shown_layers(node, &mut layers);
+    match &layers.last()?.kind {
+        NodeKind::Layer(p) => p.dismiss.clone(),
+        _ => None,
+    }
+}
+
 /// The `sheet` nodes of the layout shown, in layout order.
 pub(super) fn shown_sheets<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
     if !node_shown(node) {
@@ -118,6 +128,20 @@ pub(super) fn shown_sheets<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
     }
     for c in &node.children {
         shown_sheets(c, out);
+    }
+}
+
+/// The `layer` nodes of the layout shown, in layout order: the last one is
+/// on top.
+pub(super) fn shown_layers<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+    if !node_shown(node) {
+        return;
+    }
+    if let NodeKind::Layer(_) = node.kind {
+        out.push(node);
+    }
+    for c in &node.children {
+        shown_layers(c, out);
     }
 }
 

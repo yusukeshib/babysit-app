@@ -16,6 +16,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema, schema_for};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
+use super::image::Picture;
 use super::path::Scope;
 use crate::agent::Answer;
 use crate::engine::{Action, ActionKind, SessionHeader, View};
@@ -556,9 +557,9 @@ pub enum ActionSpec {
         /// session's working directory).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<Text>,
-        /// The `image` the component `DownloadMenu` was given last.
+        /// An image `images` gave, or the `image` of `DownloadMenu`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        image: Option<Text>,
+        image: Option<Picture>,
     },
     /// Scroll a `virtual_list` to its end; one with `follow_tail` stays
     /// there again as items arrive.
@@ -1166,9 +1167,13 @@ pub enum LocalAction {
     /// Send the text of textarea `input` to the open session: the window
     /// sends [`Action::SendPrompt`] and clears the textarea once it is
     /// written.
-    SendPrompt { input: String },
+    SendPrompt {
+        input: String,
+    },
     /// Close the toast with this key (`$.view.toasts`).
-    DismissToast { key: String },
+    DismissToast {
+        key: String,
+    },
     /// Choose files with a file picker and put them into the textarea
     /// `input` as dropped files. Without `from`, `AttachMenu` asks first.
     AttachFiles {
@@ -1176,11 +1181,16 @@ pub enum LocalAction {
         from: Option<AttachSource>,
     },
     /// Save the file at this path on the open session's host.
-    DownloadFile { path: String },
-    /// Save the image with this id (see `DownloadMenu`).
-    DownloadImage { image: String },
+    DownloadFile {
+        path: String,
+    },
+    DownloadImage {
+        image: Picture,
+    },
     /// Scroll the virtual list with this id to its end.
-    ScrollToEnd { list: String },
+    ScrollToEnd {
+        list: String,
+    },
     /// Open the session list drawer (compact windows).
     ShowList,
     /// Close the session list drawer.
@@ -1635,7 +1645,7 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             input: value.clone(),
             from: *from,
         }),
-        ActionSpec::Download { file, image } => match (text(file), text(image)) {
+        ActionSpec::Download { file, image } => match (text(file), image.clone()) {
             (Some(path), None) => Local(LocalAction::DownloadFile { path }),
             (None, Some(image)) => Local(LocalAction::DownloadImage { image }),
             _ => return Err("download: needs one of `file` and `image`".into()),
@@ -1938,7 +1948,7 @@ mod tests {
             args("download"),
             [
                 ("file".into(), false, ArgKind::Text),
-                ("image".into(), false, ArgKind::Text)
+                ("image".into(), false, ArgKind::Json)
             ]
         );
         assert_eq!(
@@ -2400,6 +2410,7 @@ mod tests {
             }
         );
         // download: a file or an image, not both or neither.
+        let picture = Picture::new("image/png", None, std::sync::Arc::new(()));
         assert_eq!(
             local(json!({"name": "download", "file": "a.txt"}), scope, None),
             LocalAction::DownloadFile {
@@ -2408,11 +2419,20 @@ mod tests {
         );
         for wrong in [
             json!("download"),
-            json!({"name": "download", "file": "a", "image": "b"}),
+            json!({"name": "download", "file": "a", "image": picture}),
         ] {
             let prop = ActionProp::parse(wrong);
             assert_eq!(prop.spec().unwrap().problems().len(), 1);
         }
+        assert_eq!(
+            local(json!({"name": "download", "image": picture}), scope, None),
+            LocalAction::DownloadImage {
+                image: picture.clone()
+            }
+        );
+        let wrong = ActionProp::parse(json!({"name": "download", "image": "b"}));
+        let why = wrong.invalid_reason().unwrap();
+        assert!(why.contains("an image that `images` gave"), "{why}");
         assert_eq!(
             engine(
                 json!("begin_rename"),

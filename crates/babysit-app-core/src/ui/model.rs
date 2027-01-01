@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::action::ActionProp;
+use super::image::Picture;
 use super::path::{self, Scope};
 
 /// The engine refuses `action` now (`$.actions`, see
@@ -315,6 +316,8 @@ pub enum Symbol {
     Summary,
     /// A paperclip (attach files).
     Paperclip,
+    /// A cross (close).
+    Close,
     /// An SVG document (`<svg ...>`), drawn in the icon's color.
     #[serde(skip)]
     Svg(&'static str),
@@ -872,7 +875,7 @@ pub struct TextareaProps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
     /// Keys that run actions while this textarea has focus and is enabled,
-    /// and no menu, image preview or sheet is open (e.g. the composer's
+    /// and no menu, layer or sheet is open (e.g. the composer's
     /// `escape` → `abort`, `alt-up` → `dequeue`). Besides the keys
     /// `shortcuts` takes, these can be `escape` and `alt` with a named key
     /// (`alt-up`). The action's textarea is this one (e.g. where `abort`
@@ -907,6 +910,10 @@ pub enum ButtonVariant {
     /// A round button in the window's color with a hairline border and a
     /// shadow, holding a symbol: it floats over content (to a list's end).
     Floating,
+    /// A round button holding a symbol that lies over an image: on the Mac
+    /// in the window's color with a hairline border, on a touch screen a
+    /// dark translucent circle.
+    Overlay,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1116,6 +1123,61 @@ pub struct ImagesProps {
     /// are scaled down to fit, never up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_height: Option<Px>,
+    /// Run on a click on an image, with that image:
+    /// `function(app, image)`. Default: `app.open_image(image)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionProp>,
+}
+
+/// One image that the user zooms and moves in the room the node has: a
+/// pinch, a double click or double tap, a scroll or a finger while it is
+/// zoomed in. On the Mac it has a Download context menu and can be dragged
+/// out of the window. In a `layer` with an `on_dismiss`, one finger drags
+/// it away, and a pinch well below its fitted size closes it, on a touch
+/// screen. It fills the room its parent leaves; not in a list row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageViewerProps {
+    /// An image `images` gave (its `on_press`, or `ui.shown_image()`).
+    pub image: Picture,
+    /// Room kept around the image at its fitted size (default 0).
+    #[serde(default)]
+    pub margin: Px,
+    /// Run when the image goes from its fitted size to zoomed in or back:
+    /// `function(app, zoomed)`. Never for each step of a gesture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_zoom: Option<ActionProp>,
+    /// Run on a single tap or click, once no second one came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_tap: Option<ActionProp>,
+}
+
+/// Covers the whole window, over its sheets and under its menus, wherever
+/// it is in the tree. While it shows, what is beneath gets no keys, clicks
+/// or scrolls; the focus goes back when the layer goes. Its `children` are
+/// a column over the `background`, inside the safe area.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayerProps {
+    /// How dark the window beneath is, 0 to 1 (default 0.55).
+    #[serde(default = "layer_dim")]
+    pub dim: f32,
+    /// Run on Esc, on a click beside what the layer shows (see
+    /// `dismiss_outside`), and when an `image_viewer` in it is dragged or
+    /// pinched away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismiss: Option<ActionProp>,
+    /// Whether a click that neither an image nor a control takes runs
+    /// `on_dismiss` (default true).
+    #[serde(default = "yes")]
+    pub dismiss_outside: bool,
+    /// The node's first child is its `background`.
+    #[serde(skip)]
+    pub background: bool,
+}
+
+fn layer_dim() -> f32 {
+    0.55
 }
 
 /// A key of the window bound to an action,

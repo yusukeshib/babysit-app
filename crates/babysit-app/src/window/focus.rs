@@ -9,7 +9,9 @@ use gpui_kit::*;
 
 use super::WindowView;
 use super::keys::{SELECTABLE_TEXT_CONTEXT, TEXT_VIEW_CONTEXT};
-use super::layout::{collect, sheet_focus, sheet_shown, shown_sheets, shown_textareas};
+use super::layout::{
+    collect, sheet_focus, sheet_shown, shown_layers, shown_sheets, shown_textareas,
+};
 
 impl WindowView {
     /// The composer's state (the first `autofocus` textarea of the
@@ -28,9 +30,9 @@ impl WindowView {
     }
 
     /// The composer (the first `autofocus` textarea) while it can take
-    /// focus: shown and enabled, with no sheet and no preview open.
+    /// focus: shown and enabled, with no sheet and no layer over it.
     fn composer(&self, cx: &App) -> Option<Entity<TextareaState>> {
-        if self.preview.is_some() {
+        if self.layer_shown() {
             return None;
         }
         let input = self.input_values(cx);
@@ -59,6 +61,7 @@ impl WindowView {
         if self.pane.is_some() && !self.focus_handle.contains_focused(window, cx) {
             return;
         }
+        self.return_focus(window, cx);
         let pending = std::mem::take(&mut self.focus_pending);
         // And keeps it, but for what covers the window.
         if !pending && self.pane_focused(window, cx) {
@@ -67,8 +70,8 @@ impl WindowView {
             }
             return;
         }
-        if self.preview.is_some() || self.context_menu.is_some() {
-            if !self.focus_handle.is_focused(window) {
+        if self.menu_or_layer_shown() {
+            if !self.focus_handle.is_focused(window) && !self.layer_input_focused(window, cx) {
                 window.focus(&self.focus_handle, cx);
             }
             return;
@@ -121,6 +124,52 @@ impl WindowView {
             _ if hidden || window.focused(cx).is_none() => window.focus(&self.focus_handle, cx),
             _ => {}
         }
+    }
+
+    /// When a layer comes, notes what has focus; when it went, gives focus
+    /// back: to the text field that had it (not on a touch screen, where
+    /// that opens the keyboard), or to the view it was in.
+    fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layer_shown() {
+            if self.layer_return.is_none() {
+                self.layer_return = Some(self.focus_to_return(window, cx));
+            }
+        } else if let Some(back) = self.layer_return.take() {
+            window.focus(&back, cx);
+            if self.focused_input(window, cx).is_none() && !self.pane_focused(window, cx) {
+                window.focus(&self.focus_handle, cx);
+            }
+        }
+    }
+
+    fn focus_to_return(&self, window: &Window, cx: &App) -> FocusHandle {
+        for pane in self.panes.values() {
+            let pane = pane.read(cx);
+            if pane.focus_handle.contains_focused(window, cx) {
+                return pane.focus_to_return(window, cx);
+            }
+        }
+        self.focused_input(window, cx)
+            .filter(|_| !self.touch)
+            .map_or_else(|| self.focus_handle.clone(), |s| s.focus_handle(cx))
+    }
+
+    /// Focus is in a text field of the layer on top, with no menu over it.
+    fn layer_input_focused(&self, window: &Window, cx: &App) -> bool {
+        if self.context_menu.is_some() {
+            return false;
+        }
+        let mut layers = Vec::new();
+        shown_layers(&self.layout, &mut layers);
+        let Some(layer) = layers.last() else {
+            return false;
+        };
+        let mut fields = Vec::new();
+        shown_textareas(layer, &mut fields);
+        fields.iter().any(|(id, _)| {
+            let state = self.inputs.get(id);
+            state.is_some_and(|s| s.read(cx).focus_handle(cx).is_focused(window))
+        })
     }
 
     /// Whether focus is in a textarea that is not shown: one of the layout,

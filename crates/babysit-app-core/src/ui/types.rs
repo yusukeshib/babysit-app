@@ -145,6 +145,16 @@ fn node_types(g: &mut SchemaGenerator) -> Vec<NodeType> {
             "Expandable block: the first child is the header (a click on the chevron or on the `toggle` target toggles), the others are the body.",
             CollapsibleProps::json_schema(g),
         ),
+        node(
+            "image_viewer",
+            "An image the user zooms and moves.",
+            ImageViewerProps::json_schema(g),
+        ),
+        node(
+            "layer",
+            "Covers the whole window with its `background` and, over it, its children.",
+            LayerProps::json_schema(g),
+        ),
     ]
 }
 
@@ -375,6 +385,10 @@ pub fn luau_types() -> String {
         if CONTAINERS.contains(&n.name) {
             first.push_str("  children: Children?,\n");
         }
+        if n.name == "layer" {
+            first.push_str("  -- Fills the window, also under the safe area.\n");
+            first.push_str("  background: (Node | false)?,\n");
+        }
         let empty = Map::new();
         let props = n.props["properties"].as_object().unwrap_or(&empty);
         let table = writer.table(props, &n.props["required"], Some(&first), 0);
@@ -406,6 +420,9 @@ mod tests {
             "on_press: Action?,",
             "declare text: (props: {",
             "all_sessions: ",
+            "export type Image = {",
+            "  image: Image,",
+            "  on_zoom: Action?,",
         ] {
             assert!(types.contains(has), "{has}");
         }

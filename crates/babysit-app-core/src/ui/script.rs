@@ -17,15 +17,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mlua::{
-    Function, IntoLuaMulti, Lua, MetaMethod, MultiValue, Table, Thread, UserData, UserDataMethods,
-    Value as LuaValue, VmState,
+    Function, IntoLuaMulti, Lua, MetaMethod, MultiValue, Table, Thread, UserData, UserDataFields,
+    UserDataMethods, Value as LuaValue, VmState,
 };
 use serde_json::{Map, Value};
 
 pub use self::jobs::{Reply, Request};
 pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
 use super::action::{ActionProp, HANDLER};
-use super::{COMPONENT, MenuEntry, Node, NodeKind, path, shortcut};
+use super::{COMPONENT, MenuEntry, Node, NodeKind, Picture, path, shortcut};
 use crate::sessions::{ListRules, RuleGroup, SessionRule};
 use saved::Saved;
 use std::cmp::Ordering;
@@ -80,6 +80,8 @@ const NODES: &[&str] = &[
     "collapsible",
     "raw_json",
     "textarea",
+    "image_viewer",
+    "layer",
 ];
 
 /// Props that show data: the node type and the prop. What a proxy given to
@@ -355,6 +357,33 @@ impl UserData for Proxy {
             })?;
             Ok((next, ud, 0))
         });
+    }
+}
+
+impl UserData for Picture {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("width", |_, p| Ok(p.size().map(|s| s.0)));
+        fields.add_field_method_get("height", |_, p| Ok(p.size().map(|s| s.1)));
+        fields.add_field_method_get("type", |_, p| Ok(p.mime().to_owned()));
+    }
+}
+
+/// What a handler (its second argument) or a menu is about.
+#[derive(Clone, Copy)]
+pub enum Given<'a> {
+    Data(&'a Value),
+    Picture(&'a Picture),
+}
+
+impl<'a> From<&'a Picture> for Given<'a> {
+    fn from(p: &'a Picture) -> Self {
+        Self::Picture(p)
+    }
+}
+
+impl<'a> From<&'a Value> for Given<'a> {
+    fn from(v: &'a Value) -> Self {
+        Self::Data(v)
     }
 }
 
@@ -1300,6 +1329,18 @@ impl Script {
             "act",
             lua.create_function(move |_, (name, args): (String, Option<Table>)| {
                 let mut raw = match args {
+                    Some(t) if name == DOWNLOAD => {
+                        let mut raw = Map::new();
+                        for p in t.pairs::<String, LuaValue>() {
+                            let (k, v) = p?;
+                            let json = match image_arg(&k, &v) {
+                                Some(json) => json,
+                                None => plain(&v, 0).map_err(mlua::Error::runtime)?,
+                            };
+                            raw.insert(k, json);
+                        }
+                        Value::Object(raw)
+                    }
                     Some(t) => plain(&LuaValue::Table(t), 0).map_err(mlua::Error::runtime)?,
                     None => Value::Null,
                 };
@@ -1323,6 +1364,27 @@ impl Script {
                 let p = v.borrow::<Proxy>()?;
                 let list = walk(&p.source.value.borrow(), &p.path).is_array();
                 Ok(!list || p.read_len() > 0)
+            })?,
+        )?;
+        // `image(v, shown)`: `v` to show in the place of `shown`, a value of
+        // its own for each time it opens; `shown` when it is that image.
+        host.set(
+            "image",
+            lua.create_function(|lua, (v, shown): (LuaValue, LuaValue)| {
+                let picture = |v: &LuaValue| match v {
+                    LuaValue::UserData(u) => u.borrow::<Picture>().ok().map(|p| p.clone()),
+                    _ => None,
+                };
+                let Some(new) = picture(&v) else {
+                    return Err(mlua::Error::runtime(format!(
+                        "open_image takes an image that `images` gave, not {}",
+                        v.type_name()
+                    )));
+                };
+                if picture(&shown).as_ref() == Some(&new) {
+                    return Ok(shown);
+                }
+                Ok(LuaValue::UserData(lua.create_userdata(new)?))
             })?,
         )?;
         let input: Rc<RefCell<Value>> = Rc::default();
@@ -1620,13 +1682,43 @@ impl Script {
     }
 
     /// The entries of the menu that `component` gives for `about`; none when
-    /// it gives nothing, or also the built-in one failed.
-    pub fn menu(&self, component: &str, about: &Value, data: &Rc<Value>) -> Vec<MenuEntry> {
+    /// it gives nothing, or also the built-in one failed. `about` is its
+    /// props; an image is its `props.image`.
+    pub fn menu<'a>(
+        &self,
+        component: &str,
+        about: impl Into<Given<'a>>,
+        data: &Rc<Value>,
+    ) -> Vec<MenuEntry> {
         self.data.set(data);
         // Each thing its own: a handler may read what it is about later.
-        let key = format!("menu {component} {about}");
-        let about = Rc::new(about.clone());
-        let drawn = self.draw_one(component, &key, Props::Item(&about), Gives::Entries);
+        let drawn = match about.into() {
+            Given::Data(about) => {
+                let key = format!("menu {component} {about}");
+                let about = Rc::new(about.clone());
+                self.draw_one(component, &key, Props::Item(&about), Gives::Entries)
+            }
+            Given::Picture(p) => {
+                let props = || {
+                    let t = self.lua.create_table()?;
+                    t.set("image", self.image(p)?)?;
+                    Ok::<_, mlua::Error>(LuaValue::Table(t))
+                };
+                let props = match props() {
+                    Ok(props) => props,
+                    Err(e) => {
+                        self.watch.failed(BUILTIN, component, &e.to_string());
+                        return Vec::new();
+                    }
+                };
+                let slot = Slot {
+                    key: format!("menu {component} {p:?}"),
+                    name: component.to_owned(),
+                    props,
+                };
+                self.draw_one(component, &slot.key, Props::Slot(&slot), Gives::Entries)
+            }
+        };
         match drawn.as_ref().map(|(node, _)| &node.kind) {
             Some(NodeKind::MenuButton(p)) => p.items.clone(),
             _ => Vec::new(),
@@ -1765,14 +1857,20 @@ impl Script {
     /// Runs the function of a plugin that a node has as its action. Returns
     /// the actions it asks for. Nothing runs when it fails, or its node is
     /// gone. `input` is `$.input`; `arg` is what it is about: the text of
-    /// the field, the option chosen, the item dropped.
-    pub fn press(&self, handler: u64, data: &Rc<Value>, input: Value, arg: &Value) -> Acts {
+    /// the field, the option chosen, the item dropped, the image clicked.
+    pub fn press<'a>(
+        &self,
+        handler: u64,
+        data: &Rc<Value>,
+        input: Value,
+        arg: impl Into<Given<'a>>,
+    ) -> Acts {
         let Some(f) = self.handlers.borrow().get(&handler).cloned() else {
             return Acts::default();
         };
         self.data.set(data);
         let plugin = f.info().short_src.unwrap_or_default();
-        match self.given(arg) {
+        match self.given(arg.into()) {
             Ok(arg) => self.start_handler(&f, plugin, input, arg),
             Err(e) => {
                 self.handler_failed(plugin, &e);
@@ -1781,7 +1879,32 @@ impl Script {
         }
     }
 
-    fn given(&self, v: &Value) -> mlua::Result<LuaValue> {
+    /// Shows `picture` as `app.open_image` does.
+    pub fn open_image(&self, picture: &Picture) {
+        let open = || {
+            let image = self.image(picture)?;
+            let open: Function = self.app.get("open_image")?;
+            open.call::<()>(image)
+        };
+        if let Err(e) = open() {
+            self.handler_failed(BUILTIN.into(), &e);
+        }
+    }
+
+    /// The value of `p`. Making it runs Lua code, which has time of its own:
+    /// that of the call before may be over.
+    fn image(&self, p: &Picture) -> mlua::Result<LuaValue> {
+        self.watch.allow(self.watch.budget.get());
+        Ok(LuaValue::UserData(self.lua.create_userdata(p.clone())?))
+    }
+
+    fn given(&self, v: Given<'_>) -> mlua::Result<LuaValue> {
+        let v = match v {
+            Given::Data(v) => v,
+            Given::Picture(p) => {
+                return self.image(p);
+            }
+        };
         let around = Proxy {
             source: Source::new("", Rc::new(Value::Array(vec![v.clone()]))),
             path: Vec::new(),
@@ -1979,6 +2102,17 @@ fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, Strin
                         .collect::<Result<_, _>>()?,
                 )
             }
+            ("background", v) if kind == "layer" => match v {
+                LuaValue::Nil | LuaValue::Boolean(false) => continue,
+                v => to_node(v, built, depth + 1)?,
+            },
+            ("image", v) if kind == "image_viewer" => match v {
+                LuaValue::UserData(u) if u.is::<Picture>() => {
+                    let p = u.borrow::<Picture>().map_err(|e| e.to_string())?;
+                    serde_json::to_value(&*p).map_err(|e| e.to_string())?
+                }
+                _ => return Err("image_viewer: `image` must be an image that `images` gave".into()),
+            },
             ("session", LuaValue::Table(_) | LuaValue::UserData(_)) if kind == "session_view" => {
                 let row = plain(&v, 0)?;
                 match (row["host"].as_str(), row["id"].as_str()) {
@@ -2012,6 +2146,19 @@ fn to_menu(v: &LuaValue, built: &mut Built) -> Result<Value, String> {
     }))
 }
 
+/// The action that takes an image.
+const DOWNLOAD: &str = "download";
+
+/// Argument `k` of [`DOWNLOAD`] when it is an image.
+fn image_arg(k: &str, v: &LuaValue) -> Option<Value> {
+    match v {
+        LuaValue::UserData(u) if k == "image" => {
+            serde_json::to_value(&*u.borrow::<Picture>().ok()?).ok()
+        }
+        _ => None,
+    }
+}
+
 /// What the UI calls prop `k`.
 fn prop_name(k: String) -> String {
     match &*k {
@@ -2043,9 +2190,15 @@ impl Built {
             ),
             LuaValue::Table(t) => {
                 let mut out = Map::new();
+                let download = t
+                    .get::<Option<String>>("name")
+                    .is_ok_and(|n| n.as_deref() == Some(DOWNLOAD));
                 for p in t.pairs::<String, LuaValue>() {
                     let (k, v) = p.map_err(|e| e.to_string())?;
-                    let v = self.prop(&v, depth + 1)?;
+                    let v = match image_arg(&k, &v).filter(|_| download) {
+                        Some(json) => json,
+                        None => self.prop(&v, depth + 1)?,
+                    };
                     out.insert(prop_name(k), v);
                 }
                 Value::Object(out)
@@ -2102,6 +2255,11 @@ fn plain(v: &LuaValue, depth: usize) -> Result<Value, String> {
         LuaValue::Number(n) if n.fract() == 0. && n.abs() < 1e15 => Value::from(*n as i64),
         LuaValue::Number(n) => Value::from(*n),
         LuaValue::String(s) => Value::String(text_of(s)),
+        LuaValue::UserData(u) if u.is::<Picture>() => {
+            return Err(
+                "an image is only for `image_viewer`, `app.open_image` and `download`".into(),
+            );
+        }
         LuaValue::UserData(u) => match u.borrow::<Proxy>() {
             Ok(p) => p.whole(),
             Err(e) => return Err(e.to_string()),

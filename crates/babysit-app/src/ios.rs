@@ -95,7 +95,7 @@ pub fn run() {
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
             let (handle, view) = opening.await?;
-            // Pinch to zoom (the image preview): GPUI's iOS platform reports
+            // Pinch to zoom (`image_viewer`): GPUI's iOS platform reports
             // no pinch.
             cx.update_window(handle, |_, window, cx| {
                 crate::ios_pinch::install(window, cx)

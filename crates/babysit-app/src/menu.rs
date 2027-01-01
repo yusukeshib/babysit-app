@@ -485,7 +485,7 @@ pub fn render(
                     .child(panel),
             ),
     )
-    .with_priority(2)
+    .with_priority(crate::interpret::priority::MENU)
     .into_any_element()
 }
 

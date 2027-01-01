@@ -2249,6 +2249,61 @@ ui.define("Sheets", function()
       component("StopSheet"),
       component("NewSessionSheet"),
       component("SettingsSheet"),
+      component("ImagePreview"),
+    },
+  }
+end)
+
+-- The image `app.open_image` shows, over the window. On the Mac it is a
+-- sheet in a margin over the dimmed window; on a touch screen it fills the
+-- screen over black, and a tap hides or shows the close button.
+ui.define("ImagePreview", function(_, ctx)
+  local image = ui.shown_image()
+  -- The image that is zoomed in, and the one shown without the button:
+  -- the next one that opens starts over.
+  local zoomed, set_zoomed = ctx.state("zoomed", nil)
+  local bare, set_bare = ctx.state("bare", nil)
+  if not image then
+    return nil
+  end
+  local touch = ctx.view.touch
+  local function close(app)
+    app.close_image()
+  end
+  return layer {
+    id = "image-preview",
+    dim = if touch then 1 elseif zoomed == image then 0.85 else 0.55,
+    dismiss_outside = not touch and zoomed ~= image,
+    on_dismiss = close,
+    background = image_viewer {
+      id = "image-preview-image",
+      image = image,
+      margin = if touch then 0 else 48,
+      on_zoom = function(_, now)
+        set_zoomed(if now then image else nil)
+      end,
+      on_tap = if touch
+        then function()
+          set_bare(if bare == image then nil else image)
+        end
+        else nil,
+    },
+    children = {
+      row {
+        id = "image-preview-bar",
+        -- A button's target is larger than its circle on a touch screen.
+        padding_x = if touch then 5 else 16,
+        padding_y = if touch then 1 else 16,
+        justify = "end",
+        children = {
+          not (touch and bare == image) and button {
+            id = "image-preview-close",
+            icon = "close",
+            variant = "overlay",
+            on_press = close,
+          },
+        },
+      },
     },
   }
 end)
