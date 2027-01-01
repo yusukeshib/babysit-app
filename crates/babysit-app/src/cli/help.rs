@@ -33,9 +33,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Sidebar",
-        &[
-            "filter", "group-by", "sort-by", "section", "sections", "host",
-        ],
+        &["filter", "group-by", "sort-by", "section", "host"],
     ),
     ("Settings", &["settings", "notices"]),
     ("App", &["update", "ui", "help"]),

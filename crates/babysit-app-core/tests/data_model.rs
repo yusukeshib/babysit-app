@@ -20,9 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NewSessionData, NoticeKind, SectionSheetData, SettingsData, Shape,
-    SheetsData, TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData, UpdateCheckStage,
-    UpdateData, UpdateStage, ViewData, ViewNotice, shape,
+    AppData, AppSettings, NewSessionData, NoticeKind, SettingsData, Shape, SheetsData,
+    TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData, UpdateCheckStage, UpdateData,
+    UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::script::Problem;
 use common::engine_states;
@@ -31,66 +31,6 @@ use serde_json::{Value, json};
 /// The keys of `$` the window sets, not the engine, and that no state
 /// here has.
 const CLIENT_KEYS: [&str; 2] = ["$.input", "$.drag"];
-
-/// `$.sessions` grouped by parent, with a session in a user section that
-/// another nests under (a `section_parent` item).
-fn section_parent_sessions() -> Value {
-    use babysit_app_core::sessions::{
-        GroupBy, HostStates, RowMarks, SectionRows, Sections, SessionKind, SortBy, UserSection,
-        sidebar_items,
-    };
-    use babysit_app_core::transport::SessionInfo;
-    let row = |id: &str, parent: Option<&str>| {
-        SessionInfo::from_value(json!({
-            "id": id, "host": "local", "state": "running", "parent": parent,
-            "cmd": ["pi", "--mode", "rpc"], "started_at": "2026-12-10T10:00:00Z"
-        }))
-        .unwrap()
-    };
-    let (lead, worker) = (row("lead", None), row("worker", Some("lead")));
-    let hosts = ["local".to_owned()];
-    let labels = HostLabels::default();
-    let (errors, connected) = (BTreeMap::new(), BTreeSet::new());
-    let section = UserSection {
-        id: "s1".into(),
-        name: "Work".into(),
-        collapsed: false,
-        sessions: vec![SessionRef::new("local", "lead")],
-    };
-    let items = sidebar_items(
-        &[&lead, &worker],
-        &[SectionRows {
-            section: &section,
-            rows: vec![&lead],
-        }],
-        &hosts,
-        Sections {
-            group_by: GroupBy::Parent,
-            sort_by: SortBy::Recent,
-            collapsed_hosts: &[],
-            collapsed_groups: &[],
-            kinds: &SessionKind::ALL,
-            rules: None,
-        },
-        HostStates {
-            labels: &labels,
-            errors: &errors,
-            connected: &connected,
-            hidden: &[],
-        },
-        RowMarks::default(),
-        true,
-    );
-    let items = serde_json::to_value(items).unwrap();
-    assert!(
-        items
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["kind"] == "section_parent")
-    );
-    items
-}
 
 /// `$.view` in the window's states: nothing; toasts and a failed load;
 /// the iOS app, narrow, on the list page.
@@ -159,7 +99,6 @@ fn app_states() -> Vec<AppData> {
                 Some("ts://h"),
                 &[HostLabels::default().item("ts://h")],
             )),
-            section: Some(SectionSheetData::new(None, None, Some(&session))),
         },
         requests: [
             UiAction::begin_rename(session.clone(), Some("Title".into())),
@@ -363,10 +302,6 @@ fn the_schema_matches_the_data_model() {
         d["app"] = serde_json::to_value(app).unwrap();
         c.value(shape(), &d, "$");
     }
-    // `$.sessions` grouped by parent with a parent in a user section (the
-    // recorded sessions' parent is not listed).
-    d["sessions"] = section_parent_sessions();
-    c.value(shape(), &d, "$");
     c.unseen();
     c.errors.sort();
     c.errors.dedup();
@@ -378,7 +313,7 @@ fn the_schema_matches_the_data_model() {
     // Every list of kinds was reached, with each of its kinds.
     let kinds = |at: &str| c.kinds.get(at).map(|(_, seen)| seen.len());
     assert_eq!(kinds("$.current.items[]"), Some(9));
-    assert_eq!(kinds("$.sessions[]"), Some(6));
+    assert_eq!(kinds("$.sessions[]"), Some(4));
     assert_eq!(kinds("$.log.lines[]"), Some(2));
 }
 

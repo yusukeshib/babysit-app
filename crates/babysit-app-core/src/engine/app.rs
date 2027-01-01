@@ -12,9 +12,9 @@ use super::platform::{AppVersion, Report};
 use crate::transport::SessionRef;
 use crate::ui::action::FontRole;
 use crate::ui::data::{
-    AppData, DEFAULT_TEXT_SCALE, DEFAULT_TEXT_SIZE, NewSessionData, SectionSheetData, SettingsData,
-    SheetsData, TextUnit, UiAction, UiRequest, UpdateCheckData, UpdateCheckStage, UpdateData,
-    UpdateStage, is_text_scale, next_text_scale, next_text_size, text_size_data,
+    AppData, DEFAULT_TEXT_SCALE, DEFAULT_TEXT_SIZE, NewSessionData, SettingsData, SheetsData,
+    TextUnit, UiAction, UiRequest, UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage,
+    is_text_scale, next_text_scale, next_text_size, text_size_data,
 };
 
 /// The open sheet, of those the engine keeps (the UI keeps the others: see
@@ -23,12 +23,6 @@ use crate::ui::data::{
 pub(super) enum Sheet {
     /// The new-session sheet, with the host chosen when it opened.
     NewSession { host: Option<String> },
-    /// The Section sheet: a new user section (`section` none), which
-    /// takes `session` when given, or the rename of one.
-    Section {
-        section: Option<String>,
-        session: Option<SessionRef>,
-    },
 }
 
 impl Sheet {
@@ -36,7 +30,6 @@ impl Sheet {
     pub(super) fn key(&self) -> &'static str {
         match self {
             Sheet::NewSession { .. } => "new_session",
-            Sheet::Section { .. } => "section",
         }
     }
 }
@@ -148,20 +141,6 @@ impl Engine {
             None => {}
             Some(Sheet::NewSession { host }) => {
                 sheets.new_session = Some(NewSessionData::new(host.as_deref(), &self.host_items()))
-            }
-            Some(Sheet::Section { section, session }) => {
-                let name = section.as_deref().and_then(|id| {
-                    self.list
-                        .user_sections
-                        .iter()
-                        .find(|u| u.id == id)
-                        .map(|u| u.name.as_str())
-                });
-                sheets.section = Some(SectionSheetData::new(
-                    section.as_deref(),
-                    name,
-                    session.as_ref(),
-                ))
             }
         }
         AppData {

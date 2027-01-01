@@ -446,9 +446,7 @@ impl WindowView {
             // even if it was open.
             Action::BeginNewSession { .. }
             | Action::BeginRename { .. }
-            | Action::BeginRenameHost { .. }
-            | Action::BeginNewSection { .. }
-            | Action::BeginRenameSection { .. } => Then::SheetOpened,
+            | Action::BeginRenameHost { .. } => Then::SheetOpened,
             // The Settings sheet lists the installed fonts again, so a
             // font installed since is there (and a chosen one that was
             // missing is used now).

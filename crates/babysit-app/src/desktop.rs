@@ -179,7 +179,7 @@ pub fn main() -> ExitCode {
                     height,
                     text_size,
                 },
-        }) => install_plugins(file.as_deref())
+        }) => install_plugins(file.as_deref(), live)
             .and_then(|()| {
                 let uses = ui::DataUses::ALL;
                 let (data, header) = if live {
@@ -236,7 +236,7 @@ pub fn main() -> ExitCode {
 }
 
 fn ui_check(path: &Path, as_json: bool) -> Result<ExitCode> {
-    let errors: Vec<String> = load_plugins(Some(path))?
+    let errors: Vec<String> = load_plugins(Some(path), false)?
         .problems()
         .iter()
         .map(ToString::to_string)
@@ -738,7 +738,7 @@ fn live_data(
         })
         .transpose()?;
     let cli = CliTransport::new();
-    let state = plugins::config_dir().join("state.json");
+    let state = plugins::state_path();
     // Read-only: rendering must not change the app's saved state (e.g. the
     // last session when `--session` is given). No store: what it renders
     // is what the hosts say now, not what the app kept, and it must not
@@ -767,6 +767,8 @@ fn live_data(
             }))
             .map_err(anyhow::Error::msg)?;
         }
+        let script = ui::script::current();
+        let mut groups = Vec::new();
         let deadline = std::time::Instant::now() + wait;
         let mut header = engine::SessionHeader::default();
         loop {
@@ -787,6 +789,19 @@ fn live_data(
                 })
                 .map(|mut r| r["value"].take())
                 .map_err(anyhow::Error::msg)?;
+                // As the window does: what the plugins name can depend on it.
+                let data = std::rc::Rc::new(data);
+                let named = script.session_groups(&data);
+                script.release_data();
+                if *named != groups {
+                    groups = (*named).clone();
+                    block(Method::Action(Action::SetSessionGroups {
+                        groups: groups.clone(),
+                    }))
+                    .map_err(anyhow::Error::msg)?;
+                    continue;
+                }
+                let data = std::rc::Rc::unwrap_or_clone(data);
                 // The header of that state (its notices show as toasts).
                 while let Ok(event) = events.try_recv() {
                     header = match event {
@@ -814,8 +829,8 @@ fn live_data(
 }
 
 /// The UI with the plugins at `path` (`None`: the built-in one).
-fn install_plugins(path: Option<&Path>) -> Result<()> {
-    let script = load_plugins(path)?;
+fn install_plugins(path: Option<&Path>, live: bool) -> Result<()> {
+    let script = load_plugins(path, live)?;
     if let Some(p) = script.problems().first() {
         bail!("{p}");
     }
@@ -823,13 +838,18 @@ fn install_plugins(path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn load_plugins(path: Option<&Path>) -> Result<Script> {
+/// Loads them; with the values they saved (`live`), which stay as they are.
+fn load_plugins(path: Option<&Path>, live: bool) -> Result<Script> {
     let plugins = match path {
         Some(p) if !p.exists() => bail!("no plugin at {}", p.display()),
         Some(p) => ui::script::read_plugins(p),
         None => Vec::new(),
     };
-    Ok(Script::load(&plugins, None))
+    Ok(if live {
+        plugins::read_only_script(&plugins, path)
+    } else {
+        Script::load(&plugins, None)
+    })
 }
 
 /// Renders `data` (with the engine's `header` of it)

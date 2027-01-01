@@ -450,11 +450,12 @@ pub struct SavedState {
     /// from `collapsed_hosts`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub collapsed_groups: Vec<String>,
-    /// The user's sidebar sections (`create_section`), in sidebar order,
-    /// each with its sessions. Not part of the filter: Reset Filter keeps
-    /// them, and a session babysit no longer lists stays in its section.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sections: Vec<SavedSection>,
+    /// The sidebar sections of earlier versions, as they saved them. The
+    /// app no longer has them (the built-in UI took them over as folders)
+    /// and leaves them as they are, so that an earlier version still finds
+    /// them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sections: Option<Value>,
     /// The session opened last, reopened at the next start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_session: Option<SavedSession>,
@@ -518,22 +519,6 @@ impl SavedView {
     }
 }
 
-/// A sidebar section of the user's as saved in the state file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedSection {
-    /// Its id (`s1`, `s2`, ...), unique among the sections.
-    pub id: String,
-    /// Its heading.
-    pub name: String,
-    /// The section is closed.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub collapsed: bool,
-    /// Its sessions, in the order they were moved in (each session is in
-    /// one section at most).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sessions: Vec<SavedSession>,
-}
-
 /// A session as saved in the state file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedSession {
@@ -544,7 +529,7 @@ pub struct SavedSession {
 impl SavedState {
     /// Fields of earlier versions that this one ignores without a word:
     /// `tags` (sessions' color tags, no longer kept) and `bookmarks`
-    /// (the Bookmarked section, replaced by `sections`).
+    /// (the Bookmarked section).
     const RETIRED_FIELDS: [&str; 2] = ["tags", "bookmarks"];
 
     /// Parses a state file field by field, so that a value this version of the app
@@ -591,7 +576,7 @@ impl SavedState {
                 &mut dropped,
             )
             .unwrap_or_default(),
-            sections: field(&fields, "sections", "sections", &mut dropped).unwrap_or_default(),
+            sections: fields.get("sections").cloned(),
             last_session: field::<Option<SavedSession>>(
                 &fields,
                 "last_session",

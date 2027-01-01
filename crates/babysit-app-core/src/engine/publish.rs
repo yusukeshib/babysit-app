@@ -211,8 +211,8 @@ struct SidebarInputs {
     group_by: crate::sessions::GroupBy,
     sort_by: crate::sessions::SortBy,
     collapsed_groups: Vec<String>,
-    /// The user sections and their sessions.
-    sections: Vec<crate::sessions::UserSection>,
+    /// The groups the plugins name.
+    groups: std::sync::Arc<Vec<crate::sessions::ListGroup>>,
     selected: Option<SessionRef>,
     /// The session whose Stop waits for its confirmation.
     stop_pending: Option<SessionRef>,
@@ -229,13 +229,12 @@ struct AllRowId {
     selected: bool,
     stop_pending: bool,
     attention: bool,
-    /// The index of its user section.
-    section: Option<usize>,
+    /// The index of its group's id in [`AllCommon`].
+    group: Option<usize>,
 }
 
-/// The names of hosts, this machine, and the ids and names of the user
-/// sections.
-type AllCommon = (HostLabels, Option<String>, Vec<(String, String)>);
+/// The names of hosts, this machine, and the ids of the plugins' groups.
+type AllCommon = (HostLabels, Option<String>, Vec<String>);
 
 /// What `$.all_sessions` was built from.
 #[derive(Debug, Default)]
@@ -628,7 +627,7 @@ impl Engine {
             group_by: self.list.group_by,
             sort_by: self.list.sort_by,
             collapsed_groups: self.list.collapsed_groups.clone(),
-            sections: self.list.user_sections.clone(),
+            groups: self.list.groups.clone(),
             selected: self.shown.clone(),
             stop_pending: self.pending_stop.as_ref().map(|p| p.session.clone()),
             attention: self.attention_rows(),
@@ -681,11 +680,19 @@ impl Engine {
     ) {
         let list = &self.list;
         let rows = old.as_array_mut().expect("`all_sessions` is a list");
-        let sections = list.user_sections.iter();
+        // A session's group is one of these; of two with an id, the first.
+        let by_rule = list.rules.iter().flat_map(|r| &r.groups).map(|g| &g.id);
+        let groups: Vec<String> = list
+            .groups
+            .iter()
+            .map(|g| &g.id)
+            .chain(by_rule)
+            .cloned()
+            .collect();
         let common = Some((
             list.host_labels.clone(),
             list.this_host.clone(),
-            sections.map(|u| (u.id.clone(), u.name.clone())).collect(),
+            groups.clone(),
         ));
         if cache.ids.len() != rows.len() || cache.common != common {
             cache.ids = vec![None; rows.len()];
@@ -700,16 +707,14 @@ impl Engine {
             selected: self.shown.as_ref(),
             stop_pending: self.pending_stop.as_ref().map(|p| &p.session),
             attention: &attention,
-            sections: &list.user_sections,
             this_host: list.this_host.as_deref(),
         };
         let shown: HashSet<*const SessionInfo> =
             list.passing().into_iter().map(std::ptr::from_ref).collect();
-        let mut in_section: HashMap<(&str, &str), usize> = HashMap::new();
-        for (i, u) in list.user_sections.iter().enumerate() {
-            for s in &u.sessions {
-                in_section.entry((&s.host, &s.id)).or_insert(i);
-            }
+        let group_of = list.group_ids();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        for (i, id) in groups.iter().enumerate() {
+            at.entry(id).or_insert(i);
         }
         let new = cache.order.rows();
         let ids: Vec<AllRowId> = new
@@ -723,7 +728,7 @@ impl Engine {
                     selected: marks.selected.is_some_and(is),
                     stop_pending: marks.stop_pending.is_some_and(is),
                     attention: attention.iter().any(is),
-                    section: in_section.get(&(s.host.as_str(), s.id.as_str())).copied(),
+                    group: group_of(s).and_then(|id| at.get(id).copied()),
                 }
             })
             .collect();
@@ -740,6 +745,7 @@ impl Engine {
                 r.class,
                 &r.session,
                 shown,
+                ids[i].group.map(|g| groups[g].as_str()),
                 marks,
                 labels,
                 uses.session_raw,

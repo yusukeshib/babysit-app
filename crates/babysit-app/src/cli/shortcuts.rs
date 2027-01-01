@@ -72,14 +72,6 @@ pub enum Shortcut {
     },
     /// Set a session's title, or remove it with --clear.
     Rename(RenameArgs),
-    /// The user's sidebar sections, listed at the top of the sidebar
-    /// with their sessions whatever the filter shows: list them (the
-    /// default), make, rename, delete or move one, or move a session in or
-    /// out (a session is in one at most).
-    Sections {
-        #[command(subcommand)]
-        command: Option<SectionsCommand>,
-    },
     /// Stop (kill) a session. With --yes at once; else the window asks the
     /// human to confirm (`$.deck.confirm_stop`).
     Stop(StopArgs),
@@ -126,11 +118,12 @@ pub enum Shortcut {
         #[arg(value_parser = SORT_BY)]
         value: Option<String>,
     },
-    /// Open or close a sidebar section: a host's, a type's or a user's.
+    /// Open or close a sidebar section: a host's, a type's or a plugin's.
     Section {
         /// A host (`local`, `ts://name`), `agents`, `subagents` or
-        /// `processes` (the sections when grouped by kind), or a user
-        /// section's id or name (see `sections`).
+        /// `processes` (the sections when grouped by kind), or the id or
+        /// title of a group a plugin made, unless the plugin opens and
+        /// closes it itself (a folder).
         name: String,
     },
     /// Follow, label, hide or show a host.
@@ -186,42 +179,6 @@ pub struct RenameArgs {
     /// Remove the title.
     #[arg(long)]
     clear: bool,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum SectionsCommand {
-    /// Make a section named NAME, below the others; with --session, the
-    /// session moves into it.
-    New {
-        name: String,
-        /// A session to move into it (HOST/ID, ID or a `babysit://` link).
-        #[arg(long, value_name = "SESSION")]
-        session: Option<String>,
-    },
-    /// Rename SECTION (its id or name) to NAME.
-    Rename { section: String, name: String },
-    /// Delete SECTION (its id or name): its sessions go back to their own
-    /// sections.
-    Delete { section: String },
-    /// Move SECTION (its id or name) to the place of section TO.
-    Move {
-        section: String,
-        /// The section whose place it takes (its id or name).
-        #[arg(long)]
-        to: String,
-    },
-    /// Move a session into SECTION (its id or name), out of the one it
-    /// was in.
-    Add {
-        section: String,
-        #[command(flatten)]
-        session: SessionArg,
-    },
-    /// Move a session out of its section.
-    Remove {
-        #[command(flatten)]
-        session: SessionArg,
-    },
 }
 
 #[derive(Args, Debug)]
@@ -535,74 +492,6 @@ fn plan(
             }
             action("rename_session", args)
         }
-        Shortcut::Sections { command } => match command {
-            None => {
-                let rows = state.at("$.sessions")?;
-                let sections: Vec<Value> = rows
-                    .as_array()
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .filter(|r| r["kind"] == "section")
-                    .map(|r| {
-                        json!({
-                            "section": r["section"], "name": r["label"],
-                            "count": r["count"], "collapsed": r["collapsed"],
-                        })
-                    })
-                    .collect();
-                let text = sections
-                    .iter()
-                    .map(|s| {
-                        format!(
-                            "{}  {} ({})\n",
-                            text_of(&s["section"]),
-                            text_of(&s["name"]),
-                            text_of(&s["count"])
-                        )
-                    })
-                    .collect();
-                Plan::Show {
-                    json: Value::Array(sections),
-                    text,
-                }
-            }
-            Some(SectionsCommand::New { name, session }) => {
-                let mut args = json!({"label": name});
-                if let Some(s) = session {
-                    let (host, id) = target(state, &SessionArg { session: Some(s) })?;
-                    args["host"] = host.into();
-                    args["id"] = id.into();
-                }
-                action("create_section", args)
-            }
-            Some(SectionsCommand::Rename { section, name }) => action(
-                "rename_section",
-                json!({"section": user_section(state, &section)?, "label": name}),
-            ),
-            Some(SectionsCommand::Delete { section }) => action(
-                "delete_section",
-                json!({"section": user_section(state, &section)?}),
-            ),
-            Some(SectionsCommand::Move { section, to }) => action(
-                "move_section",
-                json!({
-                    "section": user_section(state, &section)?,
-                    "to": user_section(state, &to)?,
-                }),
-            ),
-            Some(SectionsCommand::Add { section, session }) => {
-                let section = user_section(state, &section)?;
-                let (host, id) = target(state, &session)?;
-                action(
-                    "move_to_section",
-                    json!({"host": host, "id": id, "section": section}),
-                )
-            }
-            Some(SectionsCommand::Remove { session }) => {
-                let (host, id) = target(state, &session)?;
-                action("move_to_section", json!({"host": host, "id": id}))
-            }
-        },
         Shortcut::Stop(a) => {
             let (host, id) = target(state, &a.session)?;
             if a.yes {
@@ -733,15 +622,8 @@ fn plan(
         Shortcut::Section { name } => {
             if SESSION_GROUPS.contains(&name.as_str()) {
                 action("toggle_group", json!({"group": name}))
-            } else if let Some(section) = find_user_section(state, &name)?
-                // A host's section first: a user section named like a host
-                // does not hide it.
-                && !state
-                    .at("$.sessions")?
-                    .as_array()
-                    .is_some_and(|r| r.iter().any(|r| r["kind"] == "host" && r["host"] == *name))
-            {
-                action("toggle_section", json!({"section": section}))
+            } else if let Some(group) = find_group(state, &name)? {
+                action("toggle_group", json!({"group": group}))
             } else {
                 action("toggle_host", json!({"host": name}))
             }
@@ -1088,35 +970,32 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The id of the user section named `given` (its id, else its name) in
-/// `$.sessions`, if there is one; an error when several have that name.
-fn find_user_section(state: &mut dyn State, given: &str) -> Result<Option<String>, Failure> {
+/// The id of the group row `given` names (by its id, else its title) in the
+/// sidebar. A host's section goes first: a group with the name of a host
+/// does not hide it.
+fn find_group(state: &mut dyn State, given: &str) -> Result<Option<String>, Failure> {
     let rows = state.at("$.sessions")?;
-    let sections: Vec<&Value> = rows
-        .as_array()
-        .map_or(&[][..], Vec::as_slice)
+    let rows = rows.as_array().map_or(&[][..], Vec::as_slice);
+    if rows
         .iter()
-        .filter(|r| r["kind"] == "section")
-        .collect();
-    let id = |r: &&Value| r["section"].as_str().map(str::to_owned);
-    if let Some(r) = sections.iter().find(|r| r["section"] == given) {
+        .any(|r| r["kind"] == "host" && r["host"] == given)
+    {
+        return Ok(None);
+    }
+    let groups = || rows.iter().filter(|r| r["kind"] == "group");
+    let id = |r: &Value| r["group"].as_str().map(str::to_owned);
+    if let Some(r) = groups().find(|r| r["group"] == given) {
         return Ok(id(r));
     }
-    let named: Vec<_> = sections.iter().filter(|r| r["label"] == given).collect();
-    match named.as_slice() {
+    let named: Vec<&Value> = groups().filter(|r| r["label"] == given).collect();
+    match named[..] {
         [] => Ok(None),
         [r] => Ok(id(r)),
         _ => Err(Failure::new(
             USAGE,
-            format!("several sections are named `{given}`: give its id (see `sections`)"),
+            format!("several groups are named `{given}`: give its id (see `sessions`)"),
         )),
     }
-}
-
-/// The id of the user section `given` (its id or name).
-fn user_section(state: &mut dyn State, given: &str) -> Result<String, Failure> {
-    find_user_section(state, given)?
-        .ok_or_else(|| Failure::new(USAGE, format!("no section `{given}` (see `sections`)")))
 }
 
 /// The sidebar's rows for people: a line a section and a session,
@@ -1161,18 +1040,14 @@ fn sessions_text(rows: &[Value]) -> String {
                 }
                 out.push_str(&format!("{line}{closed}\n"));
             }
-            Some("group") => out.push_str(&format!("{}{closed}\n", text_of(&r["label"]))),
-            Some("section") => out.push_str(&format!(
-                "{} [{}]{closed}\n",
-                text_of(&r["label"]),
-                text_of(&r["section"])
-            )),
-            Some("section_parent") => out.push_str(&format!(
-                "  {}{}  (in {})\n",
-                "  ".repeat(depth(r)),
-                name(r),
-                text_of(&r["section_label"])
-            )),
+            Some("group") => {
+                out.push_str(&text_of(&r["label"]));
+                let id = text_of(&r["group"]);
+                if !SESSION_GROUPS.contains(&id.as_str()) {
+                    out.push_str(&format!(" [{id}]"));
+                }
+                out.push_str(&format!("{closed}\n"));
+            }
             Some("session") => {
                 let mark = if r["selected"] == true { '*' } else { ' ' };
                 let indent = "  ".repeat(depth(r));
@@ -1485,18 +1360,6 @@ mod tests {
             (
                 &["rename", "--clear", "--session", "only"],
                 json!({"name": "rename_session", "host": "ts://box", "id": "only"}),
-            ),
-            (
-                &["sections", "new", "Work"],
-                json!({"name": "create_section", "label": "Work"}),
-            ),
-            (
-                &["sections", "new", "Work", "--session", "local/s2"],
-                json!({"name": "create_section", "label": "Work", "host": "local", "id": "s2"}),
-            ),
-            (
-                &["sections", "remove", "--session", "local/s2"],
-                json!({"name": "move_to_section", "host": "local", "id": "s2"}),
             ),
             (
                 &["stop"],

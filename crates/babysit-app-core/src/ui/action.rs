@@ -191,8 +191,7 @@ pub enum ActionSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<Text>,
     },
-    /// Close the Rename sheet (a session's, a host's) or the Section
-    /// sheet.
+    /// Close the Rename sheet (a session's or a host's).
     CancelRename {},
     /// Open the Rename sheet for a host (`host`, else the list item's
     /// `host`). `cancel_rename` closes it.
@@ -390,89 +389,6 @@ pub enum ActionSpec {
         /// The new name (empty: the host's own).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Text>,
-    },
-    /// Add a sidebar section named `value` below the other sections at
-    /// the top of `$.sessions` (a `section` item), and move session
-    /// `session`/`host` into it when given. Persisted. Closes the Section
-    /// sheet.
-    CreateSection {
-        /// The section's name (an empty one is an error).
-        value: Text,
-        /// Host of `session` (default `local`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host: Option<Text>,
-        /// A session to move into the new section.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<Text>,
-    },
-    /// Rename a sidebar section (`section`, else the list item's) to
-    /// `value`. Persisted. Closes the Section sheet.
-    RenameSection {
-        /// The section's id. Default: the list item's `section`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        section: Option<Text>,
-        /// The new name (an empty one is an error).
-        value: Text,
-    },
-    /// Remove a sidebar section (`section`, else the list item's):
-    /// its sessions go back to their own sections. Persisted.
-    DeleteSection {
-        /// The section's id. Default: the list item's `section`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        section: Option<Text>,
-    },
-    /// Move a sidebar section (`section`, else the list item's) to
-    /// the place of section `to`: onto the one above (a `section` item's
-    /// `prev`) or below (`next`), it moves one up or down. Persisted.
-    MoveSection {
-        /// The section's id. Default: the list item's `section`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        section: Option<Text>,
-        /// The id of the section whose place it takes.
-        to: Text,
-    },
-    /// Open or close a sidebar section (`section`, else the list
-    /// item's). Persisted.
-    ToggleSection {
-        /// The section's id. Default: the list item's `section`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        section: Option<Text>,
-    },
-    /// Move a session (`session`/`host`, the list item, or the open
-    /// one) into sidebar section `section`, out of the one it was in (a
-    /// session is in one at most); an empty `section` moves it out of
-    /// every section. A session in a section is listed there (a row's
-    /// `section`), whatever the filter shows, as long as babysit lists
-    /// it. Persisted.
-    MoveToSection {
-        /// Host of `session` (default `local`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host: Option<Text>,
-        /// Session id. Default: the list item's, else the open session.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<Text>,
-        /// The section's id; empty: none.
-        section: Text,
-    },
-    /// Open the Section sheet for a new sidebar section;
-    /// `$.app.sheets.section` is set while it is open (`new` true), and
-    /// `cancel_rename` closes it. The new section takes session
-    /// `session`/`host` when given.
-    BeginNewSection {
-        /// Host of `session` (default `local`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host: Option<Text>,
-        /// A session the new section takes.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<Text>,
-    },
-    /// Open the Section sheet to rename a sidebar section (`section`,
-    /// else the list item's); `$.app.sheets.section` is set while it
-    /// is open, and `cancel_rename` closes it.
-    BeginRenameSection {
-        /// The section's id. Default: the list item's `section`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        section: Option<Text>,
     },
     /// Hide a host (`host`, else the list item's `host`) while its
     /// list is not followed (Hide While Offline): its section and rows,
@@ -963,14 +879,6 @@ impl ActionSpec {
             ActionSpec::ToggleGroup { .. } => "toggle_group",
             ActionSpec::AddHost { .. } => "add_host",
             ActionSpec::RenameHost { .. } => "rename_host",
-            ActionSpec::CreateSection { .. } => "create_section",
-            ActionSpec::RenameSection { .. } => "rename_section",
-            ActionSpec::DeleteSection { .. } => "delete_section",
-            ActionSpec::MoveSection { .. } => "move_section",
-            ActionSpec::ToggleSection { .. } => "toggle_section",
-            ActionSpec::MoveToSection { .. } => "move_to_section",
-            ActionSpec::BeginNewSection { .. } => "begin_new_section",
-            ActionSpec::BeginRenameSection { .. } => "begin_rename_section",
             ActionSpec::HideHost { .. } => "hide_host",
             ActionSpec::ShowHost { .. } => "show_host",
             ActionSpec::ShowQuietRecords {} => "show_quiet_records",
@@ -1022,13 +930,7 @@ impl ActionSpec {
             A::OpenSession { session, .. } => ("session", "id", session, false),
             A::StopSession { session, .. }
             | A::BeginRename { session, .. }
-            | A::RenameSession { session, .. }
-            | A::MoveToSection { session, .. } => ("session", "id", session, true),
-            A::RenameSection { section, .. }
-            | A::DeleteSection { section }
-            | A::MoveSection { section, .. }
-            | A::ToggleSection { section }
-            | A::BeginRenameSection { section } => ("section", "section", section, false),
+            | A::RenameSession { session, .. } => ("session", "id", session, true),
             A::AnswerDialog { request_id, .. } => ("request_id", "request_id", request_id, false),
             A::SetModel { value } | A::SetThinking { value } => ("value", "value", value, false),
             A::CancelOutbox { key } | A::DismissToast { key } => ("key", "key", key, false),
@@ -1062,10 +964,7 @@ impl ActionSpec {
         if let ActionSpec::OpenSession { host, session }
         | ActionSpec::StopSession { host, session, .. }
         | ActionSpec::BeginRename { host, session, .. }
-        | ActionSpec::RenameSession { host, session, .. }
-        | ActionSpec::MoveToSection { host, session, .. }
-        | ActionSpec::CreateSection { host, session, .. }
-        | ActionSpec::BeginNewSection { host, session } = self
+        | ActionSpec::RenameSession { host, session, .. } = self
             && host.is_some()
             && session.is_none()
         {
@@ -1253,14 +1152,6 @@ impl ActionSpec {
             A::ToggleGroup { .. } => K::ToggleGroup,
             A::AddHost { .. } => K::AddHost,
             A::RenameHost { .. } => K::RenameHost,
-            A::CreateSection { .. } => K::CreateSection,
-            A::RenameSection { .. } => K::RenameSection,
-            A::DeleteSection { .. } => K::DeleteSection,
-            A::MoveSection { .. } => K::MoveSection,
-            A::ToggleSection { .. } => K::ToggleSection,
-            A::MoveToSection { .. } => K::MoveToSection,
-            A::BeginNewSection { .. } => K::BeginNewSection,
-            A::BeginRenameSection { .. } => K::BeginRenameSection,
             A::HideHost { .. } => K::HideHost,
             A::ShowHost { .. } => K::ShowHost,
             A::ShowQuietRecords {} | A::HideQuietRecords {} => K::ShowQuietRecords,
@@ -1413,24 +1304,6 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
     // The argument of `spec.item_default()`, which it needs.
     let from_item = |missing: &str| -> Result<String, String> {
         item_arg(spec, scope)?.ok_or_else(|| format!("{}: {missing}", spec.name()))
-    };
-    // A session named only by the action's own `session` (on `host`, else
-    // `local`), never the item's or the open one: none without `session`
-    // or with an empty one (as nothing else stands in for it, an empty one
-    // cannot act on another session than meant; see [`item_arg`]).
-    let given_session = |host: &Option<Text>,
-                         session: &Option<Text>|
-     -> Result<(Option<String>, Option<String>), String> {
-        let Some(id) = session.as_ref().and_then(|s| s.text()) else {
-            return Ok((None, None));
-        };
-        let host = match host {
-            Some(h) => h
-                .text()
-                .ok_or_else(|| format!("{}: `host` is empty", spec.name()))?,
-            None => "local".to_owned(),
-        };
-        Ok((Some(host), Some(id)))
     };
     Ok(match spec {
         ActionSpec::SendPrompt { input } => Local(LocalAction::SendPrompt {
@@ -1696,47 +1569,6 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             host: from_item("no host (needs `host` or a host item)")?,
             label: text(value),
         }),
-        ActionSpec::CreateSection {
-            value,
-            host,
-            session,
-        } => {
-            let (host, id) = given_session(host, session)?;
-            Engine(Action::CreateSection {
-                label: value.text().ok_or("create_section: the name is empty")?,
-                host,
-                id,
-            })
-        }
-        ActionSpec::RenameSection { value, .. } => Engine(Action::RenameSection {
-            section: from_item("no section (needs `section` or a section item)")?,
-            label: value.text().ok_or("rename_section: the name is empty")?,
-        }),
-        ActionSpec::DeleteSection { .. } => Engine(Action::DeleteSection {
-            section: from_item("no section (needs `section` or a section item)")?,
-        }),
-        ActionSpec::MoveSection { to, .. } => Engine(Action::MoveSection {
-            section: from_item("no section (needs `section` or a section item)")?,
-            to: to.text().ok_or("move_section: `to` is empty")?,
-        }),
-        ActionSpec::ToggleSection { .. } => Engine(Action::ToggleSection {
-            section: from_item("no section (needs `section` or a section item)")?,
-        }),
-        ActionSpec::MoveToSection { host, section, .. } => {
-            let s = target_or_open(host, "no session is open")?;
-            Engine(Action::MoveToSection {
-                host: s.host,
-                id: s.id,
-                section: section.text().map(|s| s.trim().to_owned()),
-            })
-        }
-        ActionSpec::BeginNewSection { host, session } => {
-            let (host, id) = given_session(host, session)?;
-            Engine(Action::BeginNewSection { host, id })
-        }
-        ActionSpec::BeginRenameSection { .. } => Engine(Action::BeginRenameSection {
-            section: from_item("no section (needs `section` or a section item)")?,
-        }),
         ActionSpec::HideHost { .. } => Engine(Action::HideHost {
             host: from_item("no host (needs `host` or a host item)")?,
         }),
@@ -1844,14 +1676,6 @@ mod tests {
                 "toggle_group",
                 "add_host",
                 "rename_host",
-                "create_section",
-                "rename_section",
-                "delete_section",
-                "move_section",
-                "toggle_section",
-                "move_to_section",
-                "begin_new_section",
-                "begin_rename_section",
                 "hide_host",
                 "show_host",
                 "show_quiet_records",
@@ -2643,12 +2467,8 @@ mod tests {
         let current = SessionRef::new("local", "cur");
         let with = |name: &str, args: Value| {
             let mut v = json!({"name": name});
-            match name {
-                "answer_dialog" => v["cancelled"] = json!(true),
-                "rename_section" => v["value"] = json!("Name"),
-                "move_section" => v["to"] = json!("s9"),
-                "move_to_section" => v["section"] = json!("s9"),
-                _ => {}
+            if name == "answer_dialog" {
+                v["cancelled"] = json!(true);
             }
             for (k, a) in args.as_object().unwrap() {
                 v[k] = a.clone();
@@ -2687,7 +2507,7 @@ mod tests {
             let err = resolve(&given, cx(scope.with_item(&item), Some(&current))).expect_err(name);
             assert_eq!(err, format!("{name}: `{}` is empty", d.arg));
         }
-        assert_eq!(seen, 21);
+        assert_eq!(seen, 15);
         // Not an item default, but no fallback when given empty either.
         let begin = with("begin_new_session", json!({"host": ""})).unwrap();
         assert_eq!(

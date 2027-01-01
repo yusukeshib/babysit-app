@@ -22,7 +22,7 @@ use super::View;
 use crate::agent::Answer;
 use crate::driver::NoticeLevel;
 use crate::filter::FilterField;
-use crate::sessions::{Direction, GroupBy, ListRules, SortBy};
+use crate::sessions::{Direction, GroupBy, ListGroup, ListRules, SortBy};
 use crate::transport::SessionRef;
 use crate::ui::DataUses;
 
@@ -307,6 +307,13 @@ pub enum Action {
     SetListRules {
         rules: Option<ListRules>,
     },
+    /// The sections of chosen sessions at the top of the list, as the
+    /// window's plugins name them (`SessionGroups` of the UI), instead of
+    /// those before. An id given twice is an error. Not saved. Sent by the
+    /// window.
+    SetSessionGroups {
+        groups: Vec<ListGroup>,
+    },
     /// Keep a collapsible of session `host`/`id`'s page (a layout one
     /// with `remember`, by its node id `key`) open or closed: saved in the
     /// state file, shown in `$.session.collapsibles` while it is open.
@@ -334,50 +341,6 @@ pub enum Action {
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
-    },
-    /// Add a user section named `label` (trimmed; an empty one is an
-    /// error) below the others at the top of the sidebar, and move
-    /// session `host`/`id` into it when given. Saved in the state file
-    /// (`sections`). Closes the Section sheet.
-    CreateSection {
-        label: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-    },
-    /// Rename user section `section` to `label` (trimmed; an empty one is
-    /// an error). Saved. Closes the Section sheet.
-    RenameSection {
-        section: String,
-        label: String,
-    },
-    /// Remove user section `section`: its sessions go back to their own
-    /// sections. Saved.
-    DeleteSection {
-        section: String,
-    },
-    /// Move user section `section` to the place of section `to` (the
-    /// sections between shift one toward where it came from: onto the
-    /// one above or below, it moves one up or down). Saved.
-    MoveSection {
-        section: String,
-        to: String,
-    },
-    /// Open or close user section `section`. Saved.
-    ToggleSection {
-        section: String,
-    },
-    /// Move session `host`/`id` into user section `section` (out of the
-    /// one it was in: a session is in one at most), or, with none, out of
-    /// every section. A session in a section is listed there at the top of
-    /// the sidebar instead of its own section, whatever the filter shows,
-    /// as long as babysit lists it. Saved in the state file (`sections`).
-    MoveToSection {
-        host: String,
-        id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        section: Option<String>,
     },
     /// Hide `host` while its list is not followed (Hide While Offline):
     /// its section, its rows, its entries in `$.filter.host_items` and
@@ -477,20 +440,7 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
-    /// Open the Section sheet for a new user section
-    /// (`$.app.sheets.section`), which then takes session `host`/`id`
-    /// when given.
-    BeginNewSection {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-    },
-    /// Open the Section sheet to rename user section `section`.
-    BeginRenameSection {
-        section: String,
-    },
-    /// Close the Rename sheet (a session's, a host's or a section's).
+    /// Close the Rename sheet (a session's or a host's).
     CancelRename,
     /// Open the Settings sheet.
     ShowSettings,
@@ -928,6 +878,19 @@ mod tests {
                 Action::SetListRules { rules: None },
             ),
             (
+                json!({"name": "set_session_groups", "groups": [{"id": "g", "title": "G",
+                    "sessions": [{"host": "local", "id": "x"}], "nested": true}]}),
+                Action::SetSessionGroups {
+                    groups: vec![ListGroup {
+                        id: "g".into(),
+                        title: "G".into(),
+                        collapsed: None,
+                        sessions: vec![SessionRef::new("local", "x")],
+                        nested: true,
+                    }],
+                },
+            ),
+            (
                 json!({"name": "rename_host", "host": "ts://h", "label": "Work"}),
                 Action::RenameHost {
                     host: "ts://h".into(),
@@ -1012,14 +975,6 @@ mod tests {
             json!({"name": "check_for_updates"}),
             json!({"name": "apply_update"}),
             json!({"name": "dismiss_update"}),
-            json!({"name": "create_section", "label": "Work"}),
-            json!({"name": "rename_section", "section": "s1", "label": "Work"}),
-            json!({"name": "delete_section", "section": "s1"}),
-            json!({"name": "move_section", "section": "s1", "to": "s2"}),
-            json!({"name": "toggle_section", "section": "s1"}),
-            json!({"name": "move_to_section", "host": "local", "id": "x", "section": "s1"}),
-            json!({"name": "begin_new_section"}),
-            json!({"name": "begin_rename_section", "section": "s1"}),
             json!({"name": "copy_text", "text": "x"}),
         ] {
             let a = action(json.clone());
@@ -1101,12 +1056,12 @@ mod tests {
             action(json!({"name": "set_group_by", "value": "host"})),
             action(json!({"name": "toggle_group", "group": "agents"})),
             action(json!({"name": "set_list_rules", "rules": {"sessions": [], "groups": []}})),
+            action(
+                json!({"name": "set_session_groups", "groups": [{"id": "g", "title": "G", "sessions": [{"host": "local", "id": "x"}], "nested": true}]}),
+            ),
             action(json!({"name": "rename_host", "host": "local", "label": "Studio"})),
             action(json!({"name": "hide_host", "host": "ts://h"})),
             action(json!({"name": "show_host", "host": "ts://h"})),
-            action(json!({"name": "create_section", "label": "Work", "host": "local", "id": "x"})),
-            with("move_to_section", json!({"section": "s1"})),
-            action(json!({"name": "move_section", "section": "s1", "to": "s2"})),
             with("set_view", json!({"view": "log"})),
             with("load_earlier", json!({})),
         ];

@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use babysit_app_core::engine::{Action, Engine, EngineHandle, View};
 use babysit_app_core::filter::FilterField;
 use babysit_app_core::screen::{Screen, parse_screenshot};
-use babysit_app_core::sessions::GroupBy;
+use babysit_app_core::sessions::{GroupBy, ListGroup};
 use babysit_app_core::tail::TRANSCRIPT_STEP_BYTES;
 use babysit_app_core::transport::{
     Attachment, LogStream, RunSpec, SessionInfo, SessionRef, SessionState, SessionStatus,
@@ -290,15 +290,19 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
     .unwrap();
     states.push(state(&h));
 
-    // Grouped by parent below a user section (a `section` item, then a
+    // Grouped by parent below a plugin's group (a `group` item, then a
     // `space` item).
     let marked = running_row(&states[1], "process");
     act(
         &h,
-        Action::CreateSection {
-            label: "Work".into(),
-            host: Some(marked.host.clone()),
-            id: Some(marked.id.clone()),
+        Action::SetSessionGroups {
+            groups: vec![ListGroup {
+                id: "folder:f1".into(),
+                title: "Work".into(),
+                collapsed: Some(false),
+                sessions: vec![marked],
+                nested: true,
+            }],
         },
     )
     .unwrap();
@@ -310,13 +314,7 @@ pub fn engine_states_with(uses: DataUses) -> Vec<Value> {
     )
     .unwrap();
     states.push(state(&h));
-    act(
-        &h,
-        Action::DeleteSection {
-            section: "s1".into(),
-        },
-    )
-    .unwrap();
+    act(&h, Action::SetSessionGroups { groups: Vec::new() }).unwrap();
     act(
         &h,
         Action::SetGroupBy {

@@ -2594,240 +2594,116 @@ fn adjacent_sessions_follow_the_sidebar_rows() {
     assert_eq!(open_ref(&deck.data()), before);
 }
 
-/// User sections head the sidebar, in their order, however it is grouped
-/// and whatever the filter shows (an ended session too while Running Only
-/// would leave it out). An empty one shows too. A session is in one at
-/// most; the keyboard visits each session once; a section can be closed,
-/// renamed, moved and deleted (its sessions go back to their own
-/// sections); they are saved (Reset Filter keeps them) and loaded at the
-/// next start.
+/// The groups the window names head the sidebar, in their order, however it is
+/// grouped and whatever the filter shows (an ended session too while Running
+/// Only would leave it out). An empty one shows too. The keyboard visits each
+/// session once. They are not saved, and what an earlier version saved as its
+/// sections stays in the state file as it is.
 #[test]
-fn user_sections_head_the_sidebar() {
-    let path = scratch_state("sections");
+fn named_groups_head_the_sidebar() {
+    let path = scratch_state("groups");
+    let old = json!([{"id": "s1", "name": "Work", "new": {"field": 1},
+        "sessions": [{"host": "ts://gone", "id": "x"}]}]);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json!({"sections": old}).to_string()).unwrap();
+    let saved = || -> Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
     let fake = Fake::all_kinds();
     let deck = Deck::with_state(&fake, Some(path.clone()));
     deck.show_all();
     let keys = |d: &Value| -> Vec<String> {
-        d["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|i| i["key"].as_str().unwrap().to_owned())
+        let rows = d["sessions"].as_array().unwrap().iter();
+        rows.map(|i| i["key"].as_str().unwrap().to_owned())
             .collect()
     };
+    let name = |groups: Value| deck.act(json!({"name": "set_session_groups", "groups": groups}));
     let before = keys(&deck.data());
-    assert!(!before.iter().any(|k| k.starts_with("section:")));
+    assert!(!before.iter().any(|k| k.starts_with("group:")));
 
-    // An empty name is refused.
-    assert!(
-        deck.act(json!({"name": "create_section", "label": "  "}))
-            .is_err()
-    );
-    // A section created with a session, an ended process; then an empty one.
-    deck.act(
-        json!({"name": "create_section", "label": " Work ", "host": "local", "id": "d1fd-7701ee"}),
-    )
-    .unwrap();
-    deck.act(json!({"name": "create_section", "label": "Later"}))
-        .unwrap();
-    let d = deck.data();
-    let k = keys(&d);
-    assert_eq!(k[..3], ["section:s1", "local/d1fd-7701ee", "section:s2"]);
-    assert_eq!(d["sessions"][0]["label"], "Work");
-    assert_eq!(d["sessions"][0]["count"], 1);
-    assert_eq!(d["sessions"][0]["first"], true);
-    assert_eq!(d["sessions"][0]["next"], "s2");
-    assert_eq!(d["sessions"][2]["prev"], "s1");
-    assert_eq!(d["sessions"][2]["empty"], true);
-    let r = row(&d, "local", "d1fd-7701ee");
-    assert_eq!(r["section"], "s1");
-    assert_eq!(r["section_label"], "Work");
-    assert_eq!(r["section_choices"][0]["current"], true);
-    assert_eq!(r["section_choices"][1]["section"], "s2");
-
-    // Moved into another section: out of the first (one at most).
-    deck.act(json!({"name": "move_to_section", "host": "local", "id": "worker-1-1b1802", "section": "s2"}))
-        .unwrap();
-    deck.act(
-        json!({"name": "move_to_section", "host": "local", "id": "d1fd-7701ee", "section": "s2"}),
-    )
-    .unwrap();
+    let ended = json!({"host": "local", "id": "d1fd-7701ee"});
+    let worker = json!({"host": "local", "id": "worker-1-1b1802"});
+    let gone = json!({"host": "ts://gone", "id": "x"});
+    let groups = |collapsed: Value| {
+        json!([
+            {"id": "w", "title": "Work", "sessions": [gone], "nested": true},
+            {"id": "l", "title": "Later", "sessions": [worker, ended], "nested": true,
+             "collapsed": collapsed},
+        ])
+    };
+    name(groups(json!(false))).unwrap();
     let d = deck.data();
     let k = keys(&d);
     assert_eq!(
         k[..4],
         [
-            "section:s1",
-            "section:s2",
+            "group:w",
+            "group:l",
             "local/d1fd-7701ee",
             "local/worker-1-1b1802"
         ]
     );
-    assert_eq!(d["sessions"][0]["empty"], true);
-    // Moved: the other sections are as they were without them.
+    let rows = &d["sessions"];
+    assert_eq!(rows[0]["label"], "Work");
+    assert_eq!(
+        (&rows[0]["empty"], &rows[0]["first"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(
+        (&rows[1]["empty"], &rows[1]["count"]),
+        (&json!(false), &json!(2))
+    );
+    assert_eq!(row(&d, "local", "d1fd-7701ee")["group"], "l");
+    // The others are as they were without them.
     let rest: Vec<&String> = before.iter().filter(|b| !k[2..4].contains(b)).collect();
     assert_eq!(k[4..].iter().collect::<Vec<_>>(), rest);
-    assert_eq!(k.iter().filter(|x| *x == "local/d1fd-7701ee").count(), 1);
 
-    // The keyboard visits each session once, the sections' first.
-    let rows = walk(&deck, "next");
-    assert_eq!(
-        rows[..2],
-        [
-            SessionRef::new("local", "d1fd-7701ee"),
-            SessionRef::new("local", "worker-1-1b1802")
-        ]
-    );
-    let mut unique = rows.clone();
-    unique.sort_by(|a, b| (&a.host, &a.id).cmp(&(&b.host, &b.id)));
-    unique.dedup();
-    assert_eq!(unique.len(), rows.len());
+    // The keyboard visits each session once, the groups' first.
+    let visited = walk(&deck, "next");
+    assert_eq!(visited[0], SessionRef::new("local", "d1fd-7701ee"));
+    let unique: std::collections::HashSet<_> = visited.iter().collect();
+    assert_eq!(unique.len(), visited.len());
 
-    // Running Only leaves the ended process out of its own section, not
-    // out of a user one; nor does any filter.
+    // No filter leaves them out, however the sidebar is grouped.
     deck.act(json!({"name": "set_filter", "field": "running_only", "value": "true"}))
         .unwrap();
     assert_eq!(keys(&deck.data())[2], "local/d1fd-7701ee");
     deck.act(json!({"name": "set_filter", "field": "query", "value": "no such session"}))
         .unwrap();
-    assert_eq!(sessions(&deck.data()).len(), 2);
-
-    // However the sidebar is grouped.
-    for group_by in ["kind", "parent"] {
+    for group_by in ["host", "kind", "parent"] {
         deck.act(json!({"name": "set_group_by", "value": group_by}))
             .unwrap();
-        let k = keys(&deck.data());
-        assert_eq!(
-            k[..3],
-            ["section:s1", "section:s2", "local/d1fd-7701ee"],
-            "{group_by}"
-        );
-        assert_eq!(k.iter().filter(|x| *x == "local/d1fd-7701ee").count(), 1);
+        let d = deck.data();
+        assert_eq!(sessions(&d).len(), 2, "{group_by}");
+        assert_eq!(keys(&d)[..4], k[..4], "{group_by}");
     }
+    deck.act(json!({"name": "reset_filter"})).unwrap();
 
-    // Closed: the heading stays, its rows are left out.
-    deck.act(json!({"name": "toggle_section", "section": "s2"}))
-        .unwrap();
+    // Closed by who names it, and only by it.
+    name(groups(json!(true))).unwrap();
     let d = deck.data();
     assert_eq!(d["sessions"][1]["collapsed"], true);
     assert!(!keys(&d).contains(&"local/d1fd-7701ee".to_owned()));
-    deck.act(json!({"name": "toggle_section", "section": "s2"}))
-        .unwrap();
+    let toggle = || deck.act(json!({"name": "toggle_group", "group": "l"}));
+    assert!(toggle().unwrap_err().contains("opens and closes it"));
+    // One that does not say is opened and closed here, and that is saved.
+    name(groups(Value::Null)).unwrap();
+    assert_eq!(deck.data()["sessions"][1]["collapsed"], false);
+    toggle().unwrap();
+    assert_eq!(deck.data()["sessions"][1]["collapsed"], true);
 
-    // Renamed and moved up.
-    deck.act(json!({"name": "rename_section", "section": "s2", "label": "Now"}))
-        .unwrap();
-    deck.act(json!({"name": "move_section", "section": "s2", "to": "s1"}))
-        .unwrap();
-    let d = deck.data();
-    assert_eq!(keys(&d)[0], "section:s2");
-    assert_eq!(d["sessions"][0]["label"], "Now");
-    assert!(
-        deck.act(json!({"name": "move_section", "section": "s2", "to": "s9"}))
-            .is_err()
-    );
-    // Moved down, and back up.
-    deck.act(json!({"name": "move_section", "section": "s2", "to": "s1"}))
-        .unwrap();
-    assert_eq!(keys(&deck.data())[0], "section:s1");
-    deck.act(json!({"name": "move_section", "section": "s2", "to": "s1"}))
-        .unwrap();
-    // Into an unknown section: refused, nothing moves.
-    assert!(
-        deck.act(json!({"name": "move_to_section", "host": "local", "id": "d1fd-7701ee", "section": "s9"}))
-            .is_err()
-    );
-    assert_eq!(row(&deck.data(), "local", "d1fd-7701ee")["section"], "s2");
+    // An id given twice, or none, is refused; the groups stay.
+    let twice = json!([{"id": "a", "title": "A", "sessions": []}, {"id": "a", "title": "B", "sessions": []}]);
+    assert!(name(twice).is_err());
+    assert!(name(json!([{"id": "", "title": "A", "sessions": []}])).is_err());
+    assert_eq!(keys(&deck.data())[0], "group:w");
+    name(json!([])).unwrap();
+    assert!(!keys(&deck.data()).iter().any(|k| k.starts_with("group:")));
 
-    // Reset Filter keeps them; they are saved and loaded.
-    deck.act(json!({"name": "reset_filter"})).unwrap();
-    let saved = crate::filter::SavedState::parse(&std::fs::read_to_string(&path).unwrap())
-        .unwrap()
-        .0;
-    let saved: Vec<(&str, &str, usize)> = saved
-        .sections
-        .iter()
-        .map(|s| (s.id.as_str(), s.name.as_str(), s.sessions.len()))
-        .collect();
-    assert_eq!(saved, [("s2", "Now", 2), ("s1", "Work", 0)]);
+    assert_eq!(saved()["sections"], old);
+    assert_eq!(saved()["collapsed_groups"], json!(["l"]));
     drop(deck);
     let deck = Deck::with_state(&fake, Some(path.clone()));
     deck.show_all();
-    assert_eq!(
-        keys(&deck.data())[..4],
-        [
-            "section:s2",
-            "local/d1fd-7701ee",
-            "local/worker-1-1b1802",
-            "section:s1"
-        ]
-    );
-
-    // Out of its section; then the section deleted: its sessions go back.
-    deck.act(json!({"name": "move_to_section", "host": "local", "id": "d1fd-7701ee"}))
-        .unwrap();
-    assert_eq!(
-        row(&deck.data(), "local", "d1fd-7701ee")["section"],
-        Value::Null
-    );
-    for s in ["s1", "s2"] {
-        deck.act(json!({"name": "delete_section", "section": s}))
-            .unwrap();
-    }
-    assert!(!keys(&deck.data()).iter().any(|k| k.starts_with("section")));
-}
-
-/// The Section sheet opens for a new section (with the session it will
-/// take) or to rename one, and creating or renaming closes it.
-#[test]
-fn the_section_sheet_creates_and_renames() {
-    let fake = Fake::all_kinds();
-    let deck = Deck::new(&fake);
-    deck.act(json!({"name": "begin_new_section", "host": "local", "id": "d1fd-7701ee"}))
-        .unwrap();
-    let sheet = deck.data()["app"]["sheets"]["section"].clone();
-    assert_eq!(sheet["new"], true);
-    assert_eq!(sheet["id"], "d1fd-7701ee");
-    deck.act(
-        json!({"name": "create_section", "label": "Work", "host": "local", "id": "d1fd-7701ee"}),
-    )
-    .unwrap();
-    assert!(deck.data()["app"]["sheets"]["section"].is_null());
-    assert!(
-        deck.act(json!({"name": "begin_rename_section", "section": "s9"}))
-            .is_err()
-    );
-    deck.act(json!({"name": "begin_rename_section", "section": "s1"}))
-        .unwrap();
-    let sheet = deck.data()["app"]["sheets"]["section"].clone();
-    assert_eq!(sheet["section"], "s1");
-    assert_eq!(sheet["name"], "Work");
-    deck.act(json!({"name": "cancel_rename"})).unwrap();
-    assert!(deck.data()["app"]["sheets"]["section"].is_null());
-    // Deleting the section it renames closes it.
-    deck.act(json!({"name": "begin_rename_section", "section": "s1"}))
-        .unwrap();
-    deck.act(json!({"name": "delete_section", "section": "s1"}))
-        .unwrap();
-    assert!(deck.data()["app"]["sheets"]["section"].is_null());
-    // A new section's id is past every other's: a deleted one's below
-    // the last is not reused.
-    for name in ["A", "B"] {
-        deck.act(json!({"name": "create_section", "label": name}))
-            .unwrap();
-    }
-    deck.act(json!({"name": "delete_section", "section": "s1"}))
-        .unwrap();
-    deck.act(json!({"name": "create_section", "label": "C"}))
-        .unwrap();
-    let ids: Vec<Value> = deck.data()["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i["kind"] == "section")
-        .map(|i| i["section"].clone())
-        .collect();
-    assert_eq!(ids, [json!("s2"), json!("s3")]);
+    assert_eq!(saved()["sections"], old);
 }
 
 /// Grouped by type, the sidebar has a section per type of session with
@@ -4143,7 +4019,7 @@ fn all_sessions_follow_any_change() {
         let (list, session) = (rows.clone(), rows[a % rows.len()].clone());
         let session = SessionRef::new(session.host.clone(), session.id.clone());
         let change = move |e: &mut Engine| {
-            use crate::sessions::{GroupBy, SortBy, UserSection};
+            use crate::sessions::{GroupBy, ListGroup, SortBy};
             if what < 10 {
                 return e.set_sessions(list, true, &std::collections::BTreeSet::new());
             }
@@ -4158,21 +4034,24 @@ fn all_sessions_follow_any_change() {
                     l.sort_by = [SortBy::Recent, SortBy::Label][b % 2];
                 }
                 12 => {
-                    for u in &mut l.user_sections {
-                        u.sessions.retain(|s| *s != session);
+                    let mut groups = (*l.groups).clone();
+                    for g in &mut groups {
+                        g.sessions.retain(|s| *s != session);
                     }
-                    if a % 4 == 0 || l.user_sections.is_empty() {
-                        l.user_sections.push(UserSection {
-                            id: format!("s{turn}"),
-                            name: format!("Section {turn}"),
-                            collapsed: false,
+                    if a % 4 == 0 || groups.is_empty() {
+                        groups.push(ListGroup {
+                            id: format!("g{turn}"),
+                            title: format!("Group {turn}"),
+                            collapsed: None,
                             sessions: vec![session],
+                            nested: b % 2 == 0,
                         });
                     } else if a % 4 == 1 {
-                        l.user_sections.remove(0);
+                        groups.remove(0);
                     } else {
-                        l.user_sections[0].sessions.push(session);
+                        groups[0].sessions.push(session);
                     }
+                    e.set_session_groups(groups).unwrap();
                 }
                 13 => {
                     l.host_labels.set("ts://h1", (a % 2 == 0).then_some("One"));
@@ -4765,10 +4644,18 @@ fn ended_sessions_do_not_pile_up() {
     let first = [row("stays", "running", old), row("kept", "running", old)];
     t.send("local", json!({"type": "snapshot", "sessions": first}));
     wait_for("the list", || rows().len() == 2);
-    call(Method::Action(Action::CreateSection {
-        label: "Kept".into(),
-        host: Some("local".into()),
-        id: Some("kept".into()),
+    call(Method::Action(Action::SetSessionGroups {
+        groups: vec![crate::sessions::ListGroup {
+            id: "g".into(),
+            title: "Kept".into(),
+            collapsed: None,
+            // One that is not listed is no reason to keep others.
+            sessions: vec![
+                SessionRef::new("local", "kept"),
+                SessionRef::new("local", "gone"),
+            ],
+            nested: true,
+        }],
     }));
     let change = |id: &str, state: &str, at: &str| {
         t.send(

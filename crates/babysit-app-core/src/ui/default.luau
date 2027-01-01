@@ -627,19 +627,240 @@ local function map(list, f)
   return out
 end
 
+-- The sheet of these that is open, `{ name, about }`: "rename", "rename_host",
+-- "folder" or "settings", and what it is about (the props of its component). The others are the app's: `ctx.data.app.sheets` and
+-- `ctx.data.deck.confirm_stop`.
+local open_sheet = ui.state("sheet", nil)
+
+local function is_open(name: string): boolean
+  local s = open_sheet.get()
+  return s ~= nil and s.name == name
+end
+
+-- Folders ---------------------------------------------------------------
+
+-- The user's folders of sessions, at the top of the list. `list` has them in
+-- order; `taken` the sections and folders of earlier versions that were taken
+-- over, by kind and id: one the user deleted since does not come back. They
+-- are one value, so that they are written together.
+type Folder = { id: string, name: string, sessions: { string }, closed: boolean? }
+type Folders = { list: { Folder }, taken: { [string]: boolean } }
+
+local folders = ui.saved("folders", { list = {}, taken = {} } :: Folders)
+
+-- Asks for the name of a new folder, which takes the session with the key
+-- `session`, or for the new name of folder `id`.
+local function ask_folder(about: { id: string?, session: string? })
+  open_sheet.set { name = "folder", about = about }
+end
+
+-- The id of a folder's group in the list.
+local FOLDER = "folder:"
+
+local function folder_at(list: { Folder }, id: string?): number?
+  for i, f in list do
+    if f.id == id then
+      return i
+    end
+  end
+  return nil
+end
+
+local function folder_of_group(group: string?): string?
+  return if group and group:sub(1, #FOLDER) == FOLDER then group:sub(#FOLDER + 1) else nil
+end
+
+-- Changes a copy of the folders with `f`.
+local function change_folders(f: ({ Folder }, { [string]: boolean }) -> ())
+  local now = folders.get()
+  local list = {}
+  for i, folder in now.list do
+    list[i] = table.clone(folder)
+    list[i].sessions = table.clone(folder.sessions)
+  end
+  local taken = table.clone(now.taken)
+  f(list, taken)
+  folders.set { list = list, taken = taken }
+end
+
+-- Moves the session with `key` to folder `id`, or out of its folder (nil).
+local function move_to_folder(key: string, id: string?)
+  change_folders(function(list)
+    local to = folder_at(list, id)
+    if id and not to then
+      return
+    end
+    for _, f in list do
+      local i = table.find(f.sessions, key)
+      if i then
+        table.remove(f.sessions, i)
+      end
+    end
+    if to then
+      table.insert(list[to].sessions, key)
+    end
+  end)
+end
+
+local function create_folder(name: string, session: string?)
+  local id
+  change_folders(function(list)
+    local n = os.time()
+    while folder_at(list, `f{n}`) do
+      n += 1
+    end
+    id = `f{n}`
+    table.insert(list, { id = id, name = name, sessions = {} })
+  end)
+  if session then
+    move_to_folder(session, id)
+  end
+end
+
+-- Moves folder `id` to the place of folder `to`.
+local function reorder_folder(id: string, to: string)
+  change_folders(function(list)
+    local from, at = folder_at(list, id), folder_at(list, to)
+    if from and at then
+      table.insert(list, at, table.remove(list, from) :: Folder)
+    end
+  end)
+end
+
+-- Takes over what earlier versions kept and was not yet: the sidebar sections
+-- of the app, then the folders of the plugin `folders.luau`. What they kept
+-- stays as it is. A session in two of them stays in the first. Gives what it
+-- could not read.
+local function take_over_folders(earlier): { string }
+  local wrong = {}
+  local now = folders.get()
+  local all, by_mark, held, closed = {}, {}, {}, {}
+  for _, f in now.list do
+    for _, key in f.sessions do
+      held[key] = true
+    end
+  end
+  local state = if type(earlier.state) == "table" then earlier.state else {}
+  for _, group in if type(state.collapsed_groups) == "table" then state.collapsed_groups else {} do
+    closed[group] = true
+  end
+  local function add(kind: string, from, is_closed: (any) -> boolean)
+    if from == nil then
+      return
+    elseif type(from) ~= "table" then
+      table.insert(wrong, `the {kind}s are no list`)
+      return
+    end
+    for i, f in from do
+      if type(f) ~= "table" or type(f.id) ~= "string" or f.id == "" then
+        table.insert(wrong, `{kind} {i} has no id`)
+        continue
+      end
+      local mark = `{kind}:{f.id}`
+      if now.taken[mark] then
+        continue
+      end
+      -- The plugin's folders can be in two files.
+      local one = by_mark[mark]
+      if not one then
+        one = {
+          mark = mark,
+          folder = {
+            id = f.id,
+            name = if type(f.name) == "string" and f.name ~= "" then f.name else f.id,
+            sessions = {},
+            closed = is_closed(f) or nil,
+          },
+        }
+        by_mark[mark] = one
+        table.insert(all, one)
+      end
+      local ok = f.sessions == nil or type(f.sessions) == "table"
+      for _, ref in if ok then f.sessions or {} else {} do
+        local key = if type(ref) == "table" and type(ref.host) == "string" and type(ref.id) == "string"
+          then `{ref.host}/{ref.id}`
+          else ref
+        if type(key) ~= "string" or not key:find("^.+/[^/]+$") then
+          ok = false
+        elseif not held[key] then
+          held[key] = true
+          table.insert(one.folder.sessions, key)
+        end
+      end
+      if not ok then
+        table.insert(wrong, `{kind} {f.id} names sessions that cannot be read`)
+      end
+    end
+  end
+  add("section", state.sections, function(s)
+    return s.collapsed == true
+  end)
+  add("folder", earlier.folders, function(f)
+    return closed[FOLDER .. f.id] == true
+  end)
+  if #all > 0 then
+    change_folders(function(list, taken)
+      for _, one in all do
+        -- Another one has the id: both stay.
+        local id, n = one.folder.id, 2
+        while folder_at(list, one.folder.id) do
+          one.folder.id = `{id}-{n}`
+          n += 1
+        end
+        taken[one.mark] = true
+        table.insert(list, one.folder)
+      end
+    end)
+  end
+  return wrong
+end
+
+do
+  local ok, wrong = pcall(take_over_folders, ui.saved("earlier", {}).get())
+  local message = if ok then table.concat(wrong, "; ") else tostring(wrong)
+  if message ~= "" then
+    -- An error here would leave no UI: it is reported as the app runs.
+    ui.watch(function()
+      error(`taking over the folders of earlier versions: {message}`, 0)
+    end, function() end)
+  end
+end
+
+-- Groups of sessions at the top of the list, in order: `{ id, title,
+-- collapsed, sessions, nested }`. `sessions` are keys ("host/id"); the list
+-- shows them there whatever the filter shows, and with `nested` those they
+-- started under them.
+ui.define("SessionGroups", function()
+  local out = {}
+  for i, f in folders.get().list do
+    out[i] = {
+      id = FOLDER .. f.id,
+      title = f.name,
+      collapsed = f.closed == true,
+      sessions = f.sessions,
+      nested = true,
+    }
+  end
+  return out
+end)
+
 -- The session list -----------------------------------------------------
 
--- Dropping a session here moves it to `section` ("": out of its section).
-local function takes_sessions(section: string)
+-- Dropping a session here moves it to folder `id` (nil: out of its folder).
+local function takes_sessions(id: string?)
   return {
     accepts = "session",
-    on_drop = function(app, dragged)
-      app.move_to_section { host = dragged.host, session = dragged.id, section = section }
+    on_drop = function(_, dragged)
+      move_to_folder(`{dragged.host}/{dragged.id}`, id)
     end,
   }
 end
 
-local NEW_SECTION = { label = "New Section…", action = { name = "begin_new_section" } }
+local function ask_new_folder()
+  ask_folder {}
+end
+
+local NEW_FOLDER = { label = "New Folder…", on_press = ask_new_folder }
 
 -- The heading of a part of the list: its chevron and name, `after` it, and
 -- how many sessions it has.
@@ -668,6 +889,7 @@ ui.define("ListHeading", function(p)
         id = `{id}-row`,
         style = "plain",
         action = p.action,
+        on_press = p.on_press,
         padding_x = 4,
         gap = 6,
         drag = p.drag,
@@ -701,10 +923,10 @@ ui.define("HostRow", function(item, ctx)
     item = item,
     action = "toggle_host",
     after = after,
-    drop = { takes_sessions("") },
+    drop = { takes_sessions(nil) },
     menu = {
       { label = "Rename…", action = "begin_rename_host" },
-      NEW_SECTION,
+      NEW_FOLDER,
       item.can_hide and { label = "Hide While Offline", action = "hide_host" },
       item.hidden and { label = "Show While Offline", action = "show_host" },
     },
@@ -719,54 +941,101 @@ ui.define("HostRow", function(item, ctx)
   }, ctx)
 end)
 
-ui.define("GroupRow", function(item, ctx)
+-- The heading of a folder.
+ui.define("FolderRow", function(item, ctx)
+  local id = folder_of_group(item.group)
+  local list = folders.get().list
+  local i = folder_at(list, id)
+  if not id or not i then
+    return nil
+  end
+  local f = list[i]
+  local function move(label: string, to: Folder?)
+    return to and {
+      label = label,
+      on_press = function()
+        reorder_folder(id, to.id)
+      end,
+    }
+  end
   return ui.call("ListHeading", {
-    id = "group",
+    id = "folder",
     item = item,
-    action = "toggle_group",
-    drop = { takes_sessions("") },
-    menu = { NEW_SECTION },
-  }, ctx)
-end)
-
-ui.define("SectionRow", function(item, ctx)
-  local section = item.section
-  return ui.call("ListHeading", {
-    id = "section",
-    item = item,
-    action = "toggle_section",
-    drag = "section",
+    on_press = function()
+      change_folders(function(copy)
+        local at = folder_at(copy, id)
+        if at then
+          copy[at].closed = not copy[at].closed or nil
+        end
+      end)
+    end,
+    drag = "folder",
     drop = {
-      takes_sessions(section),
+      takes_sessions(id),
       {
-        accepts = "section",
-        on_drop = function(app, dragged)
-          app.move_section { section = dragged.section, to = section }
+        accepts = "folder",
+        on_drop = function(_, dragged)
+          local from = folder_of_group(dragged.group)
+          if from then
+            reorder_folder(from, id)
+          end
         end,
       },
     },
     menu = {
-      { label = "Rename…", action = "begin_rename_section" },
-      has(item.prev) and { label = "Move Up", action = { name = "move_section", to = item.prev } },
-      has(item.next) and { label = "Move Down", action = { name = "move_section", to = item.next } },
+      {
+        label = "Rename…",
+        on_press = function()
+          ask_folder { id = id }
+        end,
+      },
+      move("Move Up", list[i - 1]),
+      move("Move Down", list[i + 1]),
       { separator = true },
-      NEW_SECTION,
-      { label = "Delete Section", action = "delete_section" },
+      NEW_FOLDER,
+      {
+        label = "Delete Folder",
+        on_press = function()
+          change_folders(function(copy)
+            local at = folder_at(copy, id)
+            if at then
+              table.remove(copy, at)
+            end
+          end)
+        end,
+      },
     },
-    below = item.empty and pressable {
-      id = "section-empty",
+    below = item.empty and not item.collapsed and pressable {
+      id = "folder-empty",
       style = "plain",
       direction = "column",
       padding_x = 23,
-      drop = { takes_sessions(section) },
+      drop = { takes_sessions(id) },
       children = {
-        not item.collapsed and text {
-          id = "section-empty-text",
-          text = if ctx.view.touch then "Use Move to Section in a session's menu" else "Drag sessions here",
+        text {
+          id = "folder-empty-text",
+          text = if #f.sessions > 0
+            then `{#f.sessions} not in the list now`
+            elseif ctx.view.touch then "Use Move to Folder in a session's menu"
+            else "Drag sessions here",
           style = "tertiary",
         },
       },
     },
+  }, ctx)
+end)
+
+-- The heading of a type of session, of a folder, or of a group a plugin made.
+ui.define("GroupRow", function(item, ctx)
+  if folder_of_group(item.group) then
+    return ui.call("FolderRow", item, ctx)
+  end
+  return ui.call("ListHeading", {
+    id = "group",
+    item = item,
+    action = "toggle_group",
+    drop = { takes_sessions(nil) },
+    menu = { NEW_FOLDER },
   }, ctx)
 end)
 
@@ -788,22 +1057,33 @@ end
 -- The entries of a session's context menu.
 ui.define("SessionMenu", function(item)
   local menu = { { label = "Rename…", action = "begin_rename" } }
-  if has(item.section_choices) then
-    table.insert(menu, { header = "Move to Section" })
-    for _, c in item.section_choices do
-      table.insert(menu, {
-        label = c.label,
-        checked = c.current,
-        action = { name = "move_to_section", host = c.host, session = c.id, section = c.section },
-      })
-    end
+  local key, now = `{item.host}/{item.id}`, folder_of_group(item.group)
+  table.insert(menu, { header = "Move to Folder" })
+  local own = false
+  for _, f in folders.get().list do
+    own = own or table.find(f.sessions, key) ~= nil
+    table.insert(menu, {
+      label = f.name,
+      checked = f.id == now,
+      on_press = function()
+        move_to_folder(key, f.id)
+      end,
+    })
   end
-  if has(item.section) then
-    table.insert(menu, { label = "Remove from Section", action = { name = "move_to_section", section = "" } })
+  -- One that is there with the session that started it has none to leave.
+  if own then
+    table.insert(menu, {
+      label = "None",
+      on_press = function()
+        move_to_folder(key, nil)
+      end,
+    })
   end
   table.insert(menu, {
-    label = "New Section…",
-    action = { name = "begin_new_section", host = item.host, session = item.id },
+    label = "New Folder…",
+    on_press = function()
+      ask_folder { session = key }
+    end,
   })
   table.insert(menu, { separator = true })
   if has(item.info) then
@@ -826,7 +1106,7 @@ ui.define("SessionRow", function(item, ctx)
     level = item.depth or 0,
     gap = 6,
     drag = "session",
-    drop = { takes_sessions(item.section or "") },
+    drop = { takes_sessions(folder_of_group(item.group)) },
     context_menu = ui.call("SessionMenu", item, ctx),
     children = {
       row { id = "session-icon", align = "center", children = { kind_icon("session", item, "secondary") } },
@@ -836,28 +1116,6 @@ ui.define("SessionRow", function(item, ctx)
       item.busy and icon { id = "session-busy", symbol = "busy", style = "secondary" },
       item.needs_attention and icon { id = "session-attention", symbol = "dot", tint = "orange" },
       item.failed and icon { id = "session-failed", symbol = "dot", tint = "red" },
-    },
-  }
-end)
-
--- A parent that is in a section, in the place it would have.
-ui.define("SectionParentRow", function(item)
-  return pressable {
-    id = "section-parent-row",
-    dimmed = has(item.section),
-    padding_x = 4,
-    indent = 19,
-    level = item.depth or 0,
-    gap = 6,
-    children = {
-      row { id = "section-parent-icon", align = "center", children = { kind_icon("section-parent", item, "tertiary") } },
-      text { id = "section-parent-label", text = item.label or "", style = "tertiary", truncate = true, grow = true },
-      text {
-        id = "section-parent-note",
-        text = `In {item.section_label or ""}`,
-        style = "tertiary",
-        truncate = true,
-      },
     },
   }
 end)
@@ -874,7 +1132,7 @@ ui.define("SidebarActions", function(_, ctx)
       justify = "end",
       drag = true,
       children = {
-        button { id = "sidebar-titlebar-section", icon = "folder", variant = "borderless", tooltip = "New Section", action = "begin_new_section" },
+        button { id = "sidebar-titlebar-folder", icon = "folder", variant = "borderless", tooltip = "New Folder", on_press = ask_new_folder },
         button { id = "sidebar-titlebar-add", icon = "plus", variant = "borderless", tooltip = "New Session (⌘N)", action = "begin_new_session" },
       },
     }
@@ -890,7 +1148,7 @@ ui.define("SidebarActions", function(_, ctx)
         children = {
           button { id = "sidebar-settings", icon = "settings", variant = "tinted", tooltip = "Settings", action = "show_settings" },
           row { id = "sidebar-touch-spacer", grow = true },
-          button { id = "sidebar-new-section", icon = "folder", variant = "tinted", tooltip = "New Section", action = "begin_new_section" },
+          button { id = "sidebar-new-folder", icon = "folder", variant = "tinted", tooltip = "New Folder", on_press = ask_new_folder },
           button { id = "sidebar-add", icon = "plus", variant = "tinted", tooltip = "New Session", action = "begin_new_session" },
         },
       },
@@ -1795,12 +2053,6 @@ local AGENT_DID = {
   begin_rename_host = function(n)
     return `opened Rename for host {n.host}`
   end,
-  begin_new_section = function()
-    return "opened New Section"
-  end,
-  begin_rename_section = function(n)
-    return `opened Rename for section {n.title}`
-  end,
   show_settings = function()
     return "opened Settings"
   end,
@@ -1977,20 +2229,9 @@ end)
 
 -- Sheets --------------------------------------------------------------------
 
--- The sheet of these that is open, `{ name, about }`: "rename", "rename_host"
--- or "settings", and for the first two what is renamed (the props of its
--- component). The others are the app's: `ctx.data.app.sheets` and
--- `ctx.data.deck.confirm_stop`.
-local open_sheet = ui.state("sheet", nil)
-
-local function is_open(name: string): boolean
-  local s = open_sheet.get()
-  return s ~= nil and s.name == name
-end
-
 -- One of the app's sheets is open. One sheet shows at a time.
 local function app_sheet_open(data): boolean
-  return at(data.app, "sheets", "new_session") ~= nil or at(data.app, "sheets", "section") ~= nil
+  return at(data.app, "sheets", "new_session") ~= nil
 end
 
 local function close_sheet(...: string)
@@ -2051,13 +2292,15 @@ end)
 
 -- A sheet that asks something: its heading, `children`, and the buttons that
 -- cancel and confirm it. `confirm`: { id, label, touch_label, variant, off,
--- run }.
+-- run }. `cancel`: an action, or a function.
 ui.define("AskSheet", function(p, ctx)
   local id, confirm = p.id, p.confirm
   local touch = ctx.view.touch
+  local cancel = if type(p.cancel) == "function" then nil else p.cancel
+  local on_cancel = if cancel then nil else p.cancel
   local function button_for(which: string, label: string, variant: string)
     return if which == "cancel"
-      then button { id = if touch then `{id}-touch-cancel` else `{id}-cancel`, label = label, variant = variant, action = p.cancel }
+      then button { id = if touch then `{id}-touch-cancel` else `{id}-cancel`, label = label, variant = variant, action = cancel, on_press = on_cancel }
       else button {
         id = if touch then `{id}-touch-confirm` else confirm.id,
         label = label,
@@ -2091,7 +2334,13 @@ ui.define("AskSheet", function(p, ctx)
       },
     })
   end
-  return sheet { id = `{p.sheet or id}-sheet`, dismiss = p.cancel, focus = p.focus, children = children }
+  return sheet {
+    id = `{p.sheet or id}-sheet`,
+    dismiss = cancel,
+    on_dismiss = on_cancel,
+    focus = p.focus,
+    children = children,
+  }
 end)
 
 -- `s`: the session's `host`, `id`, `label` and `title`.
@@ -2147,48 +2396,47 @@ ui.define("RenameHostSheet", function(h, ctx)
   }, ctx)
 end)
 
-ui.define("NewSectionSheet", function(_, ctx)
-  local s = at(ctx.data.app, "sheets", "section")
-  if not at(s, "new") then
-    return nil
-  end
-  local function create(app)
-    app.create_section { value = app.input("new-section-name") or "", host = s.host or "", session = s.id or "" }
-  end
-  return ui.call("AskSheet", {
-    id = "new-section",
-    heading = "New Section",
-    cancel = "cancel_rename",
-    focus = "new-section-name",
-    confirm = { id = "new-section-create", label = "Create", off = off(ctx, "create_section"), run = create },
-    children = {
-      text {
-        id = "new-section-help",
-        text = "Sections are listed at the top of the sidebar. Drag a session onto a section, or choose Move to Section from its menu.",
-        style = "secondary",
-      },
-      textarea { id = "new-section-name", placeholder = "Name", max_rows = 1, disabled = off(ctx, "create_section"), on_submit = create },
-    },
-  }, ctx)
-end)
-
-ui.define("RenameSectionSheet", function(_, ctx)
-  local s = at(ctx.data.app, "sheets", "section")
-  if not has(at(s, "section")) then
+-- The name of a new folder (which takes the session with the key
+-- `ask.session`), or the new name of folder `ask.id`.
+ui.define("FolderSheet", function(ask, ctx)
+  local list = folders.get().list
+  local f = if ask.id then list[folder_at(list, ask.id) or 0] else nil
+  if ask.id and not f then
     return nil
   end
   local function save(app)
-    app.rename_section { section = s.section, value = app.input("rename-section-name") or "" }
+    local name = (app.input("folder-name") or ""):match("^%s*(.-)%s*$")
+    if name == "" then
+      return
+    end
+    open_sheet.set(nil)
+    if not f then
+      create_folder(name, ask.session)
+      return
+    end
+    change_folders(function(copy)
+      local at = folder_at(copy, ask.id)
+      if at then
+        copy[at].name = name
+      end
+    end)
   end
   return ui.call("AskSheet", {
-    id = "rename-section",
-    heading = `Rename {s.name or ""}`,
-    touch_heading = "Rename",
-    cancel = "cancel_rename",
-    focus = "rename-section-name",
-    confirm = { id = "rename-section-save", label = "Rename", touch_label = "Save", off = off(ctx, "rename_section"), run = save },
+    id = "folder",
+    heading = if f then `Rename {f.name}` else "New Folder",
+    touch_heading = f and "Rename",
+    cancel = function()
+      open_sheet.set(nil)
+    end,
+    focus = "folder-name",
+    confirm = { id = "folder-save", label = if f then "Rename" else "Create", touch_label = f and "Save", run = save },
     children = {
-      textarea { id = "rename-section-name", placeholder = "Name", max_rows = 1, value = s.name or "", disabled = off(ctx, "rename_section"), on_submit = save },
+      not f and text {
+        id = "folder-help",
+        text = "Folders are at the top of the sidebar. Drag a session onto a folder, or choose Move to Folder from its menu. The sessions it started come with it.",
+        style = "secondary",
+      },
+      textarea { id = "folder-name", placeholder = "Name", max_rows = 1, value = if f then f.name else "", on_submit = save },
     },
   }, ctx)
 end)
@@ -2456,8 +2704,7 @@ ui.define("Sheets", function()
     children = {
       is_open("rename") and component("RenameSheet", s.about),
       is_open("rename_host") and component("RenameHostSheet", s.about),
-      component("NewSectionSheet"),
-      component("RenameSectionSheet"),
+      is_open("folder") and component("FolderSheet", s.about),
       component("StopSheet"),
       component("NewSessionSheet"),
       is_open("settings") and component("SettingsSheet"),
@@ -2570,7 +2817,7 @@ end)
 -- The session list --------------------------------------------------------------
 
 -- Whether the list shows `session` (a row of `ctx.data.all_sessions`). A
--- session in a section of the user's shows always.
+-- session that `SessionGroups` names shows always.
 ui.define("SessionFilter", function(session)
   return session.shown
 end)
@@ -2582,7 +2829,8 @@ ui.define("SessionOrder", function()
 end)
 
 -- The section it is in: a title, or `{ id, title, order }`; nil leaves it
--- where the grouping chosen puts it.
+-- where the grouping chosen puts it. Of no effect on a session that is in a
+-- group of `SessionGroups`.
 ui.define("SessionGroup", function()
   return nil
 end)

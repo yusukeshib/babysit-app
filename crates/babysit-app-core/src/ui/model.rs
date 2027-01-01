@@ -648,15 +648,19 @@ pub struct PressableProps {
     /// in a list item they also have that item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_menu: Option<Vec<MenuEntry>>,
-    /// In a list item: the container can be dragged (with the mouse;
-    /// not on a touch screen, where a press scrolls the list) onto a
-    /// `drop` target that accepts this type name (e.g. `session`). What is
-    /// dragged is the list item.
+    /// The container can be dragged (with the mouse; not on a touch
+    /// screen, where a press scrolls the list) onto a `drop` target that
+    /// accepts this type name (e.g. `session`). What is dragged is
+    /// `drag_item`, else the list item it is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drag: Option<String>,
+    /// What is dragged with `drag`: what the drop's handler gets. Its
+    /// `label` is shown under the pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_item: Option<serde_json::Value>,
     /// What dropping a dragged container (see `drag`) on this one does,
-    /// one entry per type it accepts: the entry's action runs with this
-    /// container's `item`, and `$.drag` is the dragged one's item. The
+    /// one entry per type it accepts: the entry's action runs with the list
+    /// item this container is in, if any, and `$.drag` is what was dragged. The
     /// container is highlighted while one it accepts is dragged over it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drop: Vec<DropTarget>,
@@ -674,8 +678,8 @@ pub struct PressableProps {
 pub struct DropTarget {
     /// The `drag` type name it takes.
     pub accepts: String,
-    /// Run on a drop: `item` is this container's, `$.drag` the dropped
-    /// container's item.
+    /// Run on a drop: `item` is the list item this container is in,
+    /// `$.drag` what was dragged.
     pub action: ActionProp,
 }
 

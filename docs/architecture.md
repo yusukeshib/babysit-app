@@ -234,7 +234,7 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   on a touch screen `go_back` without a listed parent opens the drawer in a compact
   window, else it sends the engine's `go_back`). The app's own state is
   the engine's (`engine::app`, `$.app`, the header's `app`): the one
-  open sheet of those it keeps (New Session, Section), the actions that
+  open sheet of those it keeps (New Session), the actions that
   are the UI's to carry out (`$.app.requests`: the Rename sheets and
   Settings open and close with them, and `default.luau` keeps which is
   open in a `ui.state`; the engine only passes them on, so one from the
@@ -379,7 +379,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   it was first seen unneeded, so notifications and plugins see the end.
   Whatever the filter says, the rows of `Engine::needed_rows` stay (open,
   in a pane, connected, in Back and Forward, with outbox entries, a
-  waiting dialog or a pending Stop, in a user section, or shown by a
+  waiting dialog or a pending Stop, in a group of `SessionGroups`, or shown by a
   plugin's rule), and so do the ancestors of every row that stays. With
   Running Only on again the ended rows are no longer wanted, so turning
   it off reads them again. Rows of a host that reports its ended sessions
@@ -1021,6 +1021,28 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   only what shows, never what is followed. `$.hidden_hosts` lists the
   hidden hosts (for the Settings sheet) and a host row's `hidden` says
   it is one. They are the app's own state: no `writes_session` action.
+- **Groups of sessions**: the engine knows groups, not folders. The UI's
+  component `SessionGroups` gives them (id, title, the sessions' keys, whether
+  they are closed, whether the sessions their members started come too), the
+  window runs it again when what it read changed (`Script::session_groups`)
+  and sends them with `set_session_groups`; `SessionList::groups` keeps them
+  until the next ones and does not save them. `sessions::placed` says which
+  rows each has: the sessions it names and, when it is `nested`, those whose
+  nearest ancestor that any group names is in it. It is made once per
+  change of the list or the groups. Their rows are `group` items, the same as
+  those of the types and of a plugin's `SessionGroup`. An ended session that a
+  group names is read as one the filter shows is (`want_ended_rows`).
+- **Folders** are Luau alone (`default.luau`): one value of `ui.saved`,
+  `folders`, with the folders in order and the ids taken over from earlier
+  versions. It is in `plugins.saved/babysit-default.json` next to
+  `state.json`, whichever plugins run. Earlier versions had sections in the
+  engine (`sections` of `state.json`), and a plugin `folders.luau` with folders
+  of its own. At each start `plugins.rs` reads both files and hands what they
+  have to the built-in UI as its saved value `earlier`, and the UI adds what it
+  has not taken over yet. Folders and marks are written in one file at once,
+  so a start that is cut short does it again and none comes twice. The old
+  files are never changed: `sections` stays in `state.json` as it was, for an
+  earlier version. What cannot be read is reported and tried at the next start.
 - **`state.json`** (the filter, collapsed hosts, the session opened
   last, the hosts added, the hidden hosts, the collapsibles toggled on
   sessions' pages, at most 500, the latest kept) is read value by value: a value the app cannot read (a kind or field

@@ -94,14 +94,14 @@ The components (`babysit-app ui default` shows what each does):
 | Window | `App`, `Sidebar`, `Main`, `View`, `Toasts`, `Toast`, `ToastText`, `Sheets` |
 | Tool row | `ToolRow`, `ToolHeader`, `ToolBody`, `ToolName`, `ToolSymbol`, `ToolStatus`, `ToolSummary`, `ToolPreview`, `Code`, `Duration` |
 | Transcript | `Transcript`, `UserRow`, `AssistantRow`, `MessageRow`, `NoticeRow`, `RawRow`, `TextRow`, `DialogRow`, `DialogAnswer`, `EarlierRow`, `JumpToEnd` |
-| Session list | `SessionList`, `SessionRow`, `SessionMenu`, `HostRow`, `GroupRow`, `SectionRow`, `SectionParentRow`, `SpaceRow`, `ListHeading`, `SidebarActions`, `FilterBar`, `FilterMenu`, `NoHosts`, `ListState`, `ListBusy` |
-| Which sessions show | `SessionFilter`, `SessionOrder`, `SessionGroup` |
+| Session list | `SessionList`, `SessionRow`, `SessionMenu`, `HostRow`, `GroupRow`, `FolderRow`, `SpaceRow`, `ListHeading`, `SidebarActions`, `FilterBar`, `FilterMenu`, `NoHosts`, `ListState`, `ListBusy` |
+| Which sessions show | `SessionGroups`, `SessionFilter`, `SessionOrder`, `SessionGroup` |
 | Header | `Header`, `NavBar`, `ViewSwitch` |
 | Process views | `ProcessCommand`, `LogView`, `LogRow`, `LogEarlierRow`, `ScreenView` |
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
-| Sheets | `RenameSheet`, `RenameHostSheet`, `NewSectionSheet`, `RenameSectionSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
+| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
 | Added parts | `Place` |
 
 A list row's component goes by its item's `kind`; an item of a kind the app
@@ -238,9 +238,15 @@ A button, menu entry or key that names an action is disabled while the app
 refuses that action. With a function the app cannot know: set `disabled`
 (`disabled = not ctx.actions.abort.enabled`).
 
-A drop handler gets `(app, dragged)`, the item that was dropped:
+A drop handler gets `(app, dragged)`: the `drag_item` of what was dropped,
+or else the list item it is in. Both work in a list and outside of one:
 
 ```lua
+pressable {
+  id = "source",
+  drag = "session",
+  drag_item = { host = "local", id = "s1", label = "s1" }, -- a row's own item in a list
+}
 pressable {
   id = "target",
   drop = { { accepts = "session", on_drop = function(app, dragged) ... end } },
@@ -441,7 +447,31 @@ end)
 
 ## Which sessions show
 
-Three components say it, of each of `ctx.data.all_sessions`:
+`SessionGroups(nil, ctx)` names sessions and puts them in groups at the top
+of the list. The user's folders are such groups:
+
+```lua
+ui.replace("SessionGroups", function(_, ctx, original)
+  local groups = original()
+  table.insert(groups, 1, {
+    id = "release",
+    title = "Release",
+    sessions = { "local/s1", "ts://box/s2" }, -- "host/id", a row's key
+    nested = true,
+  })
+  return groups
+end)
+```
+
+- The list shows the sessions whatever the filter shows, ended ones too. A
+  group without sessions shows as well (its item has `empty`).
+- `nested = true` brings the sessions they started, under them. One that a
+  group names itself is in that group; of two that name it, the first has it.
+- `collapsed = true` or `false`: the plugin opens and closes the group, in
+  its `GroupRow`. Left out, `toggle_group` does and the app remembers it.
+- The id of a folder's group starts with `folder:`.
+
+Three more say it of each of `ctx.data.all_sessions`:
 
 - `SessionFilter(session, ctx)`: whether the list shows it. The built-in one
   returns `session.shown`, what the Filter says.
@@ -449,6 +479,15 @@ Three components say it, of each of `ctx.data.all_sessions`:
   nil leaves the order chosen in the Filter.
 - `SessionGroup`: a section's title, or `{ id, title, order }`; nil leaves
   the grouping chosen.
+
+`SessionGroups` or `SessionGroup`? The first is asked once and names its
+sessions, also those that are not listed now; it costs nothing per session.
+The second is a rule: it is asked about every session, and a group is there
+while a session is in it. `SessionGroups` goes first: a session it names is in
+that group whatever the rules say. A rule that gives the id of one of its
+groups puts the session there too. `session.group` in the rows of
+`ctx.data.sessions` and `ctx.data.all_sessions` is the id of the group a
+session is in, by either.
 
 ```lua
 ui.replace("SessionFilter", function(session, ctx, original)
