@@ -53,7 +53,7 @@ use crate::agent::{
     ThinkingOption,
 };
 use crate::driver::NoticeLevel;
-use crate::transcript::{Block, ItemBody, RawHead, ToolItem, ToolPhase, Transcript};
+use crate::transcript::{Block, ItemBody, NoticeAbout, RawHead, ToolItem, ToolPhase, Transcript};
 
 /// Why the gray rows of a Claude transcript are gray.
 const NOT_SHOWN_BY_CLAUDE: &str = "not shown by Claude";
@@ -158,15 +158,21 @@ impl ClaudeState {
         if let Some(e) = &self.effort {
             model_text = format!("{model_text} \u{2022} {e}");
         }
-        StatsData::compose(
-            cost,
-            Context {
-                tokens: self.context_tokens,
-                window: self.context_window,
-                suffix: "",
-            },
-            model_text,
-        )
+        StatsData {
+            cost: self.cost_usd,
+            subscription: self.cost_usd.is_some() && self.subscription,
+            model: Some(self.model.clone().unwrap_or_default()),
+            thinking: self.effort.clone(),
+            ..StatsData::compose(
+                cost,
+                Context {
+                    tokens: self.context_tokens,
+                    window: self.context_window,
+                    suffix: "",
+                },
+                model_text,
+            )
+        }
     }
 
     /// What `$.current` shows of it: the status line (its footer the
@@ -461,7 +467,7 @@ impl Transcript {
         if !failed {
             self.push_quiet(raw.clone(), raw_head(raw), NOT_SHOWN_BY_CLAUDE);
         } else if aborted {
-            self.push_notice(NoticeLevel::Info, "interrupted");
+            self.push_about(NoticeLevel::Info, NoticeAbout::Interrupted);
         } else {
             let why = raw["result"]
                 .as_str()
@@ -480,7 +486,7 @@ impl Transcript {
                     "" => "error".to_owned(),
                     s => s.to_owned(),
                 });
-            self.push_notice(NoticeLevel::Error, format!("the run failed: {why}"));
+            self.push_about(NoticeLevel::Error, NoticeAbout::RunFailed { error: why });
         }
     }
 }

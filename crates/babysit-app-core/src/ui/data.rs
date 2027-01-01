@@ -1075,6 +1075,10 @@ pub struct SettingsData {
 pub struct TextSizeData {
     /// As shown, e.g. `13 pt` or `120%`.
     pub text: String,
+    /// The number in `text`.
+    pub size: u16,
+    /// The unit of `size`: `pt` or `percent`.
+    pub unit: &'static str,
     /// There is a smaller size (`make_text_smaller` changes it).
     pub smaller: bool,
     /// There is a larger size (`make_text_bigger` changes it).
@@ -1148,6 +1152,8 @@ pub fn text_size_data(unit: TextUnit, settings: &AppSettings) -> TextSizeData {
             let scale = settings.text_scale;
             TextSizeData {
                 text: format!("{scale}%"),
+                size: scale,
+                unit: "percent",
                 smaller: next_text_scale(scale, false).is_some(),
                 larger: next_text_scale(scale, true).is_some(),
                 normal: scale == DEFAULT_TEXT_SCALE,
@@ -1157,6 +1163,8 @@ pub fn text_size_data(unit: TextUnit, settings: &AppSettings) -> TextSizeData {
             let size = settings.text_size;
             TextSizeData {
                 text: format!("{size} pt"),
+                size,
+                unit: "pt",
                 smaller: next_text_size(size, false).is_some(),
                 larger: next_text_size(size, true).is_some(),
                 normal: size == DEFAULT_TEXT_SIZE,

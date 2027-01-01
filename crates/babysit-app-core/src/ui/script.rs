@@ -1206,8 +1206,14 @@ impl Script {
             .map(|(title, _)| title)
     }
 
-    /// What `component` says of `about`, and the detail (`""`: none).
-    fn words(&self, component: &str, about: &Value, data: &Rc<Value>) -> Option<(String, String)> {
+    /// What `component`, one that returns a text, says of `about`, and the
+    /// detail (`""`: none).
+    pub fn words(
+        &self,
+        component: &str,
+        about: &Value,
+        data: &Rc<Value>,
+    ) -> Option<(String, String)> {
         self.data.set(data);
         self.watch.allow(self.watch.budget.get());
         let said = self.given(Given::Data(about)).and_then(|about| {

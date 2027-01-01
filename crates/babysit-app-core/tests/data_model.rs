@@ -17,7 +17,9 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use babysit_app_core::driver::NoticeLevel;
 use babysit_app_core::host_labels::HostLabels;
+use babysit_app_core::transcript::{NoticeAbout, Transcript};
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
     AppData, AppSettings, NewSessionData, NoticeKind, SettingsData, Shape, SheetsData,
@@ -80,6 +82,8 @@ fn view_states() -> Vec<ViewData> {
 fn app_states() -> Vec<AppData> {
     let text_size = || TextSizeData {
         text: "13 pt".into(),
+        size: 13,
+        unit: "pt",
         smaller: true,
         larger: true,
         normal: true,
@@ -152,6 +156,46 @@ fn app_states() -> Vec<AppData> {
         });
     }
     states
+}
+
+/// A notice of each kind the app words, and a request for each way to end.
+fn item_states() -> Value {
+    let mut t = Transcript::new();
+    let text = || "x".to_owned();
+    for about in [
+        NoticeAbout::Exited {
+            state: text(),
+            exit_code: Some(1),
+        },
+        NoticeAbout::Aborted,
+        NoticeAbout::Interrupted,
+        NoticeAbout::RunFailed { error: text() },
+        NoticeAbout::CommandFailed {
+            command: Some(text()),
+            error: Some(text()),
+        },
+        NoticeAbout::ExtensionTitle { title: text() },
+        NoticeAbout::ExtensionEditorText { text: text() },
+    ] {
+        t.push_about(NoticeLevel::Info, about);
+    }
+    let mut ask = |id: &str, answer: Option<Value>| {
+        let request = json!({"type": "extension_ui_request", "id": id, "method": "input",
+            "title": "T"});
+        t.apply_line(request.to_string().as_bytes());
+        if let Some(answer) = answer {
+            assert!(t.request_answered(id, &answer));
+        }
+    };
+    ask("1", Some(json!({"cancelled": true})));
+    ask("2", Some(json!({"confirmed": true})));
+    ask("3", Some(json!({"value": "x"})));
+    ask("4", None);
+    t.session_ended();
+    t.items
+        .iter()
+        .map(babysit_app_core::transcript::Item::to_value)
+        .collect()
 }
 
 /// Where a value or a schema key is: `$.a.b`, `[]` for list items,
@@ -297,7 +341,10 @@ fn the_schema_matches_the_data_model() {
         d["view"] = serde_json::to_value(view).unwrap();
         c.value(shape(), &d, "$");
     }
-    // `$.app` in states the engine here does not reach.
+    // Notices and requests in states the engine here does not reach.
+    d["current"]["items"] = item_states();
+    c.value(shape(), &d, "$");
+    // `$.app` likewise.
     for app in app_states() {
         d["app"] = serde_json::to_value(app).unwrap();
         c.value(shape(), &d, "$");

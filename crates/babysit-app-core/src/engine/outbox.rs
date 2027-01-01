@@ -489,6 +489,17 @@ pub struct OutboxItemData {
     /// The state for people, e.g. `waiting to send`, `sending…`, `sent`
     /// or why it failed.
     state_text: String,
+    /// What `state_text` says besides `state`, when it says more:
+    /// `needs_open` (queued until the session is opened, its babysit has no
+    /// keyed send), `needs_connection` (queued until it is connected),
+    /// `again` (queued, sent once and sent again later), `retrying`
+    /// (queued, the last try failed), `cancelling` (being sent, a cancel
+    /// waits) or `not_cancelled` (sent before the cancel could stop it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'static str>,
+    /// Why it failed, or why the last try did (`again`, `retrying`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
     /// `cancel_outbox` applies (queued, sending without a cancel pending,
     /// failed).
     can_cancel: bool,
@@ -1494,6 +1505,17 @@ impl Engine {
             EntryState::Written => ("sent", "sent".to_owned()),
             EntryState::Failed { error, .. } => ("failed", error.clone()),
         };
+        let (detail, error) = match &e.state {
+            EntryState::Queued if unkeyed && !open => (Some("needs_open"), None),
+            EntryState::Queued if unkeyed && !live => (Some("needs_connection"), None),
+            EntryState::Queued => match &e.retrying {
+                Some(why) if e.waiting => (Some("again"), Some(why.clone())),
+                why => (why.as_ref().map(|_| "retrying"), why.clone()),
+            },
+            EntryState::Sending => (e.cancel.is_some().then_some("cancelling"), None),
+            EntryState::Written => (e.uncancelled.then_some("not_cancelled"), None),
+            EntryState::Failed { error, .. } => (None, Some(error.clone())),
+        };
         OutboxItemData {
             key: e.key.clone(),
             kind: match e.kind {
@@ -1507,6 +1529,8 @@ impl Engine {
             sent: state == "sent",
             failed: state == "failed",
             state_text,
+            detail,
+            error,
             can_cancel: match e.state {
                 EntryState::Queued | EntryState::Failed { .. } => true,
                 EntryState::Sending => e.cancel.is_none(),

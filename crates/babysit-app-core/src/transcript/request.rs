@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 
+use schemars::JsonSchema;
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{ItemBody, Transcript, next_rev};
@@ -63,7 +65,7 @@ impl Transcript {
                 && response.is_none()
                 && which(*in_run)
             {
-                *response = Some("closed".to_owned());
+                *response = Some(Ended::Closed);
                 item.rev = next_rev();
             }
         }
@@ -151,7 +153,7 @@ impl Transcript {
             } = &mut item.body
             {
                 if *at <= now {
-                    *response = Some("timed out".to_owned());
+                    *response = Some(Ended::TimedOut);
                     item.rev = next_rev();
                 } else {
                     next = Some(next.map_or(*at, |n| n.min(*at)));
@@ -241,7 +243,7 @@ impl Transcript {
     /// request waits: one that already ended (answered, closed or timed
     /// out) keeps how it ended.
     pub fn request_answered(&mut self, request_id: &str, answer: &Value) -> bool {
-        let how = answered_text(self.agent().answer_of(answer).as_ref());
+        let how = Ended::by(self.agent().answer_of(answer));
         for item in self.items.iter_mut().rev() {
             if let ItemBody::Request {
                 request_id: id,
@@ -259,15 +261,45 @@ impl Transcript {
     }
 }
 
-/// How an answered request shows how it was answered
-/// ([`ItemBody::Request`]'s `response`): `cancelled`, `confirmed: true`,
-/// `answered: <value>`, or `answered` for an answer its backend could not
-/// read.
-fn answered_text(answer: Option<&Answer>) -> String {
-    match answer {
-        Some(Answer::Cancelled) => "cancelled".to_owned(),
-        Some(Answer::Confirmed(c)) => format!("confirmed: {c}"),
-        Some(Answer::Value(v)) => format!("answered: {v}"),
-        None => "answered".to_owned(),
+/// How a request ended ([`ItemBody::Request`]'s `response`).
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Ended {
+    /// The user cancelled it.
+    Cancelled,
+    /// The user confirmed it or did not.
+    Confirmed { yes: bool },
+    /// The user answered it.
+    Answered {
+        /// The answer; absent when it could not be read.
+        value: Option<String>,
+    },
+    /// Its run settled or the session ended: the agent no longer waits.
+    Closed,
+    /// Its timeout passed.
+    TimedOut,
+}
+
+impl Ended {
+    /// By `answer`; `None`: one its backend could not read.
+    fn by(answer: Option<Answer>) -> Self {
+        match answer {
+            Some(Answer::Cancelled) => Self::Cancelled,
+            Some(Answer::Confirmed(yes)) => Self::Confirmed { yes },
+            Some(Answer::Value(v)) => Self::Answered { value: Some(v) },
+            None => Self::Answered { value: None },
+        }
+    }
+
+    /// It in plain words.
+    pub fn plain(&self) -> String {
+        match self {
+            Self::Cancelled => "cancelled".to_owned(),
+            Self::Confirmed { yes } => format!("confirmed: {yes}"),
+            Self::Answered { value: Some(v) } => format!("answered: {v}"),
+            Self::Answered { value: None } => "answered".to_owned(),
+            Self::Closed => "closed".to_owned(),
+            Self::TimedOut => "timed out".to_owned(),
+        }
     }
 }

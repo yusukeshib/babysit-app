@@ -107,11 +107,12 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
         .and_then(|s| s.get("autoCompactionEnabled"))
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let auto_compact = auto;
     let auto = if auto { " (auto)" } else { "" };
     let model_window = model
         .and_then(|m| m.get("contextWindow"))
         .and_then(Value::as_f64);
-    let (cost_text, context_text, percent) = match stats {
+    let usage = match stats {
         Some(stats) => from_stats(stats, model, model_window, auto),
         None if observed.context_tokens.is_none() && observed.model.is_none() => {
             return StatsData::default();
@@ -128,7 +129,13 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
                 Some(None) => (format!("? context{auto}"), None),
                 None => (String::new(), None),
             };
-            (String::new(), context_text, percent)
+            Usage {
+                context_text,
+                percent,
+                tokens: observed.context_tokens.flatten(),
+                window: Some(window).filter(|w| *w > 0),
+                ..Usage::default()
+            }
         }
     };
 
@@ -139,12 +146,12 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
         Some(p) => format!("{p}/{id}"),
         None => id.to_owned(),
     };
-    let model_text = match model.and_then(|m| m.get("id")).and_then(Value::as_str) {
+    let mut level = None;
+    let id = match model.and_then(|m| m.get("id")).and_then(Value::as_str) {
         Some(id) => {
             let provider = model
                 .and_then(|m| m.get("provider"))
                 .and_then(Value::as_str);
-            let id = qualified(provider, id);
             let reasoning = model
                 .and_then(|m| m.get("reasoning"))
                 .and_then(Value::as_bool)
@@ -153,13 +160,8 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
                 .and_then(|s| s.get("thinkingLevel"))
                 .and_then(Value::as_str)
                 .unwrap_or("off");
-            if !reasoning {
-                id
-            } else if thinking == "off" {
-                format!("{id} • thinking off")
-            } else {
-                format!("{id} • {thinking}")
-            }
+            level = reasoning.then(|| thinking.to_owned());
+            Some(qualified(provider, id))
         }
         // Not asked yet (or a read-only session's parent has not): the
         // model of the latest assistant message, without the thinking
@@ -167,20 +169,49 @@ pub fn data(stats: Option<&Value>, state: Option<&Value>, observed: &Observed) -
         None => observed
             .model
             .as_deref()
-            .map(|m| qualified(observed.provider.as_deref(), m))
-            .unwrap_or_else(|| "no-model".to_owned()),
+            .map(|m| qualified(observed.provider.as_deref(), m)),
     };
-    StatsData::from_parts(cost_text, context_text, percent, model_text)
+    let model_text = match (id.as_deref().unwrap_or("no-model"), level.as_deref()) {
+        (id, None) => id.to_owned(),
+        (id, Some("off")) => format!("{id} • thinking off"),
+        (id, Some(level)) => format!("{id} • {level}"),
+    };
+    StatsData {
+        cost: usage.cost,
+        subscription: usage.subscription,
+        context_window: usage.window,
+        auto_compact,
+        model: id,
+        thinking: level,
+        ..StatsData::from_parts(
+            usage.cost_text,
+            usage.context_text,
+            usage.percent,
+            model_text,
+        )
+        .with_tokens(usage.tokens)
+    }
 }
 
-/// The cost, the context usage text and percent of a `get_session_stats`
-/// answer.
+/// The cost and the context usage, and their texts.
+#[derive(Default)]
+struct Usage {
+    cost: Option<f64>,
+    subscription: bool,
+    cost_text: String,
+    context_text: String,
+    percent: Option<f64>,
+    tokens: Option<u64>,
+    window: Option<u64>,
+}
+
+/// The cost and the context usage of a `get_session_stats` answer.
 fn from_stats(
     stats: &Value,
     model: Option<&Value>,
     model_window: Option<f64>,
     auto: &str,
-) -> (String, String, Option<f64>) {
+) -> Usage {
     let cost = stats.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
     let provider = model
         .and_then(|m| m.get("provider"))
@@ -205,7 +236,18 @@ fn from_stats(
         Some(Some(p)) => Some(p.as_f64().unwrap_or(0.0)),
         _ => Some(0.0),
     };
-    (cost_text, context_text(percent, window, auto), percent)
+    Usage {
+        cost: Some(cost),
+        subscription,
+        cost_text,
+        context_text: context_text(percent, window, auto),
+        percent,
+        tokens: context
+            .and_then(|c| c.get("tokens"))
+            .and_then(Value::as_f64)
+            .map(|t| t.max(0.0) as u64),
+        window: Some(window),
+    }
 }
 
 #[cfg(test)]

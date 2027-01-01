@@ -102,7 +102,7 @@ The components (`babysit-app ui default` shows what each does):
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
 | Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
-| Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `WindowTitle` |
+| Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
 | Added parts | `Place` |
 
 Each component of the row "Words" returns a string:
@@ -117,9 +117,22 @@ Each component of the row "Words" returns a string:
 | `GroupLabel` | a group of the list | its item: `group` is `agents`, `subagents`, `processes` or a plugin's, `label` |
 | `MoreLines` | the end of a tool's text that was cut | how many lines are left out |
 | `WindowTitle` | the window's title | nil; see `ctx.data` |
+| `NoticeText` | a notice of the transcript | its item: `about` (the type `NoticeAbout`), or only `text` when the words came from elsewhere, such as an extension |
+| `DialogEnd` | how a request ended | its item: `ended` (the type `Ended`) |
+| `OutboxText` | a message on its way to the session | its entry: `state`, `detail`, `error` |
+| `QueuedMessage` | a message that waits for the agent | `kind` (`steering`, `follow_up`), `text` |
+| `ContextText` | how much of the context is used | `ctx.data.current.stats`: `context_percent`, `context_tokens`, `context_window`, `auto_compact` |
+| `ModelText` | the model and the thinking level | `ctx.data.current.stats`: `model`, `thinking` |
+| `ThinkingText` | the thinking level | the level (`off`: none) |
+
+Numbers the app formats have the plain number beside them: `cost` at
+`cost_text`, `context_tokens` at `context_tokens_text`, `duration_secs` at a
+child session's `duration`, `duration_ms` at a tool's, `size` and `unit` at
+the `text` of the text size.
 
 `session.status_text`, `session.stale_text`, `deck.list_stale_text`,
-`deck.busy` and the last line of a cut `args_text`, `result_text` or
+`deck.busy`, a notice's `text`, a request's `response`, `state_text` of an
+outbox entry, `text` of the queue, `model_text` and the last line of a cut `args_text`, `result_text` or
 `diff_text` say the same in the app's plain words, whatever these return.
 
 A list row's component goes by its item's `kind`; an item of a kind the app

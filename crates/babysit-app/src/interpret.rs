@@ -1959,8 +1959,8 @@ fn popup_row(
         .children(label)
         .child(value)
         .child(
-            Icon::default()
-                .data(CHEVRONS_UP_DOWN_SVG)
+            p.icon
+                .map_or_else(|| Icon::default().data(CHEVRONS_UP_DOWN_SVG), symbol_icon)
                 .with_size(px(15.))
                 .text_color(pal.secondary),
         );
@@ -3412,6 +3412,9 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             (true, Some(state)) if env.touch => popup_row(node, p, state, env, cx),
             (true, Some(state)) => {
                 let mut s = Select::new(state).id(env.element_id(&node.id));
+                if let Some(symbol) = p.icon {
+                    s = s.icon(symbol_icon(symbol));
+                }
                 if let Some(hint) = &p.search_placeholder {
                     s = s.search_placeholder(hint.clone());
                 }

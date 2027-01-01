@@ -27,7 +27,7 @@ use crate::sessions::{self, SessionKind};
 use crate::tail::LogData;
 use crate::transcript::Transcript;
 use crate::transcript::data::ItemData;
-use crate::transport::{SessionInfo, SessionRef, SessionState};
+use crate::transport::{SessionInfo, SessionRef};
 use crate::ui::DataUses;
 use crate::ui::data::const_str;
 
@@ -296,13 +296,7 @@ impl Connection {
     fn data(&self, view: View, stop_pending: bool, ended: bool) -> SessionData {
         let (status, status_text) = self.status();
         let (exit_state, exit_code) = match &self.state {
-            ConnState::Exited(s) => (
-                Some(match &s.state {
-                    SessionState::Running => "running".to_owned(),
-                    SessionState::Stopped(x) => x.clone(),
-                }),
-                s.exit_code,
-            ),
+            ConnState::Exited(s) => (Some(s.state_text()), s.exit_code),
             _ => (None, None),
         };
         let live = self.is_live();

@@ -9,9 +9,9 @@
 //! the transcript's agent's format (see [`crate::transcript`]).
 
 use crate::agent::RequestScan;
-use crate::driver::{ConnState, Event as DriverEvent, NoticeLevel, exit_text};
+use crate::driver::{ConnState, Event as DriverEvent, NoticeLevel};
 use crate::framing::Frame;
-use crate::transcript::Transcript;
+use crate::transcript::{NoticeAbout, Transcript};
 
 impl From<DriverEvent> for Update {
     fn from(e: DriverEvent) -> Self {
@@ -113,7 +113,13 @@ impl Update {
                 ConnState::Connecting | ConnState::Live | ConnState::Reconnecting { .. } => {}
                 ConnState::Exited(s) => {
                     t.session_ended();
-                    t.push_notice(NoticeLevel::Warning, format!("session {}", exit_text(s)));
+                    t.push_about(
+                        NoticeLevel::Warning,
+                        NoticeAbout::Exited {
+                            state: s.state_text(),
+                            exit_code: s.exit_code,
+                        },
+                    );
                 }
                 ConnState::Error(_) => t.settle(),
             },

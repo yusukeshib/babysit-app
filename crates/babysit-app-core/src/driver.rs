@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::tail::{finish_log, open_log};
-use crate::transport::{LogFilter, SessionRef, SessionState, SessionStatus, Transport};
+use crate::transport::{LogFilter, SessionRef, SessionStatus, Transport};
 use crate::wake::Wake;
 
 /// How serious a notice is: of a transcript (`notice` items) or of an
@@ -54,10 +54,7 @@ pub enum ConnState {
 
 /// `exited, exit code 0`-style description of a stopped session.
 pub fn exit_text(s: &SessionStatus) -> String {
-    let state = match &s.state {
-        SessionState::Running => "running".to_owned(),
-        SessionState::Stopped(s) => s.clone(),
-    };
+    let state = s.state_text();
     let code = s
         .exit_code
         .map(|c| format!(", exit code {c}"))

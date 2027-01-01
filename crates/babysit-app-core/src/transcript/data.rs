@@ -14,8 +14,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::content::ContentBlock;
+use super::request::Ended;
 use super::{
-    Block, Item, ItemBody, ToolItem, ToolLink, ToolPhase, Transcript, one_line, tool_description,
+    Block, Item, ItemBody, NoticeAbout, ToolItem, ToolLink, ToolPhase, Transcript, one_line,
+    tool_description,
 };
 use crate::agent::AgentData;
 use crate::driver::NoticeLevel;
@@ -246,7 +248,9 @@ pub struct RequestItem<'a> {
     /// (`cancelled`, `confirmed: true`, `answered: <value>`), `closed` (the
     /// run it was asked in settled or the session ended: pi no longer
     /// waits) or `timed out`.
-    response: Option<&'a str>,
+    response: Option<String>,
+    /// What `response` says; null while pending.
+    ended: Option<&'a Ended>,
     /// pi waits for the answer. A dialog with a timeout is `timed out`
     /// once pi has resolved it on its own.
     pending: bool,
@@ -310,7 +314,13 @@ pub struct NoticeItem<'a> {
     is_warning: bool,
     is_info: bool,
     is_error: bool,
+    /// What it says: the agent's or an extension's own text, or the app's
+    /// plain words for `about`.
     text: &'a str,
+    /// What it says, when the app words it; absent for a text that came
+    /// from elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<&'a NoticeAbout>,
 }
 
 /// [`Transcript::to_value`]: the transcript without the engine's fields
@@ -465,7 +475,8 @@ impl Item {
                     is_editor: method == "editor",
                     is_text: matches!(method.as_str(), "input" | "editor"),
                     choices,
-                    response: response.as_deref(),
+                    response: response.as_ref().map(Ended::plain),
+                    ended: response.as_ref(),
                     pending: response.is_none(),
                     record: raw,
                 })
@@ -496,7 +507,9 @@ impl Item {
                 kind: TextKind,
                 text,
             }),
-            ItemBody::Notice { level, text, .. } => ItemData::Notice(NoticeItem {
+            ItemBody::Notice {
+                level, text, about, ..
+            } => ItemData::Notice(NoticeItem {
                 key,
                 kind: NoticeKind,
                 level: *level,
@@ -504,6 +517,7 @@ impl Item {
                 is_info: *level == NoticeLevel::Info,
                 is_error: *level == NoticeLevel::Error,
                 text,
+                about: about.as_ref(),
             }),
         }
     }

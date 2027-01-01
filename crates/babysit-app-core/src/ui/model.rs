@@ -723,6 +723,9 @@ pub struct SelectProps {
     /// Hint shown while empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// The symbol at its trailing edge (default: chevrons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Symbol>,
     #[serde(default)]
     pub grow: bool,
     /// The menu has a search field that filters the options (for long
