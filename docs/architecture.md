@@ -196,6 +196,10 @@ check with `ui check` and `ui render`, which renders recorded data or, with
     the types `$` is built from), `types` writes both as Luau types for
     editors. A handler is a coroutine (`script::jobs`): it stops at what
     takes time, which runs on a thread. See [plugins.md](plugins.md).
+    Words, icons and layout are Luau's: `tests/ui_text` follows what Rust
+    draws, its menus, its notices and the text of `$` back to the string
+    literals, and fails for one that its `allowed.rs` does not list with
+    a reason (the fallback UI, the system's menus, errors).
   - `ui::action`: `ActionSpec`, one tagged enum with a variant per action
     and typed arguments, is the single definition of the actions. Their
     names, arguments (the catalog) and schema are derived from it; rules the

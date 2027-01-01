@@ -35,3 +35,9 @@ mlua = { version = "0.12.3", features = ["luau"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# Reads the crates' sources, to find text made in Rust (tests/ui_text).
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "3", features = ["full", "visit", "visit-mut"] }

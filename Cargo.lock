@@ -668,10 +668,13 @@ dependencies = [
  "mlua",
  "percent-encoding",
  "piper",
+ "proc-macro2",
+ "quote",
  "schemars",
  "serde",
  "serde_json",
  "similar",
+ "syn 3.0.10",
  "url",
  "zstd",
 ]
