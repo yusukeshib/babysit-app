@@ -5,7 +5,9 @@ steps are in [docs/development.md](docs/development.md). The UI is written
 in Luau (`crates/babysit-app-core/src/ui/default.luau`) with the API users'
 plugins have: [docs/plugins.md](docs/plugins.md). What it lacks goes in
 that API, never in a way only the built-in UI can use, and wording,
-symbols and layout go in Luau, not in Rust.
+symbols and layout go in Luau, not in Rust. The test `ui_text`
+(`crates/babysit-app-core/tests/ui_text`) fails when Rust shows text or an
+icon of its own; an exception goes in its `allowed.rs` with the reason.
 
 ## Transparency above all
 
