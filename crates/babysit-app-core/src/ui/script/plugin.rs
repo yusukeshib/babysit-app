@@ -218,6 +218,20 @@ pub fn read_plugins(path: &Path) -> Vec<Plugin> {
         .collect()
 }
 
+/// The `.luau` files of the plugin `name` in the folder `dir`, as paths in
+/// it; also those that cannot be read.
+pub fn plugin_files(dir: &Path, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let path = dir.join(name);
+    if path.is_dir() {
+        luau_files(&path, 0, &mut found);
+    } else {
+        found.push(path);
+    }
+    let rel = |f: &PathBuf| Some(f.strip_prefix(dir).ok()?.to_string_lossy().into_owned());
+    found.iter().filter_map(rel).collect()
+}
+
 /// What changes when a file of [`read_plugins`] does.
 pub type Stamp = Vec<(PathBuf, Option<SystemTime>, u64)>;
 

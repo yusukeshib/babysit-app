@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Shibata <yusuke@yusukeshib.dev>
+Date: Fri, 1 Jan 2027 17:45:12 -0500
+Subject: [PATCH 3/3] Open a quick action's URL, and no smart punctuation
+ without autocorrection
+
+
+diff --git a/Cargo.toml b/Cargo.toml
+index ea9ffcac2e18e234a7b9b9825d0194071e7139a0..04b9f48b60d94fc7e3d6f56464ed2b5ccd27b842 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -132,6 +132,7 @@ features = [
+     "objc2-core-foundation",
+     "NSText",
+     "UIApplication",
++    "UIApplicationShortcutItem",
+     "UICommand",
+     "UICornerConfiguration",
+     "UICornerRadius",
+@@ -187,6 +188,7 @@ features = [
+     "objc2-core-foundation",
+     "NSText",
+     "UIApplication",
++    "UIApplicationShortcutItem",
+     "UICommand",
+     "UICornerConfiguration",
+     "UICornerRadius",
+diff --git a/src/ios/application.rs b/src/ios/application.rs
+index a7679713225e61a693269149e472029ebb57f271..da0d417715bd9e2f2b66bd63e4bc3cc8c718256a 100644
+--- a/src/ios/application.rs
++++ b/src/ios/application.rs
+@@ -164,6 +164,16 @@ impl IosApplicationState {
+         self.open_urls.with(|callback| callback(urls));
+     }
+ 
++    /// A Home Screen quick action whose type is a URL opens it.
++    fn open_shortcut(&self, item: &objc2_ui_kit::UIApplicationShortcutItem) -> bool {
++        let url = item.r#type().to_string();
++        let opens = url.contains("://");
++        if opens {
++            self.open_urls.with(|callback| callback(vec![url]));
++        }
++        opens
++    }
++
+     fn continue_user_activity(&self, activity: &NSUserActivity) {
+         if &*activity.activityType() != unsafe { NSUserActivityTypeBrowsingWeb } {
+             return;
+@@ -198,6 +208,10 @@ impl SceneConnectionOptions {
+         #[unsafe(method(userActivities))]
+         #[unsafe(method_family = none)]
+         fn user_activities(&self) -> Option<Retained<NSSet<NSUserActivity>>>;
++
++        #[unsafe(method(shortcutItem))]
++        #[unsafe(method_family = none)]
++        fn shortcut_item(&self) -> Option<Retained<objc2_ui_kit::UIApplicationShortcutItem>>;
+     );
+ }
+ 
+@@ -276,7 +290,20 @@ define_class!(
+     struct SceneDelegate;
+ 
+     unsafe impl NSObjectProtocol for SceneDelegate {}
+-    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
++    unsafe impl UIWindowSceneDelegate for SceneDelegate {
++        #[unsafe(method(windowScene:performActionForShortcutItem:completionHandler:))]
++        fn perform_shortcut(
++            &self,
++            scene: &UIWindowScene,
++            item: &objc2_ui_kit::UIApplicationShortcutItem,
++            done: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
++        ) {
++            let opened = self
++                .platform_for_scene(scene)
++                .is_some_and(|platform| platform.application.open_shortcut(item));
++            done.call((objc2::runtime::Bool::new(opened),));
++        }
++    }
+ 
+     impl SceneDelegate {
+         #[unsafe(method_id(init))]
+@@ -322,6 +349,9 @@ define_class!(
+             if let Some(contexts) = options.url_contexts() {
+                 application.open_urls(&contexts);
+             }
++            if let Some(item) = options.shortcut_item() {
++                application.open_shortcut(&item);
++            }
+             if let Some(activities) = options.user_activities() {
+                 for activity in activities.iter() {
+                     application.continue_user_activity(&activity);
+diff --git a/src/ios/text_input.rs b/src/ios/text_input.rs
+index c10c20b767a6c655e2b640cf769d457c5e570e1d..f398d0b570d277afd383c0c6893082f6eeea19ff 100644
+--- a/src/ios/text_input.rs
++++ b/src/ios/text_input.rs
+@@ -386,6 +386,15 @@ define_class!(
+                 Autocapitalize::Characters => UITextAutocapitalizationType::AllCharacters,
+             }
+         }
++        // Curly quotes and long dashes are a correction too: they break code.
++        #[unsafe(method(smartQuotesType))]
++        fn smart_quotes_type(&self) -> UITextSmartQuotesType {
++            if self.ivars().configuration.borrow().autocorrect { UITextSmartQuotesType::Default } else { UITextSmartQuotesType::No }
++        }
++        #[unsafe(method(smartDashesType))]
++        fn smart_dashes_type(&self) -> UITextSmartDashesType {
++            if self.ivars().configuration.borrow().autocorrect { UITextSmartDashesType::Default } else { UITextSmartDashesType::No }
++        }
+         #[unsafe(method(spellCheckingType))]
+         fn spell_checking_type(&self) -> UITextSpellCheckingType {
+             if self.ivars().configuration.borrow().suggestions { UITextSpellCheckingType::Yes } else { UITextSpellCheckingType::No }

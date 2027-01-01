@@ -280,6 +280,14 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   (readline keys, dropped files, uploaded first through
   `babysit_app_core::upload` for a session on another host), `update_offer` (`$.view.update`) and
   `layout` (drawing `App` and queries over its tree). `interpret.rs` turns nodes into GPUI elements, and `plugins.rs` follows the plugins' files.
+- **Editing plugins**: Settings (`PluginsSetting`, `PluginSheet`) is Luau over
+  `app.fs` and `$.view.ui` (`plugins`, `folder`, `paused`), as a plugin could
+  be. `plugins_off` in the engine's settings names those turned off; the
+  window loads the others. `babysit://plugins`, which the iOS app's Home Screen
+  quick action opens too, has the window load none until Settings closes, so
+  no plugin can keep the user from mending it. `app.fetch` uses curl on the Mac
+  and `NSURLSession` on iOS (`script/fetch_apple.rs`); the iOS app allows plain
+  `http` for it (`NSAllowsArbitraryLoads`).
 
 No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 `async-io`).
@@ -1064,7 +1072,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   Settings sheet changes. `text_size` (the Mac's body size in points, ⌘+ / ⌘-;
   13 by default, 10 to 20), `text_scale` (iOS: a percentage of the Dynamic Type
   sizes, 85 to 150; 100 by default), `ui_font` and `mono_font` (the
-  chosen families; absent for the system's). Each value is read on its
+  chosen families; absent for the system's), `plugins_off` (the names of the
+  plugins turned off; absent for none). Each value is read on its
   own, a missing or invalid one being its default, and saved with the
   rest of `state.json`. Earlier apps kept them in `settings.json` (and
   an older Mac app the text size in `window.json`, taken out of there by

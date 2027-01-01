@@ -117,6 +117,7 @@ mod mirror;
 mod open;
 mod outbox;
 pub mod platform;
+mod plugins;
 mod publish;
 mod stale;
 mod store;
@@ -558,6 +559,8 @@ impl Engine {
                 | Action::MakeTextNormalSize
                 | Action::SetTextScale { .. }
                 | Action::SetFont { .. }
+                | Action::DisablePlugin { .. }
+                | Action::EnablePlugin { .. }
                 | Action::CheckForUpdates
                 | Action::ApplyUpdate
                 | Action::DismissUpdate
@@ -802,6 +805,14 @@ impl Engine {
             Action::SetTextScale { scale } => self.set_text_scale(scale),
             Action::SetFont { role, family } => {
                 self.set_font(role, family);
+                Ok(())
+            }
+            Action::DisablePlugin { plugin } => {
+                self.enable_plugin(plugin, false);
+                Ok(())
+            }
+            Action::EnablePlugin { plugin } => {
+                self.enable_plugin(plugin, true);
                 Ok(())
             }
             Action::CheckForUpdates => {

@@ -7,6 +7,8 @@
 //! components are a plugin too, loaded first. A component that fails gives
 //! way to the one it replaced.
 
+#[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
+mod fetch_apple;
 mod jobs;
 mod plugin;
 mod saved;
@@ -23,7 +25,7 @@ use mlua::{
 use serde_json::{Map, Value};
 
 pub use self::jobs::{Reply, Request};
-pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
+pub use self::plugin::{Plugin, Stamp, plugin_files, read_plugins, stamp};
 pub use self::saved::SavedFiles;
 use super::action::{ActionProp, HANDLER};
 use super::data::Notice;

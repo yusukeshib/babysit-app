@@ -3,6 +3,7 @@
 //! actions, and the window's own notices (toasts in `$.view.toasts`).
 
 use babysit_app_core::engine::Action;
+use babysit_app_core::link::Link;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
 use babysit_app_core::ui::data::{NoticeKind, ToastLevel, ViewNotice};
@@ -115,6 +116,25 @@ impl WindowView {
         );
     }
 
+    /// Follows a `babysit://` link from outside the window.
+    pub fn follow_link(&mut self, link: Link, cx: &mut Context<Self>) {
+        match link {
+            Link::Open(session) => self.open_link(session, false, cx),
+            Link::Plugins => self.mend_plugins(cx),
+        }
+    }
+
+    /// Stops the plugins until Settings closes, and then opens it: one that
+    /// broke the window can be mended there.
+    pub fn mend_plugins(&mut self, cx: &mut Context<Self>) {
+        if let Some(parent) = self.parent() {
+            return parent.update(cx, |v, cx| v.mend_plugins(cx));
+        }
+        self.plugins_paused = true;
+        self.show_plugins = true;
+        cx.notify();
+    }
+
     /// Reopens the session opened last, if it is still listed.
     pub fn restore_session(&mut self, cx: &mut Context<Self>) {
         self.send_action(Action::RestoreSession, Then::Nothing, cx);
@@ -168,6 +188,9 @@ impl WindowView {
     /// Sends a resolved action; `then` runs with the answer.
     pub(super) fn send_action(&mut self, action: Action, then: Then, cx: &mut Context<Self>) {
         self.expect_move(&action);
+        if matches!(action, Action::HideSettings) {
+            self.plugins_paused = false;
+        }
         // Opening a session from the list slides its page in over the
         // list once it shows; the one shown already slides in now.
         match &action {

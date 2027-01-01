@@ -7,8 +7,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use babysit_app_core::ui::data::{PluginItem, PluginsData};
 use babysit_app_core::ui::script::{self, Problem, SavedFiles, Script, Stamp};
+use gpui_kit::{Context, Window};
 use serde_json::{Value, json};
+
+use crate::window::WindowView;
 
 /// `~/.config/babysit-app`; on iOS, where the app's sandbox has no
 /// `.config`, its `Library/Application Support/babysit-app`.
@@ -34,6 +38,14 @@ pub fn status_path_for(path: &Path) -> PathBuf {
     let mut name = path.file_stem().unwrap_or_default().to_os_string();
     name.push(".status.json");
     path.with_file_name(name)
+}
+
+/// The plugins turned off, as the engine saved them: known before it runs,
+/// so none of them starts.
+fn plugins_off(config: &Path) -> Vec<String> {
+    let text = std::fs::read(config.join("state.json")).unwrap_or_default();
+    let state: Value = serde_json::from_slice(&text).unwrap_or_default();
+    serde_json::from_value(state["settings"]["plugins_off"].clone()).unwrap_or_default()
 }
 
 /// The app's state file.
@@ -108,9 +120,15 @@ pub struct PluginStore {
     /// What is wrong now: plugins that did not load, and parts that failed
     /// (empty when all is well).
     pub errors: Vec<Problem>,
+    /// The plugins there are, also those turned off.
+    pub items: Vec<PluginItem>,
+    /// The names of those turned off.
+    off: Vec<String>,
     script: Rc<Script>,
     stamp: Stamp,
     write_status: bool,
+    /// None runs, whatever is on.
+    paused: bool,
     /// The app's configuration directory.
     config: PathBuf,
 }
@@ -122,13 +140,16 @@ impl PluginStore {
         Self::load_in(config_dir(), path, write_status)
     }
 
-    fn load_in(config: PathBuf, path: PathBuf, write_status: bool) -> Self {
+    pub(crate) fn load_in(config: PathBuf, path: PathBuf, write_status: bool) -> Self {
         let mut s = Self {
             path,
             errors: Vec::new(),
+            items: Vec::new(),
+            off: plugins_off(&config),
             script: Rc::new(Script::builtin()),
             stamp: Stamp::new(),
             write_status,
+            paused: false,
             config,
         };
         s.reload();
@@ -149,9 +170,64 @@ impl PluginStore {
         false
     }
 
+    /// `$.view.ui` of the plugins.
+    pub fn data(&self) -> PluginsData {
+        // `--ui PATH` may be one plugin: there is no place for others.
+        let one = self.path.is_file()
+            || self.path.join("init.luau").exists()
+            || !self.path.exists() && self.path.extension().is_some();
+        PluginsData {
+            plugins: self.items.clone(),
+            folder: (!one).then(|| self.path.display().to_string()),
+            paused: self.paused,
+        }
+    }
+
+    /// Loads what changed since the last time, in the files or by what the
+    /// user turned off, and has the window show it.
+    pub fn follow(
+        &mut self,
+        view: &mut WindowView,
+        window: &mut Window,
+        cx: &mut Context<WindowView>,
+    ) {
+        let paused = view.plugins_paused();
+        let mut changed = view.plugins_off().is_some_and(|off| self.set_off(off));
+        if paused != self.paused {
+            self.paused = paused;
+            self.reload();
+            changed = true;
+        }
+        if self.poll() || changed {
+            view.set_ui_plugins(self.data());
+            view.plugins_changed(self.errors.clone(), window, cx);
+        }
+        view.show_plugins(window, cx);
+    }
+
+    /// Runs the plugins but those in `off`. Returns whether that changed.
+    pub fn set_off(&mut self, off: Vec<String>) -> bool {
+        if off == self.off {
+            return false;
+        }
+        self.off = off;
+        self.reload();
+        true
+    }
+
     fn reload(&mut self) {
         self.stamp = script::stamp(&self.path);
-        let plugins = script::read_plugins(&self.path);
+        let mut plugins = script::read_plugins(&self.path);
+        let on = |name: &str| !self.off.iter().any(|o| o == name);
+        self.items = plugins
+            .iter()
+            .map(|p| PluginItem {
+                name: p.name.clone(),
+                on: on(&p.name),
+                files: script::plugin_files(&self.path, &p.name),
+            })
+            .collect();
+        plugins.retain(|p| !self.paused && on(&p.name));
         // What the version before saved last is read again from there.
         self.script.save();
         let files = saved_files(&self.config, &self.path);
@@ -304,6 +380,35 @@ mod tests {
             store.script.session_groups(&std::rc::Rc::default()).len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One turned off does not run, from the start too, and is listed.
+    #[test]
+    fn a_plugin_turned_off_does_not_run() {
+        let dir = std::env::temp_dir().join(format!("babysit-app-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugins = dir.join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        for name in ["a.luau", "b.luau"] {
+            std::fs::write(plugins.join(name), "").unwrap();
+        }
+        let state = r#"{"settings": {"plugins_off": ["a.luau"]}}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        let mut store = PluginStore::load_in(dir.clone(), plugins, false);
+        let items = |s: &PluginStore| -> Vec<(String, bool)> {
+            s.items.iter().map(|p| (p.name.clone(), p.on)).collect()
+        };
+        assert_eq!(store.script.running(), ["b.luau"]);
+        assert_eq!(
+            items(&store),
+            [("a.luau".into(), false), ("b.luau".into(), true)]
+        );
+        assert!(!store.set_off(vec!["a.luau".into()]), "as it was");
+        assert!(store.set_off(vec!["b.luau".into()]));
+        assert_eq!(store.script.running(), ["a.luau"]);
+        assert!(store.set_off(Vec::new()));
+        assert_eq!(store.script.running(), ["a.luau", "b.luau"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

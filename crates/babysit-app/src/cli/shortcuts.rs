@@ -734,6 +734,7 @@ fn resolve(state: &mut dyn State, given: &str) -> Result<Given, Failure> {
                 host: s.host,
                 id: s.id,
             }),
+            Ok(Link::Plugins) => Err(Failure::new(USAGE, format!("`{given}` names no session"))),
             Err(e) => Err(Failure::new(USAGE, format!("`{given}`: {e}"))),
         };
     }

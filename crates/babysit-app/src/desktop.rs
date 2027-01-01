@@ -415,8 +415,8 @@ fn run_window(
                 cx.spawn(async move |cx| {
                     use futures::StreamExt as _;
                     while let Some(url) = url_rx.next().await {
-                        let session = match link::parse(&url) {
-                            Ok(link::Link::Open(session)) => session,
+                        let link = match link::parse(&url) {
+                            Ok(link) => link,
                             Err(e) => {
                                 eprintln!("babysit-app: ignoring URL {url}: {e}");
                                 continue;
@@ -424,7 +424,7 @@ fn run_window(
                         };
                         let view = view.clone();
                         let opened = cx.update_window(handle, move |_, window, cx| {
-                            view.update(cx, |v, cx| v.open_link(session, false, cx));
+                            view.update(cx, |v, cx| v.follow_link(link, cx));
                             cx.activate(true);
                             window.activate_window();
                         });
@@ -556,21 +556,16 @@ fn run_window(
                 .detach();
             }
             // Hot reload of the UI file.
-            let mut store = store;
+            let store = std::rc::Rc::new(std::cell::RefCell::new(store));
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
-                if !store.poll() {
-                    continue;
-                }
-                let errors = store.errors.clone();
-                let view = view.clone();
-                let result = cx.update_window(handle, move |_, window, cx| {
-                    // The plugins that run, with what is wrong now.
-                    view.update(cx, |v, cx| v.plugins_changed(errors, window, cx))
+                let (view, store) = (view.clone(), store.clone());
+                let shown = cx.update_window(handle, move |_, window, cx| {
+                    view.update(cx, |v, cx| store.borrow_mut().follow(v, window, cx))
                 });
-                if result.is_err() {
+                if shown.is_err() {
                     break; // window closed
                 }
             }

@@ -279,6 +279,9 @@ pub struct AppSettings {
     pub ui_font: Option<String>,
     /// The family of monospaced text chosen, null for the system's.
     pub mono_font: Option<String>,
+    /// The names of the plugins that do not run here (`disable_plugin`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plugins_off: Vec<String>,
 }
 
 impl AppSettings {
@@ -305,6 +308,7 @@ impl Default for AppSettings {
             text_scale: DEFAULT_TEXT_SCALE,
             ui_font: None,
             mono_font: None,
+            plugins_off: Vec::new(),
         }
     }
 }
@@ -1190,14 +1194,42 @@ pub struct UiData {
     status: String,
     /// Errors of the last failed load.
     errors: Vec<Problem>,
+    #[serde(flatten)]
+    plugins: PluginsData,
+}
+
+/// The plugins, in `$.view.ui`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PluginsData {
+    /// The plugins there are, in the order they load.
+    pub plugins: Vec<PluginItem>,
+    /// The folder they are in, for `app.fs`; null when the app was started
+    /// with one plugin (`--ui PATH`).
+    pub folder: Option<String>,
+    /// None runs until Settings closes: the app was opened to mend them
+    /// (`babysit://plugins`).
+    pub paused: bool,
+}
+
+/// An element of `$.view.ui.plugins`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PluginItem {
+    /// Its file or folder, as in an error's `plugin`.
+    pub name: String,
+    /// False: turned off on this device (`disable_plugin`).
+    pub on: bool,
+    /// Its `.luau` files, as paths in `folder`. One, or those of a plugin
+    /// that is a folder.
+    pub files: Vec<String>,
 }
 
 impl UiData {
-    /// The status after a load with `errors` (none: it loaded).
-    pub fn new(errors: Vec<Problem>) -> Self {
+    /// The status after a load of `plugins` with `errors` (none: it loaded).
+    pub fn new(errors: Vec<Problem>, plugins: PluginsData) -> Self {
         UiData {
             status: if errors.is_empty() { "ok" } else { "error" }.into(),
             errors,
+            plugins,
         }
     }
 }

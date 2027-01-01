@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "babysit-app"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "babysit-app-core",
@@ -654,18 +654,21 @@ dependencies = [
 
 [[package]]
 name = "babysit-app-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-executor",
  "async-io",
  "async-net",
  "async-process",
+ "block2 0.6.2",
  "event-listener",
  "futures",
  "libc",
  "markdown",
  "mlua",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "percent-encoding",
  "piper",
  "proc-macro2",

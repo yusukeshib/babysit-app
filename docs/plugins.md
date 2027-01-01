@@ -31,6 +31,32 @@ end)
 - **A plugin is code that runs with your rights**: it can read files, run
   commands and send messages. Only add ones you trust.
 
+### In the app
+
+Settings > Plugins lists the plugins of this device and makes, edits and
+deletes them, on the Mac, iPhone and iPad. Save (⌘S) applies the text at once
+and shows what is wrong with it. A file that changed elsewhere meanwhile is
+replaced only after a question. New makes a plugin of one file; of a folder,
+the files there are can be edited. Turn Off stops one on this device.
+
+Each device has its own plugins; nothing is copied between them.
+
+When a plugin breaks the window so that Settings cannot be reached, open
+`babysit://plugins` (`open babysit://plugins` on the Mac; on an iPhone or iPad
+hold the app's icon on the Home Screen and choose Plugins). Settings opens with
+no plugin running, and they run again when it closes.
+
+### On an iPhone or iPad
+
+- `ctx.view.touch` is true there, and `ctx.view.compact` where the window is
+  too narrow for the list beside the session.
+- The header is `NavBar`; it has the place `session.header` too, with room for
+  a button or two. The commands of plugins are in a menu in it
+  (`CommandMenu`), and their keys work with a keyboard.
+- `app.exec` fails: an iOS app cannot start programs. `app.fetch` works, and
+  `app.fs` reads and writes in the app's own container, where `~` is.
+- Text not saved is lost when iOS ends the app.
+
 ```sh
 babysit-app ui default                 # the built-in components: read, copy
 babysit-app ui types > babysit.d.luau  # the types of everything below
@@ -96,12 +122,12 @@ The components (`babysit-app ui default` shows what each does):
 | Transcript | `Transcript`, `UserRow`, `AssistantRow`, `MessageRow`, `NoticeRow`, `RawRow`, `TextRow`, `DialogRow`, `DialogAnswer`, `EarlierRow`, `JumpToEnd` |
 | Session list | `SessionList`, `SessionRow`, `SessionMenu`, `HostRow`, `GroupRow`, `FolderRow`, `SpaceRow`, `ListHeading`, `SidebarActions`, `FilterBar`, `FilterMenu`, `NoHosts`, `ListState`, `ListBusy` |
 | Which sessions show | `SessionGroups`, `SessionFilter`, `SessionOrder`, `SessionGroup` |
-| Header | `Header`, `UiErrors`, `NavBar`, `ViewSwitch` |
+| Header | `Header`, `UiErrors`, `NavBar`, `CommandMenu`, `ViewSwitch` |
 | Process views | `ProcessCommand`, `LogView`, `LogRow`, `LogEarlierRow`, `ScreenView` |
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
-| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
+| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `PluginsSetting`, `PluginSheet`, `AskSheet`, `SheetBar`, `ImagePreview` |
 | Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `ImageLine`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
 | Added parts | `Place` |
 
@@ -256,7 +282,8 @@ end
 - `app.fetch(url, options)`: an HTTP request. Options: `method`, `headers`,
   `body`, `timeout`. Gives `{ ok, status, headers, body }`.
 - `app.fs`: `read` (nil when there is no such file), `write`, `append`,
-  `list` (`{ name, folder }` each), `remove`. `~` is the home directory.
+  `list` (`{ name, folder }` each), `remove` (a file, or an empty folder). `~`
+  is the home directory. The plugins are in `app.view.ui.folder`.
 - `app.sleep(seconds)`, `app.json.encode` / `decode`.
 - `app.open_view(id)` / `app.close_view()`: a page of `ui.view`.
 - `app.open_image(image)` / `app.close_image()`: an image in the component
@@ -355,6 +382,8 @@ ui.command {
   `forward`, `previous-session`, `next-session`, `text-bigger`,
   `text-smaller`, `text-normal`, `quiet-records`. What macOS puts in every
   app (Services, Hide, Quit, and the items of Edit and Window) stays.
+- `ui.commands(ctx)` lists the commands that have a title now (`id`, `title`,
+  `menu`, `builtin`, `enabled`, `checked`, `run`), for a menu of your own.
 - A key is written `cmd-shift-k`, `cmd-.`, `ctrl-enter`, `f5`. It needs `cmd`
   or `ctrl` unless it is an F key. Of two commands with the same key, the
   later one that is enabled runs. The window keeps the keys that edit text,
@@ -592,6 +621,8 @@ What the props in `ui types` do not say:
   focus whenever it is shown and enabled, no sheet is open and no other field
   has it; keys typed elsewhere go into it. Return runs its `submit`; ⇧Return
   and ⌥Return break the line.
+- **Code.** `textarea { code = true }` is monospaced and Return breaks the line;
+  `rows` is its least height.
 - **Text fields in list rows** are one per item, made when the item is
   first drawn. They take no `autofocus`, `keys`, `change` or `shortcut`.
 - **Collapsibles** open and close on the chevron and on the `toggle` node (by

@@ -235,6 +235,17 @@ pub enum ActionSpec {
         /// The family, e.g. `Lato`.
         value: Text,
     },
+    /// Do not run a plugin, until `enable_plugin`. Persisted, on this
+    /// device only.
+    DisablePlugin {
+        /// Its name in `$.view.ui.plugins`.
+        plugin: Text,
+    },
+    /// Run a plugin again that `disable_plugin` turned off.
+    EnablePlugin {
+        /// Its name in `$.view.ui.plugins`.
+        plugin: Text,
+    },
     /// Set a session's title (`session`/`host`, the list item, or the
     /// open one) to `value` with babysit title; an empty `value` removes it.
     /// Closes the Rename sheet.
@@ -864,6 +875,8 @@ impl ActionSpec {
             ActionSpec::MakeTextNormalSize { .. } => "make_text_normal_size",
             ActionSpec::SetTextScale { .. } => "set_text_scale",
             ActionSpec::SetFont { .. } => "set_font",
+            ActionSpec::DisablePlugin { .. } => "disable_plugin",
+            ActionSpec::EnablePlugin { .. } => "enable_plugin",
             ActionSpec::RenameSession { .. } => "rename_session",
             ActionSpec::SendRpc { .. } => "send_rpc",
             ActionSpec::SetModel { .. } => "set_model",
@@ -1137,6 +1150,8 @@ impl ActionSpec {
             A::MakeTextNormalSize {} => K::MakeTextNormalSize,
             A::SetTextScale { .. } => K::SetTextScale,
             A::SetFont { .. } => K::SetFont,
+            A::DisablePlugin { .. } => K::DisablePlugin,
+            A::EnablePlugin { .. } => K::EnablePlugin,
             A::RenameSession { .. } => K::RenameSession,
             A::SendRpc { .. } => K::SendRpc,
             A::SetModel { .. } => K::SetModel,
@@ -1495,6 +1510,12 @@ pub fn resolve(spec: &ActionSpec, cx: Context<'_>) -> Result<Resolved, String> {
             role: *role,
             family: value.text(),
         }),
+        ActionSpec::DisablePlugin { plugin } => Engine(Action::DisablePlugin {
+            plugin: plugin.0.clone(),
+        }),
+        ActionSpec::EnablePlugin { plugin } => Engine(Action::EnablePlugin {
+            plugin: plugin.0.clone(),
+        }),
         ActionSpec::SetTextScale { value } => {
             let raw = value.0.clone();
             let scale = raw
@@ -1661,6 +1682,8 @@ mod tests {
                 "make_text_normal_size",
                 "set_text_scale",
                 "set_font",
+                "disable_plugin",
+                "enable_plugin",
                 "rename_session",
                 "send_rpc",
                 "set_model",

@@ -332,7 +332,7 @@ impl Engine {
         self.settings_changed();
     }
 
-    fn settings_changed(&mut self) {
+    pub(super) fn settings_changed(&mut self) {
         self.save_state();
         self.mark();
     }

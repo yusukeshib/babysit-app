@@ -73,13 +73,15 @@ fn textarea_state(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<TextareaState> {
-    let max_rows = props.max_rows.unwrap_or(8).max(1) as usize;
+    let rows = props.rows.unwrap_or(1).max(1) as usize;
+    let max_rows = (props.max_rows.unwrap_or(8) as usize).max(rows);
+    let code = props.code;
     let placeholder = props.placeholder.clone().unwrap_or_default();
     cx.new(|cx| {
         let s = TextareaState::new(window, cx)
-            .auto_grow(1, max_rows)
+            .auto_grow(rows, max_rows)
             .placeholder(placeholder)
-            .submit_on_enter(true);
+            .submit_on_enter(!code);
         match initial {
             Some(v) => s.default_value(v),
             None => s,
@@ -309,14 +311,14 @@ impl WindowView {
             }
             let initial = props.value.as_deref().map(|v| v.to_owned());
             let state = textarea_state(&props, initial, window, cx);
-            let input_id = id.clone();
+            let (input_id, code) = (id.clone(), props.code);
             let subscription = cx.subscribe_in(
                 &state,
                 window,
                 move |view, _, event: &InputEvent, window, cx| match event {
                     // ⇧Return (and ⌥Return) inserted a line break: GPUI Kit
                     // reports the press all the same.
-                    InputEvent::PressEnter { shift: false, .. } => {
+                    InputEvent::PressEnter { shift: false, .. } if !code => {
                         view.submit(&input_id, window, cx)
                     }
                     InputEvent::Change => view.input_changed(&input_id, window, cx),

@@ -2288,6 +2288,9 @@ fn open_link(url: &str, view: Option<&WeakEntity<WindowView>>, cx: &mut App) {
         (Ok(Link::Open(session)), Some(view)) => {
             let _ = view.update(cx, |v, cx| v.open_link(session, true, cx));
         }
+        (Ok(Link::Plugins), Some(view)) => {
+            let _ = view.update(cx, |v, cx| v.mend_plugins(cx));
+        }
         // A web link (or a babysit link without a window to show it in).
         (Ok(_), None) | (Err(LinkError::Scheme(_)), _) => cx.open_url(url),
         (Err(e), _) => eprintln!("babysit-app: ignoring URL {url}: {e}"),
@@ -3356,13 +3359,14 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
         } {
             Some(state) => {
                 let disabled = p.is_disabled(env.scope());
+                let font = if p.code { mono_font() } else { ui_font() };
                 let field = Textarea::new(state).disabled(disabled);
                 let mut d = match p.variant.unwrap_or(TextareaVariant::Field) {
                     // Controls use the UI font, also in a `mono` container.
                     // iOS: a borderless field on a fill, rounded, in Body
                     // (the kit's large field is 1 rem, smaller than Body).
                     TextareaVariant::Field if env.touch => div()
-                        .font_family(ui_font())
+                        .font_family(font)
                         .rounded(px(10.))
                         .bg(pal.control)
                         .px(px(4.))
@@ -3377,7 +3381,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     // than the transcript's Body; fields take the
                     // controls' size as the other controls do.
                     TextareaVariant::Field => div()
-                        .font_family(ui_font())
+                        .font_family(font)
                         .child(field.small().text_size(px(control_text_size(env.scale)))),
                     TextareaVariant::Search => div()
                         .flex()

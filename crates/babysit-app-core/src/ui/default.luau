@@ -725,7 +725,7 @@ local function map(list, f)
 end
 
 -- The sheet of these that is open, `{ name, about }`: "rename", "rename_host",
--- "folder" or "settings", and what it is about (the props of its component). The others are the app's: `ctx.data.app.sheets` and
+-- "folder", "settings" or "plugin", and what it is about (the props of its component). The others are the app's: `ctx.data.app.sheets` and
 -- `ctx.data.deck.confirm_stop`.
 local open_sheet = ui.state("sheet", nil)
 
@@ -1558,6 +1558,17 @@ ui.define("ViewSwitch", function(p, ctx)
   }
 end)
 
+-- The plugins' commands, where there is no menu bar.
+ui.define("CommandMenu", function(_, ctx)
+  local items = {}
+  for _, c in ui.commands(ctx) do
+    if not c.builtin and c.enabled then
+      table.insert(items, { label = c.title, checked = c.checked, action = c.run, group = c.menu })
+    end
+  end
+  return #items > 0 and menu_button { id = "commands", icon = "ellipsis", tooltip = "Commands", items = items } or nil
+end)
+
 -- On a touch screen: a navigation bar.
 ui.define("NavBar", function(_, ctx)
   local session = ctx.data.session
@@ -1612,7 +1623,18 @@ ui.define("NavBar", function(_, ctx)
               },
             },
           },
-          row { id = "nav-trailing", grow = true, min_width = 48, align = "center", justify = "end" },
+          row {
+            id = "nav-trailing",
+            grow = true,
+            min_width = 48,
+            align = "center",
+            justify = "end",
+            children = {
+              has(at(ctx.view.ui, "errors")) and ui.call("UiErrors", ctx.view.ui.errors, ctx),
+              place("session.header", ctx),
+              component("CommandMenu"),
+            },
+          },
         },
       },
       at(session, "is_process") and ui.call("ViewSwitch", {
@@ -1694,7 +1716,7 @@ ui.define("Header", function(_, ctx)
 end)
 
 -- What is wrong with the UI, in a menu; an entry copies its error.
-ui.define("UiErrors", function(errors)
+ui.define("UiErrors", function(errors, ctx)
   local items, own = {}, true
   for i, e in errors do
     own = own and e.plugin:sub(1, 8) == "babysit/"
@@ -1707,7 +1729,9 @@ ui.define("UiErrors", function(errors)
   table.insert(items, 1, { header = "Choose an Error to Copy It" })
   return menu_button {
     id = "header-ui-error",
-    text = if own then "Babysit's UI has errors" else "A plugin has errors",
+    -- A touch screen's header has no room for words.
+    icon = if ctx.view.touch then "warning" else nil,
+    text = if ctx.view.touch then nil elseif own then "Babysit's UI has errors" else "A plugin has errors",
     style = "error",
     items = items,
   }
@@ -2950,6 +2974,337 @@ ui.define("HiddenHostsSetting", function(_, ctx)
   return column { id = "settings-hidden-hosts", gap = 8, children = children }
 end)
 
+-- The plugins of this device: its own, in its folder.
+type PluginEdit = {
+  -- Of each time the sheet opens: its fields start anew.
+  key: number,
+  -- The plugin's name, and its file shown (a path in the folder); nil while
+  -- it is new.
+  plugin: string?,
+  file: string?,
+  -- The file's text as it was read or saved last.
+  text: string,
+  -- What the sheet asks: "close", "delete" or "replace".
+  ask: string?,
+  problem: string?,
+}
+local plugin_edit = ui.state("plugin_edit", nil :: PluginEdit?)
+local plugin_edits = ui.state("plugin_edits", 0)
+
+local function edit_plugin(about)
+  plugin_edits.set(plugin_edits.get() + 1)
+  about.key = plugin_edits.get()
+  plugin_edit.set(about)
+  open_sheet.set { name = "plugin" }
+end
+
+local function change_edit(fields)
+  local e = plugin_edit.get()
+  if e then
+    local copy = { key = e.key, plugin = e.plugin, file = e.file, text = e.text }
+    for k, v in fields do
+      copy[k] = v
+    end
+    plugin_edit.set(copy)
+  end
+end
+
+local function open_plugin(app, name: string, file: string)
+  local text = app.fs.read(`{app.view.ui.folder}/{file}`) or ""
+  edit_plugin {
+    plugin = name,
+    file = file,
+    text = text,
+    problem = if utf8.len(text) then nil else `{file} is not text. It can only be deleted here.`,
+  }
+end
+
+local function plugin_errors(id: string, name: string, ctx)
+  local out = {}
+  for n, e in at(ctx.view.ui, "errors") or {} do
+    if e.plugin == name then
+      table.insert(out, text {
+        id = `{id}-error-{n - 1}`,
+        text = if e.what then `{e.what}: {e.message}` else e.message,
+        style = "error",
+      })
+    end
+  end
+  return out
+end
+
+ui.define("PluginsSetting", function(_, ctx)
+  local plugins, folder = at(ctx.view.ui, "plugins"), at(ctx.view.ui, "folder")
+  local children = {
+    row {
+      id = "settings-plugins-heading",
+      gap = 8,
+      align = "center",
+      children = {
+        text { id = "settings-plugins-label", text = "Plugins", grow = true, truncate = true },
+        folder and button {
+          id = "settings-plugins-new",
+          label = "New",
+          variant = "tinted",
+          on_press = function()
+            edit_plugin { text = 'local ui = require("babysit/ui")\n\n' }
+          end,
+        },
+      },
+    },
+    at(ctx.view.ui, "paused") and text {
+      id = "settings-plugins-paused",
+      text = "None runs now, so that one that broke the app can be mended or deleted. They run again when Settings closes.",
+      style = "error",
+    },
+  }
+  for i, p in plugins or {} do
+    local id = `settings-plugin-{i - 1}`
+    table.insert(children, row {
+      id = `{id}-row`,
+      gap = 12,
+      align = "center",
+      children = {
+        row {
+          id = `{id}-name`,
+          grow = true,
+          children = { text { id = `{id}-label`, text = p.name, style = if p.on then "body" else "secondary", truncate = true } },
+        },
+        folder and p.files[1] and button {
+          id = `{id}-edit`,
+          label = "Edit",
+          variant = "tinted",
+          on_press = function(app)
+            -- A folder starts at its `init.luau`.
+            local first = p.files[1]
+            for _, f in p.files do
+              first = if f == `{p.name}/init.luau` then f else first
+            end
+            open_plugin(app, p.name, first)
+          end,
+        },
+        button {
+          id = `{id}-switch`,
+          label = if p.on then "Turn Off" else "Turn On",
+          variant = "tinted",
+          action = { name = if p.on then "disable_plugin" else "enable_plugin", plugin = p.name },
+        },
+      },
+    })
+    for _, e in plugin_errors(id, p.name, ctx) do
+      table.insert(children, e)
+    end
+  end
+  table.insert(children, text {
+    id = "settings-plugins-help",
+    text = if ctx.view.touch
+      then "Code in Luau that changes this app, on this device only. If one breaks the app, hold its icon on the Home Screen and choose Plugins."
+      else `Code in Luau that changes this app, on this Mac only{if folder then `: {folder}` else ""}. If one breaks the app, open babysit://plugins.`,
+    style = "secondary",
+  })
+  return column { id = "settings-plugin-list", gap = 8, children = children }
+end)
+
+ui.define("PluginSheet", function(_, ctx)
+  local e = plugin_edit.get()
+  if not e then
+    return nil
+  end
+  local touch = ctx.view.touch
+  local folder = at(ctx.view.ui, "folder") or ""
+  local field, name_field = `plugin-text-{e.key}-{e.file or ""}`, `plugin-name-{e.key}`
+  if not e.plugin or ctx.input[`plugin-text-{e.key}-`] ~= nil then
+    -- Saving a new one keeps its field.
+    field = `plugin-text-{e.key}-`
+  end
+  local readable = utf8.len(e.text) ~= nil
+  local function differs(now: string?): boolean
+    return now ~= nil and now ~= e.text:gsub("\r\n", "\n")
+  end
+  local changed = differs(ctx.input[field])
+  local files = {}
+  for _, p in at(ctx.view.ui, "plugins") or {} do
+    if p.name == e.plugin then
+      files = p.files
+    end
+  end
+
+  local function back()
+    plugin_edit.set(nil)
+    open_sheet.set { name = "settings" }
+  end
+  local function keep()
+    change_edit {}
+  end
+  local function close(app)
+    if differs(app.input(field)) then
+      change_edit { ask = "close" }
+    else
+      back()
+    end
+  end
+
+  local function save(app, replace: boolean?)
+    local now = app.input(field) or ""
+    local file = e.file
+    if not file then
+      local name = (app.input(name_field) or ""):match("^%s*(.-)%s*$"):gsub("%.luau$", "")
+      if name == "" or name:find("[/\\:%c]") or name:sub(1, 1) == "." then
+        change_edit { problem = "Give it a name, without / \\ : and not starting with a dot." }
+        return
+      end
+      file = `{name}.luau`
+      local there, entries = pcall(app.fs.list, folder)
+      for _, f in if there then entries else {} do
+        if f.name:lower() == file:lower() or f.name:lower() == name:lower() then
+          change_edit { problem = `There is already {f.name}.` }
+          return
+        end
+      end
+      -- One of that name may have been turned off and deleted.
+      app.enable_plugin { plugin = file }
+    elseif not replace then
+      local there = app.fs.read(`{folder}/{file}`)
+      if there ~= e.text and there ~= now then
+        change_edit { ask = "replace" }
+        return
+      end
+    end
+    -- First, as the plugins load again once it is written, and this handler
+    -- may not go on.
+    change_edit { plugin = e.plugin or file, file = file, text = now }
+    local ok, why = pcall(app.fs.write, `{folder}/{file}`, now)
+    if not ok then
+      plugin_edit.set { key = e.key, plugin = e.plugin, file = e.file, text = e.text, problem = tostring(why) }
+    end
+  end
+
+  local function delete(app)
+    local ok, why = pcall(function()
+      for _, f in files do
+        app.fs.remove(`{folder}/{f}`)
+      end
+    end)
+    if not ok then
+      change_edit { problem = tostring(why) }
+      return
+    end
+    if files[1] ~= e.plugin then
+      -- Its folder, when nothing else is in it.
+      pcall(app.fs.remove, `{folder}/{e.plugin}`)
+    end
+    back()
+  end
+
+  local asks = {
+    close = { text = "Close without saving the changes?", label = "Discard", run = back },
+    delete = {
+      text = if files[1] == e.plugin or not e.plugin
+        then `Delete {e.plugin or ""}? This cannot be undone.`
+        else `Delete the {#files} Luau files of {e.plugin or ""}? This cannot be undone.`,
+      label = "Delete",
+      run = delete,
+    },
+    replace = {
+      text = `{e.file or ""} changed since it was opened here. Replace it with this text?`,
+      label = "Replace",
+      run = function(app)
+        save(app, true)
+      end,
+    },
+  }
+  local ask = e.ask and asks[e.ask]
+  local title = e.plugin or "New Plugin"
+  local save_button = button {
+    id = "plugin-save",
+    label = "Save",
+    variant = if touch then "tinted" else "bordered",
+    shortcut = "cmd-s",
+    disabled = not readable or ask ~= nil or (e.plugin ~= nil and not changed),
+    on_press = function(app)
+      save(app)
+    end,
+  }
+  local close_button = button {
+    id = "plugin-close",
+    label = "Close",
+    variant = if touch then "tinted" else "bordered",
+    on_press = close,
+  }
+  local delete_button = e.plugin and not ask and button {
+    id = "plugin-delete",
+    label = "Delete",
+    variant = "destructive",
+    on_press = function()
+      change_edit { ask = "delete" }
+    end,
+  }
+  local children = {
+    if touch
+      then ui.call("SheetBar", { id = "plugin", title = title, cancel = close_button, confirm = save_button }, ctx)
+      else text { id = "plugin-title", text = title, style = "title" },
+    ask and column {
+      id = "plugin-ask",
+      gap = 8,
+      children = {
+        text { id = "plugin-ask-text", text = ask.text },
+        row {
+          id = "plugin-ask-buttons",
+          gap = 8,
+          justify = "end",
+          children = {
+            button { id = "plugin-ask-cancel", label = "Cancel", variant = "bordered", on_press = keep },
+            button { id = "plugin-ask-confirm", label = ask.label, variant = "destructive", on_press = ask.run },
+          },
+        },
+      },
+    },
+    e.problem and text { id = "plugin-problem", text = e.problem, style = "error" },
+    not e.plugin and textarea { id = name_field, placeholder = "Name", max_rows = 1 },
+    #files > 1 and (if changed
+      then text { id = "plugin-file-name", text = e.file or "", style = "secondary", truncate = true }
+      else select {
+        id = "plugin-file",
+        options = map(files, function(f)
+          return { value = f, label = f }
+        end),
+        default = e.file,
+        on_change = function(app, file)
+          if file and file ~= e.file and e.plugin then
+            open_plugin(app, e.plugin, file)
+          end
+        end,
+      }),
+    readable and textarea {
+      id = field,
+      code = true,
+      rows = if ctx.view.compact then 10 else 18,
+      max_rows = if ctx.view.compact then 14 else 24,
+      value = e.text,
+    },
+  }
+  for _, err in plugin_errors("plugin", e.plugin or "", ctx) do
+    table.insert(children, err)
+  end
+  table.insert(children, row {
+    id = "plugin-buttons",
+    gap = 8,
+    children = {
+      delete_button,
+      row { id = "plugin-buttons-gap", grow = true },
+      not touch and close_button,
+      not touch and save_button,
+    },
+  })
+  return sheet {
+    id = "plugin-sheet",
+    width = 640,
+    focus = if e.plugin then field else name_field,
+    on_dismiss = if ask then keep else close,
+    children = children,
+  }
+end)
+
 ui.define("SettingsSheet", function(_, ctx)
   local touch = ctx.view.touch
   return sheet {
@@ -2967,6 +3322,7 @@ ui.define("SettingsSheet", function(_, ctx)
       component("FontSetting"),
       component("QuietRecordsSetting"),
       component("HiddenHostsSetting"),
+      component("PluginsSetting"),
       place("settings.sections", ctx, { column = true }),
       not touch and row {
         id = "settings-buttons",
@@ -2992,6 +3348,7 @@ ui.define("Sheets", function()
       component("StopSheet"),
       component("NewSessionSheet"),
       is_open("settings") and component("SettingsSheet"),
+      is_open("plugin") and component("PluginSheet"),
       component("ImagePreview"),
     },
   }

@@ -6,8 +6,9 @@
 //! `babysit serve` on tailnet hosts through the iOS Tailscale app
 //! ([`TailnetTransport`]); the hosts to start from are added in the app
 //! (`add_host`). There is one full-screen window, so no window bounds are
-//! kept. The UI is the built-in one unless the app's configuration
-//! directory holds a `plugins` folder, read at start. Back in the foreground the
+//! kept. The UI is the built-in one with the plugins made
+//! in Settings over it, in the `plugins` folder of the app's configuration
+//! directory; they load as they change. Back in the foreground the
 //! app connects again at once (`reconnect`); when the network path changes
 //! ([`crate::ios_network`]) it tries at once what waits to be tried again
 //! (`network_changed`), and the transport dials again whatever is still
@@ -66,6 +67,7 @@ pub fn run() {
         );
         let transport = SharedTransport::new(tailnet.clone());
         let first_errors = store.errors.clone();
+        let first_plugins = store.data();
         let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
                 let dir = plugins::config_dir();
@@ -85,9 +87,8 @@ pub fn run() {
                 );
                 let mut v = WindowView::new(Some(engine), window, cx);
                 v.serve_platform(requests, cx);
-                if !first_errors.is_empty() {
-                    v.set_ui_errors(first_errors, cx);
-                }
+                v.set_ui_plugins(first_plugins);
+                v.set_ui_errors(first_errors, cx);
                 v.restore_session(cx);
                 v
             })
@@ -131,6 +132,26 @@ pub fn run() {
                     .detach();
                 });
             }
+            // The plugins load as they change.
+            cx.spawn({
+                let view = view.clone();
+                let store = std::rc::Rc::new(std::cell::RefCell::new(store));
+                async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                        let (view, store) = (view.clone(), store.clone());
+                        let shown = cx.update_window(handle, move |_, window, cx| {
+                            view.update(cx, |v, cx| store.borrow_mut().follow(v, window, cx))
+                        });
+                        if shown.is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+            .detach();
             // The network path's changes, and links from outside.
             enum Incoming {
                 Url(String),
@@ -160,8 +181,8 @@ pub fn run() {
                 };
                 // A link from outside: `local` is no host here, so it is
                 // reported as not found.
-                let session = match link::parse(&url) {
-                    Ok(link::Link::Open(session)) => session,
+                let link = match link::parse(&url) {
+                    Ok(link) => link,
                     Err(e) => {
                         eprintln!("babysit-app: ignoring URL {url}: {e}");
                         continue;
@@ -169,7 +190,7 @@ pub fn run() {
                 };
                 let view = view.clone();
                 let opened = cx.update_window(handle, move |_, _, cx| {
-                    view.update(cx, |v, cx| v.open_link(session, false, cx));
+                    view.update(cx, |v, cx| v.follow_link(link, cx));
                 });
                 if opened.is_err() {
                     break;

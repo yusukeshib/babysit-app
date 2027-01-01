@@ -148,6 +148,10 @@ impl Request {
     pub fn run(self) -> Result<Reply, String> {
         let at = |p: &PathBuf, e: std::io::Error| format!("{}: {e}", p.display());
         match self {
+            // The system refuses; say so instead of its error.
+            Self::Exec { .. } if cfg!(target_os = "ios") => {
+                Err("app.exec does not work on iOS: an app cannot start programs there".into())
+            }
             Self::Exec {
                 argv,
                 cwd,
@@ -209,10 +213,16 @@ impl Request {
                 out.sort();
                 Ok(Reply::List(out))
             }
-            Self::Remove(p) => match std::fs::remove_file(&p) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(at(&p, e)),
-                _ => Ok(Reply::Done),
-            },
+            Self::Remove(p) => {
+                let gone = match std::fs::symlink_metadata(&p) {
+                    Ok(m) if m.is_dir() => std::fs::remove_dir(&p),
+                    _ => std::fs::remove_file(&p),
+                };
+                match gone {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(at(&p, e)),
+                    _ => Ok(Reply::Done),
+                }
+            }
             Self::Sleep(t) => {
                 std::thread::sleep(t);
                 Ok(Reply::Done)
@@ -271,8 +281,12 @@ fn output(mut c: Command, stdin: Vec<u8>, timeout: Duration) -> Result<Output, S
     Ok((status.code(), stdout, stderr))
 }
 
+#[cfg(target_os = "ios")]
+use super::fetch_apple::fetch;
+
 /// Through curl, which is part of macOS and uses the system's certificates
 /// (the app has no HTTP client there).
+#[cfg(not(target_os = "ios"))]
 fn fetch(
     url: &str,
     method: &str,

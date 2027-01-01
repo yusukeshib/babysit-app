@@ -505,6 +505,37 @@ return function(host)
       end)
     end
 
+    -- The commands that have a title now, for a menu of one's own.
+    function ui.commands(ctx)
+      local out = {}
+      for _, c in registry.commands() do
+        local function ask(field: string, otherwise: boolean): boolean
+          if not c[field] then
+            return otherwise
+          end
+          local ok, said = pcall(c[field], ctx)
+          if not ok then
+            host.failed(c.plugin, `command {c.id}: {field}`, tostring(said))
+            return otherwise
+          end
+          return not not said
+        end
+        local _, title = registry.title(c.id, ctx)
+        if title then
+          table.insert(out, {
+            id = c.id,
+            title = title,
+            menu = c.menu,
+            builtin = c.plugin:sub(1, 8) == "babysit/",
+            enabled = ask("enabled", true),
+            checked = ask("checked", false),
+            run = c.run,
+          })
+        end
+      end
+      return out
+    end
+
     -- Calls `run(app, now, before)` when what `read(ctx)` returns changes.
     function ui.watch(read, run)
       check(read, "function", "what to watch")

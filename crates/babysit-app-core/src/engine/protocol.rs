@@ -464,6 +464,15 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         family: Option<String>,
     },
+    /// Do not run the plugin with this name, until
+    /// [`Action::EnablePlugin`]. Saved.
+    DisablePlugin {
+        plugin: String,
+    },
+    /// Run a plugin again (see [`Action::DisablePlugin`]).
+    EnablePlugin {
+        plugin: String,
+    },
     /// Check for an update at once (Check for Updates…): its progress and
     /// result show in `$.app.update_check`.
     CheckForUpdates,
@@ -972,6 +981,8 @@ mod tests {
             json!({"name": "make_text_normal_size"}),
             json!({"name": "set_text_scale", "scale": 110}),
             json!({"name": "set_font", "role": "ui", "family": "Lato"}),
+            json!({"name": "disable_plugin", "plugin": "a.luau"}),
+            json!({"name": "enable_plugin", "plugin": "a.luau"}),
             json!({"name": "check_for_updates"}),
             json!({"name": "apply_update"}),
             json!({"name": "dismiss_update"}),
