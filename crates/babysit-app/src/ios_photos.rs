@@ -93,8 +93,9 @@ mod picker {
 
     use super::{Kind, file_name};
 
-    /// A chosen item: the path of its copy, or why it could not be made.
-    pub type Item = oneshot::Receiver<Result<PathBuf, String>>;
+    /// A chosen item: the path of its copy, or its name and why it could not
+    /// be made.
+    pub type Item = oneshot::Receiver<Result<PathBuf, (String, String)>>;
 
     extern_class!(
         // SAFETY: mirrors PhotosUI's iOS declaration
@@ -265,7 +266,7 @@ mod picker {
                     Kind::Video => "video",
                 };
                 let name = suggested.clone().unwrap_or_else(|| format!("{what} {n}"));
-                format!("Couldn't attach {name}: {e}")
+                (name, e)
             });
             if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
                 let _ = tx.send(result);

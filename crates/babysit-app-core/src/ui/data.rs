@@ -357,6 +357,9 @@ pub enum NoticeKind {
     UploadedNotInserted,
     /// `name`, and `error` or `folder`; `more` others failed too.
     UploadFailed,
+    /// A chosen photo or video did not load: `name` and `error` when known;
+    /// `more` others failed too.
+    AttachFailed,
     /// `version` can be installed.
     UpdateReady,
     /// `version`.

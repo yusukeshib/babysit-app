@@ -1825,6 +1825,10 @@ local AGENT_DID = {
 }
 AGENT_DID.open_link = AGENT_DID.open_session
 
+local function and_more(n): string
+  return if n.more then ` (and {n.more} more)` else ""
+end
+
 -- The title of each kind of notice, and its detail.
 local NOTICES: { [string]: (any) -> (string, string?) } = {
   engine_stopped = function()
@@ -1858,7 +1862,11 @@ local NOTICES: { [string]: (any) -> (string, string?) } = {
   end,
   upload_failed = function(n)
     local why = if n.folder then "it is a folder; only files can be uploaded" else n.error
-    return `Couldn't upload {n.name}: {why}{if n.more then ` (and {n.more} more)` else ""}`
+    return `Couldn't upload {n.name}: {why}{and_more(n)}`
+  end,
+  attach_failed = function(n)
+    local what = if n.name then `Couldn't attach {n.name}: {n.error}` else "a photo did not load"
+    return `attach_files: {what}{and_more(n)}`
   end,
   update_ready = function(n)
     return `Babysit {n.version} is ready`

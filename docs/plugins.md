@@ -463,6 +463,7 @@ What the props in `ui types` do not say:
   | `downloaded`, `revealed` (shown in the Finder), `uploading` | `name` |
   | `download_failed`, `open_failed` | `name`, `error` |
   | `upload_failed` | `name`, `error` or `folder`, `more` |
+  | `attach_failed` (a photo did not load) | `name` and `error` when known, `more` |
   | `uploaded_not_inserted` | `host`, `paths` |
   | `update_ready`, `update_installing`, `update_downloading`, `update_verifying`, `up_to_date` | `version` |
   | `update_failed` | `version`, `error` |

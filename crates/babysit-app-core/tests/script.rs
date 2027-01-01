@@ -1050,6 +1050,16 @@ fn the_notices_say_what_they_said() {
             "",
         ),
         (
+            json!({"kind": "attach_failed", "name": "photo 2", "error": "no", "more": 1}),
+            "attach_files: Couldn't attach photo 2: no (and 1 more)",
+            "",
+        ),
+        (
+            json!({"kind": "attach_failed"}),
+            "attach_files: a photo did not load",
+            "",
+        ),
+        (
             json!({"kind": "update_ready", "version": "1.2.3"}),
             "Babysit 1.2.3 is ready",
             "",

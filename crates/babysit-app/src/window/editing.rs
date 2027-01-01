@@ -250,8 +250,13 @@ impl WindowView {
                     for item in futures::future::join_all(items).await {
                         match item {
                             Ok(Ok(path)) => paths.push(path),
-                            Ok(Err(e)) => errors.push(format!("attach_files: {e}")),
-                            Err(_) => errors.push("attach_files: a photo did not load".into()),
+                            Ok(Err((name, error))) => errors.push(Notice {
+                                name: Some(name),
+                                error: Some(error),
+                                ..Notice::new(NoticeKind::AttachFailed, ToastLevel::Error)
+                            }),
+                            Err(_) => errors
+                                .push(Notice::new(NoticeKind::AttachFailed, ToastLevel::Error)),
                         }
                     }
                     let put = this.update_in(cx, |v, window, cx| {
