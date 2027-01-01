@@ -29,7 +29,7 @@
 //! ([`RECONNECT_FAILURES`], [`RECONNECT_LIMIT`]): then the list shows why.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -40,7 +40,9 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use serde_json::Value;
 
 use crate::framing::Framer;
-use crate::transport::{SessionInfo, SessionScope, Transport, is_unsupported, is_usage_error};
+use crate::transport::{
+    SessionInfo, SessionRef, SessionScope, Transport, is_unsupported, is_usage_error,
+};
 use crate::wake::Wake;
 
 /// How many bytes of each `cmd` element the list asks for (`--cmd-max`,
@@ -115,6 +117,25 @@ const EVENTS_RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(60)
 };
+
+/// How long the row of a session that ended stays when nothing needs it:
+/// whoever follows the list (notifications, plugins) sees it end before it
+/// goes.
+pub const ENDED_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(60)
+};
+
+/// The ended rows somebody needs (see [`HostSessions::sweep`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NeededRows {
+    /// Every session that ended in the list's window
+    /// ([`SessionScope::RECENT_WINDOW`]): the list shows them.
+    pub recent: bool,
+    /// These, whenever they ended.
+    pub sessions: HashSet<SessionRef>,
+}
 
 /// What a host's event stream said.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,6 +225,13 @@ pub struct HostSessions {
     /// and have not been replaced by a snapshot of this one: shown, but
     /// not reported (see [`Self::with_stored`]).
     stored: BTreeSet<String>,
+    /// Hosts whose stream (or poll) reports their ended rows itself.
+    reports_ended: BTreeSet<String>,
+    /// When each ended row that nothing needed was first seen so, by host
+    /// and id.
+    unneeded: HashMap<(String, String), Instant>,
+    /// Hosts whose ended rows are no longer all in, as some went.
+    swept: BTreeSet<String>,
 }
 
 impl HostSessions {
@@ -241,6 +269,95 @@ impl HostSessions {
     /// snapshot leaves out stay until they arrive (see [`Self::apply`]).
     pub fn want_ended(&mut self, host: &str) {
         self.wanted.insert(host.to_owned());
+    }
+
+    /// The engine no longer needs the ended rows of every host: they are
+    /// read again when it does. Those a host reports itself stay in.
+    pub fn unwant_ended(&mut self) {
+        self.wanted.clear();
+        let reports = &self.reports_ended;
+        self.has_ended.retain(|h| reports.contains(h));
+    }
+
+    /// The hosts whose ended rows went since the last call: they have to be
+    /// read again to be all in.
+    pub fn take_swept(&mut self) -> BTreeSet<String> {
+        let swept = std::mem::take(&mut self.swept);
+        self.has_ended.retain(|h| !swept.contains(h));
+        swept
+    }
+
+    /// Drops the ended rows that nothing needs, as they are absent after a
+    /// restart, and returns whether any went. With `needed.recent` those
+    /// that ended in the list's window stay, else those seen ended for less
+    /// than [`ENDED_GRACE`]; the sessions of `needed` stay, and the
+    /// ancestors of every row that stays (the list nests rows in them).
+    /// Stored rows are their host's first snapshot's to replace, and what a
+    /// host reports itself is replaced by its next report.
+    pub fn sweep(&mut self, needed: &NeededRows, now: Instant, clock: SystemTime) -> bool {
+        let window = SessionScope::RECENT_WINDOW;
+        let unix = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let oldest = unix(clock).saturating_sub(window).as_secs();
+        let mut parents: HashSet<String> = HashSet::new();
+        let mut drop: Vec<Arc<SessionInfo>> = Vec::new();
+        let mut unneeded = HashMap::new();
+        let hosts = self.hosts.iter().chain(&self.ended);
+        for (host, rows) in hosts {
+            let swept = !self.stored.contains(host) && !self.reports_ended.contains(host);
+            for row in rows.values() {
+                let mut stays = !swept || row.ended_status().is_none();
+                if !stays {
+                    let changed = row.raw["last_change"].as_str().and_then(unix_secs);
+                    stays = match changed {
+                        Some(at) if needed.recent => at >= oldest,
+                        _ => false,
+                    } || needed
+                        .sessions
+                        .contains(&SessionRef::new(host.clone(), row.id.clone()));
+                }
+                if !stays {
+                    let key = (host.clone(), row.id.clone());
+                    let since = self.unneeded.get(&key).copied().unwrap_or(now);
+                    unneeded.insert(key, since);
+                    let old = match (needed.recent, row.raw["last_change"].is_string()) {
+                        // It says when it ended, and that is long ago.
+                        (true, true) => ENDED_GRACE,
+                        (true, false) => window,
+                        (false, _) => ENDED_GRACE,
+                    };
+                    stays = now.duration_since(since) < old;
+                }
+                if stays {
+                    parents.extend(row.parent.clone());
+                } else {
+                    drop.push(row.clone());
+                }
+            }
+        }
+        self.unneeded = unneeded;
+        loop {
+            let before = drop.len();
+            drop.retain(|row| {
+                let stays = parents.contains(&row.id);
+                if stays {
+                    parents.extend(row.parent.clone());
+                }
+                !stays
+            });
+            if drop.len() == before {
+                break;
+            }
+        }
+        for row in &drop {
+            for rows in [&mut self.hosts, &mut self.ended] {
+                if let Some(rows) = rows.get_mut(&row.host) {
+                    rows.remove(&row.id);
+                }
+            }
+            self.unneeded.remove(&(row.host.clone(), row.id.clone()));
+            self.swept.insert(row.host.clone());
+        }
+        !drop.is_empty()
     }
 
     /// Whether `host`'s ended rows are wanted (see [`Self::want_ended`]).
@@ -302,8 +419,10 @@ impl HostSessions {
                 changed |= new.len() != old.len();
                 if ended {
                     self.has_ended.insert(host.to_owned());
+                    self.reports_ended.insert(host.to_owned());
                     changed |= self.ended.remove(host).is_some_and(|e| !e.is_empty());
                 } else {
+                    self.reports_ended.remove(host);
                     let keep_stored = self.wanted.contains(host) && !self.has_ended.contains(host);
                     let aside = self.ended.entry(host.to_owned()).or_default();
                     for id in new.keys() {
@@ -419,6 +538,7 @@ impl HostSessions {
         self.reconnecting.remove(host);
         self.stored.remove(host);
         self.has_ended.remove(host);
+        self.reports_ended.remove(host);
         let ended = self.ended.remove(host).is_some_and(|r| !r.is_empty());
         self.hosts.remove(host).is_some_and(|r| !r.is_empty()) || ended
     }
@@ -474,6 +594,22 @@ impl HostSessions {
     }
 }
 
+/// The time `rfc3339` (UTC, as babysit prints it) says, in seconds since
+/// the epoch.
+fn unix_secs(rfc3339: &str) -> Option<u64> {
+    let (date, time) = rfc3339.strip_suffix('Z')?.split_once('T')?;
+    let numbers = |s: &str, by: char| -> Option<[i64; 3]> {
+        let all: Vec<i64> = s.split(by).map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        all.try_into().ok()
+    };
+    let [y, m, d] = numbers(date, '-')?;
+    let [hour, min, sec] = numbers(time.split('.').next()?, ':')?;
+    // Days since the epoch, counting years from March.
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1 - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + min * 60 + sec).ok()
+}
+
 /// How one `babysit events` stream of a host ended.
 enum StreamEnd {
     /// The receiver went away.
@@ -524,8 +660,8 @@ struct Delivered {
 
 /// Why [`load_ended`] may read a host's ended rows.
 enum Need {
-    /// The engine needs them.
-    Wanted,
+    /// The engine needs them, or no longer does.
+    Wanted(bool),
     Delivered(Delivered),
 }
 
@@ -558,15 +694,15 @@ enum Need {
 /// `Engine::reconnect`): its first stream is one that reconnects, so
 /// sessions that ended since come with its snapshot. The
 /// host's ended rows (`babysit list`, [`SessionScope::RECENT`], sent as
-/// [`HostEvent::Ended`]) are read after `want_ended` first says the engine
-/// needs them, unless its stream reports them itself, and again after each
+/// [`HostEvent::Ended`]) are read each time `want_ended` starts to say the
+/// engine needs them, unless its stream reports them itself, and again after each
 /// stream that reconnects without them (see [`load_ended`]).
 pub async fn watch_host<T: Transport>(
     transport: &T,
     host: String,
     events: UnboundedSender<(String, HostEvent)>,
     wake: &Wake,
-    want_ended: UnboundedReceiver<()>,
+    want_ended: UnboundedReceiver<bool>,
     last_seen: Option<SystemTime>,
 ) {
     let send = |e: HostEvent| events.unbounded_send((host.clone(), e)).is_ok();
@@ -596,7 +732,7 @@ pub async fn watch_host<T: Transport>(
         last_seen,
     );
     let needs = futures::stream::select(
-        want_ended.map(|()| Need::Wanted),
+        want_ended.map(Need::Wanted),
         delivered_rx.map(Need::Delivered),
     );
     // Reading the ended rows never ends the watcher.
@@ -793,9 +929,9 @@ async fn load_ended<T: Transport>(
                 return;
             };
             match need {
-                Need::Wanted => {
-                    due |= !wanted;
-                    wanted = true;
+                Need::Wanted(now) => {
+                    due = now && (due || !wanted);
+                    wanted = now;
                 }
                 Need::Delivered(d) => {
                     // A stream that took `--recent`: the list is asked for
@@ -1097,6 +1233,81 @@ mod tests {
         rows.iter()
             .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn times_are_read_as_babysit_prints_them() {
+        assert_eq!(unix_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_secs("2000-02-29T12:30:45Z"), Some(951_827_445));
+        assert_eq!(unix_secs("2026-03-01T00:00:00.5Z"), Some(1_772_323_200));
+        for bad in ["", "2026-03-01", "2026-03-01T00:00:00", "x-y-zTa:b:cZ"] {
+            assert_eq!(unix_secs(bad), None, "{bad}");
+        }
+    }
+
+    /// The ended rows that nothing needs go once the grace is over; the
+    /// others, and the ancestors of a row that stays, do not.
+    #[test]
+    fn ended_rows_go_when_nothing_needs_them() {
+        let h = "ts://h";
+        let row = |id: &str, state: &str, parent: &str, changed: &str| {
+            let mut r = SessionInfo::from_value(serde_json::json!({
+                "id": id, "state": state, "parent": parent, "last_change": changed
+            }))
+            .unwrap();
+            r.host = h.into();
+            r
+        };
+        let (new, old) = ("2026-03-01T10:00:00Z", "2026-03-01T01:00:00Z");
+        let clock = SystemTime::UNIX_EPOCH + Duration::from_secs(1_772_323_200 + 11 * 3600);
+        let filled = || {
+            let mut s = HostSessions::default();
+            let rows = vec![
+                row("top", "exited", "none", old),
+                row("middle", "exited", "top", old),
+                row("runs", "running", "middle", old),
+                row("new", "exited", "none", new),
+                row("old", "killed", "none", old),
+                row("open", "exited", "none", old),
+            ];
+            s.apply(h, HostEvent::Snapshot { rows, ended: false });
+            s
+        };
+        let left =
+            |s: &HostSessions| -> Vec<String> { ids(s).into_iter().map(|(id, _)| id).collect() };
+        let needed = |recent| NeededRows {
+            recent,
+            sessions: HashSet::from([SessionRef::new(h, "open")]),
+        };
+        let start = Instant::now();
+        for (recent, want) in [
+            (false, vec!["middle", "open", "runs", "top"]),
+            (true, vec!["middle", "new", "open", "runs", "top"]),
+        ] {
+            let mut s = filled();
+            let all = left(&s);
+            assert!(!s.sweep(&needed(recent), start, clock), "a grace first");
+            assert_eq!(left(&s), all);
+            assert!(s.sweep(&needed(recent), start + ENDED_GRACE, clock));
+            assert_eq!(left(&s), want);
+            assert!(!s.sweep(&needed(recent), start + ENDED_GRACE, clock));
+        }
+
+        // Needed again within the grace: it starts over.
+        let mut s = filled();
+        s.sweep(&needed(false), start, clock);
+        let mut all = needed(false);
+        all.sessions
+            .extend(["new", "old"].map(|id| SessionRef::new(h, id)));
+        assert!(!s.sweep(&all, start + ENDED_GRACE, clock));
+        assert!(!s.sweep(&needed(false), start + ENDED_GRACE, clock));
+
+        // A host that reports its ended rows itself keeps them.
+        let mut s = HostSessions::default();
+        let rows = vec![row("old", "exited", "none", old)];
+        s.apply(h, HostEvent::Snapshot { rows, ended: true });
+        s.sweep(&needed(false), start, clock);
+        assert!(!s.sweep(&needed(false), start + ENDED_GRACE, clock));
     }
 
     /// A stream of running sessions and the host's ended rows (its list)
@@ -1469,7 +1680,7 @@ mod tests {
     fn watch_until_with(
         host: &Host,
         wake: &Wake,
-        want: UnboundedReceiver<()>,
+        want: UnboundedReceiver<bool>,
         done: impl FnMut(&Host) -> bool,
     ) -> Vec<HostEvent> {
         watch_until_from(host, wake, want, None, done)
@@ -1480,7 +1691,7 @@ mod tests {
     fn watch_until_from(
         host: &Host,
         wake: &Wake,
-        want: UnboundedReceiver<()>,
+        want: UnboundedReceiver<bool>,
         last_seen: Option<SystemTime>,
         mut done: impl FnMut(&Host) -> bool,
     ) -> Vec<HostEvent> {
@@ -1789,7 +2000,7 @@ mod tests {
         let mut wanted = false;
         let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
             if h.events.load(Ordering::SeqCst) >= 1 && !std::mem::replace(&mut wanted, true) {
-                want.unbounded_send(()).unwrap();
+                want.unbounded_send(true).unwrap();
             }
             h.lists.load(Ordering::SeqCst) >= 1
         });
@@ -1813,7 +2024,7 @@ mod tests {
     fn an_older_host_streams_every_session() {
         let host = Host::without_recent(Host::new([Stream::Ends, Stream::Works]));
         let (want, want_rx) = futures::channel::mpsc::unbounded();
-        want.unbounded_send(()).unwrap();
+        want.unbounded_send(true).unwrap();
         let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
             h.events.load(Ordering::SeqCst) >= 2
         });
@@ -1892,7 +2103,7 @@ mod tests {
             checks += 1;
             if checks == 3 || checks == 6 {
                 // Gone once they are read.
-                let _ = want.unbounded_send(());
+                let _ = want.unbounded_send(true);
             }
             checks >= 12
         });
@@ -1956,7 +2167,7 @@ mod tests {
         let host = Host::new([Stream::Fed]);
         host.hold_list.store(true, Ordering::SeqCst);
         let (want, want_rx) = futures::channel::mpsc::unbounded();
-        want.unbounded_send(()).unwrap();
+        want.unbounded_send(true).unwrap();
         let mut step = 0;
         let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
             step += 1;
@@ -1997,7 +2208,7 @@ mod tests {
     fn a_reconnect_reads_the_wanted_ended_rows_again() {
         let host = Host::new([Stream::Ends, Stream::Works]);
         let (want, want_rx) = futures::channel::mpsc::unbounded();
-        want.unbounded_send(()).unwrap();
+        want.unbounded_send(true).unwrap();
         let mut checks = 0;
         let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
             if h.lists.load(Ordering::SeqCst) >= 2 {
@@ -2098,7 +2309,7 @@ mod tests {
     fn an_older_host_waits_for_its_stream_before_listing_every_session() {
         let host = Host::without_recent(Host::new([Stream::Fed]));
         let (want, want_rx) = futures::channel::mpsc::unbounded();
-        want.unbounded_send(()).unwrap();
+        want.unbounded_send(true).unwrap();
         let mut checks = 0;
         let seen = watch_until_with(&host, &Wake::default(), want_rx, |h| {
             checks += 1;

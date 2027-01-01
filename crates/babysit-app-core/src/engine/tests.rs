@@ -4640,6 +4640,79 @@ fn host_lists_show_at_once_and_load_when_every_host_reported() {
     assert!(sent.elapsed() >= super::list::LIST_COALESCE / 2);
 }
 
+/// Sessions that start and end all day do not pile up: with Running Only
+/// on, an ended one goes unless something needs it, and with it off, the
+/// ones that ended before the list's window go. Each is seen ended first.
+#[test]
+fn ended_sessions_do_not_pile_up() {
+    let t = Events::default();
+    let h = Engine::spawn(SharedTransport::new(t.clone()), None);
+    let call = |m: Method| futures::executor::block_on(h.call(m)).unwrap();
+    let rows = || -> Vec<(String, bool)> {
+        let d = call(Method::State {
+            uses: None,
+            min_rev: None,
+            session: None,
+        });
+        let all = d["value"]["all_sessions"].as_array().cloned();
+        all.unwrap_or_default()
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap().into(), r["running"] == true))
+            .collect()
+    };
+    let row = |id: &str, state: &str, changed: &str| {
+        json!({"id": id, "state": state, "last_change": changed,
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]})
+    };
+    let (old, new) = ("2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z");
+    t.send("local", json!({"type": "hello", "protocol": 1}));
+    let first = [row("stays", "running", old), row("kept", "running", old)];
+    t.send("local", json!({"type": "snapshot", "sessions": first}));
+    wait_for("the list", || rows().len() == 2);
+    call(Method::Action(Action::CreateSection {
+        label: "Kept".into(),
+        host: Some("local".into()),
+        id: Some("kept".into()),
+    }));
+    let change = |id: &str, state: &str, at: &str| {
+        t.send(
+            "local",
+            json!({"type": "changed", "session": row(id, state, at)}),
+        );
+    };
+    let run = |name: &str, at: &str| {
+        for i in 0..500 {
+            change(&format!("{name}{i}"), "running", at);
+            change(&format!("{name}{i}"), "exited", at);
+        }
+    };
+    change("kept", "exited", old);
+    let left = |want: &[(&str, bool)]| {
+        let want: Vec<(String, bool)> = want.iter().map(|(id, r)| ((*id).into(), *r)).collect();
+        move || {
+            let mut rows = rows();
+            rows.sort();
+            rows == want
+        }
+    };
+    for round in 0..3 {
+        run(&format!("a{round}-"), new);
+        wait_for("the ended sessions", || rows().len() > 2);
+        wait_for("them gone", left(&[("kept", false), ("stays", true)]));
+    }
+
+    call(Method::Action(Action::SetFilter {
+        field: crate::filter::FilterField::RunningOnly,
+        value: "false".into(),
+    }));
+    run("b", old);
+    change("recent", "running", new);
+    change("recent", "exited", new);
+    wait_for("the ended sessions", || rows().len() > 3);
+    let want = [("kept", false), ("recent", false), ("stays", true)];
+    wait_for("the old ones gone", left(&want));
+}
+
 /// A session's `activity` reaches its `$.sessions` row as the events
 /// stream reports it: `busy` while it is busy, not when it is idle or
 /// cleared. (Rows of every kind carry it: see `crate::sessions`.)
@@ -4695,6 +4768,58 @@ fn session_rows_follow_the_reported_activity() {
                 })["value"],
             ) == Some(want.clone())
         });
+    }
+}
+
+/// A host's ended rows that were read for one session, and went as nothing
+/// needed them, are read again once the filter shows ended sessions, each
+/// time it does.
+#[test]
+fn ended_rows_that_went_are_read_again() {
+    let t = Events::default();
+    let row = |id: &str, state: &str| {
+        json!({"id": id, "state": state, "last_change": "2999-01-01T00:00:00Z",
+            "started_at": "2020-01-01T00:00:00Z", "cmd": ["pi", "--mode", "rpc"]})
+    };
+    let ended = vec![row("linked", "exited"), row("other", "exited")];
+    t.ended.lock().unwrap().insert("local".into(), ended);
+    t.hosts_released.store(true, Ordering::SeqCst);
+    let h = Engine::spawn(SharedTransport::new(t.clone()), None);
+    let call = |m: Method| futures::executor::block_on(h.call(m)).unwrap();
+    let has = |id: &str| {
+        let d = call(Method::State {
+            uses: None,
+            min_rev: None,
+            session: None,
+        });
+        let all = d["value"]["all_sessions"].as_array().cloned();
+        all.unwrap_or_default().iter().any(|r| r["id"] == id)
+    };
+    let running_only = |on: bool| {
+        call(Method::Action(Action::SetFilter {
+            field: crate::filter::FilterField::RunningOnly,
+            value: on.to_string(),
+        }));
+    };
+    for host in ["local", "ts://h1", "ts://h2"] {
+        t.send(host, json!({"type": "hello", "protocol": 1}));
+        t.send(host, json!({"type": "snapshot", "sessions": []}));
+    }
+    call(Method::Action(Action::OpenLink {
+        host: "local".into(),
+        id: "linked".into(),
+        from: None,
+    }));
+    wait_for("the linked session", || has("linked"));
+    wait_for("the other one gone", || !has("other"));
+    for _ in 0..2 {
+        running_only(false);
+        wait_for("the other one again", || has("other"));
+        std::thread::sleep(crate::watch::ENDED_GRACE * 2);
+        assert!(has("other"), "the filter shows it");
+        running_only(true);
+        wait_for("the other one gone again", || !has("other"));
+        assert!(has("linked"), "it is open");
     }
 }
 

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_executor::{LocalExecutor, Task};
 use async_io::Timer;
@@ -31,7 +31,7 @@ use crate::transport::{
     LabelChange, RemoteHost, SessionInfo, SessionRef, SessionScope, SharedTransport, Transport as _,
 };
 use crate::wake::Wake;
-use crate::watch::{HostEvent, HostSessions, watch_host};
+use crate::watch::{ENDED_GRACE, HostEvent, HostSessions, NeededRows, watch_host};
 
 /// How long changes of the session list are gathered before they are
 /// applied, so a burst of them is published once. A host's first report is
@@ -806,6 +806,52 @@ impl Engine {
         self.mark();
     }
 
+    /// Whether the sessions that ended lately are needed: the filter shows
+    /// them, or a client reads them ([`DataUses::ended_sessions`]).
+    fn needs_recent(&self) -> bool {
+        !self.list.filter.running_only || self.clients.values().any(|u| u.ended_sessions)
+    }
+
+    /// The ended rows something needs (the others go, see
+    /// [`crate::watch::HostSessions::sweep`]): those the filter shows; the
+    /// sessions shown, in a pane, connected or about to be, and those Back
+    /// and Forward go to; those with work on its way, a dialog or a Stop
+    /// that waits; those in a user section; and those a plugin shows
+    /// although the filter does not.
+    fn needed_rows(&self) -> NeededRows {
+        let list = &self.list;
+        let sessions = self
+            .conns
+            .keys()
+            .chain(&self.shown)
+            .chain(self.history.entries())
+            .chain(self.connecting.keys())
+            .chain(self.held.keys())
+            .chain(self.pending_open.as_ref().map(|p| &p.session))
+            .chain(&self.pending_restore)
+            .chain(self.pending_stop.as_ref().map(|p| &p.session))
+            .chain(self.outbox.entries.iter().map(|e| &e.session))
+            .chain(self.waiting.keys())
+            .chain(self.publishing.named())
+            .chain(list.user_sections.iter().flat_map(|u| &u.sessions));
+        let mut sessions: HashSet<SessionRef> = sessions.cloned().collect();
+        if let Some(rules) = &list.rules {
+            let passing: HashSet<*const SessionInfo> =
+                list.passing().into_iter().map(std::ptr::from_ref).collect();
+            sessions.extend(
+                list.sessions
+                    .iter()
+                    .filter(|s| s.ended_status().is_some() && !passing.contains(&Arc::as_ptr(s)))
+                    .filter(|s| rules.rule(s).is_some_and(|r| r.shown))
+                    .map(|s| SessionRef::new(s.host.clone(), s.id.clone())),
+            );
+        }
+        NeededRows {
+            recent: self.needs_recent(),
+            sessions,
+        }
+    }
+
     /// Asks the list watcher for the ended rows the engine needs (see
     /// [`watch_host`]): every host's while the filter shows ended
     /// sessions, and the host's of a session it has to know about (one
@@ -818,12 +864,21 @@ impl Engine {
     /// [`crate::watch::HostSessions::apply`]). Not for a session just
     /// started, whose row comes with the stream.
     pub(super) fn want_ended_rows(&mut self) {
+        let recent = self.needs_recent();
+        let list = &mut self.list;
+        let Some(tx) = &list.want_tx else { return };
+        if list.wanted_all && !recent {
+            // Read again once they are needed again.
+            let _ = tx.unbounded_send(WantEnded::None);
+            list.wanted_all = false;
+            list.wanted.clear();
+        }
         let list = &self.list;
         let Some(tx) = &list.want_tx else { return };
         if list.wanted_all {
             return;
         }
-        if !list.filter.running_only {
+        if recent {
             let _ = tx.unbounded_send(WantEnded::All);
             self.list.wanted_all = true;
             return;
@@ -1500,6 +1555,8 @@ pub(super) enum WantEnded {
     /// Every host's, those that come later too.
     All,
     Host(String),
+    /// No longer those of every host.
+    None,
 }
 
 /// What [`watch_sessions`] reads besides the hosts' events: the fixed
@@ -1518,6 +1575,8 @@ enum WatchMsg {
     Fixed(Vec<String>),
     Event(String, HostEvent),
     Want(WantEnded),
+    /// Rows nothing needs may have to go (see [`Engine::needed_rows`]).
+    Sweep,
 }
 
 /// The host set, its watchers and what they reported.
@@ -1526,7 +1585,7 @@ struct Watch {
     tx: mpsc::UnboundedSender<(String, HostEvent)>,
     /// Each host's watcher, and what tells it that its ended rows are
     /// needed.
-    watchers: HashMap<String, (Task<()>, mpsc::UnboundedSender<()>)>,
+    watchers: HashMap<String, (Task<()>, mpsc::UnboundedSender<bool>)>,
     /// Every host's ended rows are needed.
     want_all: bool,
     /// When an earlier watcher last followed each host (see
@@ -1576,7 +1635,7 @@ impl Watch {
             self.state.want_ended(host);
         }
         if self.state.wanted(host) {
-            let _ = want.unbounded_send(());
+            let _ = want.unbounded_send(true);
         }
         let last_seen = self.resume.remove(host);
         let task = ex.spawn(async move { watch_host(&t, h, tx, &wake, want_rx, last_seen).await });
@@ -1587,7 +1646,7 @@ impl Watch {
     fn want(&mut self, host: &str) {
         self.state.want_ended(host);
         if let Some((_, want)) = self.watchers.get(host) {
-            let _ = want.unbounded_send(());
+            let _ = want.unbounded_send(true);
         }
     }
 
@@ -1643,12 +1702,27 @@ impl Watch {
             }
             WatchMsg::Want(WantEnded::All) => {
                 self.want_all = true;
+                // Read for one session before, and gone since.
+                for h in self.state.take_swept() {
+                    if let Some((_, want)) = self.watchers.get(&h) {
+                        let _ = want.unbounded_send(false);
+                    }
+                }
                 let hosts: Vec<String> = self.watchers.keys().cloned().collect();
                 for h in hosts {
                     self.want(&h);
                 }
                 false
             }
+            WatchMsg::Want(WantEnded::None) => {
+                self.want_all = false;
+                self.state.unwant_ended();
+                for (_, want) in self.watchers.values() {
+                    let _ = want.unbounded_send(false);
+                }
+                false
+            }
+            WatchMsg::Sweep => false,
             WatchMsg::Want(WantEnded::Host(host)) => {
                 self.want(&host);
                 false
@@ -1866,7 +1940,10 @@ async fn watch_sessions(
         rx.map(|(host, ev)| WatchMsg::Event(host, ev)),
         futures::stream::select(
             hosts_rx.map(|(at, r)| WatchMsg::Hosts(at, r)),
-            futures::stream::select(fixed_rx.map(WatchMsg::Fixed), want_rx.map(WatchMsg::Want)),
+            futures::stream::select(
+                futures::stream::select(fixed_rx.map(WatchMsg::Fixed), want_rx.map(WatchMsg::Want)),
+                futures::StreamExt::map(Timer::interval(ENDED_GRACE / 2), |_| WatchMsg::Sweep),
+            ),
         ),
     );
     loop {
@@ -1904,6 +1981,9 @@ async fn watch_sessions(
 /// given yet, the hosts' errors and states, and the rows when they
 /// changed (or the list is loaded now; `loaded`: whether it was).
 fn publish(w: &mut Watch, e: &mut Engine, loaded: &mut bool) {
+    w.changed |= w
+        .state
+        .sweep(&e.needed_rows(), Instant::now(), SystemTime::now());
     let state = &w.state;
     let error = (!state.errors.is_empty()).then(|| {
         state

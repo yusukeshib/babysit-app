@@ -334,7 +334,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   scripts, up to 22 KB). Measured on six hosts, the six-hour list this
   replaced was 5,067 rows (4.4 MB) on every start and reconnect, of
   which 23 rows (19 KB) ran. Sessions the stream reported stay reported
-  as they end. A stream that reconnects asks for the sessions changed
+  as they end, while something needs them (below). A stream that reconnects asks for the sessions changed
   since the last one (or poll) last delivered (wall-clock time, plus
   60 s for connecting and babysit's scan; `6h` once that is as long), so
   the sessions that ended meanwhile come with its snapshot; a later
@@ -364,6 +364,21 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   the list, not a toast). `$.filter.total` and `$.filter.hidden` count
   the rows loaded: with Running Only on, the ended sessions not read are
   not counted.
+
+  Ended rows are also held only while needed (`HostSessions::sweep`), or
+  they pile up for as long as the app runs (8,808 rows after an hour on
+  one Mac). While the filter shows ended sessions, or a client reads them
+  (`DataUses::ended_sessions`, a plugin's `ui.keep_ended`), those that
+  ended in the last six hours stay; else an ended row goes a minute after
+  it was first seen unneeded, so notifications and plugins see the end.
+  Whatever the filter says, the rows of `Engine::needed_rows` stay (open,
+  in a pane, connected, in Back and Forward, with outbox entries, a
+  waiting dialog or a pending Stop, in a user section, or shown by a
+  plugin's rule), and so do the ancestors of every row that stays. With
+  Running Only on again the ended rows are no longer wanted, so turning
+  it off reads them again. Rows of a host that reports its ended sessions
+  itself (an old babysit, which is polled) are replaced by each report
+  and not swept.
 
   A session the rows do not have is found one way, whatever needs it (an
   open, a link, a restore, or the open session whose stored row this

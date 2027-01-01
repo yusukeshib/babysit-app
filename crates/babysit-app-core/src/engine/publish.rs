@@ -145,6 +145,12 @@ impl Publishing {
         (all.built, all.order.classified)
     }
 
+    /// The sessions subscriptions that have not ended name.
+    pub(super) fn named(&self) -> impl Iterator<Item = &SessionRef> {
+        let open = self.subscribers.iter().filter(|s| !s.tx.is_closed());
+        open.filter_map(|s| s.session.as_ref())
+    }
+
     /// Whether a subscription that has not ended names `session`.
     pub(super) fn names(&self, session: &SessionRef) -> bool {
         self.subscribers

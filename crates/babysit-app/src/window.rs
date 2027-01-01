@@ -787,7 +787,10 @@ impl WindowView {
             return;
         };
         let script = script::current();
-        let uses = uses_of(&script);
+        let uses = DataUses {
+            ended_sessions: script.needs_ended_sessions(&self.data),
+            ..uses_of(&script)
+        };
         if uses != self.uses {
             self.uses = uses;
             engine.set_uses(uses);

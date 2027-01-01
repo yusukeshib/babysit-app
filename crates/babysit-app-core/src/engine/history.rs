@@ -23,6 +23,11 @@ pub(super) struct History {
 }
 
 impl History {
+    /// The sessions visited.
+    pub(super) fn entries(&self) -> &[SessionRef] {
+        &self.entries
+    }
+
     /// `session` is shown now: a visit, which drops the entries ahead,
     /// unless it is the current entry (shown again, or stepped to).
     pub(super) fn visit(&mut self, session: &SessionRef) {
