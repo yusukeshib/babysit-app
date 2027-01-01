@@ -262,10 +262,6 @@ impl UiAction {
 pub struct SheetsData {
     /// The new-session sheet is open (`begin_new_session`).
     pub new_session: Option<NewSessionData>,
-    /// The Section sheet is open: a new sidebar section
-    /// (`begin_new_section`) or the rename of one
-    /// (`begin_rename_section`).
-    pub section: Option<SectionSheetData>,
 }
 
 /// `$.app.settings`: the settings (the Settings sheet shows them), which
@@ -1030,39 +1026,6 @@ impl NewSessionData {
                     label: a.label().to_owned(),
                 })
                 .collect(),
-        }
-    }
-}
-
-/// `$.app.sheets.section`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct SectionSheetData {
-    /// The section being renamed, null for a new one.
-    section: Option<String>,
-    /// A new section, not a rename (`section` is null).
-    new: bool,
-    /// The section's name now (empty for a new one).
-    name: String,
-    /// The session a new section takes (`begin_new_section` from a
-    /// session), null without one.
-    host: Option<String>,
-    id: Option<String>,
-}
-
-impl SectionSheetData {
-    /// The sheet renaming `section`, named `name` now, or making a new
-    /// one (no `section`) that takes `session`.
-    pub fn new(
-        section: Option<&str>,
-        name: Option<&str>,
-        session: Option<&crate::transport::SessionRef>,
-    ) -> Self {
-        SectionSheetData {
-            section: section.map(str::to_owned),
-            new: section.is_none(),
-            name: name.unwrap_or_default().to_owned(),
-            host: session.map(|s| s.host.clone()),
-            id: session.map(|s| s.id.clone()),
         }
     }
 }

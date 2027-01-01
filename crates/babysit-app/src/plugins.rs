@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use babysit_app_core::ui::script::{self, Problem, Script, Stamp};
+use babysit_app_core::ui::script::{self, Problem, SavedFiles, Script, Stamp};
 use serde_json::{Value, json};
 
 /// `~/.config/babysit-app`; on iOS, where the app's sandbox has no
@@ -36,6 +36,72 @@ pub fn status_path_for(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// The app's state file.
+#[cfg(not(target_os = "ios"))]
+pub fn state_path() -> PathBuf {
+    config_dir().join("state.json")
+}
+
+/// Where the values of `ui.saved` are for the plugins at `path` with the
+/// app's configuration in `config`, and what earlier versions kept there:
+/// `earlier.state`, the state file's sidebar sections and closed groups,
+/// and `earlier.folders`, those of the plugin `folders.luau` that came
+/// before the built-in folders. Only read: an earlier version finds them as
+/// they were.
+fn saved_files(config: &Path, path: &Path) -> SavedFiles {
+    let builtin_dir = config.join("plugins.saved");
+    let mut problems = Vec::new();
+    let mut read = |file: PathBuf| -> Value {
+        let text = match std::fs::read(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Value::Null,
+            Err(e) => {
+                problems.push(format!("cannot read {}: {e}", file.display()));
+                return Value::Null;
+            }
+        };
+        serde_json::from_slice(&text).unwrap_or_else(|e| {
+            problems.push(format!("cannot read {}: {e}", file.display()));
+            Value::Null
+        })
+    };
+    let state = read(config.join("state.json"));
+    let folders: Vec<Value> = ["folders.luau.json", "folders.json"]
+        .into_iter()
+        .flat_map(|name| match read(builtin_dir.join(name)).get("folders") {
+            Some(Value::Array(all)) => all.clone(),
+            None | Some(Value::Null) => Vec::new(),
+            // An empty table.
+            Some(Value::Object(o)) if o.is_empty() => Vec::new(),
+            // No folder: the UI says so.
+            Some(other) => vec![other.clone()],
+        })
+        .collect();
+    SavedFiles {
+        dir: path.with_extension("saved"),
+        builtin_dir,
+        earlier: json!({
+            "state": {
+                "sections": state["sections"],
+                "collapsed_groups": state["collapsed_groups"],
+            },
+            "folders": folders,
+        }),
+        problems,
+        read_only: false,
+    }
+}
+
+/// The UI with `plugins`, read from `path` when there is one, and the values
+/// of `ui.saved`, which it does not write.
+#[cfg(not(target_os = "ios"))]
+pub fn read_only_script(plugins: &[script::Plugin], path: Option<&Path>) -> Script {
+    let default = default_ui_path();
+    let mut files = saved_files(&config_dir(), path.unwrap_or(&default));
+    files.read_only = true;
+    Script::load_saved(plugins, None, files)
+}
+
 /// Tracks the plugins' files and what runs of them.
 pub struct PluginStore {
     pub path: PathBuf,
@@ -45,18 +111,25 @@ pub struct PluginStore {
     script: Rc<Script>,
     stamp: Stamp,
     write_status: bool,
+    /// The app's configuration directory.
+    config: PathBuf,
 }
 
 impl PluginStore {
     /// Loads the plugins at `path` (the built-in UI alone when there are
     /// none).
     pub fn load(path: PathBuf, write_status: bool) -> Self {
+        Self::load_in(config_dir(), path, write_status)
+    }
+
+    fn load_in(config: PathBuf, path: PathBuf, write_status: bool) -> Self {
         let mut s = Self {
             path,
             errors: Vec::new(),
             script: Rc::new(Script::builtin()),
             stamp: Stamp::new(),
             write_status,
+            config,
         };
         s.reload();
         s
@@ -81,8 +154,8 @@ impl PluginStore {
         let plugins = script::read_plugins(&self.path);
         // What the version before saved last is read again from there.
         self.script.save();
-        let saved = self.path.with_extension("saved");
-        self.script = Rc::new(Script::load_saved(&plugins, Some(&self.script), &saved));
+        let files = saved_files(&self.config, &self.path);
+        self.script = Rc::new(Script::load_saved(&plugins, Some(&self.script), files));
         script::install(self.script.clone());
         self.report();
     }
@@ -137,7 +210,7 @@ mod tests {
     fn the_plugins_load_reload_and_report() {
         let dir = std::env::temp_dir().join(format!("babysit-app-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut store = PluginStore::load(dir.clone(), false);
+        let mut store = PluginStore::load_in(dir.join("config"), dir.clone(), false);
         assert!(store.script.running().is_empty() && store.errors.is_empty());
         assert!(!store.poll());
 
@@ -171,6 +244,67 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(store.poll());
         assert!(store.script.running().is_empty() && store.errors.is_empty());
+    }
+
+    /// The app's sections and the folders of the plugin `folders.luau` that
+    /// came before come as folders, with what it takes to go back left as it
+    /// is: also while that plugin is still there, which replaces a component
+    /// that is gone.
+    #[test]
+    fn the_files_of_earlier_versions_are_taken_over() {
+        let dir = std::env::temp_dir().join(format!("babysit-app-earlier-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugins = dir.join("plugins");
+        let saved = dir.join("plugins.saved");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::create_dir_all(&saved).unwrap();
+        let state = r#"{"sections": [{"id": "s1", "name": "Work",
+            "sessions": [{"host": "ts://gone", "id": "off"}]}]}"#;
+        let own = r#"{"folders": [{"id": "f1", "name": "Mine", "sessions": ["local/a"]}]}"#;
+        let plugin = "local ui = require('babysit/ui')
+            local folders = ui.saved('folders', {})
+            ui.replace('SessionRow', function() return text { id = 'mine', text = 'x' } end)
+            ui.replace('SectionRow', function() end)";
+        let old = [
+            (dir.join("state.json"), state),
+            (saved.join("folders.luau.json"), own),
+            (plugins.join("folders.luau"), plugin),
+        ];
+        for (file, text) in &old {
+            std::fs::write(file, text).unwrap();
+        }
+        // Another place for the plugins does not change where the folders are.
+        for path in [plugins.clone(), plugins.clone(), dir.join("other")] {
+            let store = PluginStore::load_in(dir.clone(), path.clone(), false);
+            let groups = store.script.session_groups(&std::rc::Rc::default());
+            let named: Vec<(&str, usize)> = groups
+                .iter()
+                .map(|g| (g.title.as_str(), g.sessions.len()))
+                .collect();
+            assert_eq!(named, [("Work", 1), ("Mine", 1)]);
+            let errors: Vec<String> = store.errors.iter().map(ToString::to_string).collect();
+            if path == plugins {
+                assert_eq!(errors.len(), 1);
+                assert!(errors[0].contains("no component SectionRow"), "{errors:?}");
+            } else {
+                assert!(errors.is_empty(), "{errors:?}");
+            }
+            assert!(store.script.running().is_empty());
+        }
+        for (file, text) in &old {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), *text);
+        }
+
+        // A state file that cannot be read is told, and the rest comes.
+        std::fs::remove_file(saved.join("babysit-default.json")).unwrap();
+        std::fs::write(dir.join("state.json"), "{").unwrap();
+        let store = PluginStore::load_in(dir.clone(), dir.join("other"), false);
+        assert!(store.errors[0].message.contains("state.json"));
+        assert_eq!(
+            store.script.session_groups(&std::rc::Rc::default()).len(),
+            1
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

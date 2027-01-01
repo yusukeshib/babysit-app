@@ -232,7 +232,16 @@ impl SessionScope {
 
 /// A session on a host. `host` is `local`, an SSH destination or `ts://name`.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
 )]
 pub struct SessionRef {
     pub host: String,

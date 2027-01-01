@@ -230,7 +230,7 @@ text Some(Body) None trunc=false file="" lang="" "m"
 # 23 host narrow=false
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Hide While Offline") None false checked=false acts=true
 container 7
 icon  None
@@ -243,7 +243,7 @@ button "" Some(Borderless) false
 # 23 host narrow=true
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Hide While Offline") None false checked=false acts=true
 container 6
 icon  None
@@ -257,7 +257,7 @@ container 2
 container 0
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Show While Offline") None false checked=false acts=true
 container 6
 icon  None
@@ -271,7 +271,7 @@ container 2
 container 0
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Show While Offline") None false checked=false acts=true
 container 5
 icon  None
@@ -282,7 +282,7 @@ text Some(Tertiary) None trunc=false file="" lang="" "3"
 # 25 host narrow=false
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Hide While Offline") None false checked=false acts=true
 container 7
 icon  None
@@ -295,7 +295,7 @@ button "" Some(Borderless) false
 # 25 host narrow=true
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Hide While Offline") None false checked=false acts=true
 container 6
 icon  None
@@ -309,7 +309,7 @@ container 2
 container 0
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Show While Offline") None false checked=false acts=true
 container 6
 icon  None
@@ -323,7 +323,7 @@ container 2
 container 0
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Show While Offline") None false checked=false acts=true
 container 5
 icon  None
@@ -334,7 +334,7 @@ text Some(Tertiary) None trunc=false file="" lang="" "3"
 # 27 host narrow=false
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Hide While Offline") None false checked=false acts=true
 container 7
 icon  None
@@ -347,7 +347,7 @@ button "" Some(Borderless) false
 # 27 host narrow=true
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Hide While Offline") None false checked=false acts=true
 container 6
 icon  None
@@ -361,7 +361,7 @@ container 2
 container 0
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Show While Offline") None false checked=false acts=true
 container 6
 icon  None
@@ -375,7 +375,7 @@ container 2
 container 0
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry Some("Show While Offline") None false checked=false acts=true
 container 5
 icon  None
@@ -387,7 +387,7 @@ text Some(Tertiary) None trunc=false file="" lang="" "3"
 container 2
 container 0
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 container 4
 icon  None
 text None None trunc=true file="" lang="" "Agents"
@@ -397,21 +397,53 @@ text Some(Tertiary) None trunc=false file="" lang="" "2"
 container 2
 container 0
 pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=None drop=["session"]
-entry Some("New Section…") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 container 4
 icon  None
 text None None trunc=true file="" lang="" "Agents"
 container 0
 text Some(Tertiary) None trunc=false file="" lang="" "2"
-# 30 section narrow=false
+# 30 group narrow=false
 container 3
 container 0
-pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("section") drop=["session", "section"]
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
 entry Some("Rename…") None false checked=false acts=true
 entry Some("Move Down") None false checked=false acts=true
 entry None None true checked=false acts=false
-entry Some("New Section…") None false checked=false acts=true
-entry Some("Delete Section") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(Text(23.0)), None) drag=None drop=["session"]
+text Some(Tertiary) None trunc=false file="" lang="" "1 not in the list now"
+# 30 group narrow=true
+container 3
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(Text(23.0)), None) drag=None drop=["session"]
+text Some(Tertiary) None trunc=false file="" lang="" "1 not in the list now"
+# 31 group narrow=false
+container 3
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Up") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
 container 4
 icon  None
 text None None trunc=true file="" lang="" "One"
@@ -419,93 +451,146 @@ container 0
 text Some(Tertiary) None trunc=false file="" lang="" "0"
 pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(Text(23.0)), None) drag=None drop=["session"]
 text Some(Tertiary) None trunc=false file="" lang="" "Drag sessions here"
-# 30 section narrow=true
+# 31 group narrow=true
 container 3
 container 0
-pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("section") drop=["session", "section"]
-entry Some("Rename…") None false checked=false acts=true
-entry Some("Move Down") None false checked=false acts=true
-entry None None true checked=false acts=false
-entry Some("New Section…") None false checked=false acts=true
-entry Some("Delete Section") None false checked=false acts=true
-container 4
-icon  None
-text None None trunc=true file="" lang="" "One"
-container 0
-text Some(Tertiary) None trunc=false file="" lang="" "0"
-pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(Text(23.0)), None) drag=None drop=["session"]
-text Some(Tertiary) None trunc=false file="" lang="" "Use Move to Section in a session's menu"
-# 31 section narrow=false
-container 3
-container 0
-pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("section") drop=["session", "section"]
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
 entry Some("Rename…") None false checked=false acts=true
 entry Some("Move Up") None false checked=false acts=true
-entry Some("Move Down") None false checked=false acts=true
 entry None None true checked=false acts=false
-entry Some("New Section…") None false checked=false acts=true
-entry Some("Delete Section") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
 container 4
 icon  None
 text None None trunc=true file="" lang="" "One"
 container 0
 text Some(Tertiary) None trunc=false file="" lang="" "0"
 pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(Text(23.0)), None) drag=None drop=["session"]
-# 31 section narrow=true
-container 3
-container 0
-pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("section") drop=["session", "section"]
-entry Some("Rename…") None false checked=false acts=true
-entry Some("Move Up") None false checked=false acts=true
-entry Some("Move Down") None false checked=false acts=true
-entry None None true checked=false acts=false
-entry Some("New Section…") None false checked=false acts=true
-entry Some("Delete Section") None false checked=false acts=true
-container 4
-icon  None
-text None None trunc=true file="" lang="" "One"
-container 0
-text Some(Tertiary) None trunc=false file="" lang="" "0"
-pressable Some(Plain) selected=false dimmed=false level=0 (None, Some(Text(23.0)), None) drag=None drop=["session"]
-# 32 section narrow=false
+text Some(Tertiary) None trunc=false file="" lang="" "Use Move to Folder in a session's menu"
+# 32 group narrow=false
 container 2
 container 0
-pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("section") drop=["session", "section"]
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
 entry Some("Rename…") None false checked=false acts=true
 entry Some("Move Down") None false checked=false acts=true
 entry None None true checked=false acts=false
-entry Some("New Section…") None false checked=false acts=true
-entry Some("Delete Section") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+# 32 group narrow=true
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+# 33 group narrow=false
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Up") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+# 33 group narrow=true
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Up") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "0"
+# 34 group narrow=false
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Down") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
 container 4
 icon  None
 text None None trunc=true file="" lang="" "One"
 container 0
 text Some(Tertiary) None trunc=false file="" lang="" "2"
-# 32 section narrow=true
+# 34 group narrow=true
 container 2
 container 0
-pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("section") drop=["session", "section"]
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
 entry Some("Rename…") None false checked=false acts=true
 entry Some("Move Down") None false checked=false acts=true
 entry None None true checked=false acts=false
-entry Some("New Section…") None false checked=false acts=true
-entry Some("Delete Section") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
 container 4
 icon  None
 text None None trunc=true file="" lang="" "One"
 container 0
 text Some(Tertiary) None trunc=false file="" lang="" "2"
-# 33 space narrow=false
+# 35 group narrow=false
+container 2
 container 0
-# 33 space narrow=true
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Up") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
 container 0
-# 34 session narrow=false
+text Some(Tertiary) None trunc=false file="" lang="" "2"
+# 35 group narrow=true
+container 2
+container 0
+pressable Some(Plain) selected=false dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), None) drag=Some("folder") drop=["session", "folder"]
+entry Some("Rename…") None false checked=false acts=true
+entry Some("Move Up") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("New Folder…") None false checked=false acts=true
+entry Some("Delete Folder") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "One"
+container 0
+text Some(Tertiary) None trunc=false file="" lang="" "2"
+# 36 space narrow=false
+container 0
+# 36 space narrow=true
+container 0
+# 37 session narrow=false
 pressable None selected=true dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry None Some("Move to Section") false checked=false acts=false
+entry None Some("Move to Folder") false checked=false acts=false
 entry Some("One") None false checked=true acts=true
-entry Some("Remove from Section") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("Two") None false checked=false acts=true
+entry Some("None") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry None None true checked=false acts=false
 entry Some("Copy Session Info") None false checked=false acts=true
 entry Some("Stop") None false checked=false acts=true
@@ -513,13 +598,14 @@ container 3
 icon  None
 text None None trunc=true file="" lang="" "Do {{ it }}"
 icon  None
-# 34 session narrow=true
+# 37 session narrow=true
 pressable None selected=true dimmed=false level=0 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry None Some("Move to Section") false checked=false acts=false
+entry None Some("Move to Folder") false checked=false acts=false
 entry Some("One") None false checked=true acts=true
-entry Some("Remove from Section") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry Some("Two") None false checked=false acts=true
+entry Some("None") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry None None true checked=false acts=false
 entry Some("Copy Session Info") None false checked=false acts=true
 entry Some("Stop") None false checked=false acts=true
@@ -527,71 +613,44 @@ container 3
 icon  None
 text None None trunc=true file="" lang="" "Do {{ it }}"
 icon  None
-# 35 section_parent narrow=false
-pressable None selected=false dimmed=true level=0 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=None drop=[]
-container 3
-icon  None
-text Some(Tertiary) None trunc=true file="" lang="" "P"
-text Some(Tertiary) None trunc=true file="" lang="" "In One"
-# 35 section_parent narrow=true
-pressable None selected=false dimmed=true level=0 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=None drop=[]
-container 3
-icon  None
-text Some(Tertiary) None trunc=true file="" lang="" "P"
-text Some(Tertiary) None trunc=true file="" lang="" "In One"
-# 36 session narrow=false
-pressable None selected=false dimmed=true level=1 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
-entry Some("Rename…") None false checked=false acts=true
-entry None Some("Move to Section") false checked=false acts=false
-entry Some("One") None false checked=true acts=true
-entry Some("New Section…") None false checked=false acts=true
-entry None None true checked=false acts=false
-entry Some("Copy Session Info") None false checked=false acts=true
-container 4
-icon  None
-text None None trunc=true file="" lang="" "Do {{ it }}"
-text Some(Tertiary) None trunc=true file="" lang="" "Mac"
-icon  Some(Orange)
-# 36 session narrow=true
-pressable None selected=false dimmed=true level=1 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
-entry Some("Rename…") None false checked=false acts=true
-entry None Some("Move to Section") false checked=false acts=false
-entry Some("One") None false checked=true acts=true
-entry Some("New Section…") None false checked=false acts=true
-entry None None true checked=false acts=false
-entry Some("Copy Session Info") None false checked=false acts=true
-container 4
-icon  None
-text None None trunc=true file="" lang="" "Do {{ it }}"
-text Some(Tertiary) None trunc=true file="" lang="" "Mac"
-icon  Some(Orange)
-# 37 section_parent narrow=false
-pressable None selected=false dimmed=true level=1 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=None drop=[]
-container 3
-icon  None
-text Some(Tertiary) None trunc=true file="" lang="" "P"
-text Some(Tertiary) None trunc=true file="" lang="" "In One"
-# 37 section_parent narrow=true
-pressable None selected=false dimmed=true level=1 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=None drop=[]
-container 3
-icon  None
-text Some(Tertiary) None trunc=true file="" lang="" "P"
-text Some(Tertiary) None trunc=true file="" lang="" "In One"
 # 38 session narrow=false
-pressable None selected=false dimmed=false level=2 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
+pressable None selected=false dimmed=true level=1 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry None Some("Move to Folder") false checked=false acts=false
+entry Some("One") None false checked=false acts=true
+entry Some("Two") None false checked=false acts=true
+entry Some("None") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry None None true checked=false acts=false
 entry Some("Copy Session Info") None false checked=false acts=true
-entry Some("Stop") None false checked=false acts=true
-container 3
+container 4
 icon  None
 text None None trunc=true file="" lang="" "Do {{ it }}"
-icon  Some(Red)
+text Some(Tertiary) None trunc=true file="" lang="" "Mac"
+icon  Some(Orange)
 # 38 session narrow=true
+pressable None selected=false dimmed=true level=1 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry None Some("Move to Folder") false checked=false acts=false
+entry Some("One") None false checked=false acts=true
+entry Some("Two") None false checked=false acts=true
+entry Some("None") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("Copy Session Info") None false checked=false acts=true
+container 4
+icon  None
+text None None trunc=true file="" lang="" "Do {{ it }}"
+text Some(Tertiary) None trunc=true file="" lang="" "Mac"
+icon  Some(Orange)
+# 39 session narrow=false
 pressable None selected=false dimmed=false level=2 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
 entry Some("Rename…") None false checked=false acts=true
-entry Some("New Section…") None false checked=false acts=true
+entry None Some("Move to Folder") false checked=false acts=false
+entry Some("One") None false checked=false acts=true
+entry Some("Two") None false checked=false acts=true
+entry Some("None") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
 entry None None true checked=false acts=false
 entry Some("Copy Session Info") None false checked=false acts=true
 entry Some("Stop") None false checked=false acts=true
@@ -599,18 +658,21 @@ container 3
 icon  None
 text None None trunc=true file="" lang="" "Do {{ it }}"
 icon  Some(Red)
-# 39 section_parent narrow=false
-pressable None selected=false dimmed=true level=2 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=None drop=[]
+# 39 session narrow=true
+pressable None selected=false dimmed=false level=2 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=Some("session") drop=["session"]
+entry Some("Rename…") None false checked=false acts=true
+entry None Some("Move to Folder") false checked=false acts=false
+entry Some("One") None false checked=false acts=true
+entry Some("Two") None false checked=false acts=true
+entry Some("None") None false checked=false acts=true
+entry Some("New Folder…") None false checked=false acts=true
+entry None None true checked=false acts=false
+entry Some("Copy Session Info") None false checked=false acts=true
+entry Some("Stop") None false checked=false acts=true
 container 3
 icon  None
-text Some(Tertiary) None trunc=true file="" lang="" "P"
-text Some(Tertiary) None trunc=true file="" lang="" "In One"
-# 39 section_parent narrow=true
-pressable None selected=false dimmed=true level=2 (Some(Text(6.0)), Some(Text(4.0)), Some(Text(19.0))) drag=None drop=[]
-container 3
-icon  None
-text Some(Tertiary) None trunc=true file="" lang="" "P"
-text Some(Tertiary) None trunc=true file="" lang="" "In One"
+text None None trunc=true file="" lang="" "Do {{ it }}"
+icon  Some(Red)
 # 40 raw narrow=false
 container 2
 container 3

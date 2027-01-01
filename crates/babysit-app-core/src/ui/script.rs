@@ -24,11 +24,13 @@ use serde_json::{Map, Value};
 
 pub use self::jobs::{Reply, Request};
 pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
+pub use self::saved::SavedFiles;
 use super::action::{ActionProp, HANDLER};
 use super::data::Notice;
 use super::{COMPONENT, MenuEntry, Node, NodeKind, Picture, path, shortcut};
 use crate::engine::Op;
-use crate::sessions::{ListRules, RuleGroup, SessionRule};
+use crate::sessions::{ListGroup, ListRules, RuleGroup, SessionRule};
+use crate::transport::SessionRef;
 use saved::Saved;
 use std::cmp::Ordering;
 
@@ -645,6 +647,9 @@ pub struct Script {
     waiting: RefCell<HashMap<u64, (Thread, String)>>,
     /// What was said of each session (see [`Self::judge`]).
     judged: RefCell<Judging>,
+    /// The groups named, and what was read for them (see
+    /// [`Self::session_groups`]).
+    groups: RefCell<Option<Named>>,
     next_job: Cell<u64>,
     /// What the handler that runs asked for as it stopped.
     asked: Rc<RefCell<Option<Request>>>,
@@ -735,6 +740,9 @@ impl RowChanges {
         std::mem::replace(self, Self::Splices(Vec::new()))
     }
 }
+
+/// What was read for the groups `SessionGroups` named, and the groups.
+type Named = (Vec<Read>, Rc<Vec<ListGroup>>);
 
 /// What the plugins said of the sessions.
 #[derive(Default)]
@@ -916,13 +924,13 @@ impl Script {
         Self::load_with(plugins, previous, saved)
     }
 
-    /// [`Self::load`] with the values of `ui.saved` in the folder `dir`.
-    pub fn load_saved(
-        plugins: &[Plugin],
-        previous: Option<&Script>,
-        dir: &std::path::Path,
-    ) -> Self {
-        Self::load_with(plugins, previous, Rc::new(Saved::at(dir)))
+    /// [`Self::load`] with the values of `ui.saved` in `files`.
+    pub fn load_saved(plugins: &[Plugin], previous: Option<&Script>, files: SavedFiles) -> Self {
+        let this = Self::load_with(plugins, previous, Rc::new(Saved::at(files)));
+        // What loading changed (the built-in UI takes over what earlier
+        // versions kept).
+        this.save();
+        this
     }
 
     fn load_with(plugins: &[Plugin], previous: Option<&Script>, saved: Rc<Saved>) -> Self {
@@ -1412,6 +1420,45 @@ impl Script {
         let new = Rc::new(new);
         *rules = Some(new.clone());
         Some(new)
+    }
+
+    /// The groups of sessions that the component `SessionGroups` names;
+    /// asked again when something it read changed. The same `Rc` as before
+    /// when it says the same.
+    pub fn session_groups(&self, data: &Rc<Value>) -> Rc<Vec<ListGroup>> {
+        self.data.set(data);
+        let before = self.groups.borrow_mut().take();
+        if let Some((reads, groups)) = &before
+            && reads.iter().all(Read::unchanged)
+        {
+            let groups = groups.clone();
+            *self.groups.borrow_mut() = before;
+            return groups;
+        }
+        let name = "SessionGroups";
+        let ask = |level: Option<usize>| -> Result<Vec<ListGroup>, String> {
+            self.watch.allow(self.watch.budget.get());
+            let (_, plugin, value) = self
+                .draw
+                .call::<(usize, String, LuaValue)>((name, level, LuaValue::Nil, &self.ctx))
+                .map_err(|e| e.to_string())?;
+            plain(&value, 0)
+                .and_then(|v| session_groups(&v))
+                .inspect_err(|e| self.watch.failed(&plugin, name, e))
+        };
+        *self.recorder.key.borrow_mut() = Some(name.to_owned());
+        // A wrong value gives way to the built-in one, as an error does.
+        let said = ask(None).or_else(|_| ask(Some(0)));
+        *self.recorder.key.borrow_mut() = None;
+        let reads = std::mem::take(&mut *self.recorder.reads.borrow_mut());
+        let before = before.map(|(_, groups)| groups);
+        let groups = match (said, before) {
+            (Ok(new), Some(old)) if *old == new => old,
+            (Ok(new), _) => Rc::new(new),
+            (Err(_), old) => old.unwrap_or_default(),
+        };
+        *self.groups.borrow_mut() = Some((reads, groups.clone()));
+        groups
     }
 
     fn judge_one(&self, judge: &Function, source: &Rc<Source>, key: &str) -> (Verdict, Vec<Read>) {
@@ -1979,6 +2026,7 @@ impl Script {
             timers: RefCell::default(),
             waiting: RefCell::default(),
             judged: RefCell::default(),
+            groups: RefCell::default(),
             next_job: Cell::new(0),
             asked,
         })
@@ -2361,6 +2409,51 @@ impl Script {
     pub fn memory(&self) -> usize {
         self.lua.used_memory()
     }
+}
+
+/// A list; an empty table is also an empty object.
+fn list(v: &Value) -> Option<&[Value]> {
+    match v {
+        Value::Null => Some(&[]),
+        Value::Object(o) if o.is_empty() => Some(&[]),
+        Value::Array(all) => Some(all),
+        _ => None,
+    }
+}
+
+/// What `SessionGroups` returned.
+fn session_groups(v: &Value) -> Result<Vec<ListGroup>, String> {
+    let all = list(v).ok_or("it returns a list of groups")?;
+    let mut out: Vec<ListGroup> = Vec::with_capacity(all.len());
+    for (i, g) in all.iter().enumerate() {
+        let wrong = |what: &str| format!("group {}: {what}", i + 1);
+        let id = g["id"].as_str().filter(|id| !id.is_empty());
+        let id = id.ok_or_else(|| wrong("`id` is not a string"))?;
+        if out.iter().any(|o| o.id == id) {
+            return Err(wrong(&format!("there is one with the id `{id}` already")));
+        }
+        let flag = |k: &str| match &g[k] {
+            Value::Null => Ok(None),
+            Value::Bool(b) => Ok(Some(*b)),
+            _ => Err(wrong(&format!("`{k}` is not true or false"))),
+        };
+        let sessions = list(&g["sessions"]).ok_or_else(|| wrong("`sessions` is not a list"))?;
+        let sessions = sessions.iter().map(|s| {
+            s.as_str()
+                .and_then(|s| s.rsplit_once('/'))
+                .filter(|(host, id)| !host.is_empty() && !id.is_empty())
+                .map(|(host, id)| SessionRef::new(host, id))
+                .ok_or_else(|| wrong(&format!("{s} is not a session's key, \"host/id\"")))
+        });
+        out.push(ListGroup {
+            id: id.to_owned(),
+            title: g["title"].as_str().unwrap_or(id).to_owned(),
+            collapsed: flag("collapsed")?,
+            sessions: sessions.collect::<Result<_, _>>()?,
+            nested: flag("nested")?.unwrap_or_default(),
+        });
+    }
+    Ok(out)
 }
 
 /// Changes a state, which only handlers may.

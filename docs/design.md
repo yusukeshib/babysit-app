@@ -162,7 +162,19 @@ Forward (see iOS below).
   their host as grouped by type. The choice and
   which type sections are closed are remembered across restarts (Reset
   Filter keeps them), and ⌘↑ / ⌘↓ go through the rows in the order shown
-  for each choice. A row is one
+  for each choice. Above all of them are the user's folders, however the
+  list is grouped. New Folder (the folder button in the title bar, or a menu)
+  asks for a name; a session comes in by dragging it onto the folder, its
+  text or a row in it, or with Move to Folder in its menu (the way on a touch
+  screen, where nothing is dragged), and leaves with None or by dragging it
+  onto another heading. A session is in one folder at most, and those it
+  started come with it, nested under it, unless they are in a folder
+  themselves. A folder shows its sessions whatever the filter shows. Its
+  heading opens and closes it, and its menu has Rename…, Move Up, Move Down,
+  New Folder… and Delete Folder, which leaves its sessions where the grouping
+  puts them; dragging a folder onto another gives it that one's place. An
+  empty one says how to fill it, and one whose sessions babysit does not list
+  now (a host that is offline) says how many they are. A row is one
   line: the kind icon (a robot for an agent, two linked nodes for a
   subagent, a terminal for a process), the session title (babysit
   `title`, e.g. a description its starter gave or the first prompt), else its

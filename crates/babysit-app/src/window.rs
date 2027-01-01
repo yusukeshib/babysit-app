@@ -246,6 +246,8 @@ pub struct WindowView {
     panes: Rc<HashMap<String, Entity<WindowView>>>,
     /// What the plugins last said of the sessions of the list.
     list_rules: Option<Rc<babysit_app_core::sessions::ListRules>>,
+    /// The groups of sessions they last named.
+    session_groups: Rc<Vec<babysit_app_core::sessions::ListGroup>>,
     /// How `$.all_sessions` changed since the plugins last judged it.
     row_changes: script::RowChanges,
     /// The optional fields of `$` the engine was told this window reads.
@@ -378,6 +380,7 @@ impl WindowView {
             _events: None,
             script_timers: None,
             list_rules: None,
+            session_groups: Rc::default(),
             row_changes: script::RowChanges::Any,
             uses: uses_of(&script::current()),
             pane,
@@ -804,10 +807,13 @@ impl WindowView {
     /// Tells the engine what the plugins say of the sessions of the list,
     /// and whether they need every session, when that changed.
     fn judge_sessions(&mut self) {
+        let script = script::current();
+        if self.pane.is_none() {
+            self.send_groups(&script);
+        }
         let Some(engine) = self.engine.as_ref().filter(|_| self.pane.is_none()) else {
             return;
         };
-        let script = script::current();
         let uses = DataUses {
             ended_sessions: script.needs_ended_sessions(&self.data),
             ..uses_of(&script)
@@ -830,6 +836,20 @@ impl WindowView {
             let rules = rules.map(|r| (*r).clone());
             drop(engine.action(babysit_app_core::engine::Action::SetListRules { rules }));
         }
+    }
+
+    /// Tells the engine which groups of sessions the plugins name, when that
+    /// changed.
+    fn send_groups(&mut self, script: &script::Script) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        let groups = script.session_groups(&self.data);
+        if !Rc::ptr_eq(&groups, &self.session_groups) && groups != self.session_groups {
+            let groups = (*groups).clone();
+            drop(engine.action(babysit_app_core::engine::Action::SetSessionGroups { groups }));
+        }
+        self.session_groups = groups;
     }
 
     /// Draws `App` with the data and the text fields as they are; when it

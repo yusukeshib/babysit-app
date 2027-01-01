@@ -1872,117 +1872,296 @@ fn rename_host_sheet(cx: &mut TestAppContext) {
     assert_eq!(host_row(&data(cx, &view))["custom_label"], Value::Null);
 }
 
-/// The built-in UI's Section sheet makes a section; a session row
-/// dragged onto a section heading moves into it, and a section heading
-/// dragged onto another takes its place.
+/// The rows of the session list.
+fn list_rows(v: &WindowView) -> Vec<Value> {
+    v.data()["sessions"].as_array().cloned().unwrap_or_default()
+}
+
+/// The middle of what is drawn with `id`, once it is laid out.
+fn center_of(
+    cx: &mut VisualTestContext,
+    view: &Entity<WindowView>,
+    id: &str,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    for _ in 0..3 {
+        redraw(cx, view);
+    }
+    let found = cx.update(|window, _| {
+        gpui_kit::base::test_support::find(window, &[], &id.to_owned().into())
+            .map(|e| e.bounds().center())
+    });
+    found.unwrap_or_else(|| {
+        let problems = babysit_app_core::ui::script::current().problems();
+        panic!("{id} is not drawn: {problems:?}")
+    })
+}
+
+fn click_on(cx: &mut VisualTestContext, view: &Entity<WindowView>, id: &str) {
+    let at = center_of(cx, view, id);
+    cx.simulate_click(at, Modifiers::default());
+    redraw(cx, view);
+    answered(cx, view);
+}
+
+/// Drags what is drawn with the id `from` onto `to`.
+fn drag_onto(cx: &mut VisualTestContext, view: &Entity<WindowView>, from: &str, to: &str) {
+    use gpui_kit::{MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+    let (a, b) = (center_of(cx, view, from), center_of(cx, view, to));
+    cx.simulate_event(MouseDownEvent {
+        button: gpui_kit::MouseButton::Left,
+        position: a,
+        click_count: 1,
+        ..Default::default()
+    });
+    for p in [a + point(px(0.), px(10.)), b] {
+        cx.simulate_event(MouseMoveEvent {
+            position: p,
+            pressed_button: Some(gpui_kit::MouseButton::Left),
+            ..Default::default()
+        });
+    }
+    cx.simulate_event(MouseUpEvent {
+        button: gpui_kit::MouseButton::Left,
+        position: b,
+        click_count: 1,
+        ..Default::default()
+    });
+    redraw(cx, view);
+    answered(cx, view);
+}
+
+/// Runs the entry `label` of the context menu of what is drawn with `on`.
+fn choose(cx: &mut VisualTestContext, view: &Entity<WindowView>, on: &str, label: &str) {
+    let at = center_of(cx, view, on);
+    cx.simulate_event(gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Right,
+        position: at,
+        click_count: 1,
+        ..Default::default()
+    });
+    redraw(cx, view);
+    let (entry, item) = view.read_with(cx, |v, _| {
+        let m = v.context_menu.as_ref().expect("a menu");
+        let of = |e: &&babysit_app_core::ui::MenuEntry| e.label.as_deref() == Some(label);
+        let entry = m.entries.iter().find(of);
+        let entry = entry.unwrap_or_else(|| panic!("{label} in {:?}", m.entries));
+        (entry.clone(), m.item.clone())
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.close_context_menu(cx);
+            v.run_action(&entry.action.unwrap(), None, item.as_deref(), window, cx)
+        })
+    });
+    redraw(cx, view);
+    answered(cx, view);
+}
+
+/// A new folder `name`, by the sidebar's button and the sheet.
+fn new_folder(cx: &mut VisualTestContext, view: &Entity<WindowView>, name: &str) {
+    click_on(cx, view, "sidebar-titlebar-folder");
+    center_of(cx, view, "folder-save");
+    set_input(cx, view, "folder-name", name);
+    click_on(cx, view, "folder-save");
+    settle(cx, view, "the folder", |v, _| {
+        list_rows(v).iter().any(|r| r["label"] == name.trim())
+    });
+}
+
+/// The row id of the folder `name`.
+fn folder_row(cx: &mut VisualTestContext, view: &Entity<WindowView>, name: &str) -> String {
+    view.read_with(cx, |v, _| {
+        let all = list_rows(v);
+        let r = all.iter().find(|r| r["label"] == name).expect("the folder");
+        format!("sessions-{}-folder-row", r["key"].as_str().unwrap())
+    })
+}
+
+fn labels(v: &WindowView) -> Vec<String> {
+    let all = list_rows(v);
+    let groups = all.iter().filter(|r| r["kind"] == "group");
+    groups
+        .map(|r| format!("{} {}", r["label"].as_str().unwrap(), r["count"]))
+        .collect()
+}
+
+/// Folders are made, renamed, moved, closed and deleted in the sidebar, and
+/// take sessions by drag and by menu.
 #[gpui_kit::test]
-fn sections_are_made_in_the_sheet_and_take_drops(cx: &mut TestAppContext) {
-    use gpui_kit::base::test_support::find;
-    use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+fn folders_hold_sessions(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
-    let rows = |d: &Value| d["sessions"].as_array().cloned().unwrap_or_default();
-    let key_of = |d: &Value, f: &dyn Fn(&Value) -> bool| {
-        rows(d).into_iter().find(|r| f(r)).unwrap()["key"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    settle(cx, &view, "the rows", |v, _| {
-        rows(v.data()).iter().any(|r| r["id"] == "s1")
+    let view = &view;
+    cx.update(|_, cx| super::bind_keys(cx));
+    settle(cx, view, "the rows", |v, _| {
+        list_rows(v).iter().any(|r| r["id"] == "s1")
     });
-    for name in ["Work", "Later"] {
-        action(cx, &view, json!("begin_new_section"), None);
-        assert_eq!(data(cx, &view)["app"]["sheets"]["section"]["new"], true);
-        set_input(cx, &view, "new-section-name", name);
-        action(
-            cx,
-            &view,
-            json!({"name": "create_section", "value": name}),
-            None,
-        );
-        assert_eq!(data(cx, &view)["app"]["sheets"]["section"], Value::Null);
-    }
-    let d = data(cx, &view);
-    assert_eq!(rows(&d)[0]["label"], "Work");
-    assert_eq!(rows(&d)[1]["label"], "Later");
-
-    // Drags `from`'s pressable onto `to`'s.
-    let drag = |cx: &mut VisualTestContext, from: &str, to: &str| {
-        redraw(cx, &view);
-        let center = |cx: &mut VisualTestContext, id: &str| {
-            cx.update(|window, _| {
-                find(window, &[], &id.to_owned().into())
-                    .unwrap_or_else(|| panic!("{id} is drawn"))
-                    .bounds()
-                    .center()
-            })
-        };
-        let (a, b) = (center(cx, from), center(cx, to));
-        cx.simulate_event(MouseDownEvent {
-            button: MouseButton::Left,
-            position: a,
-            click_count: 1,
-            ..Default::default()
-        });
-        for p in [a + point(px(0.), px(10.)), b] {
-            cx.simulate_event(MouseMoveEvent {
-                position: p,
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            });
-        }
-        cx.simulate_event(MouseUpEvent {
-            button: MouseButton::Left,
-            position: b,
-            click_count: 1,
-            ..Default::default()
-        });
-        answered(cx, &view);
-    };
-
-    // A session row onto the Later heading.
-    let d = data(cx, &view);
-    let s1 = key_of(&d, &|r| r["id"] == "s1");
-    drag(
-        cx,
-        &format!("sessions-{s1}-session-row"),
-        "sessions-section:s2-section-row",
+    new_folder(cx, view, "Work");
+    new_folder(cx, view, " Later ");
+    let shown = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    assert!(!shown.contains("folder-sheet"), "the sheet is closed");
+    settle(cx, view, "two empty folders", |v, _| {
+        labels(v) == ["Work 0", "Later 0"]
+    });
+    let (work, later) = (folder_row(cx, view, "Work"), folder_row(cx, view, "Later"));
+    let (s1, s2) = (
+        "sessions-local/s1-session-row",
+        "sessions-local/s2-session-row",
     );
-    settle(cx, &view, "s1 in Later", |v, _| {
-        rows(v.data())
-            .iter()
-            .any(|r| r["id"] == "s1" && r["section"] == "s2")
+
+    // Onto the heading, and onto the text of an empty one.
+    drag_onto(cx, view, s1, &later);
+    settle(cx, view, "s1 in Later", |v, _| {
+        labels(v) == ["Work 0", "Later 1"]
     });
     // A drag is not a click: the row was not opened.
-    assert_ne!(data(cx, &view)["session"]["id"], "s1");
-
-    // The Later heading onto the Work one: it moves up.
-    drag(
-        cx,
-        "sessions-section:s2-section-row",
-        "sessions-section:s1-section-row",
-    );
-    settle(cx, &view, "Later first", |v, _| {
-        rows(v.data())[0]["section"] == "s2"
+    assert_ne!(data(cx, view)["session"]["id"], "s1");
+    drag_onto(cx, view, s2, &work.replace("-row", "-empty"));
+    settle(cx, view, "s2 in Work", |v, _| {
+        labels(v) == ["Work 1", "Later 1"]
     });
-    // Nor was the dragged section closed.
-    assert_eq!(rows(&data(cx, &view))[0]["collapsed"], false);
 
-    // A session row onto a host heading: out of its section.
-    let d = data(cx, &view);
-    let s1 = key_of(&d, &|r| r["id"] == "s1");
-    let host = key_of(&d, &|r| r["kind"] == "host");
-    drag(
-        cx,
-        &format!("sessions-{s1}-session-row"),
-        &format!("sessions-{host}-host-row"),
-    );
-    settle(cx, &view, "s1 out of Later", |v, _| {
-        rows(v.data())
-            .iter()
-            .any(|r| r["id"] == "s1" && r["section"].is_null())
+    // A folder onto another takes its place, and is not closed by that.
+    drag_onto(cx, view, &later, &work);
+    settle(cx, view, "Later first", |v, _| {
+        labels(v) == ["Later 1", "Work 1"]
     });
+    assert_eq!(
+        view.read_with(cx, |v, _| list_rows(v)[0]["collapsed"].clone()),
+        false
+    );
+    choose(cx, view, &later, "Move Down");
+    settle(cx, view, "Work first", |v, _| {
+        labels(v) == ["Work 1", "Later 1"]
+    });
+    choose(cx, view, &later, "Move Up");
+    settle(cx, view, "Later first", |v, _| {
+        labels(v) == ["Later 1", "Work 1"]
+    });
+
+    // The keyboard goes as the list does.
+    action(
+        cx,
+        view,
+        json!({"name": "select_session", "value": "first"}),
+        None,
+    );
+    cx.simulate_keystrokes("cmd-down");
+    answered(cx, view);
+
+    // A click closes it and opens it again.
+    for closed in [true, false] {
+        click_on(cx, view, &later);
+        settle(cx, view, "closed or open", |v, _| {
+            let r = list_rows(v);
+            r[0]["collapsed"] == closed && r.iter().any(|r| r["id"] == "s1") != closed
+        });
+    }
+
+    // A session of a folder onto a host heading: out of it.
+    let host = view.read_with(cx, |v, _| {
+        let all = list_rows(v);
+        let r = all.iter().find(|r| r["kind"] == "host").unwrap();
+        format!("sessions-{}-host-row", r["key"].as_str().unwrap())
+    });
+    drag_onto(cx, view, s1, &host);
+    settle(cx, view, "s1 out", |v, _| {
+        labels(v) == ["Later 0", "Work 1"]
+    });
+    // By the menu.
+    choose(cx, view, s1, "Work");
+    settle(cx, view, "s1 in Work", |v, _| {
+        labels(v) == ["Later 0", "Work 2"]
+    });
+    choose(cx, view, s1, "None");
+    settle(cx, view, "s1 out", |v, _| {
+        labels(v) == ["Later 0", "Work 1"]
+    });
+    choose(cx, view, s1, "New Folder…");
+    center_of(cx, view, "folder-save");
+    set_input(cx, view, "folder-name", "Third");
+    click_on(cx, view, "folder-save");
+    settle(cx, view, "s1 in the new one", |v, _| {
+        labels(v) == ["Later 0", "Work 1", "Third 1"]
+    });
+
+    choose(cx, view, &work, "Rename…");
+    center_of(cx, view, "folder-save");
+    assert_eq!(input_text(cx, view, "folder-name"), "Work");
+    set_input(cx, view, "folder-name", "Renamed");
+    click_on(cx, view, "folder-save");
+    settle(cx, view, "renamed", |v, _| {
+        labels(v) == ["Later 0", "Renamed 1", "Third 1"]
+    });
+    // Esc changes nothing.
+    choose(cx, view, &work, "Rename…");
+    center_of(cx, view, "folder-save");
+    cx.simulate_keystrokes("escape");
+    redraw(cx, view);
+    let shown = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    assert!(!shown.contains("folder-sheet"), "Esc");
+    choose(cx, view, &work, "Delete Folder");
+    settle(cx, view, "deleted", |v, _| {
+        labels(v) == ["Later 0", "Third 1"] && list_rows(v).iter().any(|r| r["id"] == "s2")
+    });
+    assert_eq!(babysit_app_core::ui::script::current().problems(), []);
+}
+
+/// The sessions a member started come with it, under it, also closed and
+/// whatever the filter shows.
+#[gpui_kit::test]
+fn a_folder_holds_what_its_sessions_started(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    for r in fake.rows.lock().unwrap().iter_mut() {
+        if r.id == "s2" {
+            let mut raw = r.raw.clone();
+            raw["parent"] = "s1".into();
+            raw["host"] = "local".into();
+            *r = SessionInfo::from_value(raw).unwrap();
+        }
+    }
+    let (view, cx) = open_window(cx, &fake, None);
+    let view = &view;
+    settle(cx, view, "the rows", |v, _| {
+        list_rows(v).iter().any(|r| r["id"] == "s1")
+    });
+    new_folder(cx, view, "Work");
+    let work = folder_row(cx, view, "Work");
+    drag_onto(cx, view, "sessions-local/s1-session-row", &work);
+    for group_by in ["host", "kind", "parent"] {
+        action(
+            cx,
+            view,
+            json!({"name": "set_group_by", "value": group_by}),
+            None,
+        );
+        settle(cx, view, group_by, |v, _| {
+            let r = list_rows(v);
+            labels(v)[0] == "Work 2"
+                && (&r[1]["id"], &r[1]["depth"]) == (&json!("s1"), &json!(0))
+                && (&r[2]["id"], &r[2]["depth"]) == (&json!("s2"), &json!(1))
+        });
+    }
+    // It is there with its parent: there is no folder to leave.
+    let at = center_of(cx, view, "sessions-local/s2-session-row");
+    cx.simulate_event(gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Right,
+        position: at,
+        click_count: 1,
+        ..Default::default()
+    });
+    redraw(cx, view);
+    view.read_with(cx, |v, _| {
+        let entries = &v.context_menu.as_ref().expect("a menu").entries;
+        assert!(entries.iter().all(|e| e.label.as_deref() != Some("None")));
+    });
+    view.update(cx, |v, cx| v.close_context_menu(cx));
+    click_on(cx, view, &work);
+    settle(cx, view, "closed", |v, _| {
+        let r = list_rows(v);
+        r[0]["collapsed"] == true && !r.iter().any(|r| r["id"] == "s1" || r["id"] == "s2")
+    });
+    assert_eq!(babysit_app_core::ui::script::current().problems(), []);
 }
 
 /// ⌘. is the Stop Run button's `shortcut` in the built-in UI: it

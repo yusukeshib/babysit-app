@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use babysit_app_core::agent::AgentId;
 use babysit_app_core::framing::Framer;
 use babysit_app_core::transcript::Transcript;
+use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::Notice;
 use babysit_app_core::ui::path::Scope;
-use babysit_app_core::ui::script::{Acts, Plugin, RowChanges, Script, read_plugins};
+use babysit_app_core::ui::script::{Acts, Plugin, RowChanges, SavedFiles, Script, read_plugins};
 use babysit_app_core::ui::{
     self, ActionProp, ActionSpec, Bound, DataUses, MenuEntry, Node, NodeKind, Symbol, Tint,
 };
@@ -153,10 +154,8 @@ const ROWS: &[(&str, &str)] = &[
     ("log_earlier", "LogEarlierRow"),
     ("host", "HostRow"),
     ("group", "GroupRow"),
-    ("section", "SectionRow"),
     ("space", "SpaceRow"),
     ("session", "SessionRow"),
-    ("section_parent", "SectionParentRow"),
 ];
 
 /// Items no recorded session has.
@@ -200,32 +199,38 @@ fn made_items() -> Vec<Rc<Value>> {
     }
     all.push(json!({"kind": "group", "group": "agent", "label": "Agents", "count": 2, "collapsed": false}));
     for (count, collapsed) in [(0, false), (0, true), (2, false)] {
-        all.push(
-            json!({"kind": "section", "section": "s1", "label": "One", "count": count,
-            "collapsed": collapsed, "empty": count == 0, "prev": if collapsed { "s0" } else { "" },
-            "next": "s2"}),
-        );
+        for id in ["s1", "s2"] {
+            let group = format!("folder:{id}");
+            all.push(
+                json!({"kind": "group", "group": group, "label": "One", "count": count,
+                "collapsed": collapsed, "empty": count == 0}),
+            );
+        }
     }
     all.push(json!({"kind": "space"}));
     for (i, on) in ["agent", "subagent", "process"].into_iter().enumerate() {
         let session = json!({"kind": "session", "key": "local/s", "host": "local", "id": "s",
             "label": "Do {{ it }}", "depth": i, "selected": i == 0, "running": i != 1,
             "mixed_hosts": i == 1, "host_label": "Mac", "busy": i == 0, "needs_attention": i == 1,
-            "failed": i == 2, "can_stop": i != 1, "info": "i", "section": if i == 0 { "s1" } else { "" },
-            "section_choices": if i == 2 { json!([]) } else { json!([{"section": "s1", "label": "One",
-                "current": true, "host": "local", "id": "s"}]) }, on: true});
+            "failed": i == 2, "can_stop": i != 1, "info": "i", "group": if i == 0 { json!("folder:s1") } else { json!(null) }, on: true});
         all.push(session);
-        all.push(
-            json!({"kind": "section_parent", "label": "P", "depth": i, "section": "s1",
-            "section_label": "One", on: true}),
-        );
     }
     all.into_iter().map(Rc::new).collect()
 }
 
 #[test]
 fn the_rows_show_what_they_showed() {
-    let script = Script::builtin();
+    let sections = json!([{"id": "s1", "name": "One", "sessions": [{"host": "local", "id": "s"}]},
+        {"id": "s2", "name": "Two", "sessions": []}]);
+    let script = Script::load_saved(
+        &[],
+        None,
+        SavedFiles {
+            earlier: json!({"state": {"sections": sections}}),
+            read_only: true,
+            ..SavedFiles::default()
+        },
+    );
     let mut got = String::new();
     let mut all = made_items();
     all.extend(fixtures().iter().flat_map(|f| items(f)));
@@ -886,6 +891,255 @@ fn watches_events_and_timers_run() {
     assert_eq!(s.problems(), []);
 }
 
+/// The files of `ui.saved` all in `dir`.
+fn files(dir: &Path) -> SavedFiles {
+    SavedFiles {
+        dir: dir.into(),
+        builtin_dir: dir.into(),
+        ..SavedFiles::default()
+    }
+}
+
+/// An empty folder of the test `name`.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("babysit-app-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The folders as the list gets them: `title: sessions`, `-` closed.
+fn folders(s: &Script) -> Vec<String> {
+    let groups = s.session_groups(&Rc::new(json!({})));
+    let line = |g: &babysit_app_core::sessions::ListGroup| {
+        assert!(g.nested && g.id.starts_with("folder:"));
+        let of = g.sessions.iter().map(|s| format!(" {}/{}", s.host, s.id));
+        let closed = if g.collapsed == Some(true) { "-" } else { "" };
+        format!("{closed}{}:{}", g.title, of.collect::<String>())
+    };
+    groups.iter().map(line).collect()
+}
+
+/// What earlier versions kept: the app's sections, and the folders of the
+/// plugin `folders.luau`.
+fn earlier() -> Value {
+    json!({
+        "state": {
+            "sections": [
+                {"id": "s1", "name": "Work", "sessions": [
+                    {"host": "local", "id": "a"}, {"host": "ts://gone", "id": "off"}]},
+                {"id": "s2", "name": "Closed", "collapsed": true},
+            ],
+            "collapsed_groups": ["agents", "folder:f2"],
+        },
+        "folders": [
+            {"id": "f1", "name": "Mine", "sessions": ["local/b", "ts://gone/x"]},
+            {"id": "f2", "name": "Both", "sessions": ["local/a", "local/c"]},
+            // The plugin's other file: the same folder with one more.
+            {"id": "f1", "name": "Mine", "sessions": ["local/b", "local/d"]},
+        ],
+    })
+}
+
+const TAKEN_OVER: [&str; 4] = [
+    "Work: local/a ts://gone/off",
+    "-Closed:",
+    "Mine: local/b ts://gone/x local/d",
+    "-Both: local/c",
+];
+
+#[test]
+fn earlier_sections_and_folders_are_taken_over_once() {
+    let dir = scratch("take-over");
+    let start = |earlier: Value| {
+        let files = SavedFiles {
+            earlier,
+            ..files(&dir)
+        };
+        let s = Script::load_saved(&[], None, files);
+        assert_eq!(s.problems(), []);
+        s
+    };
+    let file = dir.join("babysit-default.json");
+    assert_eq!(folders(&start(earlier())), TAKEN_OVER);
+    let first = std::fs::read(&file).unwrap();
+    // Again, also when the app ended before the file was in place.
+    assert_eq!(folders(&start(earlier())), TAKEN_OVER);
+    assert_eq!(std::fs::read(&file).unwrap(), first);
+    std::fs::rename(&file, dir.join("babysit-default.json.part")).unwrap();
+    assert_eq!(folders(&start(earlier())), TAKEN_OVER);
+    assert_eq!(std::fs::read(&file).unwrap(), first);
+
+    // What the user changed since stays; one made since with an earlier
+    // version comes too, with an id of its own.
+    let s = start(earlier());
+    let data = Rc::new(json!({"view": {}}));
+    let row = json!({"kind": "group", "group": "folder:s1", "label": "Work", "count": 0});
+    let drawn = s.draw("GroupRow", "k", &Rc::new(row), &data).unwrap();
+    let delete = entry(&drawn, "Delete Folder").expect("the entry");
+    let ActionProp::Handler(id) = delete else {
+        panic!("{delete:?}")
+    };
+    s.press(id, &data, Value::Null, &Value::Null);
+    s.save();
+    let mut later = earlier();
+    let new = json!({"id": "f1", "name": "New", "sessions": [{"host": "local", "id": "n"}]});
+    later["state"]["sections"].as_array_mut().unwrap().push(new);
+    let mut want = TAKEN_OVER[1..].to_vec();
+    want.push("New: local/n");
+    for _ in 0..2 {
+        assert_eq!(folders(&start(later.clone())), want);
+    }
+    // Without the old files too.
+    assert_eq!(folders(&start(Value::Null)), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The action of the menu entry `label` somewhere in `n`.
+fn entry(n: &Node, label: &str) -> Option<ActionProp> {
+    let own = match &n.kind {
+        NodeKind::Pressable(p) => p.context_menu.as_deref(),
+        _ => None,
+    };
+    let entries = own.unwrap_or_default().iter();
+    let found = entries
+        .filter(|e| e.label.as_deref() == Some(label))
+        .find_map(|e| e.action.clone());
+    found.or_else(|| n.children.iter().find_map(|c| entry(c, label)))
+}
+
+#[test]
+fn what_cannot_be_read_is_kept_and_reported() {
+    let dir = scratch("take-over-bad");
+    let start = |earlier: Value, problems: &[&str]| {
+        Script::load_saved(
+            &[],
+            None,
+            SavedFiles {
+                earlier,
+                problems: problems.iter().map(|p| (*p).to_owned()).collect(),
+                ..files(&dir)
+            },
+        )
+    };
+    let told = |s: &Script| {
+        s.tick(Instant::now(), &Rc::new(json!({})), &Value::Null);
+        let all: Vec<String> = s.problems().iter().map(ToString::to_string).collect();
+        all.join("\n")
+    };
+    // A source that could not be read is taken over once it can.
+    let mut without = earlier();
+    without["state"] = json!({"sections": null, "collapsed_groups": null});
+    let s = start(without, &["cannot read state.json: no"]);
+    assert!(told(&s).contains("cannot read state.json"));
+    assert_eq!(folders(&s).len(), 2);
+    let s = start(earlier(), &[]);
+    assert_eq!(told(&s), "");
+    let all = folders(&s);
+    assert_eq!(all.len(), 4);
+    assert!(all.contains(&"Work: ts://gone/off".to_owned()), "{all:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // What is no folder is told; the others come.
+    let s = start(
+        json!({"state": {"sections": [7, {"name": "x"}, {"id": "s1", "sessions": [
+            {"host": "local", "id": "a"}, {"host": 1}, "b"]}], "collapsed_groups": 3},
+            "folders": "no"}),
+        &[],
+    );
+    assert_eq!(folders(&s), ["s1: local/a"]);
+    let all = told(&s);
+    for what in [
+        "section 1 has no id",
+        "section 2 has no id",
+        "section s1 names sessions",
+        "no list",
+    ] {
+        assert!(all.contains(what), "{what}: {all}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // The folders' own file is no JSON: it is moved, and told.
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("babysit-default.json");
+    for (n, bad) in ["json.bad", "json.bad2"].into_iter().enumerate() {
+        std::fs::write(&file, format!("no {n}")).unwrap();
+        let s = start(earlier(), &[]);
+        assert!(told(&s).contains(bad));
+        assert_eq!(folders(&s), TAKEN_OVER);
+        let kept = std::fs::read_to_string(file.with_extension(bad)).unwrap();
+        assert_eq!(kept, format!("no {n}"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // It cannot be read (here a folder is in its place): nothing is written.
+    std::fs::create_dir_all(&file).unwrap();
+    let s = start(earlier(), &[]);
+    assert!(told(&s).contains("not saved"));
+    assert_eq!(folders(&s), TAKEN_OVER);
+    assert!(file.is_dir());
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Only looking (`ui render --live`) writes nothing.
+    let s = Script::load_saved(
+        &[],
+        None,
+        SavedFiles {
+            earlier: earlier(),
+            read_only: true,
+            ..files(&dir)
+        },
+    );
+    assert_eq!(folders(&s), TAKEN_OVER);
+    s.save();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn plugins_name_groups_of_sessions() {
+    let data = Rc::new(json!({"n": 1}));
+    let s = plugin(
+        r#"ui.replace("SessionGroups", function(_, ctx, original)
+          local all = original()
+          table.insert(all, 1, { id = "g", title = `G {ctx.data.n}`, sessions = { "ts://a/b" } })
+          return all
+        end)"#,
+    );
+    let all = s.session_groups(&data);
+    assert_eq!(
+        (all.len(), all[0].title.as_str(), all[0].collapsed),
+        (1, "G 1", None)
+    );
+    assert_eq!(all[0].sessions, [SessionRef::new("ts://a", "b")]);
+    assert!(!all[0].nested);
+    // Asked again only when what it read changed.
+    let runs = s.stats().runs;
+    assert!(Rc::ptr_eq(&all, &s.session_groups(&data)));
+    assert!(Rc::ptr_eq(
+        &all,
+        &s.session_groups(&Rc::new(json!({"n": 1, "m": 2})))
+    ));
+    assert_eq!(s.stats().runs, runs);
+    assert_eq!(s.session_groups(&Rc::new(json!({"n": 2})))[0].title, "G 2");
+    // It needs no session for that.
+    assert!(!s.needs_all_sessions());
+
+    // A wrong value is told, and the built-in one counts.
+    for (text, why) in [
+        ("return 7", "a list"),
+        ("return { { title = 'x' } }", "`id`"),
+        ("return { { id = 'a' }, { id = 'a' } }", "already"),
+        ("return { { id = 'a', sessions = { 'x' } } }", "key"),
+        ("error('boom')", "boom"),
+    ] {
+        let s = plugin(&format!(
+            r#"ui.replace("SessionGroups", function() {text} end)"#
+        ));
+        assert!(s.session_groups(&data).is_empty());
+        assert!(s.problems()[0].message.contains(why), "{:?}", s.problems());
+    }
+}
+
 #[test]
 fn saved_values_survive_a_restart() {
     let dir = std::env::temp_dir().join(format!("babysit-app-saved-{}", std::process::id()));
@@ -899,7 +1153,7 @@ fn saved_values_survive_a_restart() {
     "#;
     let data = Rc::new(json!({}));
     for want in ["count 1", "count 2"] {
-        let s = Script::load_saved(&[Plugin::new("t.luau", text)], None, &dir);
+        let s = Script::load_saved(&[Plugin::new("t.luau", text)], None, files(&dir));
         assert!(command(&s, "more", &data)[0].contains(want));
         s.save();
         assert_eq!(s.problems(), []);
@@ -1697,4 +1951,58 @@ fn an_image_is_opened_and_read() {
     s.open_image(&picture);
     assert!(shown().contains("image/png false"));
     assert_eq!(s.problems(), []);
+}
+
+/// What the list's rules cost when one session changes, with ten folders of
+/// ten sessions. `PLUGIN` is a plugin to measure with.
+#[test]
+#[ignore = "a measurement"]
+fn measure_rules() {
+    let own = std::env::var("PLUGIN").map(|p| std::fs::read_to_string(p).unwrap());
+    let plugins: Vec<Plugin> = own.iter().map(|t| Plugin::new("folders.luau", t)).collect();
+    let names = |f: usize| -> Vec<String> {
+        let of = f * 20..f * 20 + 10;
+        of.map(|i| format!("local/s{i}")).collect()
+    };
+    let all: Vec<Value> = (0..10)
+        .map(|f| json!({"id": format!("f{f}"), "name": f.to_string(), "sessions": names(f)}))
+        .collect();
+    for n in [216, 8390] {
+        let files = SavedFiles {
+            earlier: json!({"folders": all}),
+            read_only: true,
+            ..SavedFiles::default()
+        };
+        let s = Script::load_saved(&plugins, None, files);
+        let row = |i: usize, busy: bool| {
+            json!({"key": format!("local/s{i}"), "host": "local", "id": format!("s{i}"),
+                "label": format!("Session {i}"), "shown": true, "busy": busy,
+                "started_at": "2026-12-10T10:00:00Z",
+                "raw": {"parent": (!i.is_multiple_of(3)).then(|| format!("s{}", i - 1))}})
+        };
+        let needs_all = s.needs_all_sessions();
+        let mut data = json!({"sort_by": "recent"});
+        if needs_all {
+            data["all_sessions"] = (0..n).map(|i| row(i, false)).collect();
+        }
+        let mut times = Vec::new();
+        for turn in 0..40 {
+            if needs_all {
+                data["all_sessions"][7] = row(7, turn % 2 == 0);
+            }
+            let data = Rc::new(data.clone());
+            let start = Instant::now();
+            s.session_groups(&data);
+            s.judge(&data, RowChanges::Splices(vec![(7, 1, 1)]));
+            s.tick(Instant::now(), &data, &Value::Null);
+            times.push(start.elapsed());
+        }
+        let first = times.remove(0);
+        times.sort();
+        let problems = s.problems();
+        println!(
+            "{n} sessions: first {first:?}, then p50 {:?}, {problems:?}",
+            times[19]
+        );
+    }
 }

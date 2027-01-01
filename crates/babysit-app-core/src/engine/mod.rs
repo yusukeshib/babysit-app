@@ -526,9 +526,6 @@ impl Engine {
             Action::RenameSession { .. } | Action::RenameHost { .. } => {
                 self.ask_ui(UiAction::CancelRename)
             }
-            Action::CreateSection { .. } | Action::RenameSection { .. } => {
-                self.close_sheet(&["section"])
-            }
             _ => {}
         }
         let kind = action.kind();
@@ -546,14 +543,13 @@ impl Engine {
                 | Action::Flush
                 | Action::DismissNotice { .. }
                 | Action::SetListRules { .. }
+                | Action::SetSessionGroups { .. }
                 // The app's own state, which a Stop's confirmation does
                 // not depend on.
                 | Action::BeginNewSession { .. }
                 | Action::CancelNewSession
                 | Action::BeginRename { .. }
                 | Action::BeginRenameHost { .. }
-                | Action::BeginNewSection { .. }
-                | Action::BeginRenameSection { .. }
                 | Action::CancelRename
                 | Action::ShowSettings
                 | Action::HideSettings
@@ -705,6 +701,7 @@ impl Engine {
                 });
                 Ok(())
             }
+            Action::SetSessionGroups { groups } => self.set_session_groups(groups),
             Action::SetCollapsible {
                 host,
                 id,
@@ -716,20 +713,6 @@ impl Engine {
             }
             Action::AddHost { host } => return self.add_host(&host, reply),
             Action::RenameHost { host, label } => return self.rename_host(host, label, reply),
-            Action::CreateSection { label, host, id } => {
-                let session =
-                    id.map(|id| SessionRef::new(host.unwrap_or_else(|| "local".into()), id));
-                self.create_section(&label, session)
-            }
-            Action::RenameSection { section, label } => self.rename_section(&section, &label),
-            Action::DeleteSection { section } => self.delete_section(&section),
-            Action::MoveSection { section, to } => self.move_section(&section, &to),
-            Action::ToggleSection { section } => self.toggle_section(&section),
-            Action::MoveToSection { host, id, section } => {
-                // An empty section, as none: out of every section.
-                let section = section.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                self.move_to_section(SessionRef::new(host, id), section)
-            }
             Action::HideHost { host } => self.hide_host(host),
             Action::ShowHost { host } => {
                 self.show_host(&host);
@@ -788,26 +771,6 @@ impl Engine {
                 self.ask_ui(UiAction::begin_rename_host(host, label));
                 Ok(())
             }
-            Action::BeginNewSection { host, id } => {
-                let session =
-                    id.map(|id| SessionRef::new(host.unwrap_or_else(|| "local".into()), id));
-                self.open_sheet(app::Sheet::Section {
-                    section: None,
-                    session,
-                });
-                Ok(())
-            }
-            Action::BeginRenameSection { section } => {
-                if self.list.user_sections.iter().any(|u| u.id == section) {
-                    self.open_sheet(app::Sheet::Section {
-                        section: Some(section),
-                        session: None,
-                    });
-                    Ok(())
-                } else {
-                    self.fail(format!("begin_rename_section: no section `{section}`"))
-                }
-            }
             Action::ShowSettings => {
                 self.ask_ui(UiAction::ShowSettings);
                 Ok(())
@@ -817,7 +780,6 @@ impl Engine {
                 Ok(())
             }
             Action::CancelRename => {
-                self.close_sheet(&["section"]);
                 self.ask_ui(UiAction::CancelRename);
                 Ok(())
             }

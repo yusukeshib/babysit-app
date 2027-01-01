@@ -569,9 +569,9 @@ const RESIZE_HANDLE: f32 = 6.;
 /// The value of an edge drag: the node id of the container.
 struct ResizeDrag(String);
 
-/// The value of a list row's drag (a `pressable` with `drag`): its
-/// type name, its list item (`$.drag` where it is dropped) and the
-/// item's label, shown under the pointer.
+/// The value of the drag of a `pressable` with `drag`: its type name, its
+/// `drag_item` or list item (`$.drag` where it is dropped) and the item's
+/// label, shown under the pointer.
 pub struct ItemDrag {
     pub kind: String,
     pub item: Rc<Value>,
@@ -3041,14 +3041,15 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                     open(e.position, cx);
                 });
             }
-            // Dragging a list row onto another (with the mouse: on a
-            // touch screen a press scrolls the list, and the context menu
-            // offers the same).
-            if !env.touch
-                && let Some(item) = env.item.clone()
-            {
+            // Dragging it onto another (with the mouse: on a touch screen
+            // a press scrolls the list, and the context menu offers the
+            // same).
+            if !env.touch {
+                let item = env.item.clone();
                 if let Some(kind) = p.drag.as_ref().filter(|k| !k.trim().is_empty()) {
-                    let label: SharedString = item
+                    let own = p.drag_item.clone().map(Rc::new);
+                    let dragged = own.or_else(|| item.clone()).unwrap_or_default();
+                    let label: SharedString = dragged
                         .get("label")
                         .and_then(Value::as_str)
                         .unwrap_or_default()
@@ -3056,7 +3057,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         .into();
                     let drag = ItemDrag {
                         kind: kind.trim().to_owned(),
-                        item: item.clone(),
+                        item: dragged,
                         label,
                     };
                     d = d.on_drag(drag, |drag, _, _, cx| {
@@ -3095,7 +3096,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                                 v.run_action_with_drag(
                                     action,
                                     None,
-                                    Some(&item),
+                                    item.as_deref(),
                                     Some(&drag.item),
                                     window,
                                     cx,
@@ -3587,10 +3588,8 @@ pub(crate) fn row_component(item: &Value) -> Option<&'static str> {
         "log_earlier" => Some("LogEarlierRow"),
         "host" => Some("HostRow"),
         "group" => Some("GroupRow"),
-        "section" => Some("SectionRow"),
         "space" => Some("SpaceRow"),
         "session" => Some("SessionRow"),
-        "section_parent" => Some("SectionParentRow"),
         _ => None,
     }
 }

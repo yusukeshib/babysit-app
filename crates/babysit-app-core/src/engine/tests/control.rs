@@ -346,8 +346,6 @@ fn every_action_of_an_agent_has_its_words() {
         ("begin_new_session", json!({})),
         ("begin_rename", json!({})),
         ("begin_rename_host", json!({})),
-        ("begin_new_section", json!({})),
-        ("begin_rename_section", json!({"section": "Work"})),
         ("show_settings", json!({})),
         ("new_session", json!({})),
         ("stop_session", json!({})),
