@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use babysit_app_core::driver::NoticeLevel;
 use babysit_app_core::engine::EngineNotice;
-use babysit_app_core::ui::data::{ToastData, ToastLevel, ViewNotice};
+use babysit_app_core::ui::data::{Notice, ToastData, ToastLevel, ViewNotice};
 
 /// How many toasts show at once.
 pub(super) const MAX_TOASTS: usize = 3;
@@ -69,7 +69,11 @@ pub(super) fn engine_toast(n: &EngineNotice) -> ToastData {
         NoticeLevel::Warning => ToastLevel::Warning,
         NoticeLevel::Error => ToastLevel::Error,
     };
-    ToastData::new(format!("notice-{}", n.id), level, &n.text)
+    let about = match &n.about {
+        Some(about) => (**about).clone(),
+        None => Notice::message(level, &n.text),
+    };
+    ToastData::new(format!("notice-{}", n.id), about)
 }
 
 /// The time an info or success toast has left.
@@ -290,7 +294,7 @@ mod tests {
 
     use babysit_app_core::driver::NoticeLevel;
     use babysit_app_core::engine::EngineNotice;
-    use babysit_app_core::ui::data::{ToastData, ToastLevel, ViewNotice};
+    use babysit_app_core::ui::data::{Notice, NoticeKind, ToastData, ToastLevel, ViewNotice};
 
     use super::{MAX_TOASTS, Source, TOAST_TIME, Toasts};
 
@@ -299,7 +303,16 @@ mod tests {
             id,
             level,
             text: format!("notice {id}"),
+            about: None,
         }
+    }
+
+    fn toast(key: &str, level: ToastLevel, text: &str) -> ToastData {
+        ToastData::new(key, Notice::message(level, text))
+    }
+
+    fn progress(text: &str) -> ViewNotice {
+        Notice::message(ToastLevel::Progress, text).into()
     }
 
     fn keys(shown: &[ToastData]) -> Vec<&str> {
@@ -321,7 +334,7 @@ mod tests {
         assert_eq!(keys(&a.shown), ["notice-2", "notice-1", "window-1"]);
         assert!(a.dropped.is_empty());
         // A fourth: the oldest (the window's notice) is dropped.
-        let check = ToastData::new("update-check", ToastLevel::Progress, "Checking…");
+        let check = toast("update-check", ToastLevel::Progress, "Checking…");
         let a = t.arrange(&engine, vec![check.clone()], now);
         assert_eq!(a.shown.len(), MAX_TOASTS);
         assert_eq!(keys(&a.shown), ["update-check", "notice-2", "notice-1"]);
@@ -348,14 +361,14 @@ mod tests {
     fn a_new_stage_comes_on_top() {
         let mut t = Toasts::default();
         let now = Instant::now();
-        let checking = ToastData::new("update-check", ToastLevel::Progress, "Checking…");
+        let checking = toast("update-check", ToastLevel::Progress, "Checking…");
         t.arrange(&[], vec![checking], now);
         let engine = [notice(1, NoticeLevel::Error)];
-        let downloading = ToastData::new("update-check", ToastLevel::Progress, "Downloading…")
-            .with_bar(Some(0.5));
+        let downloading =
+            toast("update-check", ToastLevel::Progress, "Downloading…").with_bar(Some(0.5));
         let a = t.arrange(&engine, vec![downloading], now);
         assert_eq!(keys(&a.shown), ["notice-1", "update-check"], "same stage");
-        let done = ToastData::new("update-check", ToastLevel::Success, "up to date");
+        let done = toast("update-check", ToastLevel::Success, "up to date");
         let a = t.arrange(&engine, vec![done], now);
         assert_eq!(keys(&a.shown), ["update-check", "notice-1"]);
     }
@@ -367,7 +380,11 @@ mod tests {
         let mut t = Toasts::default();
         let start = Instant::now();
         let engine = [notice(1, NoticeLevel::Info), notice(2, NoticeLevel::Error)];
-        let ok = t.push(ViewNotice::success("Downloaded a.png"));
+        let ok = t.push(ViewNotice::file(
+            NoticeKind::Downloaded,
+            ToastLevel::Success,
+            "a.png",
+        ));
         t.arrange(&engine, Vec::new(), start);
         assert_eq!(t.next_expiry(start), Some(start + TOAST_TIME));
         let half = start + TOAST_TIME / 2;
@@ -395,7 +412,7 @@ mod tests {
     fn a_toast_with_an_action_stays() {
         let mut t = Toasts::default();
         let now = Instant::now();
-        let ready = ToastData::new("update", ToastLevel::Success, "ready").with_restart();
+        let ready = toast("update", ToastLevel::Success, "ready").with_restart();
         t.arrange(&[], vec![ready], now);
         assert_eq!(t.next_expiry(now), None);
     }
@@ -406,14 +423,14 @@ mod tests {
     fn progress_keeps_its_toast() {
         let mut t = Toasts::default();
         let now = Instant::now();
-        let id = t.push(ViewNotice::progress("a"));
+        let id = t.push(progress("a"));
         t.push(ViewNotice::error("b"));
-        assert!(t.update(id, ViewNotice::progress("a 50%")));
+        assert!(t.update(id, progress("a 50%")));
         let shown = t.arrange(&[], Vec::new(), now).shown;
         assert_eq!(keys(&shown), ["window-2", "window-1"]);
         assert_eq!(shown[1].title, "a 50%");
         assert!(t.remove_local(id));
-        assert!(!t.update(id, ViewNotice::progress("a 60%")));
+        assert!(!t.update(id, progress("a 60%")));
         assert_eq!(keys(&t.arrange(&[], Vec::new(), now).shown), ["window-2"]);
     }
 

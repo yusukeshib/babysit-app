@@ -175,22 +175,91 @@ return function(host)
   end
 
   -- The commands: what later plugins say of one goes over what earlier
-  -- ones said.
+  -- ones said. `before`: as it was without the last one.
   function registry.commands()
     local out = {}
     for _, id in command_order do
-      local all = { id = id }
+      local all = nil
       for _, entry in commands[id] or {} do
+        local before = all
+        all = if before then table.clone(before) else {}
         for k, v in entry.spec do
           all[k] = v
         end
         all.plugin = entry.plugin
+        all.before = before
       end
-      if all.run then
+      if all and all.run then
         table.insert(out, all)
       end
     end
     return out
+  end
+
+  -- What a command is called: whether anything says it, and the title; nil
+  -- when it is not in its menu now. `ctx` is nil before there is data.
+  function registry.title(id: string, ctx)
+    local list = commands[id] or {}
+    for i = #list, 1, -1 do
+      local entry = list[i]
+      local title = entry.spec.title
+      local why = nil
+      if type(title) == "function" then
+        if not ctx then
+          return true, nil
+        end
+        local ok, said = pcall(title, ctx)
+        if not ok then
+          why = tostring(said)
+        elseif said ~= nil and type(said) ~= "string" then
+          why = `it must return a string or nil, not {type(said)}`
+        else
+          return true, said
+        end
+      elseif type(title) == "string" then
+        return true, title
+      elseif title ~= nil then
+        why = `it must be a string or a function, not {type(title)}`
+      end
+      if why then
+        host.failed(entry.plugin, `command {id}: title`, why)
+      end
+    end
+    return false, nil
+  end
+
+  -- The menus that the commands of `plugin` are in, in order.
+  function registry.menus(plugin: string)
+    local out = {}
+    for _, id in command_order do
+      for _, entry in commands[id] or {} do
+        local menu = entry.spec.menu
+        if entry.plugin == plugin and menu and not table.find(out, menu) then
+          table.insert(out, menu)
+        end
+      end
+    end
+    return out
+  end
+
+  -- The title and detail of a notice's toast, from the last `ToastText`
+  -- that gives a title; nil when none does.
+  function registry.toast_text(notice, ctx)
+    local list = implementations("ToastText")
+    local i = #list
+    while i > 0 do
+      local ok, used, title, detail = pcall(run, "ToastText", list, i, notice, ctx)
+      if not ok then
+        return nil
+      end
+      if type(title) == "string" and title ~= "" and (detail == nil or type(detail) == "string") then
+        return title, detail
+      end
+      local said = `{type(title)}, {type(detail)}`
+      host.failed(list[used].plugin, "ToastText", `it must return a title and, if any, a detail, not {said}`)
+      i = used - 1
+    end
+    return nil
   end
 
   registry.watches = watches
@@ -380,8 +449,9 @@ return function(host)
       end)
     end
 
-    -- What a key, a menu or `app.run` runs. `spec`: `title`, `shortcut` (one
-    -- or a list), `menu`, `enabled(ctx)` and `run`, an action or a function.
+    -- What a key, a menu or `app.run` runs. `spec`: `title` (a string, or a
+    -- function of `ctx`), `shortcut` (one or a list), `menu`, `enabled(ctx)`
+    -- and `run`, an action or a function.
     -- With an id that exists, it changes what it has of these; `run = false`
     -- takes the command out.
     function ui.command(spec)

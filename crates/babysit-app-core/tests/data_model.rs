@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NewSessionData, RenameData, RenameHostData, SectionSheetData,
+    AppData, AppSettings, NewSessionData, NoticeKind, RenameData, RenameHostData, SectionSheetData,
     SettingsData, Shape, SheetsData, TextSizeData, UiData, UpdateCheckData, UpdateCheckStage,
     UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
@@ -113,7 +113,8 @@ fn view_states() -> Vec<ViewData> {
         none.clone(),
         ViewData {
             toasts: vec![
-                ViewNotice::error_with("Couldn't upload a.png", "no space").toast("window-1"),
+                ViewNotice::file_failed(NoticeKind::DownloadFailed, "a.png", "no space")
+                    .toast("window-1"),
                 UpdateCheckData::new(UpdateCheckStage::Downloading {
                     version: "0.1.99".into(),
                     received: 5,

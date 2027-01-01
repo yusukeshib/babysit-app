@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use super::action::{self, ActionProp};
 use super::check::CONTAINERS;
+use super::data::Notice;
 use super::model::*;
 use super::{Bound, DataModel};
 
@@ -296,12 +297,18 @@ pub fn luau_types() -> String {
     };
     let nodes = node_types(&mut g);
     let data = DataModel::json_schema(&mut g).to_value();
+    // The props of `ToastText`.
+    let notice = g.subschema_for::<Notice>().to_value();
     let defs = g.take_definitions(true);
     let mut out =
         String::from("-- The plugin API of babysit-app. Written by `babysit-app ui types`.\n\n");
     // Those the nodes and the data use.
     let mut used = BTreeSet::new();
-    let mut todo: Vec<&Value> = nodes.iter().map(|n| &n.props).chain([&data]).collect();
+    let mut todo: Vec<&Value> = nodes
+        .iter()
+        .map(|n| &n.props)
+        .chain([&data, &notice])
+        .collect();
     while let Some(v) = todo.pop() {
         if *v == writer.action || *v == writer.bound {
             continue;

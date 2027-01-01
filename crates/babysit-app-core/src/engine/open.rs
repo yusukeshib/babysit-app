@@ -46,6 +46,7 @@ use crate::transcript::Transcript;
 use crate::transport::{
     KeyedSend, SessionInfo, SessionRef, SessionScope, SessionStatus, Transport as _,
 };
+use crate::ui::data::{Notice, NoticeKind, ToastLevel};
 use crate::update::{Update, gap_source, line_source};
 
 /// Who waits for a session's row from its host's full list (see
@@ -523,6 +524,17 @@ pub(super) struct Driver {
     pump: Task<()>,
 }
 
+/// Why the session of a link did not open.
+fn link_notice(kind: NoticeKind, session: &SessionRef, error: Option<String>) -> Notice {
+    Notice {
+        id: Some(session.id.clone()),
+        host: Some(session.host.clone()),
+        name: Some(crate::sessions::host_name(&session.host)),
+        error,
+        ..Notice::new(kind, ToastLevel::Error)
+    }
+}
+
 impl Engine {
     /// The class of `session` from its list row. Sessions not in the list
     /// are treated as processes (read-only), so the app never writes to a
@@ -678,7 +690,8 @@ impl Engine {
             session.host, session.id
         );
         // An error, as an action that failed: the open did.
-        self.notify(NoticeLevel::Error, text);
+        let about = link_notice(NoticeKind::LinkUnknownHost, session, None);
+        self.notify_about(NoticeLevel::Error, text, about);
         self.mark();
     }
 
@@ -863,7 +876,9 @@ impl Engine {
                         crate::sessions::host_name(&session.host)
                     );
                     // An error, as an action that failed: the open did.
-                    e.notify(NoticeLevel::Error, text);
+                    let why = Some(format!("{err:#}"));
+                    let about = link_notice(NoticeKind::LinkLookupFailed, &session, why);
+                    e.notify_about(NoticeLevel::Error, text, about);
                 }
                 (LookUp::Open { link, .. }, _) => e.open_unlisted(session, link),
                 (LookUp::Unconfirmed, Ok(Some(_))) => e.follow_row(&session),
@@ -901,7 +916,8 @@ impl Engine {
                 crate::sessions::host_name(&session.host)
             );
             // An error, as an action that failed: the open did.
-            return self.notify(NoticeLevel::Error, text);
+            let about = link_notice(NoticeKind::LinkNotFound, &session, None);
+            return self.notify_about(NoticeLevel::Error, text, about);
         }
         let class = self.class_of(&session);
         self.open_session_as(session, class);
@@ -2331,10 +2347,14 @@ impl Engine {
                         // effect), so it succeeds with a warning that says so.
                         Ok(KeyedSend::Maybe { error }) => {
                             if let Some(e) = weak.upgrade() {
-                                e.borrow_mut().notify(
-                                    NoticeLevel::Warning,
-                                    format!("{ty} may not have been written: {error}"),
-                                );
+                                let text = format!("{ty} may not have been written: {error}");
+                                let about = Notice {
+                                    action: Some(ty),
+                                    error: Some(error),
+                                    ..Notice::new(NoticeKind::MaybeWritten, ToastLevel::Warning)
+                                };
+                                e.borrow_mut()
+                                    .notify_about(NoticeLevel::Warning, text, about);
                             }
                             Ok(())
                         }

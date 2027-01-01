@@ -90,7 +90,7 @@ The components (`babysit-app ui default` shows what each does):
 
 | Part | Components |
 |---|---|
-| Window | `App`, `Sidebar`, `Main`, `View`, `Toasts`, `Toast`, `Sheets` |
+| Window | `App`, `Sidebar`, `Main`, `View`, `Toasts`, `Toast`, `ToastText`, `Sheets` |
 | Tool row | `ToolRow`, `ToolHeader`, `ToolBody`, `ToolName`, `ToolSymbol`, `ToolStatus`, `ToolSummary`, `ToolPreview`, `Code`, `Duration` |
 | Transcript | `Transcript`, `UserRow`, `AssistantRow`, `MessageRow`, `NoticeRow`, `RawRow`, `TextRow`, `DialogRow`, `DialogAnswer`, `EarlierRow`, `JumpToEnd` |
 | Session list | `SessionList`, `SessionRow`, `SessionMenu`, `HostRow`, `GroupRow`, `SectionRow`, `SectionParentRow`, `SpaceRow`, `ListHeading`, `SidebarActions`, `FilterBar`, `FilterMenu`, `NoHosts`, `ListState`, `ListBusy` |
@@ -270,13 +270,19 @@ ui.command {
 }
 ```
 
-- `menu` is one of the app's menus or a new one; without it the command has
-  only its key. `shortcut` takes one key or a list. `checked(ctx)` gives it a
+- `menu` is one of the app's menus (`Babysit`, `File`, `Session`, `Go`,
+  `Edit`, `View`, `Window`) or a new one; without it a command with a `title`
+  is in `Commands`, and one without has only its key. `title` can be a
+  function of `ctx`; while it returns nil, the command is not in its menu. One
+  that fails gives way to the title before it. `shortcut` takes one key or a list. `checked(ctx)` gives it a
   checkmark, `line_above` a line before it.
 - With an `id` that exists, only the fields given change: `ui.command { id =
   "interrupt", shortcut = "cmd-k" }`. `run = false` takes a command out. The
-  built-in ones: `new-session`, `interrupt`, `quiet-records`, `back`,
-  `forward`, `previous-session`, `next-session`.
+  built-in ones, which are the app's own menu items: `check-for-updates`,
+  `restart-to-update`, `settings`, `new-session`, `interrupt`, `back`,
+  `forward`, `previous-session`, `next-session`, `text-bigger`,
+  `text-smaller`, `text-normal`, `quiet-records`. What macOS puts in every
+  app (Services, Hide, Quit, and the items of Edit and Window) stays.
 - A key is written `cmd-shift-k`, `cmd-.`, `ctrl-enter`, `f5`. It needs `cmd`
   or `ctrl` unless it is an F key. Of two commands with the same key, the
   later one that is enabled runs. The window keeps the keys that edit text,
@@ -445,6 +451,40 @@ What the props in `ui types` do not say:
   press opens the `context_menu`.
 - **Toasts.** `ctx.view.toasts` has at most three, newest first. Info and
   success go after about 4 s, warnings and errors stay until closed.
+  `ToastText` finds the words of one: it gets what happened (the type
+  `Notice`) and returns a title and, if any, a detail. `kind` says what it is
+  about, and which other fields it has:
+
+  | `kind` | Fields |
+  |---|---|
+  | `message` (why an action failed, and all that has no kind of its own) | `text` |
+  | `agent_action` (a program used the CLI) | `agent`, `action`, and of `host`, `id`, `title`, `direction`, `confirm` what the action has |
+  | `downloading` | `name`, `received` and `total` in bytes (`total` when known) |
+  | `downloaded`, `revealed` (shown in the Finder), `uploading` | `name` |
+  | `download_failed`, `open_failed` | `name`, `error` |
+  | `upload_failed` | `name`, `error` or `folder`, `more` |
+  | `uploaded_not_inserted` | `host`, `paths` |
+  | `update_ready`, `update_installing`, `update_downloading`, `update_verifying`, `up_to_date` | `version` |
+  | `update_failed` | `version`, `error` |
+  | `update_check_failed` | `error` |
+  | `link_unknown_host`, `link_not_found` | `id`, `host`, `name` (the host's) |
+  | `link_lookup_failed` | `id`, `host`, `name`, `error` |
+  | `maybe_sent` | `action` |
+  | `maybe_written` | `action`, `error` |
+  | `engine_stopped`, `nothing_to_restore`, `update_checking` | |
+
+  ```lua
+  ui.replace("ToastText", function(notice, ctx, original)
+    if notice.kind == "downloaded" then
+      return `Saved {notice.name}`
+    end
+    return original()
+  end)
+  ```
+
+  No notice is lost: when it fails or returns no title, the one before it
+  says it. To hide a toast, return nil from `Toast`. `babysit-app notices`
+  prints the app's own words.
 - **Sheets** are modal. The `focus` field (else the first) has focus when one
   opens, with its `value` selected; Esc or a click outside runs `dismiss`.
 

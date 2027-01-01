@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::action::AttachSource;
-use babysit_app_core::ui::data::ViewNotice;
+use babysit_app_core::ui::data::{Notice, NoticeKind, ToastLevel, ViewNotice};
 use babysit_app_core::ui::path::Scope;
 use babysit_app_core::upload;
 use gpui_kit::component::input::TextareaState;
@@ -310,10 +310,10 @@ impl WindowView {
         let mut files = Vec::new();
         for p in paths {
             if p.is_dir() {
-                errors.push(format!(
-                    "Couldn't upload {}: it is a folder; only files can be uploaded",
-                    display_name(p)
-                ));
+                errors.push(Notice {
+                    folder: Some(true),
+                    ..upload_failed(display_name(p))
+                });
                 kind.remove(std::slice::from_ref(p));
             } else {
                 files.push(p.clone());
@@ -335,7 +335,8 @@ impl WindowView {
             for path in files {
                 let name = display_name(&path);
                 let _ = this.update(cx, |v, cx| {
-                    let notice = ViewNotice::progress(format!("Uploading {name}…"));
+                    let notice =
+                        ViewNotice::file(NoticeKind::Uploading, ToastLevel::Progress, &name);
                     progress = Some(match progress {
                         Some(id) => v.replace_local_notice(id, notice, cx),
                         None => v.show_local_notice(notice, cx),
@@ -353,7 +354,10 @@ impl WindowView {
                     .await;
                 match result {
                     Ok(remote) => uploaded.push((name, remote)),
-                    Err(e) => errors.push(format!("Couldn't upload {name}: {e:#}")),
+                    Err(e) => errors.push(Notice {
+                        error: Some(format!("{e:#}")),
+                        ..upload_failed(name)
+                    }),
                 }
             }
             let _ = this.update_in(cx, |v, window, cx| {
@@ -379,7 +383,7 @@ impl WindowView {
         &mut self,
         dropped: Dropped,
         uploaded: Vec<(String, String)>,
-        errors: &[String],
+        errors: &[Notice],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -400,10 +404,13 @@ impl WindowView {
             if !errors.is_empty() {
                 return self.show_upload_errors(errors, cx);
             }
-            self.show_local_notice(
-                ViewNotice::success(format!("Uploaded to {host} (not inserted): {words}")),
-                cx,
-            );
+            let kind = NoticeKind::UploadedNotInserted;
+            let uploaded = Notice {
+                host: Some(host.clone()),
+                paths: Some(words),
+                ..Notice::new(kind, ToastLevel::Success)
+            };
+            self.show_local_notice(uploaded.into(), cx);
             return;
         };
         let unchanged = state.read(cx).value().as_ref() == dropped.text.as_str();
@@ -422,15 +429,24 @@ impl WindowView {
 
     /// Shows the first of `errors` (with how many more there are) as an
     /// error notice.
-    fn show_upload_errors(&mut self, errors: &[String], cx: &mut Context<Self>) {
+    fn show_upload_errors(&mut self, errors: &[Notice], cx: &mut Context<Self>) {
         let Some(first) = errors.first() else {
             return;
         };
-        let text = match errors.len() {
-            1 => first.clone(),
-            n => format!("{first} (and {} more)", n - 1),
+        let more = errors.len() as u64 - 1;
+        let notice = Notice {
+            more: (more > 0).then_some(more),
+            ..first.clone()
         };
-        self.show_local_notice(ViewNotice::error(text), cx);
+        self.show_local_notice(notice.into(), cx);
+    }
+}
+
+/// `name` was not uploaded.
+fn upload_failed(name: String) -> Notice {
+    Notice {
+        name: Some(name),
+        ..Notice::new(NoticeKind::UploadFailed, ToastLevel::Error)
     }
 }
 

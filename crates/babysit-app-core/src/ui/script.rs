@@ -25,6 +25,7 @@ use serde_json::{Map, Value};
 pub use self::jobs::{Reply, Request};
 pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
 use super::action::{ActionProp, HANDLER};
+use super::data::Notice;
 use super::{COMPONENT, MenuEntry, Node, NodeKind, path, shortcut};
 use crate::sessions::{ListRules, RuleGroup, SessionRule};
 use saved::Saved;
@@ -584,6 +585,8 @@ pub struct Script {
     none: Rc<Value>,
     saved: Rc<Saved>,
     commands: Rc<Vec<Command>>,
+    /// The menus the built-in commands are in, in order.
+    menus: Vec<String>,
     theme: Rc<Theme>,
     watchers: RefCell<Vec<Watcher>>,
     timers: RefCell<Vec<Timer>>,
@@ -614,7 +617,8 @@ pub struct Job {
 #[derive(Debug)]
 pub struct Command {
     pub id: String,
-    pub title: Option<String>,
+    /// It has a title ([`Script::title`]).
+    pub titled: bool,
     /// The menu it is in.
     pub menu: Option<String>,
     /// Its keys, in canonical form.
@@ -628,10 +632,15 @@ pub struct Command {
 }
 
 impl Command {
+    /// It says itself whether it can run now.
+    pub fn is_conditional(&self) -> bool {
+        self.enabled.is_some()
+    }
+
     /// The menu it is in: one with a title is in "Commands" when it does
     /// not say.
     pub fn menu(&self) -> Option<&str> {
-        let default = self.title.is_some().then_some("Commands");
+        let default = self.titled.then_some("Commands");
         self.menu.as_deref().or(default)
     }
 }
@@ -747,6 +756,11 @@ impl Script {
             this.plugins.borrow_mut().extend(runs);
         }
         this.commands = Rc::new(this.read_commands());
+        this.menus = this
+            .registry
+            .get::<Function>("menus")
+            .and_then(|f| f.call(BUILTIN))
+            .expect("the registry's menus");
         this.read_background().expect("the registry's lists");
         this.theme = Rc::new(this.read_theme());
         this
@@ -805,7 +819,15 @@ impl Script {
         all.iter().filter_map(|t| self.read_command(t)).collect()
     }
 
+    /// One that is wrong is as the plugins before it left it.
     fn read_command(&self, t: &Table) -> Option<Command> {
+        self.command_of(t).or_else(|| {
+            let before: Option<Table> = t.get("before").ok()?;
+            self.read_command(&before?)
+        })
+    }
+
+    fn command_of(&self, t: &Table) -> Option<Command> {
         let id: String = t.get("id").ok()?;
         let plugin: String = t.get("plugin").ok()?;
         let wrong = |message: String| {
@@ -817,10 +839,6 @@ impl Script {
         };
         let read = || -> Result<Command, String> {
             let e = |e: mlua::Error| e.to_string();
-            let string = |k: &str| match t.get::<LuaValue>(k) {
-                Ok(LuaValue::String(s)) => Some(text_of(&s)),
-                _ => None,
-            };
             let shortcuts: Vec<String> = match t.get::<LuaValue>("shortcut").map_err(e)? {
                 LuaValue::Table(list) => list
                     .sequence_values()
@@ -856,8 +874,14 @@ impl Script {
             };
             Ok(Command {
                 id: id.clone(),
-                title: string("title"),
-                menu: string("menu"),
+                titled: matches!(
+                    t.get("title"),
+                    Ok(LuaValue::String(_) | LuaValue::Function(_))
+                ),
+                menu: match t.get("menu") {
+                    Ok(LuaValue::String(s)) => Some(text_of(&s)),
+                    _ => None,
+                },
                 keys,
                 run,
                 line_above: t.get::<Option<bool>>("line_above").map_err(e)? == Some(true),
@@ -904,6 +928,60 @@ impl Script {
     pub fn enabled(&self, command: &Command, data: &Rc<Value>) -> bool {
         let f = command.enabled.as_ref();
         f.is_none_or(|f| self.ask(command, f, data))
+    }
+
+    /// The menus the built-in commands are in, in order: where they stay
+    /// when a plugin moves the commands.
+    pub fn menus(&self) -> &[String] {
+        &self.menus
+    }
+
+    /// What `command` is called in its menu now: its id when nothing says
+    /// it, `None` when its title says it is not in the menu now. A title
+    /// that fails gives way to the one said before it. Without `data` yet,
+    /// one that is a function is not there.
+    pub fn title(&self, command: &Command, data: Option<&Rc<Value>>) -> Option<String> {
+        if let Some(data) = data {
+            self.data.set(data);
+        }
+        self.watch.allow(self.watch.budget.get());
+        let ctx = data.map(|_| &self.ctx);
+        let said = self
+            .registry
+            .get::<Function>("title")
+            .and_then(|f| f.call::<(bool, Option<String>)>((command.id.as_str(), ctx)));
+        match said {
+            Ok((true, title)) => title,
+            Ok((false, _)) => Some(command.id.clone()),
+            Err(e) => {
+                let what = format!("command {}", command.id);
+                self.watch.failed(&command.plugin, &what, &e.to_string());
+                Some(command.id.clone())
+            }
+        }
+    }
+
+    /// What the toast of `notice` says: its title and its detail (`""`:
+    /// none), from `ToastText`. An implementation that fails, or gives no
+    /// title, gives way to the one before it; `None` when also the built-in
+    /// one failed.
+    pub fn toast_text(&self, notice: &Notice, data: &Rc<Value>) -> Option<(String, String)> {
+        self.data.set(data);
+        self.watch.allow(self.watch.budget.get());
+        let said = serde_json::to_value(notice)
+            .map_err(mlua::Error::external)
+            .and_then(|n| self.given(&n))
+            .and_then(|n| {
+                let say = self.registry.get::<Function>("toast_text")?;
+                say.call::<(Option<String>, Option<String>)>((n, &self.ctx))
+            });
+        match said {
+            Ok((title, detail)) => Some((title?, detail.unwrap_or_default())),
+            Err(e) => {
+                self.watch.failed(BUILTIN, "ToastText", &e.to_string());
+                None
+            }
+        }
     }
 
     /// The ids of the commands with a check mark in their menu.
@@ -1522,6 +1600,7 @@ impl Script {
             none: Rc::default(),
             saved,
             commands: Rc::default(),
+            menus: Vec::new(),
             theme: Rc::default(),
             watchers: RefCell::default(),
             timers: RefCell::default(),

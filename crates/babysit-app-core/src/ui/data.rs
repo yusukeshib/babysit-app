@@ -301,10 +301,13 @@ pub struct ViewData {
 }
 
 /// How a toast looks and how long it stays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, serde::Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ToastLevel {
     /// Goes after about 4 s.
+    #[default]
     Info,
     /// Something done; goes after about 4 s.
     Success,
@@ -320,6 +323,165 @@ impl ToastLevel {
     /// It goes on its own after a while.
     pub fn hides_itself(self) -> bool {
         matches!(self, ToastLevel::Info | ToastLevel::Success)
+    }
+}
+
+/// What a notice tells of.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, serde::Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    /// Only `text`: why an action failed or was refused, and problems of
+    /// the app's own files.
+    #[default]
+    Message,
+    /// The engine stopped: nothing updates any more.
+    EngineStopped,
+    /// There was no queued message to take back.
+    NothingToRestore,
+    /// `name` downloads: `received` bytes of `total`.
+    Downloading,
+    /// `name` is in Downloads.
+    Downloaded,
+    /// `name` is downloaded and shown in the Finder, not opened.
+    Revealed,
+    /// `name`, `error`.
+    DownloadFailed,
+    /// `name`, `error`: it was downloaded, but did not open.
+    OpenFailed,
+    /// `name` uploads.
+    Uploading,
+    /// The files are on `host` at `paths`, which could not be put into the
+    /// text field.
+    UploadedNotInserted,
+    /// `name`, and `error` or `folder`; `more` others failed too.
+    UploadFailed,
+    /// `version` can be installed.
+    UpdateReady,
+    /// `version`.
+    UpdateInstalling,
+    /// `version`, `error`.
+    UpdateFailed,
+    /// Check for Updates… runs.
+    UpdateChecking,
+    /// `version`.
+    UpdateDownloading,
+    /// `version`.
+    UpdateVerifying,
+    /// `version` runs, and is the newest.
+    UpToDate,
+    /// `error`.
+    UpdateCheckFailed,
+    /// `agent` ran `action`, which changed what the window shows: of the
+    /// session `id` on `host`, with its `title`, `direction` or `confirm`.
+    AgentAction,
+    /// What was cancelled (`action`: `send_prompt` or `answer_dialog`) may
+    /// have been sent already.
+    MaybeSent,
+    /// The command `action` may not have been written: `error`.
+    MaybeWritten,
+    /// A link names session `id` on `host`, which the app does not know.
+    LinkUnknownHost,
+    /// A link's session `id` is not on `host` (shown as `name`).
+    LinkNotFound,
+    /// Looking a link's session `id` up on `host` (shown as `name`) failed:
+    /// `error`.
+    LinkLookupFailed,
+}
+
+/// What a notice tells, for `ToastText`, which finds the words: what
+/// happened (`kind`), and what of the rest that kind has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize, JsonSchema)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub level: ToastLevel,
+    /// The app's own words, where it has some: a `message`, and the
+    /// notices `babysit-app notices` prints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The name of a file, or of a host as the app shows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Why it failed, as the system or a host says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// A session's id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Paths on `host`, quoted for a shell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paths: Option<String>,
+    /// A version of the app (`X.Y.Z`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The bytes here so far.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received: Option<u64>,
+    /// The bytes there are, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// `name` is a folder, which cannot be uploaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<bool>,
+    /// How many others failed too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<u64>,
+    /// Who ran `action`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// An action by its name (`send_prompt`), or an agent's command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// The new title, label or section; none when it was removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `next` or `previous` (`open_adjacent_session`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    /// `stop_session` only asked to confirm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
+}
+
+impl Notice {
+    pub fn new(kind: NoticeKind, level: ToastLevel) -> Self {
+        Notice {
+            kind,
+            level,
+            ..Self::default()
+        }
+    }
+
+    /// One that only has its words.
+    pub fn message(level: ToastLevel, text: impl Into<String>) -> Self {
+        Notice {
+            text: Some(text.into()),
+            ..Self::new(NoticeKind::Message, level)
+        }
+    }
+
+    /// A title and a detail without Luau, for when no `ToastText` says
+    /// one: `text`, else the kind's name and what it is about. Plain, but
+    /// no notice is lost.
+    pub fn plain(&self) -> (String, String) {
+        let error = self.error.clone().unwrap_or_default();
+        if let Some(text) = &self.text {
+            return (text.clone(), String::new());
+        }
+        let kind = serde_json::to_value(self.kind).expect("a kind serializes");
+        let mut title = kind.as_str().unwrap_or_default().replace('_', " ");
+        if let Some(first) = title.get(..1).map(str::to_uppercase) {
+            title.replace_range(..1, &first);
+        }
+        let about = [&self.name, &self.version, &self.host, &self.paths];
+        let about: Vec<&str> = about.into_iter().flatten().map(String::as_str).collect();
+        if !about.is_empty() {
+            title = format!("{title}: {}", about.join(" "));
+        }
+        (title, error)
     }
 }
 
@@ -355,11 +517,17 @@ pub struct ToastData {
     pub has_bar: bool,
     /// It offers Restart to Update (`apply_update`).
     pub restart: bool,
+    /// What it tells: `ToastText` makes `title` and `detail` of it.
+    #[serde(skip)]
+    pub notice: Notice,
 }
 
 impl ToastData {
-    /// A toast `key` at `level` saying `title`.
-    pub fn new(key: impl Into<String>, level: ToastLevel, title: impl Into<String>) -> Self {
+    /// The toast `key` of `notice`, in the plain words of
+    /// [`Notice::plain`] until [`Self::say`].
+    pub fn new(key: impl Into<String>, notice: Notice) -> Self {
+        let level = notice.level;
+        let (title, detail) = notice.plain();
         ToastData {
             key: key.into(),
             level,
@@ -368,7 +536,7 @@ impl ToastData {
             warning: level == ToastLevel::Warning,
             error: level == ToastLevel::Error,
             progress: level == ToastLevel::Progress,
-            title: title.into(),
+            title: String::new(),
             detail: String::new(),
             error_detail: String::new(),
             secondary_detail: String::new(),
@@ -376,10 +544,18 @@ impl ToastData {
             percent_text: String::new(),
             has_bar: false,
             restart: false,
+            notice,
         }
+        .say(title, detail)
     }
 
-    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+    /// Says `title`, with `detail` (empty: none) below it.
+    pub fn say(mut self, title: impl Into<String>, detail: impl Into<String>) -> Self {
+        self.title = title.into();
+        self.with_detail(detail)
+    }
+
+    fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         let (shown, other) = if self.error {
             (&mut self.error_detail, &mut self.secondary_detail)
@@ -418,9 +594,7 @@ impl ToastData {
 /// upload or a download), shown as a toast.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewNotice {
-    pub level: ToastLevel,
-    pub text: String,
-    pub detail: String,
+    pub notice: Notice,
     /// progress: how far a transfer is, shown as a bar and in words.
     pub transfer: Option<Transfer>,
 }
@@ -450,87 +624,67 @@ impl Transfer {
             self.received as f64 / total as f64
         })
     }
-
-    /// `12.3 MB / 48.0 MB`, or `12.3 MB` without a known size.
-    pub fn text(&self) -> String {
-        let received = size_text(self.received);
-        match self.total() {
-            Some(total) => format!("{received} / {}", size_text(total)),
-            None => received,
-        }
-    }
 }
 
-/// `bytes` in decimal units, as the Finder shows sizes.
-fn size_text(bytes: u64) -> String {
-    let b = bytes as f64;
-    match bytes {
-        0..1_000 => format!("{bytes} bytes"),
-        // Up to what still rounds below 1000 KB (and 1000.0 MB).
-        1_000..999_500 => format!("{:.0} KB", b / 1e3),
-        999_500..999_950_000 => format!("{:.1} MB", b / 1e6),
-        _ => format!("{:.2} GB", b / 1e9),
+impl From<Notice> for ViewNotice {
+    fn from(notice: Notice) -> Self {
+        ViewNotice {
+            notice,
+            transfer: None,
+        }
     }
 }
 
 impl ViewNotice {
-    pub fn text(&self) -> &str {
-        &self.text
+    /// A notice of `kind` with no more to it.
+    pub fn of(kind: NoticeKind, level: ToastLevel) -> Self {
+        Notice::new(kind, level).into()
     }
 
-    pub fn is_error(&self) -> bool {
-        self.level == ToastLevel::Error
-    }
-
-    fn new(level: ToastLevel, text: impl Into<String>) -> Self {
-        ViewNotice {
-            level,
-            text: text.into(),
-            detail: String::new(),
-            transfer: None,
+    /// One about the file `name`.
+    pub fn file(kind: NoticeKind, level: ToastLevel, name: impl Into<String>) -> Self {
+        Notice {
+            name: Some(name.into()),
+            ..Notice::new(kind, level)
         }
+        .into()
     }
 
-    /// An informational notice saying `text`.
-    pub fn info(text: impl Into<String>) -> Self {
-        Self::new(ToastLevel::Info, text)
+    /// What failed with the file `name`, and why.
+    pub fn file_failed(
+        kind: NoticeKind,
+        name: impl Into<String>,
+        error: impl Into<String>,
+    ) -> Self {
+        Notice {
+            name: Some(name.into()),
+            error: Some(error.into()),
+            ..Notice::new(kind, ToastLevel::Error)
+        }
+        .into()
     }
 
-    /// Something done (a download finished).
-    pub fn success(text: impl Into<String>) -> Self {
-        Self::new(ToastLevel::Success, text)
-    }
-
-    /// Something under way (an upload), until its result replaces it.
-    pub fn progress(text: impl Into<String>) -> Self {
-        Self::new(ToastLevel::Progress, text)
-    }
-
-    /// A download under way, `transfer` far.
-    pub fn transfer(text: impl Into<String>, transfer: Transfer) -> Self {
+    /// The download of `name` under way, `transfer` far.
+    pub fn downloading(name: impl Into<String>, transfer: Transfer) -> Self {
         ViewNotice {
-            detail: transfer.text(),
+            notice: Notice {
+                name: Some(name.into()),
+                received: Some(transfer.received),
+                total: transfer.total(),
+                ..Notice::new(NoticeKind::Downloading, ToastLevel::Progress)
+            },
             transfer: Some(transfer),
-            ..Self::progress(text)
         }
     }
 
     /// An error notice saying `text`.
     pub fn error(text: impl Into<String>) -> Self {
-        Self::new(ToastLevel::Error, text)
-    }
-
-    /// An error saying `text`, with why as its detail.
-    pub fn error_with(text: impl Into<String>, detail: impl Into<String>) -> Self {
-        ViewNotice {
-            detail: detail.into(),
-            ..Self::new(ToastLevel::Error, text)
-        }
+        Notice::message(ToastLevel::Error, text).into()
     }
 
     /// Its toast, keyed `key`.
     pub fn toast(&self, key: impl Into<String>) -> ToastData {
-        let toast = ToastData::new(key, self.level, &self.text).with_detail(&self.detail);
+        let toast = ToastData::new(key, self.notice.clone());
         match self.transfer {
             Some(t) => toast.with_bar(t.fraction()),
             None => toast,
@@ -590,26 +744,22 @@ impl UpdateData {
 
     /// Its toast, keyed `update`.
     pub fn toast_data(&self) -> ToastData {
-        let v = &self.version;
-        match self.state.as_str() {
-            "ready" => ToastData::new(
-                "update",
-                ToastLevel::Success,
-                format!("Babysit {v} is ready"),
-            )
-            .with_restart(),
-            "installing" => ToastData::new(
-                "update",
-                ToastLevel::Progress,
-                format!("Installing Babysit {v}…"),
-            ),
-            _ => ToastData::new(
-                "update",
-                ToastLevel::Error,
-                format!("Babysit {v} could not be installed"),
-            )
-            .with_detail(self.error.clone().unwrap_or_default())
-            .with_restart(),
+        let (kind, level) = match self.state.as_str() {
+            "ready" => (NoticeKind::UpdateReady, ToastLevel::Success),
+            "installing" => (NoticeKind::UpdateInstalling, ToastLevel::Progress),
+            _ => (NoticeKind::UpdateFailed, ToastLevel::Error),
+        };
+        let toast = ToastData::new(
+            "update",
+            Notice {
+                version: Some(self.version.clone()),
+                error: self.error.clone(),
+                ..Notice::new(kind, level)
+            },
+        );
+        match self.installing {
+            true => toast,
+            false => toast.with_restart(),
         }
     }
 
@@ -715,28 +865,24 @@ impl UpdateCheckData {
 
     /// Its toast, keyed `update-check`.
     pub fn toast(&self) -> ToastData {
-        let version = self.version.as_deref().unwrap_or_default();
-        let key = "update-check";
-        match self.state.as_str() {
-            "checking" => ToastData::new(key, ToastLevel::Progress, "Checking for Updates…"),
-            "downloading" => ToastData::new(
-                key,
-                ToastLevel::Progress,
-                format!("Downloading Babysit {version}…"),
-            )
-            .with_bar(self.fraction),
-            "verifying" => ToastData::new(
-                key,
-                ToastLevel::Progress,
-                format!("Verifying Babysit {version}…"),
-            ),
-            "up_to_date" => ToastData::new(
-                key,
-                ToastLevel::Success,
-                format!("Babysit {version} is up to date"),
-            ),
-            _ => ToastData::new(key, ToastLevel::Error, "Could not check for updates")
-                .with_detail(self.error.clone().unwrap_or_default()),
+        let (kind, level) = match self.state.as_str() {
+            "checking" => (NoticeKind::UpdateChecking, ToastLevel::Progress),
+            "downloading" => (NoticeKind::UpdateDownloading, ToastLevel::Progress),
+            "verifying" => (NoticeKind::UpdateVerifying, ToastLevel::Progress),
+            "up_to_date" => (NoticeKind::UpToDate, ToastLevel::Success),
+            _ => (NoticeKind::UpdateCheckFailed, ToastLevel::Error),
+        };
+        let toast = ToastData::new(
+            "update-check",
+            Notice {
+                version: self.version.clone(),
+                error: self.error.clone(),
+                ..Notice::new(kind, level)
+            },
+        );
+        match self.downloading {
+            true => toast.with_bar(self.fraction),
+            false => toast,
         }
     }
 }
@@ -1277,19 +1423,35 @@ mod tests {
     #[test]
     fn a_transfer_says_how_far_it_is() {
         let toast = |received, total| {
-            let t = ViewNotice::transfer("Downloading a…", Transfer { received, total }).toast("k");
+            let t = ViewNotice::downloading("a", Transfer { received, total }).toast("k");
             assert!(t.progress && t.has_bar);
-            (t.secondary_detail, t.percent_text, t.fraction)
+            (t.notice.total, t.percent_text, t.fraction)
         };
-        assert_eq!(toast(12_340_000, Some(48_000_000)).0, "12.3 MB / 48.0 MB");
         assert_eq!(toast(12_000_000, Some(48_000_000)).1, "25%");
         // No size (an older babysit), or a file that grew: what arrived.
-        assert_eq!(toast(1_500, None), ("2 KB".into(), "".into(), None));
-        assert_eq!(toast(20, Some(10)), ("20 bytes".into(), "".into(), None));
+        assert_eq!(toast(1_500, None), (None, "".into(), None));
+        assert_eq!(toast(20, Some(10)), (None, "".into(), None));
         assert_eq!(toast(0, Some(0)).2, Some(1.));
-        assert_eq!(size_text(999_499), "999 KB");
-        assert_eq!(size_text(999_500), "1.0 MB");
-        assert_eq!(size_text(999_950_000), "1.00 GB");
+    }
+
+    /// Without Luau a notice still says what happened.
+    #[test]
+    fn a_notice_has_plain_words() {
+        let plain = |n: ViewNotice| n.notice.plain();
+        assert_eq!(
+            plain(ViewNotice::file_failed(
+                NoticeKind::DownloadFailed,
+                "a.png",
+                "no space"
+            )),
+            ("Download failed: a.png".into(), "no space".into())
+        );
+        assert_eq!(
+            plain(ViewNotice::error("not sent")),
+            ("not sent".into(), "".into())
+        );
+        let stopped = ViewNotice::of(NoticeKind::EngineStopped, ToastLevel::Error);
+        assert_eq!(plain(stopped), ("Engine stopped".into(), "".into()));
     }
 
     #[test]

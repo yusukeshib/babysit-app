@@ -14,7 +14,7 @@ use gpui_kit::*;
 use super::WindowView;
 use babysit_app_core::ui::script;
 
-use super::keys::{self, AppMenuState, UpdateMenu};
+use super::keys::{self, AppMenuState};
 use crate::platform::{Request, app_version};
 use crate::update;
 
@@ -164,18 +164,21 @@ impl WindowView {
         self.report(Report::InstallFailed { error, restage });
     }
 
-    /// The app menu's update items now (from the engine's header).
+    /// What the menus show now.
     pub(super) fn app_menu_state(&self) -> AppMenuState {
+        let script = script::current();
+        let data = self.data["app"].is_object().then_some(&self.data);
         let app = &self.header.app;
         AppMenuState {
-            update: match &app.update {
-                None => UpdateMenu::None,
-                Some(u) if u.is_installing() => UpdateMenu::Installing,
-                Some(u) => UpdateMenu::Ready(u.version().to_owned()),
-            },
-            can_check: self.updates.is_some(),
-            checking: app.update_check.as_ref().is_some_and(|c| c.runs()),
-            checked: script::current().checked(&self.data),
+            installing: app.update.as_ref().is_some_and(|u| u.is_installing()),
+            can_check: self.can_check_for_updates(),
+            titles: script
+                .commands()
+                .iter()
+                .filter(|c| c.menu().is_some())
+                .map(|c| (c.id.clone(), script.title(c, data)))
+                .collect(),
+            checked: script.checked(&self.data),
         }
     }
 
@@ -191,8 +194,10 @@ impl WindowView {
     /// Whether Check for Updates… runs now: a release app bundle, no check
     /// running, no install running.
     pub(super) fn can_check_for_updates(&self) -> bool {
-        let state = self.app_menu_state();
-        state.can_check && !state.checking && state.update != UpdateMenu::Installing
+        let app = &self.header.app;
+        self.updates.is_some()
+            && !app.update_check.as_ref().is_some_and(|c| c.runs())
+            && !app.update.as_ref().is_some_and(|u| u.is_installing())
     }
 
     /// The offer or check changed: `$.view` (the toasts), the app menu

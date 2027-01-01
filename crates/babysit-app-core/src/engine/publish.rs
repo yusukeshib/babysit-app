@@ -300,11 +300,16 @@ impl Engine {
         let header = self.header();
         // And the header against the `$` it comes with.
         #[cfg(test)]
-        assert_eq!(
-            header,
-            header_of(&self.data(), &self.list.sessions),
-            "session header"
-        );
+        {
+            let mut shown = header.clone();
+            // What a notice is about is not in `$`.
+            shown.notices.iter_mut().for_each(|n| n.about = None);
+            assert_eq!(
+                shown,
+                header_of(&self.data(), &self.list.sessions),
+                "session header"
+            );
+        }
         // Those naming a session: their `$` speaks of it. The changes, and
         // the header, for each such subscriber.
         let mut named: Vec<Option<(Vec<Op>, SessionHeader)>> = Vec::new();
@@ -485,7 +490,8 @@ impl Engine {
         if let (Some(agent), Ok(value)) = (reply.agent.take(), &result) {
             let (name, action) = *agent;
             let text = self.agent_notice(&name, &action, value);
-            self.notify(crate::driver::NoticeLevel::Info, text);
+            let about = self.agent_facts(&name, &action, value);
+            self.notify_about(crate::driver::NoticeLevel::Info, text, about);
         }
         self.mark();
         self.publish();
@@ -681,6 +687,7 @@ fn header_of(
                 id: n["id"].as_u64().expect("a notice id"),
                 level: serde_json::from_value(n["level"].clone()).expect("a notice level"),
                 text: n["text"].as_str().unwrap_or_default().to_owned(),
+                about: None,
             })
             .collect(),
         listed: std::sync::Arc::new(

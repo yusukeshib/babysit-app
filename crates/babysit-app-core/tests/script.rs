@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use babysit_app_core::agent::AgentId;
 use babysit_app_core::framing::Framer;
 use babysit_app_core::transcript::Transcript;
+use babysit_app_core::ui::data::Notice;
 use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::script::{Acts, Plugin, Script, read_plugins};
 use babysit_app_core::ui::{
@@ -907,8 +908,277 @@ fn a_later_plugin_changes_a_command() {
     let all = s.commands();
     let back = all.iter().find(|c| c.id == "back").unwrap();
     assert_eq!(back.keys, ["cmd-b"]);
-    assert_eq!(back.title.as_deref(), Some("Back"));
+    assert_eq!(s.title(back, None).as_deref(), Some("Back"));
     assert!(all.iter().all(|c| c.id != "forward"));
+}
+
+/// The title of every command that has a menu, as `menu: title`.
+fn titles(s: &Script, data: Option<&Rc<Value>>) -> Vec<String> {
+    let all = s.commands();
+    let of = |c: &ui::script::Command| Some(format!("{}: {}", c.menu()?, s.title(c, data)?));
+    all.iter().filter_map(of).collect()
+}
+
+#[test]
+fn the_menus_say_what_they_said() {
+    let s = Script::builtin();
+    assert_eq!(s.menus(), ["Babysit", "File", "Session", "Go", "View"]);
+    let mut want = vec![
+        "Babysit: Check for Updates…",
+        "Babysit: Settings…",
+        "File: New Session",
+        "Session: Interrupt",
+        "Go: Back",
+        "Go: Forward",
+        "Go: Previous Session",
+        "Go: Next Session",
+        "View: Make Text Bigger",
+        "View: Make Text Smaller",
+        "View: Make Text Normal Size",
+        "View: Show Gray Rows",
+    ];
+    // Also before there is data, as the app starts.
+    assert_eq!(titles(&s, None), want);
+    let update = |installing: bool| {
+        Rc::new(json!({"app": {"update": {"version": "0.1.99", "installing": installing}}}))
+    };
+    want.insert(1, "Babysit: Restart to Update (0.1.99)…");
+    assert_eq!(titles(&s, Some(&update(false))), want);
+    want[1] = "Babysit: Installing Update…";
+    assert_eq!(titles(&s, Some(&update(true))), want);
+    assert_eq!(s.problems(), []);
+}
+
+#[test]
+fn a_plugin_changes_the_menus_and_a_bad_one_does_not_break_them() {
+    let s = plugin(
+        r#"ui.command { id = "settings", title = function(ctx) return `Settings of {ctx.data.me}` end }
+        ui.command { id = "check-for-updates", title = function() return nil end }
+        ui.command { id = "text-bigger", menu = "Text" }
+        ui.command { id = "mine", menu = "Babysit", run = "show_settings" }"#,
+    );
+    let all = titles(&s, Some(&Rc::new(json!({"me": "Ann"}))));
+    assert!(all.contains(&"Babysit: Settings of Ann".into()), "{all:?}");
+    assert!(all.contains(&"Text: Make Text Bigger".into()), "{all:?}");
+    assert!(all.contains(&"Babysit: mine".into()), "{all:?}");
+    assert!(!all.iter().any(|t| t.contains("Updates")), "{all:?}");
+    assert_eq!(s.menus()[0], "Babysit");
+
+    let was = titles(&Script::builtin(), Some(&Rc::default()));
+    for (bad, why) in [
+        ("title = function() error('no title') end", "no title"),
+        ("title = function() return 4 end", "must return a string"),
+        ("title = function() while true do end end", "took too long"),
+        ("title = {}", "must be a string or a function"),
+        ("run = { name = 'no_such_action' }", "no_such_action"),
+    ] {
+        let s = load(&[(
+            "bad.luau",
+            &format!("ui.command {{ id = \"settings\", {bad} }}"),
+        )]);
+        assert_eq!(titles(&s, Some(&Rc::default())), was, "{bad}");
+        let problems = s.problems();
+        assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+        assert!(
+            problems[0].plugin == "bad.luau" && problems[0].message.contains(why),
+            "{bad}: {problems:?}"
+        );
+    }
+}
+
+fn notice(mut raw: Value) -> Notice {
+    raw["level"] = json!("info");
+    serde_json::from_value(raw).unwrap()
+}
+
+#[test]
+fn the_notices_say_what_they_said() {
+    let s = Script::builtin();
+    let not_opened = "Babysit opens only documents, images, audio and video. \
+                      Open it from the Finder if you trust it.";
+    let stopped = "Nothing here updates any more. Restart Babysit.";
+    for (raw, title, detail) in [
+        (json!({"kind": "message", "text": "a {b}"}), "a {b}", ""),
+        (
+            json!({"kind": "engine_stopped"}),
+            "The engine stopped",
+            stopped,
+        ),
+        (
+            json!({"kind": "nothing_to_restore"}),
+            "No queued messages to restore",
+            "",
+        ),
+        (
+            json!({"kind": "downloaded", "name": "a.png"}),
+            "Downloaded a.png to Downloads",
+            "",
+        ),
+        (
+            json!({"kind": "revealed", "name": "a.sh"}),
+            "Showing a.sh in the Finder",
+            not_opened,
+        ),
+        (
+            json!({"kind": "download_failed", "name": "a", "error": "no"}),
+            "Couldn't download a",
+            "no",
+        ),
+        (
+            json!({"kind": "open_failed", "name": "a", "error": "no"}),
+            "Couldn't open a",
+            "no",
+        ),
+        (
+            json!({"kind": "uploading", "name": "a"}),
+            "Uploading a…",
+            "",
+        ),
+        (
+            json!({"kind": "uploaded_not_inserted", "host": "ts://h1", "paths": "/t/a '/t/b c'"}),
+            "Uploaded to ts://h1 (not inserted): /t/a '/t/b c'",
+            "",
+        ),
+        (
+            json!({"kind": "upload_failed", "name": "a", "error": "no"}),
+            "Couldn't upload a: no",
+            "",
+        ),
+        (
+            json!({"kind": "upload_failed", "name": "a", "folder": true, "more": 2}),
+            "Couldn't upload a: it is a folder; only files can be uploaded (and 2 more)",
+            "",
+        ),
+        (
+            json!({"kind": "update_ready", "version": "1.2.3"}),
+            "Babysit 1.2.3 is ready",
+            "",
+        ),
+        (
+            json!({"kind": "update_installing", "version": "1.2.3"}),
+            "Installing Babysit 1.2.3…",
+            "",
+        ),
+        (
+            json!({"kind": "update_failed", "version": "1.2.3", "error": "no"}),
+            "Babysit 1.2.3 could not be installed",
+            "no",
+        ),
+        (
+            json!({"kind": "update_checking"}),
+            "Checking for Updates…",
+            "",
+        ),
+        (
+            json!({"kind": "update_downloading", "version": "1.2.3"}),
+            "Downloading Babysit 1.2.3…",
+            "",
+        ),
+        (
+            json!({"kind": "update_verifying", "version": "1.2.3"}),
+            "Verifying Babysit 1.2.3…",
+            "",
+        ),
+        (
+            json!({"kind": "up_to_date", "version": "1.2.3"}),
+            "Babysit 1.2.3 is up to date",
+            "",
+        ),
+        (
+            json!({"kind": "update_check_failed", "error": "no"}),
+            "Could not check for updates",
+            "no",
+        ),
+        (
+            json!({"kind": "maybe_sent", "action": "answer_dialog"}),
+            "The cancelled dialog answer may have been sent already: a try had no clear answer",
+            "",
+        ),
+        (
+            json!({"kind": "maybe_written", "action": "abort", "error": "lost"}),
+            "abort may not have been written: lost",
+            "",
+        ),
+        (
+            json!({"kind": "link_unknown_host", "host": "ts://x", "id": "s", "name": "x"}),
+            "unknown host ts://x: session s not opened",
+            "",
+        ),
+        (
+            json!({"kind": "link_not_found", "host": "local", "id": "s", "name": "This Mac"}),
+            "session s not found on This Mac",
+            "",
+        ),
+        (
+            json!({"kind": "link_lookup_failed", "host": "local", "id": "s", "name": "This Mac",
+                "error": "no"}),
+            "cannot look up session s on This Mac: no",
+            "",
+        ),
+    ] {
+        let said = s.toast_text(&notice(raw.clone()), &Rc::default());
+        assert_eq!(said, Some((title.into(), detail.into())), "{raw}");
+    }
+    // How far a download is.
+    for (received, total, want) in [
+        (12_340_000, Some(48_000_000_u64), "12.3 MB / 48.0 MB"),
+        (1_500, None, "2 KB"),
+        (20, None, "20 bytes"),
+        (999_499, None, "999 KB"),
+        (999_500, None, "1.0 MB"),
+        (999_950_000_u64, None, "1.00 GB"),
+    ] {
+        let raw = json!({"kind": "downloading", "name": "a", "received": received, "total": total});
+        let said = s.toast_text(&notice(raw), &Rc::default());
+        assert_eq!(said, Some(("Downloading a…".into(), want.into())));
+    }
+    assert_eq!(s.problems(), []);
+}
+
+#[test]
+fn a_plugin_says_the_notices_and_a_bad_one_loses_none() {
+    let n = notice(json!({"kind": "downloaded", "name": "a.png"}));
+    let s = plugin(
+        r#"ui.replace("ToastText", function(notice, ctx, original)
+            if notice.kind == "downloaded" then
+                return `{notice.name} ist da`, `für {ctx.data.me}`
+            end
+            return original()
+        end)"#,
+    );
+    let data = Rc::new(json!({"me": "Ann"}));
+    let said = |s: &Script, n: &Notice| s.toast_text(n, &data).unwrap();
+    assert_eq!(said(&s, &n), ("a.png ist da".into(), "für Ann".into()));
+    let checking = notice(json!({"kind": "update_checking"}));
+    assert_eq!(said(&s, &checking).0, "Checking for Updates…");
+    assert_eq!(s.problems(), []);
+
+    for (bad, why) in [
+        ("error('broken')", "broken"),
+        ("return nil", "must return a title"),
+        ("return ''", "must return a title"),
+        ("return {}", "must return a title"),
+        ("return 'a', {}", "must return a title"),
+        ("while true do end", "took too long"),
+    ] {
+        let s = load(&[(
+            "bad.luau",
+            &format!("ui.replace('ToastText', function() {bad} end)"),
+        )]);
+        let want = ("Downloaded a.png to Downloads".to_owned(), String::new());
+        assert_eq!(said(&s, &n), want, "{bad}");
+        let problems = s.problems();
+        assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+        assert!(
+            problems[0].plugin == "bad.luau" && problems[0].message.contains(why),
+            "{bad}: {problems:?}"
+        );
+    }
+    // The built-in one cannot say this either: the caller has plain words.
+    let odd = notice(json!({"kind": "downloading", "name": "a.png"}));
+    let s = Script::builtin();
+    assert_eq!(s.toast_text(&odd, &data), None);
+    assert_eq!(odd.plain().0, "Downloading: a.png");
 }
 
 #[test]

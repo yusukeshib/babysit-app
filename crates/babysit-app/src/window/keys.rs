@@ -96,9 +96,6 @@ pub struct RunCommand {
     id: String,
 }
 
-/// The menus the app has; a plugin's command can go in one, or in another.
-const BUILTIN_MENUS: &[&str] = &["Babysit", "File", "Session", "Go", "Edit", "View", "Window"];
-
 /// The keys bound to [`BoundKey`] so far (bindings stay for the
 /// app's life; a key a later layout dropped does nothing).
 #[derive(Default)]
@@ -141,11 +138,11 @@ pub(super) fn bind_layout_keys(layout: &Node, cx: &mut App) {
     cx.default_global::<BoundKeys>().0.extend(keys);
 }
 
-/// The key `layout` or a command binds to an action `matches` takes (a button's
+/// The key `layout` or a command binds to `action` (a button's
 /// `shortcut`, else a command's), in canonical form: a menu item
 /// runs that key, so the menu shows it and it does what the key does.
-fn action_key(layout: &Node, matches: &dyn Fn(&ActionSpec) -> bool) -> Option<String> {
-    let takes = |a: &ActionProp| a.spec().is_some_and(matches);
+pub(super) fn action_key(layout: &Node, action: &ActionSpec) -> Option<String> {
+    let takes = |a: &ActionProp| a.spec() == Some(action);
     fn walk(n: &Node, f: &dyn Fn(&ActionProp) -> bool) -> Option<String> {
         if let NodeKind::Button(p) = &n.kind
             && f(&p.action)
@@ -164,54 +161,68 @@ fn action_key(layout: &Node, matches: &dyn Fn(&ActionSpec) -> bool) -> Option<St
         .and_then(|k| shortcut::parse(&k).ok())
 }
 
-/// The key of `begin_new_session` (without a host), if `layout` or a command
-/// binds one: File > New Session runs that key, and shows it.
-pub(super) fn new_session_key(layout: &Node) -> Option<String> {
-    action_key(layout, &|a| {
-        matches!(a, ActionSpec::BeginNewSession { host: None })
-    })
-}
-
-/// The items of the commands in `menu`. One with a key runs that key, so
-/// the menu shows it.
-fn command_items(menu: &str, checked: &[String]) -> Vec<MenuItem> {
-    let commands = script::current().commands();
+/// The items of the commands in `menu`, as `state` has their titles.
+fn command_items(menu: &str, state: &AppMenuState, layout: &Node) -> Vec<MenuItem> {
+    let script = script::current();
+    let commands = script.commands();
     let mut out = Vec::new();
     for c in commands.iter().filter(|c| c.menu() == Some(menu)) {
-        let title = c.title.clone().unwrap_or_else(|| c.id.clone());
+        let known = state.titles.get(&c.id).cloned();
+        let Some(title) = known.unwrap_or_else(|| script.title(c, None)) else {
+            continue;
+        };
         if c.line_above && !out.is_empty() {
             out.push(MenuItem::separator());
         }
-        let item = match c.keys.first() {
-            Some(key) => MenuItem::action(title, BoundKey { key: key.clone() }),
-            None => MenuItem::action(title, RunCommand { id: c.id.clone() }),
+        let disabled = match c.run.spec() {
+            Some(ActionSpec::CheckForUpdates {}) => !state.can_check,
+            Some(ActionSpec::ApplyUpdate {}) => state.installing,
+            _ => false,
         };
-        out.push(item.checked(checked.contains(&c.id)));
+        out.push(
+            command_item(c, title, layout)
+                .checked(state.checked.contains(&c.id))
+                .disabled(disabled),
+        );
     }
     out
 }
 
-/// The update offered, as the app menu shows it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub enum UpdateMenu {
-    /// No item.
-    #[default]
-    None,
-    /// Restart to Update (`X.Y.Z`)…
-    Ready(String),
-    /// Installing Update…, disabled.
-    Installing,
+/// The item of command `c`. One with a key runs that key, so the menu shows
+/// it. What the window has an action of its own for runs that: the menu
+/// shows its key (one the window keeps for itself, as ⌘,), and macOS enables
+/// the item only while the window handles it.
+fn command_item(c: &script::Command, title: String, layout: &Node) -> MenuItem {
+    use ActionSpec as A;
+    if let Some(key) = c.keys.first() {
+        return MenuItem::action(title, BoundKey { key: key.clone() });
+    }
+    match c.run.spec().filter(|_| !c.is_conditional()) {
+        Some(new @ A::BeginNewSession { host: None }) => match action_key(layout, new) {
+            Some(key) => MenuItem::action(title, BoundKey { key }),
+            None => MenuItem::action(title, NewSessionSheet),
+        },
+        Some(A::CheckForUpdates {}) => MenuItem::action(title, CheckForUpdates),
+        Some(A::ApplyUpdate {}) => MenuItem::action(title, RestartToUpdate),
+        Some(A::ShowSettings {}) => MenuItem::action(title, OpenSettings),
+        Some(A::MakeTextBigger {}) => MenuItem::action(title, MakeTextBigger),
+        Some(A::MakeTextSmaller {}) => MenuItem::action(title, MakeTextSmaller),
+        Some(A::MakeTextNormalSize {}) => MenuItem::action(title, MakeTextNormalSize),
+        _ => MenuItem::action(title, RunCommand { id: c.id.clone() }),
+    }
 }
 
-/// What the app menu's update items show (set by the window, see
+/// What the menus show that changes (set by the window, see
 /// `WindowView::app_menu_state`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppMenuState {
-    pub update: UpdateMenu,
-    /// Check for Updates… can run: the app runs from a release app bundle.
+    /// The titles of the commands now, by id; `None`: not in its menu now.
+    pub titles: std::collections::HashMap<String, Option<String>>,
+    /// Check for Updates… can run: the app runs from a release app bundle,
+    /// and neither checks nor installs now.
     pub can_check: bool,
-    /// A check asked for with Check for Updates… is running.
-    pub checking: bool,
+    /// An update installs.
+    pub installing: bool,
     /// The ids of the commands with a check mark.
     pub checked: Vec<String>,
 }
@@ -227,47 +238,52 @@ pub(super) fn set_app_menu_state(state: AppMenuState, layout: &Node, cx: &mut Ap
     set_menus(layout, cx);
 }
 
-/// The app's menus. File > New Session runs the UI's key for
-/// `begin_new_session` (and shows it) when it binds one. Binds the
-/// commands' keys first: macOS reads an item's key from the keymap when
-/// the menus are set.
+/// The app's menus: the commands of the UI (`ui.command`), with the items
+/// macOS has in every app. Binds the commands' keys first: macOS reads an
+/// item's key from the keymap when the menus are set.
 ///
-/// The babysit menu has Check for Updates… (always there; disabled while a
-/// check runs or an update installs, and in builds that are not a release
-/// app bundle) and, while an update is offered, Restart to Update
-/// (X.Y.Z)… (Installing Update…, disabled, while it installs). The
-/// window's [`AppMenuState`] says which. Then Settings… (⌘,), which runs
-/// `show_settings`, and Quit. An item is enabled only while
-/// the window handles its action too (macOS asks GPUI on opening a menu).
+/// The menus the built-in commands name come in their order, with Edit
+/// before View, then those of plugins, then Window; one without items is
+/// left out. The names of the macOS ones are fixed: AppKit gives them a
+/// meaning (the services and dictation of Edit, Enter Full Screen in View).
 pub fn set_menus(layout: &Node, cx: &mut App) {
-    let checked = cx
-        .try_global::<AppMenuState>()
-        .map(|s| s.checked.clone())
-        .unwrap_or_default();
     bind_layout_keys(layout, cx);
-    let new_session = match new_session_key(layout) {
-        Some(key) => MenuItem::action("New Session", BoundKey { key }),
-        None => MenuItem::action("New Session", NewSessionSheet),
-    };
     let state = cx.try_global::<AppMenuState>().cloned().unwrap_or_default();
-    let mut app_items = vec![
-        MenuItem::action("Check for Updates…", CheckForUpdates)
-            .disabled(!state.can_check || state.checking || state.update == UpdateMenu::Installing),
-    ];
-    match &state.update {
-        UpdateMenu::None => {}
-        UpdateMenu::Ready(version) => app_items.push(MenuItem::action(
-            format!("Restart to Update ({version})…"),
-            RestartToUpdate,
-        )),
-        UpdateMenu::Installing => {
-            app_items.push(MenuItem::action("Installing Update…", RestartToUpdate).disabled(true))
+    let script = script::current();
+    let commands = script.commands();
+    let mut names: Vec<&str> = vec!["Babysit"];
+    let built_in = script.menus().iter().map(String::as_str);
+    for name in built_in.chain(commands.iter().filter_map(|c| c.menu())) {
+        if !names.contains(&name) && !["Edit", "Window"].contains(&name) {
+            names.push(name);
         }
     }
-    app_items.extend([
-        MenuItem::separator(),
-        MenuItem::action("Settings…", OpenSettings),
-        MenuItem::separator(),
+    let view = names.iter().position(|n| *n == "View");
+    names.insert(view.unwrap_or(names.len()), "Edit");
+    names.push("Window");
+    let menus = names.into_iter().filter_map(|name| {
+        let own = command_items(name, &state, layout);
+        let (mut items, more) = match name {
+            "Babysit" => (own, app_items()),
+            _ => (system_items(name), own),
+        };
+        if !items.is_empty() && !more.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        items.extend(more);
+        (!items.is_empty()).then(|| Menu {
+            name: name.to_owned().into(),
+            items,
+            disabled: false,
+        })
+    });
+    let menus: Vec<Menu> = menus.collect();
+    cx.set_menus(menus);
+}
+
+/// What the app menu of every macOS app ends with.
+fn app_items() -> Vec<MenuItem> {
+    vec![
         MenuItem::os_submenu("Services", SystemMenuType::Services),
         MenuItem::separator(),
         MenuItem::action("Hide Babysit", HideApp),
@@ -275,91 +291,31 @@ pub fn set_menus(layout: &Node, cx: &mut App) {
         MenuItem::action("Show All", ShowAllApps),
         MenuItem::separator(),
         MenuItem::action("Quit Babysit", Quit),
-    ]);
-    // Menus of plugins, before Window.
-    let commands = script::current().commands();
-    let mut names: Vec<&str> = Vec::new();
-    for name in commands.iter().filter_map(|c| c.menu()) {
-        if !BUILTIN_MENUS.contains(&name) && !names.contains(&name) {
-            names.push(name);
-        }
+    ]
+}
+
+/// The standard items of the macOS menu `name`.
+fn system_items(name: &str) -> Vec<MenuItem> {
+    match name {
+        // They act on the focused text field or the selected text, and are
+        // enabled only while it handles them. As OS actions, macOS sends
+        // them through the responder chain too (assistive tools and the
+        // Services menu rely on it).
+        "Edit" => vec![
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", CopyText, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ],
+        "Window" => vec![
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+        ],
+        _ => Vec::new(),
     }
-    let own: Vec<Menu> = names
-        .into_iter()
-        .map(|name| Menu {
-            name: name.to_owned().into(),
-            items: command_items(name, &checked),
-            disabled: false,
-        })
-        .collect();
-    let mut menus = vec![
-        Menu {
-            name: "Babysit".into(),
-            items: app_items,
-            disabled: false,
-        },
-        Menu {
-            name: "File".into(),
-            items: std::iter::once(new_session)
-                .chain(command_items("File", &checked))
-                .collect(),
-            disabled: false,
-        },
-        Menu {
-            name: "Session".into(),
-            items: command_items("Session", &checked),
-            disabled: false,
-        },
-        Menu {
-            name: "Go".into(),
-            items: command_items("Go", &checked),
-            disabled: false,
-        },
-        // The standard Edit items: they act on the focused text field or
-        // the selected text, and are enabled only while it handles them.
-        // As OS actions, macOS sends them through the responder chain
-        // too (assistive tools and the Services menu rely on it).
-        Menu {
-            name: "Edit".into(),
-            items: vec![
-                MenuItem::os_action("Undo", Undo, OsAction::Undo),
-                MenuItem::os_action("Redo", Redo, OsAction::Redo),
-                MenuItem::separator(),
-                MenuItem::os_action("Cut", Cut, OsAction::Cut),
-                MenuItem::os_action("Copy", CopyText, OsAction::Copy),
-                MenuItem::os_action("Paste", Paste, OsAction::Paste),
-                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
-            ],
-            disabled: false,
-        },
-        Menu {
-            name: "View".into(),
-            items: vec![
-                MenuItem::action("Make Text Bigger", MakeTextBigger),
-                MenuItem::action("Make Text Smaller", MakeTextSmaller),
-                MenuItem::action("Make Text Normal Size", MakeTextNormalSize),
-            ]
-            .into_iter()
-            .chain({
-                let own = command_items("View", &checked);
-                let line = (!own.is_empty()).then(MenuItem::separator);
-                line.into_iter().chain(own)
-            })
-            .collect(),
-            disabled: false,
-        },
-        Menu {
-            name: "Window".into(),
-            items: vec![
-                MenuItem::action("Minimize", Minimize),
-                MenuItem::action("Zoom", Zoom),
-            ],
-            disabled: false,
-        },
-    ];
-    let last = menus.len() - 1;
-    menus.splice(last..last, own);
-    cx.set_menus(menus);
 }
 
 /// The keys a plugin binds, in canonical form (`ui check` rejects

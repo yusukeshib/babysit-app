@@ -94,7 +94,8 @@ export type Ui = {
   }) -> (),
   command: (command: {
     id: string,
-    title: string?,
+    -- As a function: nil leaves the command out of its menu.
+    title: (string | (ctx: Ctx) -> string?)?,
     menu: string?,
     shortcut: (string | { string })?,
     line_above: boolean?,
