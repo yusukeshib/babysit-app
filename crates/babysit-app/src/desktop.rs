@@ -124,6 +124,10 @@ enum UiCommand {
         width: f32,
         #[arg(long, default_value_t = 800.)]
         height: f32,
+        /// The text size in points, as View > Make Text Bigger sets it (10
+        /// to 20); not the app's saved one.
+        #[arg(long, default_value_t = 13, value_parser = clap::value_parser!(u16).range(10..=20))]
+        text_size: u16,
     },
 }
 
@@ -173,6 +177,7 @@ pub fn main() -> ExitCode {
                     out,
                     width,
                     height,
+                    text_size,
                 },
         }) => install_plugins(file.as_deref())
             .and_then(|()| {
@@ -184,7 +189,7 @@ pub fn main() -> ExitCode {
                     let data = fixture_data(&fixture, sessions.as_deref(), &agent, uses)?;
                     (data, engine::SessionHeader::default())
                 };
-                ui_render(data, header, &out, width, height)
+                ui_render(data, header, &out, (width, height), text_size)
             })
             .map(|()| ExitCode::SUCCESS),
         None => {
@@ -828,20 +833,23 @@ fn load_plugins(path: Option<&Path>) -> Result<Script> {
 }
 
 /// Renders `data` (with the engine's `header` of it)
-/// offscreen to `out`.
+/// offscreen to `out`, with text of `text_size` points.
 fn ui_render(
     data: serde_json::Value,
-    header: engine::SessionHeader,
+    mut header: engine::SessionHeader,
     out: &Path,
-    width: f32,
-    height: f32,
+    (width, height): (f32, f32),
+    text_size: u16,
 ) -> Result<()> {
+    // The window's width in `$.view` goes by the header's size.
+    header.app.settings.text_size = text_size;
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
         Arc::new(gpui_kit::assets::Assets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(gpui_kit::init);
+    cx.update(|cx| crate::style::set_text_size(crate::style::TextSize(text_size.into()), cx));
     let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {

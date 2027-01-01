@@ -174,11 +174,8 @@ pub struct WindowView {
     /// window and the list is a drawer (`$.view.compact`), measured at each
     /// frame.
     compact: bool,
-    /// The session column (node `main`) is narrower than
-    /// [`NARROW_WIDTH`] on any device (`$.view.narrow`), measured as it
-    /// is drawn.
-    narrow: bool,
-    /// Its width (`$.view.width`).
+    /// How wide the session column (node `main`) is drawn, in real points
+    /// (see [`Self::text_width`]).
     main_width: Option<f32>,
     /// In a compact window, the session list drawer over the session
     /// (`show_list`, Back or the leading edge swipe without a parent opens it; opening a session
@@ -259,7 +256,8 @@ pub struct WindowView {
 /// A touch window narrower than this shows the list and the session one
 /// at a time (an iPhone, an iPad in a narrow split view).
 const COMPACT_WIDTH: f32 = 700.;
-/// Below this width the session column is narrow (`$.view.narrow`).
+/// Below this width, at the default text size, the session column is narrow
+/// (`$.view.narrow`).
 const NARROW_WIDTH: f32 = 600.;
 
 /// How long the window's bounds stay unchanged before they are saved.
@@ -347,7 +345,6 @@ impl WindowView {
             applied: None,
             touch: cfg!(target_os = "ios"),
             compact: false,
-            narrow: false,
             main_width: None,
             drawer: Drawer::default(),
             stack: Stack::default(),
@@ -762,13 +759,14 @@ impl WindowView {
                 Source::Local(_) => {}
             }
         }
+        let width = self.text_width();
         let view = ViewData {
             toasts: arranged.shown,
             ui: UiData::new(self.ui_errors.clone()),
             touch: self.touch,
             compact: self.compact,
-            narrow: self.narrow,
-            width: self.main_width,
+            narrow: width.is_some_and(|w| w < NARROW_WIDTH),
+            width,
             // A compact window shows the list only in its drawer.
             hide_list: self.compact,
         };
@@ -1045,13 +1043,20 @@ impl WindowView {
         }
     }
 
-    /// The session column was drawn `width` wide: `$.view.narrow`
-    /// follows it, redrawing when it changes.
+    /// How wide the session column is in points at the default text size
+    /// (`$.view.width`), as the lengths of nodes are: what fits in it
+    /// depends on the text. Both change it: a measure and the settings.
+    fn text_width(&self) -> Option<f32> {
+        let size = TextSize(f32::from(self.header.app.settings.text_size));
+        self.main_width.map(|w| (w / size.scale()).round())
+    }
+
+    /// The session column was drawn `width` wide: `$.view.width` and
+    /// `narrow` follow it, redrawing when it changes.
     pub fn measure_main(&mut self, width: f32, cx: &mut Context<Self>) {
         let width = width.round();
         if self.main_width != Some(width) {
             self.main_width = Some(width);
-            self.narrow = width < NARROW_WIDTH;
             self.compose();
             cx.notify();
         }

@@ -27,6 +27,8 @@ use serde_json::{Value, json};
 
 use super::WindowView;
 
+mod text_size;
+
 const ALL_KINDS: &[u8] =
     include_bytes!("../../../babysit-app-core/tests/fixtures/babysit-list-all-kinds.json");
 

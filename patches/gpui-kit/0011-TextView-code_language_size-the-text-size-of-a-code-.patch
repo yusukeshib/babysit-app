@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patch-deps <patch-deps@localhost>
+Date: Fri, 1 Jan 2027 11:12:58 -0500
+Subject: [PATCH 11/11] TextView: code_language_size, the text size of a code
+ block's label
+
+The label took the theme's extra small size, which follows no font size, so
+it stayed small beside larger code. The room above the code follows it.
+
+diff --git a/crates/base/src/text/node.rs b/crates/base/src/text/node.rs
+index 1023fa64b9e58bee9f16c4a6246ad51ef4fd4808..496f850bc605ce76cc619d01deee77a71b515231 100644
+--- a/crates/base/src/text/node.rs
++++ b/crates/base/src/text/node.rs
+@@ -2831,6 +2831,10 @@ impl CodeBlock {
+     ) -> AnyElement {
+         let style = &node_cx.style;
+         let leaf_key = self.span.map(|span| TextLeafKey::block(span.start));
++        let label_size = style
++            .code_language_size()
++            .unwrap_or(cx.theme().tokens.typography.xs.size);
++        let label_height = label_size * (4. / 3.);
+         // The language sits quietly in the top-right corner, where custom
+         // actions go instead when the caller provides them; the top padding
+         // keeps the first line clear of it. Like the actions, it stays out of
+@@ -2844,8 +2848,8 @@ impl CodeBlock {
+                     .top(px(7.))
+                     .right_3()
+                     .font_family(cx.theme().tokens.typography.sans)
+-                    .text_size(cx.theme().tokens.typography.xs.size)
+-                    .line_height(px(16.))
++                    .text_size(label_size)
++                    .line_height(label_height)
+                     .text_color(style.muted_foreground())
+                     .child(lang)
+             });
+@@ -2855,7 +2859,7 @@ impl CodeBlock {
+             .min_w_0()
+             .px_4()
+             .pt(if lang_label.is_some() {
+-                px(28.)
++                px(12.) + label_height
+             } else {
+                 px(14.)
+             })
+diff --git a/crates/base/src/text/style.rs b/crates/base/src/text/style.rs
+index 6654274e68a455880bc16931e3839bf8cfd806db..a8a075e876f4a0871bb8fad641e6ae0231dedbdc 100644
+--- a/crates/base/src/text/style.rs
++++ b/crates/base/src/text/style.rs
+@@ -1,6 +1,6 @@
+ use std::sync::Arc;
+ 
+-use gpui::{HighlightStyle, Hsla, Rems, StyleRefinement, rems};
++use gpui::{HighlightStyle, Hsla, Pixels, Rems, StyleRefinement, rems};
+ 
+ use crate::ColorTokens;
+ 
+@@ -23,6 +23,9 @@ pub struct TextViewStyle {
+     paragraph_gap: Rems,
+     heading: Arc<dyn Fn(u8) -> StyleRefinement + Send + Sync + 'static>,
+     code_block: StyleRefinement,
++    /// The text size of a code block's language label, or the theme's extra
++    /// small size when `None`.
++    code_language_size: Option<Pixels>,
+     table: StyleRefinement,
+     table_head: StyleRefinement,
+     table_cell: StyleRefinement,
+@@ -56,6 +59,7 @@ impl PartialEq for TextViewStyle {
+             && (Arc::ptr_eq(&self.heading, &other.heading)
+                 || (1..=6).all(|level| (self.heading)(level) == (other.heading)(level)))
+             && self.code_block == other.code_block
++            && self.code_language_size == other.code_language_size
+             && self.table == other.table
+             && self.table_head == other.table_head
+             && self.table_cell == other.table_cell
+@@ -101,6 +105,7 @@ impl TextViewStyle {
+             paragraph_gap: rems(0.75),
+             heading: Arc::new(|_| StyleRefinement::default()),
+             code_block: StyleRefinement::default(),
++            code_language_size: None,
+             table: StyleRefinement::default(),
+             table_head: StyleRefinement::default(),
+             table_cell: StyleRefinement::default(),
+@@ -189,6 +194,13 @@ impl TextViewStyle {
+         self
+     }
+ 
++    /// Sets the text size of a code block's language label, which the room
++    /// above the code follows. Default: the theme's extra small size.
++    pub fn with_code_language_size(mut self, size: impl Into<Option<Pixels>>) -> Self {
++        self.code_language_size = size.into();
++        self
++    }
++
+     /// Sets the highlight style for inline code spans.
+     ///
+     /// When `background_color` is `None`, the neutral code background is used,
+@@ -341,6 +353,11 @@ impl TextViewStyle {
+         &self.code_block
+     }
+ 
++    /// The text size of a code block's language label, if set.
++    pub fn code_language_size(&self) -> Option<Pixels> {
++        self.code_language_size
++    }
++
+     /// The style refinement for the table container.
+     pub fn table(&self) -> &StyleRefinement {
+         &self.table
+diff --git a/crates/component/src/text/compat.rs b/crates/component/src/text/compat.rs
+index d65d7ccf6f3dd499e6d357aa8d1dee695b4c8cb2..d646864bb0e345b20b35b9b9f196a9490e12ef4e 100644
+--- a/crates/component/src/text/compat.rs
++++ b/crates/component/src/text/compat.rs
+@@ -409,6 +409,7 @@ pub(super) fn resolve_component_style(
+             StyleRefinement::default().text_size(text_size)
+         })
+         .with_code_block(code_block)
++        .with_code_language_size(legacy.code_language_size)
+         .with_table(table)
+         .with_table_head(table_head)
+         .with_table_cell(table_cell)
+diff --git a/crates/component/src/text/style.rs b/crates/component/src/text/style.rs
+index d2a9ce4da9b60992b9e9008bc2913dc9ffd3793f..89fe76c351da9b08db822d14dd9582641b4d7e47 100644
+--- a/crates/component/src/text/style.rs
++++ b/crates/component/src/text/style.rs
+@@ -31,6 +31,9 @@ pub struct TextViewStyle {
+     /// long code inside the block, e.g.
+     /// `TextViewStyle::default().code_block({ let mut s = StyleRefinement::default().max_h(px(320.)); s.overflow.y = Some(Overflow::Scroll); s })`.
+     pub code_block: StyleRefinement,
++    /// The text size of a code block's language label. Default: the theme's
++    /// extra small size.
++    pub code_language_size: Option<Pixels>,
+     /// Style refinement applied to the table container (the bordered wrapper
+     /// in wrap mode, the scroll viewport in horizontal-scroll mode).
+     ///
+@@ -66,6 +69,7 @@ impl Default for TextViewStyle {
+             heading_font_size: None,
+             highlight_theme: HighlightTheme::default_light(),
+             code_block: StyleRefinement::default(),
++            code_language_size: None,
+             table: StyleRefinement::default(),
+             table_head: StyleRefinement::default(),
+             table_cell: StyleRefinement::default(),
+@@ -89,6 +93,7 @@ impl PartialEq for TextViewStyle {
+             }
+             && self.highlight_theme == other.highlight_theme
+             && self.code_block == other.code_block
++            && self.code_language_size == other.code_language_size
+             && self.table == other.table
+             && self.table_head == other.table_head
+             && self.table_cell == other.table_cell
+@@ -120,6 +125,12 @@ impl TextViewStyle {
+         self.code_block = style;
+         self
+     }
++
++    /// Set the text size of a code block's language label.
++    pub fn code_language_size(mut self, size: Pixels) -> Self {
++        self.code_language_size = Some(size);
++        self
++    }
+     /// Set style for inline code spans.
+     pub fn inline_code(mut self, style: HighlightStyle) -> Self {
+         self.inline_code = style;

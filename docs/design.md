@@ -69,8 +69,13 @@ Decide details from these.
   Bigger (⌘+ or ⌘=), Make Text Smaller (⌘-) and Make Text Normal Size (⌘0)
   scale every text role of the window together, sidebar rows and text
   fields included, in steps of a body size of 10, 11, 12, 13, 14, 15, 16,
-  18 and 20 pt. Push buttons keep their control size. The size is
-  remembered across restarts.
+  18 and 20 pt. Everything sized for text follows it: icons, buttons, menu
+  rows, gaps, paddings and column widths, so a component keeps its
+  proportions. Heights only grow, so no control is smaller than at 13 pt.
+  The title bars (52 pt, the window's own buttons are in them), the width
+  of the sidebar (the user's), images, hairlines, corner radii and
+  scrollbars do not. Sizes named in this document are those at 13 pt. The
+  size is remembered across restarts.
 - SF Pro and SF Mono are the defaults, not a rule: fonts are the user's
   choice, as in Terminal or Xcode. babysit > Settings… (⌘,) opens the
   Settings sheet: Text Size (−, the size in points, +, and Reset, the
@@ -717,6 +722,7 @@ roles for text styles (`title`, `body`, `secondary`, `code`, `diff`, ...),
 surfaces (`card`, `band`, `accent_band`, `attention`, ...), button variants,
 symbols and tints. Concrete fonts, colors and sizes live in
 `crates/babysit-app/src/style.rs`, so every component stays consistent with this
-design (a plugin may also give a color of its own). Gaps and paddings are numbers (points) where they are the same on
+design (a plugin may also give a color of its own). Gaps and paddings are numbers (points at the default text size,
+which grow with the text; `px(n)` does not) where they are the same on
 every platform; the ones that differ (side margins, bar heights) are named
 by role (`margin`, `bar`), and `style.rs` gives each platform's value.

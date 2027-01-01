@@ -1558,6 +1558,15 @@ impl Script {
                 Ok((out, total))
             })?,
         )?;
+        // `px(n)`: a length that does not follow the text size.
+        globals.set(
+            "px",
+            lua.create_function(|lua, n: f32| {
+                let t = lua.create_table()?;
+                t.raw_set("px", n)?;
+                Ok(t)
+            })?,
+        )?;
         let until = watch.clone();
         lua.set_interrupt(move |_| {
             let now = Instant::now();
