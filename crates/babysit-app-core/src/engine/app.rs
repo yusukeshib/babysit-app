@@ -131,8 +131,6 @@ pub(super) struct AppState {
     pub(super) update_check: Option<UpdateCheck>,
     /// The platform checks for updates ([`Report::UpdatesAvailable`]).
     pub(super) updates_available: bool,
-    /// The plugins taken from a host.
-    pub(super) plugins: super::plugins::PluginSync,
 }
 
 impl Engine {
@@ -150,7 +148,6 @@ impl Engine {
             requests: self.app.requests.iter().cloned().collect(),
             settings: self.list.settings.clone(),
             settings_info: self.settings_data(),
-            plugins: self.plugins_data(),
             update: self.update_data(),
             update_check: self.update_check_data(),
         }

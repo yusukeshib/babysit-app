@@ -20,7 +20,6 @@ futures.workspace = true
 piper = "0.2"
 zstd = { version = "0.14.5", default-features = false }
 schemars.workspace = true
-base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 url = "2"
@@ -36,6 +35,12 @@ mlua = { version = "0.12.3", features = ["luau"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# `app.fetch` on iOS, which has no curl.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", features = ["block2", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSObject", "NSOperation", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession"] }
 
 [dev-dependencies]
 # Reads the crates' sources, to find text made in Rust (tests/ui_text).

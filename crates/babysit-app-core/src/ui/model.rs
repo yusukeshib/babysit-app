@@ -968,6 +968,13 @@ pub struct TextareaProps {
     /// Grow with content up to this many rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rows: Option<u32>,
+    /// At least this many rows (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u32>,
+    /// For code: in the monospaced font, and Enter inserts a newline (no
+    /// `submit`). A sheet that opens with it does not select its text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code: bool,
     #[serde(default)]
     pub grow: bool,
     /// The window's main text field (the composer): it has keyboard focus

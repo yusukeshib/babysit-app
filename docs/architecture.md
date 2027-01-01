@@ -249,7 +249,7 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   app can do through `engine::platform::Platform`, given in `Options`
   (`text_unit`, whether a host given starts a session without the
   sheet, `copy_text`, `check_for_updates`, `apply_update`,
-  `restage_update`, `takes_plugins` and `store_plugins`); the app's `platform::AppPlatform` passes the
+  `restage_update`); the app's `platform::AppPlatform` passes the
   requests that need the main thread (clipboard, installing) to the
   window, and the window and the update thread report back through
   `EngineHandle::report` (`Report`: the installed fonts, an update
@@ -280,21 +280,14 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   (readline keys, dropped files, uploaded first through
   `babysit_app_core::upload` for a session on another host), `update_offer` (`$.view.update`) and
   `layout` (drawing `App` and queries over its tree). `interpret.rs` turns nodes into GPUI elements, and `plugins.rs` follows the plugins' files.
-- **Plugins on iOS**: the Mac app writes its plugins folder as one file
-  beside it, `plugins.snapshot.json` (`script::snapshot`: a format number and
-  the files' texts), whenever it loads it, so a reader never gets half a
-  change. On iOS the engine (`engine/plugins.rs`) follows that file on the
-  host chosen in Settings (`plugin_host`): `babysit digest` every 3 s, and
-  `babysit cat` when the digest is another; 15 s after a failure. The app
-  puts the files in the container's `plugins` folder, which the window
-  polls as the Mac's does. Plugins are code, so no host is followed until
-  one is chosen, another choice first removes those there are, and a
-  snapshot that is too large, of a newer format or with a path out of the
-  folder is refused whole: those read last stay, and `$.app.plugins` says why.
-  What a handler waits for (`script::jobs`) is done on that host:
-  `babysit run` starts the app named in the snapshot as `babysit-app
-  plugin-request`, which takes the request as JSON, does it with the code the
-  Mac's own plugins use, and prints the reply as its last line.
+- **Editing plugins**: Settings (`PluginsSetting`, `PluginSheet`) is Luau over
+  `app.fs` and `$.view.ui` (`plugins`, `folder`, `paused`), as a plugin could
+  be. `plugins_off` in the engine's settings names those turned off; the
+  window loads the others. `babysit://plugins`, which the iOS app's Home Screen
+  quick action opens too, has the window load none until Settings closes, so
+  no plugin can keep the user from mending it. `app.fetch` uses curl on the Mac
+  and `NSURLSession` on iOS (`script/fetch_apple.rs`); the iOS app allows plain
+  `http` for it (`NSAllowsArbitraryLoads`).
 
 No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 `async-io`).
@@ -1079,8 +1072,7 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   Settings sheet changes. `text_size` (the Mac's body size in points, ⌘+ / ⌘-;
   13 by default, 10 to 20), `text_scale` (iOS: a percentage of the Dynamic Type
   sizes, 85 to 150; 100 by default), `ui_font` and `mono_font` (the
-  chosen families; absent for the system's), `plugin_host` (iOS: the host
-  whose plugins run; absent for none), `plugins_off` (the names of the
+  chosen families; absent for the system's), `plugins_off` (the names of the
   plugins turned off; absent for none). Each value is read on its
   own, a missing or invalid one being its default, and saved with the
   rest of `state.json`. Earlier apps kept them in `settings.json` (and

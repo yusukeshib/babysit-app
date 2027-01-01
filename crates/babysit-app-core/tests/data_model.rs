@@ -22,9 +22,9 @@ use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transcript::{NoticeAbout, Transcript};
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NewSessionData, NoticeKind, PluginItem, PluginsData, PluginsState,
-    SettingsData, Shape, SheetsData, TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData,
-    UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
+    AppData, AppSettings, NewSessionData, NoticeKind, PluginItem, PluginsData, SettingsData, Shape,
+    SheetsData, TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData, UpdateCheckStage,
+    UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::script::Problem;
 use common::engine_states;
@@ -39,7 +39,7 @@ const CLIENT_KEYS: [&str; 2] = ["$.input", "$.drag"];
 fn view_states() -> Vec<ViewData> {
     let none = ViewData {
         toasts: Vec::new(),
-        ui: UiData::new(Vec::new(), Vec::new()),
+        ui: UiData::new(Vec::new(), PluginsData::default()),
         touch: false,
         compact: false,
         width: None,
@@ -66,10 +66,15 @@ fn view_states() -> Vec<ViewData> {
             ],
             ui: UiData::new(
                 vec![problem],
-                vec![PluginItem {
-                    name: "a.luau".into(),
-                    on: false,
-                }],
+                PluginsData {
+                    plugins: vec![PluginItem {
+                        name: "a.luau".into(),
+                        on: false,
+                        files: vec!["a.luau".into()],
+                    }],
+                    folder: Some("/home/plugins".into()),
+                    paused: false,
+                },
             ),
             ..none.clone()
         },
@@ -99,7 +104,6 @@ fn app_states() -> Vec<AppData> {
         requests: Vec::new(),
         settings: AppSettings::default(),
         settings_info: SettingsData::new(text_size(), 100, &[], None, None),
-        plugins: None,
         update: None,
         update_check: None,
     };
@@ -132,27 +136,11 @@ fn app_states() -> Vec<AppData> {
         settings: AppSettings {
             ui_font: Some("Lato".into()),
             mono_font: Some("Menlo".into()),
-            plugin_host: Some("ts://mac".into()),
             plugins_off: vec!["a.luau".into()],
             ..AppSettings::default()
         },
         ..none.clone()
     }];
-    for state in [
-        PluginsState::Waiting,
-        PluginsState::Followed { files: 2 },
-        PluginsState::Failed {
-            error: "offline".into(),
-        },
-    ] {
-        states.push(AppData {
-            plugins: Some(PluginsData {
-                host: Some("ts://mac".into()),
-                state,
-            }),
-            ..none.clone()
-        });
-    }
     for stage in [
         UpdateStage::Ready,
         UpdateStage::Installing,

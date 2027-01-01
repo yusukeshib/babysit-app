@@ -61,8 +61,6 @@ struct Fake {
     /// The output of each session read, by id.
     outputs: Arc<Mutex<std::collections::HashMap<String, mpsc::UnboundedSender<Vec<u8>>>>>,
     events: Arc<Mutex<Vec<HostStream>>>,
-    /// The plugins snapshot of every host; `None`: it cannot be read.
-    plugins: Arc<Mutex<Option<String>>>,
 }
 
 /// A host and one of its `babysit events` streams.
@@ -85,7 +83,6 @@ impl Fake {
             output: Arc::default(),
             outputs: Arc::default(),
             events: Arc::default(),
-            plugins: Arc::default(),
         }
     }
     /// A `snapshot` event line of `host`'s rows.
@@ -345,31 +342,6 @@ impl Transport for Fake {
     async fn kill(&self, session: &SessionRef) -> Result<()> {
         self.log.lock().unwrap().kills.push(session.clone());
         Ok(())
-    }
-    async fn host_file(&self, _: &str, path: &str) -> Result<Vec<u8>> {
-        assert_eq!(path, "~/.config/babysit-app/plugins.snapshot.json");
-        let text = self.plugins.lock().unwrap().clone();
-        Ok(text
-            .ok_or_else(|| anyhow::anyhow!("no such file"))?
-            .into_bytes())
-    }
-    /// What the Mac's `babysit-app plugin-request` does.
-    async fn host_run(
-        &self,
-        host: &str,
-        command: &[String],
-        stdin: Vec<u8>,
-        _: Duration,
-    ) -> Result<Vec<u8>> {
-        assert_eq!(host, "ts://mac");
-        assert_eq!(command, ["/Mac/babysit-app", "plugin-request"]);
-        Ok(babysit_app_core::ui::script::serve_request(&stdin).into_bytes())
-    }
-    /// The text is its own digest.
-    async fn host_digest(&self, host: &str, path: &str) -> Result<(String, u64)> {
-        let text = String::from_utf8(self.host_file(host, path).await?)?;
-        let size = text.len() as u64;
-        Ok((text, size))
     }
     async fn host_label(
         &self,
@@ -8018,64 +7990,6 @@ fn all_sessions_are_there_for_a_plugin_that_reads_them(cx: &mut TestAppContext) 
     });
 }
 
-/// An iPhone or iPad runs the plugins of the host chosen, follows their
-/// changes, keeps them while the host cannot be read, and has none without
-/// one.
-#[gpui_kit::test]
-fn the_plugins_of_the_chosen_host_are_followed(cx: &mut TestAppContext) {
-    let root = std::env::temp_dir().join(format!("babysit-app-follow-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let dir = root.join("plugins");
-    let fake = Fake::new();
-    let snapshot = |text: &str| {
-        Some(json!({"format": 1, "files": {"a.luau": text, "b/init.luau": ""}}).to_string())
-    };
-    *fake.plugins.lock().unwrap() = snapshot("-- one");
-    let (view, cx) = open_window_with(cx, &fake, None, None, true);
-    assert_eq!(data(cx, &view)["app"]["plugins"], Value::Null, "the Mac");
-    view.update(cx, |v, _| {
-        let platform = v.test_platform.as_ref().unwrap();
-        platform.take_plugins_into(dir.clone());
-    });
-
-    let choose = |host: &str| json!({"name": "set_plugin_host", "value": host});
-    let state = |v: &WindowView, kind: &str| v.data()["app"]["plugins"]["state"]["kind"] == kind;
-    let file = || std::fs::read_to_string(dir.join("a.luau")).ok();
-    action(cx, &view, choose("ts://mac"), None);
-    settle(cx, &view, "the plugins", |v, _| state(v, "followed"));
-    assert_eq!(data(cx, &view)["app"]["plugins"]["host"], "ts://mac");
-    assert_eq!(data(cx, &view)["app"]["plugins"]["state"]["files"], 2);
-    assert_eq!(file().as_deref(), Some("-- one"));
-    assert!(dir.join("b/init.luau").exists());
-    // Settings has the hosts to choose from, by name.
-    action(cx, &view, json!("show_settings"), None);
-    redraw(cx, &view);
-    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
-    for text in ["settings-plugins-host", "This Mac", "2 files, up to date."] {
-        assert!(layout.contains(text), "{text}");
-    }
-    action(cx, &view, json!("hide_settings"), None);
-
-    *fake.plugins.lock().unwrap() = snapshot("-- two");
-    settle(cx, &view, "the change", |_, _| {
-        file().as_deref() == Some("-- two")
-    });
-
-    // What cannot be read, or reaches out of the folder, changes nothing.
-    let bad = json!({"format": 1, "files": {"../x.luau": ""}}).to_string();
-    *fake.plugins.lock().unwrap() = Some(bad);
-    settle(cx, &view, "the failure", |v, _| state(v, "failed"));
-    assert_eq!(file().as_deref(), Some("-- two"));
-    assert!(!root.join("x.luau").exists());
-
-    action(cx, &view, choose(""), None);
-    settle(cx, &view, "none", |v, _| {
-        v.data()["app"]["plugins"]["host"].is_null()
-    });
-    assert_eq!(file(), None);
-    std::fs::remove_dir_all(&root).unwrap();
-}
-
 /// What a plugin adds to the header, and its commands, are on a touch
 /// screen too, in both widths.
 #[gpui_kit::test]
@@ -8133,73 +8047,150 @@ fn a_plugin_reaches_the_touch_header(cx: &mut TestAppContext) {
     script::install(std::rc::Rc::new(Script::builtin()));
 }
 
-/// What a plugin runs on an iPhone or iPad runs on the host it is from.
-/// Settings turns a plugin off and says what is wrong with it.
+/// A plugin is made, edited, turned off and deleted in Settings, on any
+/// device; nothing is lost or replaced without a question.
 #[gpui_kit::test]
-fn a_followed_plugin_runs_programs_on_its_host(cx: &mut TestAppContext) {
-    use babysit_app_core::ui::data::PluginItem;
-    use babysit_app_core::ui::script::{self, Plugin, Problem, Script};
-    let root = std::env::temp_dir().join(format!("babysit-app-remote-{}", std::process::id()));
+fn plugins_are_made_and_edited_in_settings(cx: &mut TestAppContext) {
+    for touch in [false, true] {
+        edit_plugins(touch, cx);
+    }
+}
+
+fn edit_plugins(touch: bool, cx: &mut TestAppContext) {
+    use crate::plugins::PluginStore;
+    use babysit_app_core::ui::script::{self, Script};
+    let name = format!("babysit-app-edit-{touch}-{}", std::process::id());
+    let root = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("plugins");
+    let file = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    let mut store = PluginStore::load_in(root.clone(), dir.clone(), false);
     let fake = Fake::new();
-    let snapshot = json!({"format": 1, "app": "/Mac/babysit-app", "files": {}});
-    *fake.plugins.lock().unwrap() = Some(snapshot.to_string());
-    let (view, cx) = open_window_with(cx, &fake, None, None, true);
-    view.update(cx, |v, _| {
-        let platform = v.test_platform.as_ref().unwrap();
-        platform.take_plugins_into(root.join("plugins"));
-    });
-    let choose = json!({"name": "set_plugin_host", "value": "ts://mac"});
-    action(cx, &view, choose, None);
-    settle(cx, &view, "the plugins", |v, _| {
-        v.data()["app"]["plugins"]["state"]["kind"] == "followed"
-    });
-    let code = r#"
-        local ui = require("babysit/ui")
-        local said = ui.state("said", "nothing")
-        ui.add("session.header", { id = "ask", view = function()
-          return button { id = "ask", label = said.get(), on_press = function(app)
-            local r = app.exec { "/bin/sh", "-c", "echo hello; exit 4" }
-            said.set(`{r.stdout:gsub("%s", "")} {r.code}`)
-          end }
-        end })
-    "#;
-    let plugin = Plugin::new("ask.luau", code);
-    script::install(std::rc::Rc::new(Script::load(&[plugin], None)));
-    let error = Problem {
-        plugin: "ask.luau".into(),
-        what: None,
-        message: "it is broken".into(),
+    let (view, cx) = open_window_with(cx, &fake, None, None, touch);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(1000.)));
+    view.update(cx, |v, _| v.set_ui_plugins(store.data()));
+    let mut follow = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.update(cx, |v, cx| store.follow(v, window, cx)));
+        redraw(cx, &view);
     };
-    let item = PluginItem {
-        name: "ask.luau".into(),
-        on: true,
+    let shows = |cx: &mut VisualTestContext, what: &str| {
+        redraw(cx, &view);
+        view.read_with(cx, |v, _| format!("{:?}", v.layout).contains(what))
     };
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.set_ui_plugins(vec![item]);
-            v.plugins_changed(vec![error], window, cx)
+    let field = |cx: &mut VisualTestContext, start: &str| {
+        redraw(cx, &view);
+        view.read_with(cx, |v, _| {
+            let mut ids = v.inputs.iter().filter(|(id, _)| id.starts_with(start));
+            ids.next().expect("the field").1.clone()
         })
-    });
-    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(844.)));
-    click_on(cx, &view, "ask");
-    settle(cx, &view, "the answer", |v, _| {
-        format!("{:?}", v.layout).contains("\"hello 4\"")
+    };
+    let write = |cx: &mut VisualTestContext, start: &str, text: &str| {
+        let state = field(cx, start);
+        cx.update(|window, cx| state.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx)));
+        redraw(cx, &view);
+    };
+    follow(cx);
+    action(cx, &view, json!("show_settings"), None);
+    settle(cx, &view, "Settings", |v, _| {
+        format!("{:?}", v.layout).contains("settings-plugins-new")
     });
 
-    action(cx, &view, json!("show_settings"), None);
-    redraw(cx, &view);
-    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
-    for text in ["header-ui-error", "it is broken", "Turn Off"] {
-        assert!(layout.contains(text), "{text}");
-    }
-    let off = json!({"name": "disable_plugin", "plugin": "ask.luau"});
-    action(cx, &view, off, None);
-    settle(cx, &view, "off", |v, _| {
-        v.plugins_off() == Some(vec!["ask.luau".to_owned()])
+    // A new one needs a name; then it runs at once.
+    click_on(cx, &view, "settings-plugins-new");
+    click_on(cx, &view, "plugin-save");
+    assert!(shows(cx, "Give it a name"));
+    let code = "local ui = require(\"babysit/ui\")\nui.add(\"session.header\", { id = \"mine\", view = function() return text { id = \"mine\", text = \"it runs\" } end })";
+    write(cx, "plugin-name-", "../out");
+    click_on(cx, &view, "plugin-save");
+    assert!(shows(cx, "Give it a name"));
+    write(cx, "plugin-name-", " mine.luau ");
+    write(cx, "plugin-text-", code);
+    click_on(cx, &view, "plugin-save");
+    settle(cx, &view, "the file", |_, _| file("mine.luau").is_some());
+    assert_eq!(file("mine.luau").as_deref(), Some(code));
+    follow(cx);
+    assert_eq!(script::current().running(), ["mine.luau"]);
+
+    // Saved again with a mistake: the sheet says so, and keeps the text.
+    write(cx, "plugin-text-", "local = 1");
+    click_on(cx, &view, "plugin-save");
+    settle(cx, &view, "the mistake", |_, _| {
+        file("mine.luau").as_deref() == Some("local = 1")
     });
-    let on = json!({"name": "enable_plugin", "plugin": "ask.luau"});
-    action(cx, &view, on, None);
-    settle(cx, &view, "on", |v, _| v.plugins_off() == Some(Vec::new()));
+    follow(cx);
+    assert!(shows(cx, "plugin-error-0"));
+    let now = field(cx, "plugin-text-");
+    assert_eq!(now.read_with(cx, |s, _| s.value().to_string()), "local = 1");
+
+    // A change from elsewhere, and one not saved, are asked about.
+    std::fs::write(dir.join("mine.luau"), "-- theirs").unwrap();
+    write(cx, "plugin-text-", "-- ours");
+    click_on(cx, &view, "plugin-save");
+    settle(cx, &view, "the question", |v, _| {
+        format!("{:?}", v.layout).contains("changed since it was opened")
+    });
+    assert_eq!(file("mine.luau").as_deref(), Some("-- theirs"));
+    click_on(cx, &view, "plugin-ask-cancel");
+    click_on(cx, &view, "plugin-close");
+    assert!(shows(cx, "Close without saving"));
+    click_on(cx, &view, "plugin-ask-cancel");
+    click_on(cx, &view, "plugin-save");
+    settle(cx, &view, "the question again", |v, _| {
+        format!("{:?}", v.layout).contains("changed since it was opened")
+    });
+    click_on(cx, &view, "plugin-ask-confirm");
+    settle(cx, &view, "ours", |_, _| {
+        file("mine.luau").as_deref() == Some("-- ours")
+    });
+    follow(cx);
+    click_on(cx, &view, "plugin-close");
+    assert!(shows(cx, "settings-sheet") && !shows(cx, "plugin-sheet"));
+
+    // The same name again is refused.
+    click_on(cx, &view, "settings-plugins-new");
+    write(cx, "plugin-name-", "Mine");
+    click_on(cx, &view, "plugin-save");
+    settle(cx, &view, "the refusal", |v, _| {
+        format!("{:?}", v.layout).contains("There is already mine.luau.")
+    });
+    click_on(cx, &view, "plugin-close");
+
+    // One that takes the window away: the link opens Settings without it.
+    let bad = "require(\"babysit/ui\").replace(\"App\", function() return nil end)";
+    std::fs::write(dir.join("mine.luau"), bad).unwrap();
+    follow(cx);
+    assert!(!shows(cx, "settings-sheet"));
+    action(cx, &view, json!("hide_settings"), None);
+    view.update(cx, |v, cx| {
+        v.follow_link(babysit_app_core::link::Link::Plugins, cx)
+    });
+    follow(cx);
+    settle(cx, &view, "Settings without it", |v, _| {
+        format!("{:?}", v.layout).contains("settings-plugins-paused")
+    });
+    assert!(script::current().running().is_empty());
+
+    // Deleted after a question; closing Settings runs what is left.
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    std::fs::write(dir.join("b/init.luau"), "require(\"./x\")").unwrap();
+    std::fs::write(dir.join("b/x.luau"), "return 1").unwrap();
+    follow(cx);
+    for (row, name) in [(1, "mine.luau"), (0, "b")] {
+        click_on(cx, &view, &format!("settings-plugin-{row}-edit"));
+        settle(cx, &view, "the plugin", |v, _| {
+            format!("{:?}", v.layout).contains("plugin-delete")
+        });
+        click_on(cx, &view, "plugin-delete");
+        assert!(dir.join(name).exists());
+        click_on(cx, &view, "plugin-ask-confirm");
+        settle(cx, &view, name, |_, _| !dir.join(name).exists());
+        follow(cx);
+    }
+    assert!(!shows(cx, "settings-plugins-0-edit"));
+    std::fs::write(dir.join("c.luau"), "").unwrap();
+    action(cx, &view, json!("hide_settings"), None);
+    follow(cx);
+    assert_eq!(script::current().running(), ["c.luau"]);
     script::install(std::rc::Rc::new(Script::builtin()));
     let _ = std::fs::remove_dir_all(&root);
 }

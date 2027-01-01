@@ -6,9 +6,9 @@
 //! `babysit serve` on tailnet hosts through the iOS Tailscale app
 //! ([`TailnetTransport`]); the hosts to start from are added in the app
 //! (`add_host`). There is one full-screen window, so no window bounds are
-//! kept. The UI is the built-in one with the plugins of the host
-//! chosen in Settings, if any: the engine puts them in the `plugins` folder
-//! of the app's configuration directory, and they load as they change. Back in the foreground the
+//! kept. The UI is the built-in one with the plugins made
+//! in Settings over it, in the `plugins` folder of the app's configuration
+//! directory; they load as they change. Back in the foreground the
 //! app connects again at once (`reconnect`); when the network path changes
 //! ([`crate::ios_network`]) it tries at once what waits to be tried again
 //! (`network_changed`), and the transport dials again whatever is still
@@ -67,12 +67,11 @@ pub fn run() {
         );
         let transport = SharedTransport::new(tailnet.clone());
         let first_errors = store.errors.clone();
-        let first_plugins = store.items.clone();
+        let first_plugins = store.data();
         let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
                 let dir = plugins::config_dir();
                 let (platform, requests) = crate::platform::AppPlatform::new(true);
-                platform.take_plugins_into(plugins::default_ui_path());
                 let engine = Engine::spawn_with(
                     transport,
                     engine::Options {
@@ -133,29 +132,18 @@ pub fn run() {
                     .detach();
                 });
             }
-            // The plugins of the host chosen in Settings, which the engine
-            // puts in the plugins folder, load as they change.
+            // The plugins load as they change.
             cx.spawn({
                 let view = view.clone();
-                let mut store = store;
+                let store = std::rc::Rc::new(std::cell::RefCell::new(store));
                 async move |cx| {
                     loop {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(500))
                             .await;
-                        let off = view.read_with(cx, |v, _| v.plugins_off());
-                        let turned = off.is_some_and(|off| store.set_off(off));
-                        if !store.poll() && !turned {
-                            continue;
-                        }
-                        let errors = store.errors.clone();
-                        let plugins = store.items.clone();
-                        let view = view.clone();
+                        let (view, store) = (view.clone(), store.clone());
                         let shown = cx.update_window(handle, move |_, window, cx| {
-                            view.update(cx, |v, cx| {
-                                v.set_ui_plugins(plugins);
-                                v.plugins_changed(errors, window, cx)
-                            })
+                            view.update(cx, |v, cx| store.borrow_mut().follow(v, window, cx))
                         });
                         if shown.is_err() {
                             break;
@@ -193,8 +181,8 @@ pub fn run() {
                 };
                 // A link from outside: `local` is no host here, so it is
                 // reported as not found.
-                let session = match link::parse(&url) {
-                    Ok(link::Link::Open(session)) => session,
+                let link = match link::parse(&url) {
+                    Ok(link) => link,
                     Err(e) => {
                         eprintln!("babysit-app: ignoring URL {url}: {e}");
                         continue;
@@ -202,7 +190,7 @@ pub fn run() {
                 };
                 let view = view.clone();
                 let opened = cx.update_window(handle, move |_, _, cx| {
-                    view.update(cx, |v, cx| v.open_link(session, false, cx));
+                    view.update(cx, |v, cx| v.follow_link(link, cx));
                 });
                 if opened.is_err() {
                     break;

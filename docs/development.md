@@ -21,7 +21,7 @@ filter, collapsed hosts, collapsibles toggled per session and the session opened
 next start unless `--session` is given; `window.json` for the window's
 position and size and the sidebar's width; `settings.json` for what babysit > Settings… (⌘,) changes: the
 text size (⌘+ / ⌘-) and the fonts; `plugins/` for your own UI
-components, and `plugins.snapshot.json`, its copy for iPhones and iPads; `store/` for what the app keeps between runs: the session
+components; `store/` for what the app keeps between runs: the session
 list, prompts not sent yet, the dialogs' state and the transcripts of
 the sessions opened last (at most 20 sessions and 200 MB, in
 `store/mirrors/`), see [architecture.md](architecture.md), The store and

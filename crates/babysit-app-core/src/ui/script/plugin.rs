@@ -179,7 +179,7 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-pub(super) fn luau_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn luau_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     for path in entries(dir) {
         if path.is_dir() {
             if depth < MAX_DEPTH {
@@ -216,6 +216,20 @@ pub fn read_plugins(path: &Path) -> Vec<Plugin> {
         })
         .map(|p| one(p))
         .collect()
+}
+
+/// The `.luau` files of the plugin `name` in the folder `dir`, as paths in
+/// it; also those that cannot be read.
+pub fn plugin_files(dir: &Path, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let path = dir.join(name);
+    if path.is_dir() {
+        luau_files(&path, 0, &mut found);
+    } else {
+        found.push(path);
+    }
+    let rel = |f: &PathBuf| Some(f.strip_prefix(dir).ok()?.to_string_lossy().into_owned());
+    found.iter().filter_map(rel).collect()
 }
 
 /// What changes when a file of [`read_plugins`] does.

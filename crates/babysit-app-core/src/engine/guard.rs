@@ -125,7 +125,6 @@ action_kinds! {
     MakeTextNormalSize = "make_text_normal_size",
     SetTextScale = "set_text_scale",
     SetFont = "set_font",
-    SetPluginHost = "set_plugin_host",
     DisablePlugin = "disable_plugin",
     EnablePlugin = "enable_plugin",
     CheckForUpdates = "check_for_updates",
@@ -201,7 +200,6 @@ impl ActionKind {
             | K::MakeTextNormalSize
             | K::SetTextScale
             | K::SetFont
-            | K::SetPluginHost
             | K::DisablePlugin
             | K::EnablePlugin
             | K::CheckForUpdates
@@ -559,7 +557,6 @@ impl Engine {
             | K::MakeTextNormalSize
             | K::SetTextScale
             | K::SetFont
-            | K::SetPluginHost
             | K::DisablePlugin
             | K::EnablePlugin
             | K::CopyText => None,

@@ -58,7 +58,6 @@ fn parse(text: &str) -> (AppSettings, bool) {
             .unwrap_or(defaults.text_scale),
         ui_font: family("ui_font"),
         mono_font: family("mono_font"),
-        plugin_host: None,
         plugins_off: Vec::new(),
     };
     (settings, size.is_some())

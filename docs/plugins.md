@@ -31,28 +31,31 @@ end)
 - **A plugin is code that runs with your rights**: it can read files, run
   commands and send messages. Only add ones you trust.
 
+### In the app
+
+Settings > Plugins lists the plugins of this device and makes, edits and
+deletes them, on the Mac, iPhone and iPad. Save (⌘S) applies the text at once
+and shows what is wrong with it. A file that changed elsewhere meanwhile is
+replaced only after a question. New makes a plugin of one file; of a folder,
+the files there are can be edited. Turn Off stops one on this device.
+
+Each device has its own plugins; nothing is copied between them.
+
+When a plugin breaks the window so that Settings cannot be reached, open
+`babysit://plugins` (`open babysit://plugins` on the Mac; on an iPhone or iPad
+hold the app's icon on the Home Screen and choose Plugins). Settings opens with
+no plugin running, and they run again when it closes.
+
 ### On an iPhone or iPad
 
-Nobody can put files in the iOS app's folder, so it takes the plugins of a
-Mac: Settings > Plugins From, a host that runs Babysit.app and `babysit
-serve`. None is chosen at first. The Mac app keeps its plugins folder as one
-file, `plugins.snapshot.json`, next to it; the iOS app reads that file
-every 3 s while it is open and loads what changed. While the host cannot be
-read, the plugins read last run on. With None they are removed.
-
-The plugins are the same ones, so write them for both: `ctx.view.touch` is
-true on an iPhone or iPad, and `ctx.view.compact` where the window is too
-narrow for the list beside the session. The header there is `NavBar`; it has
-the place `session.header` too, with room for a button or two. The commands
-of plugins are in a menu in it (`CommandMenu`), and their keys work with a
-keyboard. What a plugin runs, requests and reads (`app.exec`, `app.fetch`, `app.fs`)
-is on that Mac, `~` too, so it needs the Mac to be reachable; the Mac's
-babysit keeps each as an ended session with its output. Nothing is tried
-twice: after an error on the way it may have been done. `ui.saved` values
-are each device's own.
-
-Settings lists the plugins, with what is wrong with them, and turns single
-ones off: on that device only, on the Mac too.
+- `ctx.view.touch` is true there, and `ctx.view.compact` where the window is
+  too narrow for the list beside the session.
+- The header is `NavBar`; it has the place `session.header` too, with room for
+  a button or two. The commands of plugins are in a menu in it
+  (`CommandMenu`), and their keys work with a keyboard.
+- `app.exec` fails: an iOS app cannot start programs. `app.fetch` works, and
+  `app.fs` reads and writes in the app's own container, where `~` is.
+- Text not saved is lost when iOS ends the app.
 
 ```sh
 babysit-app ui default                 # the built-in components: read, copy
@@ -124,7 +127,7 @@ The components (`babysit-app ui default` shows what each does):
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
-| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `PluginHostSetting`, `PluginsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
+| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `PluginsSetting`, `PluginSheet`, `AskSheet`, `SheetBar`, `ImagePreview` |
 | Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `ImageLine`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
 | Added parts | `Place` |
 
@@ -279,7 +282,8 @@ end
 - `app.fetch(url, options)`: an HTTP request. Options: `method`, `headers`,
   `body`, `timeout`. Gives `{ ok, status, headers, body }`.
 - `app.fs`: `read` (nil when there is no such file), `write`, `append`,
-  `list` (`{ name, folder }` each), `remove`. `~` is the home directory.
+  `list` (`{ name, folder }` each), `remove` (a file, or an empty folder). `~`
+  is the home directory. The plugins are in `app.view.ui.folder`.
 - `app.sleep(seconds)`, `app.json.encode` / `decode`.
 - `app.open_view(id)` / `app.close_view()`: a page of `ui.view`.
 - `app.open_image(image)` / `app.close_image()`: an image in the component
@@ -617,6 +621,8 @@ What the props in `ui types` do not say:
   focus whenever it is shown and enabled, no sheet is open and no other field
   has it; keys typed elsewhere go into it. Return runs its `submit`; ⇧Return
   and ⌥Return break the line.
+- **Code.** `textarea { code = true }` is monospaced and Return breaks the line;
+  `rows` is its least height.
 - **Text fields in list rows** are one per item, made when the item is
   first drawn. They take no `autofocus`, `keys`, `change` or `shortcut`.
 - **Collapsibles** open and close on the chevron and on the `toggle` node (by

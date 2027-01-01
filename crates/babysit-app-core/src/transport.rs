@@ -102,27 +102,6 @@ pub(crate) mod args {
         owned(&["cat", "-s", &s.id, "--", path])
     }
 
-    /// [`cat`] of a file of the host, of no session: `path` is absolute or
-    /// starts with `~/`.
-    pub fn host_cat(path: &str) -> Vec<String> {
-        owned(&["cat", "--", path])
-    }
-
-    /// `babysit digest` of the file [`host_cat`] prints.
-    pub fn host_digest(path: &str) -> Vec<String> {
-        owned(&["digest", "--json", "--", path])
-    }
-
-    /// A command run to its end with pipes, of no session's. It takes its
-    /// stdin from the caller and leaves an ended session.
-    pub fn host_run(command: &[String], limit: std::time::Duration) -> Vec<String> {
-        let mut a = owned(&["run", "--no-tty", "--no-parent", "--timeout"]);
-        a.push(format!("{}s", limit.as_secs().max(1)));
-        a.push("--".to_owned());
-        a.extend(command.iter().cloned());
-        a
-    }
-
     /// `babysit cat --size`: the size of the file [`cat`] prints.
     pub fn cat_size(s: &SessionRef, path: &str) -> Vec<String> {
         owned(&["cat", "--size", "-s", &s.id, "--", path])
@@ -873,36 +852,6 @@ pub trait Transport: Send + Sync + 'static {
         let _ = path;
         async move { bail!("no files on {host}") }
     }
-    /// A whole small file of `host`, of no session (`babysit cat`): `path`
-    /// is absolute or starts with `~/`.
-    fn host_file(&self, host: &str, path: &str) -> impl Future<Output = Result<Vec<u8>>> + Send {
-        let host = host.to_owned();
-        let _ = path;
-        async move { bail!("no files on {host}") }
-    }
-    /// The SHA-256 (hex) and the size of that file (`babysit digest`).
-    fn host_digest(
-        &self,
-        host: &str,
-        path: &str,
-    ) -> impl Future<Output = Result<(String, u64)>> + Send {
-        let host = host.to_owned();
-        let _ = path;
-        async move { bail!("no files on {host}") }
-    }
-    /// Runs `command` on `host` with `stdin`, at most `limit` long, and
-    /// returns what it printed (`babysit run`). Failing is an error.
-    fn host_run(
-        &self,
-        host: &str,
-        command: &[String],
-        stdin: Vec<u8>,
-        limit: std::time::Duration,
-    ) -> impl Future<Output = Result<Vec<u8>>> + Send {
-        let host = host.to_owned();
-        let _ = (command, stdin, limit);
-        async move { bail!("no commands on {host}") }
-    }
     /// Writes what `data` reads to a new file named `name` (a plain file
     /// name) for the session on its host (`babysit put`, babysit 0.27.0)
     /// and returns the absolute path written there:
@@ -1065,15 +1014,6 @@ trait DynTransport: Send + Sync + 'static {
     fn dyn_reset_log_flags(&self, host: &str);
     fn dyn_read_file(&self, session: &SessionRef, path: &str) -> Result<LogStream>;
     fn dyn_file_size<'a>(&'a self, session: &'a SessionRef, path: &'a str) -> BoxFuture<'a, u64>;
-    fn dyn_host_file<'a>(&'a self, host: &'a str, path: &'a str) -> BoxFuture<'a, Vec<u8>>;
-    fn dyn_host_digest<'a>(&'a self, host: &'a str, path: &'a str) -> BoxFuture<'a, (String, u64)>;
-    fn dyn_host_run<'a>(
-        &'a self,
-        host: &'a str,
-        command: &'a [String],
-        stdin: Vec<u8>,
-        limit: std::time::Duration,
-    ) -> BoxFuture<'a, Vec<u8>>;
     fn dyn_write_file<'a>(
         &'a self,
         session: &'a SessionRef,
@@ -1143,21 +1083,6 @@ impl<T: Transport> DynTransport for T {
     }
     fn dyn_file_size<'a>(&'a self, session: &'a SessionRef, path: &'a str) -> BoxFuture<'a, u64> {
         Box::pin(self.file_size(session, path))
-    }
-    fn dyn_host_file<'a>(&'a self, host: &'a str, path: &'a str) -> BoxFuture<'a, Vec<u8>> {
-        Box::pin(self.host_file(host, path))
-    }
-    fn dyn_host_digest<'a>(&'a self, host: &'a str, path: &'a str) -> BoxFuture<'a, (String, u64)> {
-        Box::pin(self.host_digest(host, path))
-    }
-    fn dyn_host_run<'a>(
-        &'a self,
-        host: &'a str,
-        command: &'a [String],
-        stdin: Vec<u8>,
-        limit: std::time::Duration,
-    ) -> BoxFuture<'a, Vec<u8>> {
-        Box::pin(self.host_run(host, command, stdin, limit))
     }
     fn dyn_write_file<'a>(
         &'a self,
@@ -1268,21 +1193,6 @@ impl Transport for SharedTransport {
     }
     async fn file_size(&self, session: &SessionRef, path: &str) -> Result<u64> {
         self.0.dyn_file_size(session, path).await
-    }
-    async fn host_file(&self, host: &str, path: &str) -> Result<Vec<u8>> {
-        self.0.dyn_host_file(host, path).await
-    }
-    async fn host_digest(&self, host: &str, path: &str) -> Result<(String, u64)> {
-        self.0.dyn_host_digest(host, path).await
-    }
-    async fn host_run(
-        &self,
-        host: &str,
-        command: &[String],
-        stdin: Vec<u8>,
-        limit: std::time::Duration,
-    ) -> Result<Vec<u8>> {
-        self.0.dyn_host_run(host, command, stdin, limit).await
     }
     async fn write_file(
         &self,
@@ -2021,18 +1931,6 @@ impl Transport for CliTransport {
         parse_size(&self.output(c, "cat --size").await?)
     }
 
-    async fn host_file(&self, host: &str, path: &str) -> Result<Vec<u8>> {
-        let mut c = self.command(host);
-        c.args(args::host_cat(path));
-        self.output(c, "cat").await
-    }
-
-    async fn host_digest(&self, host: &str, path: &str) -> Result<(String, u64)> {
-        let mut c = self.command(host);
-        c.args(args::host_digest(path));
-        parse_digest(&self.output(c, "digest").await?)
-    }
-
     async fn write_file(
         &self,
         session: &SessionRef,
@@ -2189,14 +2087,6 @@ impl Transport for CliTransport {
 }
 
 /// Parses what `babysit cat --size` prints: a number of bytes.
-fn parse_digest(json: &[u8]) -> Result<(String, u64)> {
-    let v: Value = serde_json::from_slice(json).context("digest JSON")?;
-    match (v["sha256"].as_str(), v["size"].as_u64()) {
-        (Some(sha), Some(size)) => Ok((sha.to_owned(), size)),
-        _ => bail!("babysit digest printed {v}"),
-    }
-}
-
 fn parse_size(out: &[u8]) -> Result<u64> {
     let s = String::from_utf8_lossy(out);
     s.trim()
@@ -2229,15 +2119,6 @@ mod tests {
         );
         assert_eq!(parse_size(b"48000000\n").unwrap(), 48_000_000);
         assert!(parse_size(b"").is_err());
-    }
-
-    #[test]
-    fn a_host_file_is_asked_for_without_a_session() {
-        assert_eq!(args::host_cat("~/a b"), ["cat", "--", "~/a b"]);
-        assert_eq!(args::host_digest("~/a"), ["digest", "--json", "--", "~/a"]);
-        let printed = br#"{"path": "/h/a", "size": 3, "sha256": "ab"}"#;
-        assert_eq!(parse_digest(printed).unwrap(), ("ab".to_owned(), 3));
-        assert!(parse_digest(b"{}").is_err());
     }
 
     #[test]

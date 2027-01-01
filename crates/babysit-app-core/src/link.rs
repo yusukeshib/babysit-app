@@ -28,6 +28,9 @@ pub const SCHEME: &str = "babysit";
 pub enum Link {
     /// Open the session in the window.
     Open(SessionRef),
+    /// `babysit://plugins`: show the plugins in Settings with none running,
+    /// so that one that broke the window can be mended or removed.
+    Plugins,
 }
 
 /// Why a URL is not a usable `babysit://` link.
@@ -101,6 +104,9 @@ pub fn parse(url: &str) -> Result<Link, LinkError> {
         return Err(LinkError::Scheme(url.scheme().to_owned()));
     }
     let action = url.host_str().unwrap_or_default();
+    if action == "plugins" && matches!(url.path(), "" | "/") {
+        return Ok(Link::Plugins);
+    }
     if action != "open" || !matches!(url.path(), "" | "/") {
         return Err(LinkError::UnknownAction(format!("{action}{}", url.path())));
     }
@@ -269,6 +275,7 @@ mod tests {
 
     #[test]
     fn other_urls() {
+        assert_eq!(parse("babysit://plugins"), Ok(Link::Plugins));
         assert_eq!(
             parse("babysit://close?session=s"),
             Err(LinkError::UnknownAction("close".into()))

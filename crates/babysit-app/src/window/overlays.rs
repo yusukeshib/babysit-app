@@ -49,6 +49,13 @@ impl WindowView {
             let Some(state) = self.inputs.get(&id).cloned() else {
                 continue;
             };
+            // Made with its text; typing over all of it would be a mistake.
+            if props.code {
+                if !self.touch {
+                    state.update(cx, |s, cx| s.focus(window, cx));
+                }
+                continue;
+            }
             let value = props
                 .value
                 .as_deref()

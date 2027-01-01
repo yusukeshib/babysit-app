@@ -62,7 +62,7 @@ use babysit_app_core::engine::{
 };
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppSettings, NoticeKind, ToastLevel, UiData, ViewData, ViewNotice,
+    AppSettings, NoticeKind, PluginsData, ToastLevel, UiData, ViewData, ViewNotice,
 };
 use babysit_app_core::ui::script;
 use babysit_app_core::ui::script::Problem;
@@ -106,7 +106,11 @@ pub struct WindowView {
     layout: Rc<Node>,
     ui_errors: Vec<Problem>,
     /// The plugins there are.
-    ui_plugins: Vec<babysit_app_core::ui::data::PluginItem>,
+    ui_plugins: PluginsData,
+    /// No plugin runs until Settings closes (`mend_plugins`).
+    plugins_paused: bool,
+    /// Settings opens once none runs.
+    show_plugins: bool,
     /// `None` in `ui render`: data is set directly.
     engine: Option<EngineHandle>,
     window_handle: AnyWindowHandle,
@@ -319,7 +323,9 @@ impl WindowView {
         let mut view = Self {
             layout: layout::empty_window(),
             ui_errors: Vec::new(),
-            ui_plugins: Vec::new(),
+            ui_plugins: PluginsData::default(),
+            plugins_paused: false,
+            show_plugins: false,
             engine: engine.clone(),
             window_handle: window.window_handle(),
             data: Rc::new(json!({})),
@@ -586,9 +592,22 @@ impl WindowView {
         Some(names.map(str::to_owned).collect())
     }
 
+    pub fn plugins_paused(&self) -> bool {
+        self.plugins_paused
+    }
+
+    /// Opens Settings when [`Self::mend_plugins`] asked for it: the plugins
+    /// are stopped now.
+    pub fn show_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.show_plugins) {
+            let show = ActionProp::Valid(ActionSpec::ShowSettings {});
+            self.run_action(&show, None, None, window, cx);
+        }
+    }
+
     /// The plugins there are, shown with the next [`Self::plugins_changed`]
     /// or [`Self::set_ui_errors`].
-    pub fn set_ui_plugins(&mut self, plugins: Vec<babysit_app_core::ui::data::PluginItem>) {
+    pub fn set_ui_plugins(&mut self, plugins: PluginsData) {
         self.ui_plugins = plugins;
     }
 

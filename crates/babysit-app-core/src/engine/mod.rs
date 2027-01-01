@@ -434,7 +434,6 @@ impl Engine {
     fn start(&mut self) {
         self.start_publisher();
         self.start_list();
-        self.follow_plugins();
         self.clock_task = Some(self.spawn_task(clock));
     }
 
@@ -560,7 +559,6 @@ impl Engine {
                 | Action::MakeTextNormalSize
                 | Action::SetTextScale { .. }
                 | Action::SetFont { .. }
-                | Action::SetPluginHost { .. }
                 | Action::DisablePlugin { .. }
                 | Action::EnablePlugin { .. }
                 | Action::CheckForUpdates
@@ -809,7 +807,6 @@ impl Engine {
                 self.set_font(role, family);
                 Ok(())
             }
-            Action::SetPluginHost { host } => self.set_plugin_host(host),
             Action::DisablePlugin { plugin } => {
                 self.enable_plugin(plugin, false);
                 Ok(())

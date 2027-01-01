@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use babysit_app_core::ui::data::PluginItem;
-use babysit_app_core::ui::script::snapshot::Snapshot;
+use babysit_app_core::ui::data::{PluginItem, PluginsData};
 use babysit_app_core::ui::script::{self, Problem, SavedFiles, Script, Stamp};
+use gpui_kit::{Context, Window};
 use serde_json::{Value, json};
+
+use crate::window::WindowView;
 
 /// `~/.config/babysit-app`; on iOS, where the app's sandbox has no
 /// `.config`, its `Library/Application Support/babysit-app`.
@@ -125,8 +127,8 @@ pub struct PluginStore {
     script: Rc<Script>,
     stamp: Stamp,
     write_status: bool,
-    /// Why the copy for other devices is not as the plugins are.
-    snapshot_error: Option<Problem>,
+    /// None runs, whatever is on.
+    paused: bool,
     /// The app's configuration directory.
     config: PathBuf,
 }
@@ -138,7 +140,7 @@ impl PluginStore {
         Self::load_in(config_dir(), path, write_status)
     }
 
-    fn load_in(config: PathBuf, path: PathBuf, write_status: bool) -> Self {
+    pub(crate) fn load_in(config: PathBuf, path: PathBuf, write_status: bool) -> Self {
         let mut s = Self {
             path,
             errors: Vec::new(),
@@ -147,7 +149,7 @@ impl PluginStore {
             script: Rc::new(Script::builtin()),
             stamp: Stamp::new(),
             write_status,
-            snapshot_error: None,
+            paused: false,
             config,
         };
         s.reload();
@@ -166,6 +168,41 @@ impl PluginStore {
             return true;
         }
         false
+    }
+
+    /// `$.view.ui` of the plugins.
+    pub fn data(&self) -> PluginsData {
+        // `--ui PATH` may be one plugin: there is no place for others.
+        let one = self.path.is_file()
+            || self.path.join("init.luau").exists()
+            || !self.path.exists() && self.path.extension().is_some();
+        PluginsData {
+            plugins: self.items.clone(),
+            folder: (!one).then(|| self.path.display().to_string()),
+            paused: self.paused,
+        }
+    }
+
+    /// Loads what changed since the last time, in the files or by what the
+    /// user turned off, and has the window show it.
+    pub fn follow(
+        &mut self,
+        view: &mut WindowView,
+        window: &mut Window,
+        cx: &mut Context<WindowView>,
+    ) {
+        let paused = view.plugins_paused();
+        let mut changed = view.plugins_off().is_some_and(|off| self.set_off(off));
+        if paused != self.paused {
+            self.paused = paused;
+            self.reload();
+            changed = true;
+        }
+        if self.poll() || changed {
+            view.set_ui_plugins(self.data());
+            view.plugins_changed(self.errors.clone(), window, cx);
+        }
+        view.show_plugins(window, cx);
     }
 
     /// Runs the plugins but those in `off`. Returns whether that changed.
@@ -187,25 +224,20 @@ impl PluginStore {
             .map(|p| PluginItem {
                 name: p.name.clone(),
                 on: on(&p.name),
+                files: script::plugin_files(&self.path, &p.name),
             })
             .collect();
-        plugins.retain(|p| on(&p.name));
+        plugins.retain(|p| !self.paused && on(&p.name));
         // What the version before saved last is read again from there.
         self.script.save();
         let files = saved_files(&self.config, &self.path);
         self.script = Rc::new(Script::load_saved(&plugins, Some(&self.script), files));
         script::install(self.script.clone());
-        // Not for `--ui PATH`: what is tried out stays on this Mac.
-        let own = self.path == self.config.join("plugins");
-        if self.write_status && own && !cfg!(target_os = "ios") {
-            self.write_snapshot();
-        }
         self.report();
     }
 
     fn report(&mut self) {
         self.errors = self.script.problems();
-        self.errors.extend(self.snapshot_error.clone());
         if self.write_status {
             self.write_status_file();
         }
@@ -232,26 +264,6 @@ impl PluginStore {
         })
     }
 
-    /// Writes the plugins as one file next to their folder, for an iPhone
-    /// or iPad to follow. A folder that cannot be read whole leaves the
-    /// last one, and is reported: the other device would not know.
-    fn write_snapshot(&mut self) {
-        let path = self.path.with_extension("snapshot.json");
-        let app = std::env::current_exe().map(|p| p.to_string_lossy().into_owned());
-        let text = Snapshot::read(&self.path).and_then(|s| {
-            let app = app.ok();
-            Snapshot { app, ..s }.to_json()
-        });
-        self.snapshot_error = text.as_ref().err().map(|e| Problem {
-            plugin: "plugins.snapshot.json".into(),
-            what: None,
-            message: e.clone(),
-        });
-        if let Ok(text) = text {
-            crate::settings::write_file(&path, &text);
-        }
-    }
-
     fn write_status_file(&self) {
         let path = self.status_path();
         if let Some(dir) = path.parent() {
@@ -266,7 +278,6 @@ impl PluginStore {
 
 #[cfg(test)]
 mod tests {
-    use babysit_app_core::ui::script::snapshot::Snapshot;
     use std::path::{Path, PathBuf};
 
     use super::{PluginStore, status_path_for};
@@ -369,47 +380,6 @@ mod tests {
             store.script.session_groups(&std::rc::Rc::default()).len(),
             1
         );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// An iPhone or iPad reads the plugins as one file, with each change,
-    /// also one that does not load. Plugins tried out from elsewhere are
-    /// not in it.
-    #[test]
-    fn the_plugins_are_kept_as_one_file_too() {
-        let dir = std::env::temp_dir().join(format!("babysit-app-snapshot-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let plugins = dir.join("plugins");
-        std::fs::create_dir_all(plugins.join("b")).unwrap();
-        std::fs::write(plugins.join("b/init.luau"), "").unwrap();
-        let read = || Snapshot::parse(&std::fs::read(dir.join("plugins.snapshot.json")).unwrap());
-        let mut store = PluginStore::load_in(dir.clone(), plugins.clone(), true);
-        assert_eq!(
-            read().unwrap().files,
-            Snapshot::read(&plugins).unwrap().files
-        );
-        assert!(read().unwrap().app.is_some());
-        std::fs::write(plugins.join("a.luau"), "= 1").unwrap();
-        assert!(store.poll());
-        assert_eq!(read().unwrap().files.len(), 2);
-        let snapshot_errors = |store: &PluginStore| {
-            let of = |p: &&super::Problem| p.plugin == "plugins.snapshot.json";
-            store.errors.iter().filter(of).count()
-        };
-        assert_eq!(snapshot_errors(&store), 0);
-        // One that cannot be copied is told, and the last copy stays.
-        std::fs::write(plugins.join("c.luau"), [0xff]).unwrap();
-        assert!(store.poll());
-        assert_eq!(snapshot_errors(&store), 1);
-        assert_eq!(read().unwrap().files.len(), 2);
-        std::fs::remove_file(plugins.join("c.luau")).unwrap();
-        assert!(store.poll());
-        assert_eq!(snapshot_errors(&store), 0);
-
-        let other = dir.join("other");
-        std::fs::create_dir_all(&other).unwrap();
-        PluginStore::load_in(dir.clone(), other, true);
-        assert!(!dir.join("other.snapshot.json").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
