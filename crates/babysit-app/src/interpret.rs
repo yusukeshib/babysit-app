@@ -13,7 +13,7 @@ use babysit_app_core::ui::path::Scope;
 use babysit_app_core::ui::script;
 use babysit_app_core::ui::{
     ActionProp, Align, ButtonVariant, CollapsibleProps, ContainerProps, Direction, Edge, Justify,
-    Mark, MenuButtonProps, Node, NodeKind, PressStyle, Resizable, ResizeEdge, SelectProps,
+    Mark, MenuButtonProps, Node, NodeKind, Picture, PressStyle, Resizable, ResizeEdge, SelectProps,
     SheetProps, Surface, Symbol, TextStyle, TextareaVariant, Tint, ToastProps, ToastStackProps,
     markdown, select_option,
 };
@@ -32,7 +32,16 @@ use crate::style::{
     touch, ui_font,
 };
 use crate::syntax;
-use crate::window::{Download, OptionSelect, WindowView};
+use crate::window::{Download, OptionSelect, WindowView, viewer};
+
+/// What is drawn over what, as priorities of deferred elements. The list
+/// drawer and the toasts are at 0.
+pub(crate) mod priority {
+    pub const SHEET: usize = 1;
+    pub const LAYER: usize = 2;
+    pub const TOASTS_OVER_LAYER: usize = 3;
+    pub const MENU: usize = 4;
+}
 
 /// A list state and the items it was last synced to.
 pub type ListSnapshot = (ListState, Rc<Vec<Value>>);
@@ -58,6 +67,11 @@ pub struct Env {
     /// by element id (see [`crate::deck`]'s item inputs).
     pub item_inputs: Rc<HashMap<String, Entity<TextareaState>>>,
     pub selects: Rc<HashMap<String, Entity<OptionSelect>>>,
+    /// What the `image_viewer` nodes look like now, by node id.
+    pub viewers: Rc<HashMap<String, viewer::Frame>>,
+    /// In a `layer`, outside its controls: what takes the mouse or a touch
+    /// keeps it from what the layer shows under it (see [`Shield`]).
+    pub in_layer: bool,
     pub lists: Rc<HashMap<String, ListSnapshot>>,
     /// Collapsibles the user toggled: element id → open.
     pub expanded: Rc<HashMap<SharedString, bool>>,
@@ -370,6 +384,7 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::Laptop => Icon::default().data(LAPTOP_SVG),
         Symbol::Globe => Icon::new(IconName::Globe),
         Symbol::Plus => Icon::new(IconName::Plus),
+        Symbol::Close => Icon::new(IconName::Close),
         Symbol::Minus => Icon::default().data(MINUS_SVG),
         Symbol::Filter => Icon::default().data(FILTER_SVG),
         Symbol::Search => Icon::new(IconName::Search),
@@ -941,9 +956,15 @@ pub fn downloadable(
 }
 
 /// The image blocks of a pi content array, each scaled down to the
-/// available width and `max_height`. Clicking one opens it in the preview
-/// sheet.
-fn images(node: &Node, v: &Value, max_height: f32, env: &Env) -> AnyElement {
+/// available width and `max_height`. A click on one runs `action`, or opens
+/// it.
+fn images(
+    node: &Node,
+    v: &Value,
+    max_height: f32,
+    action: Option<&ActionProp>,
+    env: &Env,
+) -> AnyElement {
     let blocks = v.as_array().map(Vec::as_slice).unwrap_or_default();
     div()
         .flex()
@@ -954,7 +975,9 @@ fn images(node: &Node, v: &Value, max_height: f32, env: &Env) -> AnyElement {
                 .iter()
                 .filter_map(content_image)
                 .enumerate()
-                .map(|(i, (image, size))| {
+                .map(|(i, picture)| {
+                    let size = picture.size();
+                    let image = viewer::image_of(&picture).expect("made by `ImageCache`");
                     // Only the picture takes clicks: its box is as wide as it
                     // is, not stretched over the pane.
                     let d = div()
@@ -962,7 +985,7 @@ fn images(node: &Node, v: &Value, max_height: f32, env: &Env) -> AnyElement {
                         .flex_none()
                         .self_start()
                         .max_w_full();
-                    let el = img(image.clone()).rounded(px(RADIUS));
+                    let el = img(image).rounded(px(RADIUS));
                     let mut d = match size {
                         // One image pixel per point, scaled down (never up) to
                         // `max_height`; the aspect ratio keeps the height when the
@@ -978,16 +1001,25 @@ fn images(node: &Node, v: &Value, max_height: f32, env: &Env) -> AnyElement {
                         ),
                     };
                     if let Some(view) = env.view.clone() {
-                        let dl = image.clone();
+                        let dl = picture.clone();
                         d = downloadable(
                             d,
                             view.clone(),
                             Rc::new(move |_| Some(Download::Image(dl.clone()))),
                         );
+                        let (action, item) = (action.cloned(), env.item.clone());
+                        let list_item = env.list_item.clone();
                         d = d.cursor_pointer().on_click(move |_, window, cx| {
-                            let image = image.clone();
-                            let _ =
-                                view.update(cx, |v, cx| v.open_preview(image, size, window, cx));
+                            let _ = view.update(cx, |v, cx| {
+                                if let (Some(ActionProp::Handler(_)), Some((list, ix))) =
+                                    (&action, &list_item)
+                                {
+                                    // Its state may change the row's height.
+                                    v.remeasure_item(list, *ix);
+                                }
+                                let item = item.as_deref();
+                                v.press_image(action.as_ref(), &picture, item, window, cx)
+                            });
                         });
                     }
                     d.test_support()
@@ -996,13 +1028,10 @@ fn images(node: &Node, v: &Value, max_height: f32, env: &Env) -> AnyElement {
         .into_any_element()
 }
 
-/// A decoded image and its size in pixels, when its header can be read.
-type ContentImage = (Arc<Image>, Option<(f32, f32)>);
-
-/// The image of a pi `{"type": "image", "data", "mimeType"}` block and
-/// its size in pixels (when its header can be read). Images are cached
+/// The image of a pi `{"type": "image", "data", "mimeType"}` block (an
+/// `Arc<Image>`, see [`viewer::image_of`]). Images are cached
 /// ([`ImageCache`]), so a redraw does not decode them again.
-fn content_image(block: &Value) -> Option<ContentImage> {
+fn content_image(block: &Value) -> Option<Picture> {
     use std::cell::RefCell;
 
     thread_local! {
@@ -1046,7 +1075,7 @@ struct CachedImage {
     fingerprint: u64,
     format: ImageFormat,
     data: String,
-    image: ContentImage,
+    image: Picture,
     /// The lookup that last found it.
     used: u64,
 }
@@ -1073,7 +1102,7 @@ impl ImageCache {
 
     /// The image of base64 `data` in `format`, decoded once; `None` when
     /// it is not base64.
-    fn get(&mut self, format: ImageFormat, data: &str) -> Option<ContentImage> {
+    fn get(&mut self, format: ImageFormat, data: &str) -> Option<Picture> {
         use base64::Engine as _;
         self.clock += 1;
         let fingerprint = self.fingerprint(format, data);
@@ -1091,7 +1120,8 @@ impl ImageCache {
         let size = imagesize::blob_size(&bytes)
             .ok()
             .map(|s| (s.width as f32, s.height as f32));
-        let image = (Arc::new(Image::from_bytes(format, bytes)), size);
+        let data_of = Arc::new(Image::from_bytes(format, bytes));
+        let image = Picture::new(format.mime_type(), size, data_of);
         if self.entries.len() >= self.limit
             && let Some(oldest) = (0..self.entries.len()).min_by_key(|&i| self.entries[i].used)
         {
@@ -1670,6 +1700,40 @@ fn floating_button(
     keep_mouse_down(d)
 }
 
+/// A round button over an image (see [`ButtonVariant::Overlay`]): 28 pt,
+/// on a touch screen 30 pt in a 44 pt target.
+fn overlay_button(
+    id: SharedString,
+    icon: Option<Symbol>,
+    tooltip: Option<String>,
+    disabled: bool,
+    on_click: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    touch: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = Palette::global(cx);
+    let center = |d: Div| d.flex().flex_none().items_center().justify_center();
+    let (target, disc, fg) = if touch {
+        let disc = div().size(px(30.)).bg(hsla(0., 0., 0.2, 0.75));
+        (touch::TARGET, disc, white())
+    } else {
+        let disc = div().size(px(28.)).bg(p.window).shadow_sm();
+        let disc = disc.border_1().border_color(p.separator);
+        (28., disc, p.secondary)
+    };
+    let disc = center(disc.rounded_full()).children(icon.map(|s| icon_el(s, fg, 14.)));
+    let mut d = center(div().size(px(target))).id(id).child(disc);
+    if disabled {
+        d = d.opacity(0.4);
+    } else if let Some(h) = on_click {
+        d = keyboard_control(d.cursor_pointer().on_click(h), touch, cx);
+    }
+    if let Some(t) = tooltip.filter(|_| !touch) {
+        d = d.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx));
+    }
+    keep_mouse_down(d)
+}
+
 /// A macOS push / borderless button.
 #[allow(clippy::too_many_arguments)]
 fn button(
@@ -1683,6 +1747,9 @@ fn button(
     touch: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    if variant == ButtonVariant::Overlay {
+        return overlay_button(id, icon, tooltip, disabled, on_click, touch, cx);
+    }
     let p = Palette::global(cx);
     let (fg, bg, border) = match variant {
         ButtonVariant::Default => (p.on_accent, Some(p.accent), None),
@@ -1691,7 +1758,7 @@ fn button(
         ButtonVariant::Borderless => (p.secondary, None, None),
         ButtonVariant::Tinted => (p.accent, None, None),
         ButtonVariant::Plain => (p.label, None, None),
-        ButtonVariant::Round => (p.on_accent, Some(p.accent), None),
+        ButtonVariant::Round | ButtonVariant::Overlay => (p.on_accent, Some(p.accent), None),
         ButtonVariant::Floating => {
             return floating_button(id, icon, tooltip, disabled, on_click, touch, cx);
         }
@@ -2271,9 +2338,9 @@ fn sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement {
         // Clicks inside the sheet do not dismiss it.
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(sheet_content(node, p, env, cx));
-    // Over the session list drawer (priority 0), under menus (2).
+    // Over the session list drawer (priority 0), under layers and menus.
     deferred(keep_mouse_down(backdrop.child(card)))
-        .with_priority(1)
+        .with_priority(priority::SHEET)
         .into_any_element()
 }
 
@@ -2460,9 +2527,9 @@ fn bottom_sheet(node: &Node, p: &SheetProps, env: &Env, cx: &App) -> AnyElement 
         )
         .into_any_element()
     };
-    // Over the session list drawer (priority 0), under menus (2).
+    // Over the session list drawer (priority 0), under layers and menus.
     deferred(keep_mouse_down(backdrop.child(card)))
-        .with_priority(1)
+        .with_priority(priority::SHEET)
         .into_any_element()
 }
 
@@ -2586,7 +2653,188 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// An element as it is, over which nothing beneath gets the mouse or a
+/// touch that starts on it: a control over the image of a `layer`. It lays
+/// out as its child.
+struct Shield(AnyElement);
+
+impl Element for Shield {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Before the child's own, which are over it.
+        window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
+        self.0.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
+
+/// Whether `node` takes clicks, touches or scrolls itself.
+fn takes_input(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Button(_)
+        | NodeKind::MenuButton(_)
+        | NodeKind::Pressable(_)
+        | NodeKind::Textarea(_)
+        | NodeKind::Select(_)
+        | NodeKind::Collapsible(_)
+        | NodeKind::Scroll(_)
+        | NodeKind::VirtualList(_)
+        | NodeKind::Images(_)
+        | NodeKind::Markdown(_)
+        | NodeKind::Spans(_)
+        | NodeKind::SessionView(_) => true,
+        NodeKind::Text(p) => p.url.is_some() || p.action.is_some() || p.file.is_some(),
+        _ => false,
+    }
+}
+
+/// A `layer` of the layout, over the window (see `LayerProps`).
+pub(crate) fn layer(node: &Node, env: &Env, cx: &App) -> AnyElement {
+    match env.record.clone() {
+        Some(rec) => rec.node(node, env, cx, draw_layer),
+        None => draw_layer(node, env, cx),
+    }
+}
+
+fn draw_layer(node: &Node, env: &Env, cx: &App) -> AnyElement {
+    let NodeKind::Layer(p) = &node.kind else {
+        return Empty.into_any_element();
+    };
+    let (background, children) = node.children.split_at(usize::from(p.background));
+    // Its darkness and its controls fade with an image dragged away.
+    let (mut backdrop, mut progress) = (1f32, 0f32);
+    each_viewer(node, &mut |id| {
+        if let Some(f) = env.viewers.get(id) {
+            backdrop = backdrop.min(f.backdrop);
+            progress = progress.max(f.progress);
+        }
+    });
+    let mut inner = env.clone();
+    inner.in_layer = true;
+    let s = env.safe_area;
+    let view = env.view.clone();
+    // The layer keeps the mouse from the window's own listener, which
+    // drags a pressed image out.
+    let drags = canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && e.pressed_button == Some(MouseButton::Left)
+                    && let Some(view) = &view
+                {
+                    let _ = view.update(cx, |v, _| v.drag_download(e.position, window));
+                }
+            });
+        },
+    );
+    let mut d = div()
+        .id(env.element_id(&node.id))
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .overflow_hidden()
+        .bg(hsla(0., 0., 0., p.dim * backdrop))
+        .occlude()
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .on_pinch(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(drags.absolute().size_0())
+        .children(background.iter().map(|b| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(render_node(b, &inner, cx))
+        }))
+        .child(
+            div()
+                .absolute()
+                .top(s.top)
+                .bottom(s.bottom)
+                .left(s.left)
+                .right(s.right)
+                .flex()
+                .flex_col()
+                .opacity(1. - progress)
+                .children(children.iter().map(|c| render_node(c, &inner, cx))),
+        );
+    if p.dismiss_outside
+        && let Some(h) = p.dismiss.as_ref().and_then(|a| env.on_action(a))
+    {
+        d = d.on_click(h);
+    }
+    deferred(d.test_support())
+        .with_priority(priority::LAYER)
+        .into_any_element()
+}
+
+/// Calls `f` with the id of each `image_viewer` shown in `node`.
+fn each_viewer(node: &Node, f: &mut impl FnMut(&str)) {
+    if !node.visible {
+        return;
+    }
+    if let NodeKind::ImageViewer(_) = node.kind {
+        f(&node.id);
+    }
+    for c in &node.children {
+        each_viewer(c, f);
+    }
+}
+
 pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
+    // Drawn over the window, once, by the window (see [`layer`]).
+    if let NodeKind::Layer(_) = node.kind {
+        return if env.item.is_some() && node.visible {
+            unsupported("layer", "not in a list row", cx)
+        } else {
+            Empty.into_any_element()
+        };
+    }
     if let Some(rec) = env.record.clone() {
         return rec.node(node, env, cx, draw_node);
     }
@@ -2596,6 +2844,11 @@ pub fn render_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
 fn draw_node(node: &Node, env: &Env, cx: &App) -> AnyElement {
     if !node.visible {
         return div().into_any_element();
+    }
+    if env.in_layer && takes_input(node) {
+        let mut inner = env.clone();
+        inner.in_layer = false;
+        return Shield(draw_node(node, &inner, cx)).into_any_element();
     }
     // A collapsible's toggle target: drawn as a button (its content not,
     // so nothing inside it is a target again).
@@ -3009,6 +3262,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             node,
             p.value.eval(env.scope()),
             p.max_height.unwrap_or(300.),
+            p.action.as_ref(),
             env,
         ),
         // A textarea by its id; one in a list item by
@@ -3231,6 +3485,17 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                 .into_any_element(),
             None => unsupported("session_view", &p.session, cx),
         },
+        NodeKind::ImageViewer(_) if env.inert => Empty.into_any_element(),
+        NodeKind::ImageViewer(_) => match (env.viewers.get(&node.id), &env.view) {
+            (Some(frame), Some(view)) if env.item.is_none() => viewer::render(
+                &node.id,
+                env.element_id(&node.id),
+                frame.clone(),
+                view.clone(),
+            ),
+            _ => unsupported("image_viewer", "not in a list row", cx),
+        },
+        NodeKind::Layer(_) => Empty.into_any_element(),
         NodeKind::Component(_) => unsupported("component", "not drawn", cx),
         NodeKind::Failed(name) => unsupported(name, "it failed", cx),
     }
@@ -3336,7 +3601,6 @@ fn unsupported(type_name: &str, reason: &str, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod image_cache_tests {
     // Not `super::*`: GPUI's `test` attribute would replace the standard one.
-    use std::sync::Arc;
 
     use gpui_kit::ImageFormat;
 
@@ -3386,14 +3650,14 @@ mod image_cache_tests {
         let a = text(3 * ImageCache::SAMPLE, 0, 0);
         let first = cache.get(ImageFormat::Png, &a).unwrap();
         let again = cache.get(ImageFormat::Png, &a.clone()).unwrap();
-        assert!(Arc::ptr_eq(&first.0, &again.0));
+        assert_eq!(first, again);
         // Same length, same start and end: only the middle differs.
         let b = text(3 * ImageCache::SAMPLE, ImageCache::SAMPLE + 8, 4);
         let other = cache.get(ImageFormat::Png, &b).unwrap();
-        assert!(!Arc::ptr_eq(&first.0, &other.0));
+        assert_ne!(first, other);
         // Another format of the same text is another image.
         let jpeg = cache.get(ImageFormat::Jpeg, &a).unwrap();
-        assert!(!Arc::ptr_eq(&first.0, &jpeg.0));
+        assert_ne!(first, jpeg);
         assert!(cache.get(ImageFormat::Png, "not base64!").is_none());
     }
 
@@ -3408,7 +3672,7 @@ mod image_cache_tests {
         cache.get(ImageFormat::Png, c).unwrap();
         assert_eq!(cache.entries.len(), 2);
         let kept = cache.get(ImageFormat::Png, a).unwrap();
-        assert!(Arc::ptr_eq(&first.0, &kept.0));
+        assert_eq!(first, kept);
         assert!(cache.entries.iter().all(|e| e.data != b));
     }
 }

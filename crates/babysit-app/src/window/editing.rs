@@ -110,7 +110,7 @@ impl WindowView {
 
     /// [`Self::drop_paths`] for `files`: copies made for this are removed
     /// once uploaded, or at once when they do not go in (the textarea is
-    /// hidden or disabled, the image preview is open, a folder). Inserted
+    /// hidden or disabled, a layer is shown, a folder). Inserted
     /// as local paths (a session on `local`), they stay.
     pub(super) fn put_files(
         &mut self,
@@ -120,7 +120,7 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let state = (!paths.is_empty() && self.preview.is_none())
+        let state = (!paths.is_empty() && !self.layer_shown())
             .then(|| self.droppable_input(input, cx))
             .flatten();
         let Some(state) = state else {

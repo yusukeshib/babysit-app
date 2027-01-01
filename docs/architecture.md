@@ -256,8 +256,7 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   `$.view` and renders, and the rest is by concern: `lists` (list states
   kept in line with `$`), `widgets` (textarea and select states and
   their actions), `actions` (running actions and handlers, and handling the
-  answers), `panes` (the other sessions a `session_view` shows), `overlays` (sheets, context menu), `preview` (the image preview, its
-  zoom and pan), `downloads` (images and tool files saved to ~/Downloads
+  answers), `panes` (the other sessions a `session_view` shows), `overlays` (sheets, context menu), `viewer` (the images of `image_viewer` nodes, their zoom, pan and gestures), `downloads` (images and tool files saved to ~/Downloads
   or dragged out of the window through `drag_out`, AppKit's drag with
   file promises), `keys`
   (key bindings and menus), `focus` (the composer's focus), `editing`

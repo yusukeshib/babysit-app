@@ -1,4 +1,4 @@
-//! The image preview's gesture model, apart from GPUI: zoom and pan with
+//! The gesture model of an `image_viewer`, apart from GPUI: zoom and pan with
 //! rubber bands past their limits, the drag that dismisses the preview,
 //! the velocity of a released finger, and the animation that settles all
 //! of it (springs, and momentum that decelerates).

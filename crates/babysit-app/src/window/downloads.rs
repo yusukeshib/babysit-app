@@ -18,11 +18,13 @@ use std::time::Duration;
 
 use babysit_app_core::download;
 use babysit_app_core::transport::SessionRef;
+use babysit_app_core::ui::Picture;
 use babysit_app_core::ui::data::ViewNotice;
 use gpui_kit::*;
 use serde_json::json;
 
 use super::WindowView;
+use super::viewer::image_of;
 
 /// How far the pointer moves with the button down before a press on a
 /// downloadable item drags it.
@@ -35,7 +37,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 #[derive(Clone)]
 pub enum Download {
     /// An image of the transcript: its bytes are here.
-    Image(Arc<Image>),
+    Image(Picture),
     /// The file at `path` on `session`'s host (relative: in the session's
     /// working directory, `cwd` when known).
     File {
@@ -53,17 +55,12 @@ impl Download {
         match self {
             // The image's id is a hash of its bytes: the same image, the
             // same name.
-            Download::Image(image) => {
+            Download::Image(picture) => image_of(picture).map_or("image".into(), |image| {
                 format!("image-{:08x}.{}", image.id as u32, extension(image.format))
-            }
+            }),
             Download::File { path, .. } => download::file_name(path),
         }
     }
-}
-
-/// What components know an image by.
-fn image_name(image: &Image) -> String {
-    format!("{:016x}", image.id)
 }
 
 fn extension(format: ImageFormat) -> &'static str {
@@ -232,15 +229,13 @@ impl WindowView {
     /// Opens the context menu of a downloadable item at `at`: what the
     /// component `DownloadMenu` gives for it.
     pub fn open_download_menu(&mut self, at: Point<Pixels>, d: Download, cx: &mut Context<Self>) {
-        let about = match &d {
-            Download::File { path, .. } => json!({ "file": path }),
-            Download::Image(image) => json!({ "image": image_name(image) }),
+        let (entries, of_session) = match &d {
+            Download::File { path, .. } => {
+                let about = json!({ "file": path });
+                (self.component_menu("DownloadMenu", &about), true)
+            }
+            Download::Image(image) => (self.component_menu("DownloadMenu", image), false),
         };
-        let of_session = matches!(d, Download::File { .. });
-        if let Download::Image(image) = d {
-            self.menu_image = Some(image);
-        }
-        let entries = self.component_menu("DownloadMenu", &about);
         if entries.is_empty() {
             return;
         }
@@ -248,12 +243,6 @@ impl WindowView {
         if let Some(m) = &mut self.context_menu {
             m.of_session = of_session;
         }
-    }
-
-    /// The image `DownloadMenu` was given last, when it is `name`.
-    pub(super) fn menu_image(&self, name: &str) -> Option<Download> {
-        let image = self.menu_image.as_ref()?;
-        (image_name(image) == name).then(|| Download::Image(image.clone()))
     }
 
     /// Saves `d` to ~/Downloads (as `name 2.ext` when `name.ext` is
@@ -350,10 +339,14 @@ impl WindowView {
         // Writing (and fetching) the file and `open` run off the main
         // thread; a file from a host shows its progress meanwhile.
         let (write, shown): (futures::future::BoxFuture<'static, anyhow::Result<()>>, _) = match d {
-            Download::Image(image) => {
+            Download::Image(picture) => {
                 let dest = dest.clone();
                 (
-                    Box::pin(async move { download::write_bytes(&image.bytes, &dest) }),
+                    Box::pin(async move {
+                        let image =
+                            image_of(&picture).ok_or_else(|| anyhow::anyhow!("no such image"))?;
+                        download::write_bytes(&image.bytes, &dest)
+                    }),
                     None,
                 )
             }
@@ -481,7 +474,7 @@ impl WindowView {
     /// The pointer moved to `at` with the left button down: past
     /// [`DRAG_SLOP`] from a press on a downloadable item, it drags the item
     /// out of the window.
-    pub(super) fn drag_download(&mut self, at: Point<Pixels>, window: &mut Window) {
+    pub(crate) fn drag_download(&mut self, at: Point<Pixels>, window: &mut Window) {
         let Some(p) = &self.pending_drag else {
             return;
         };
@@ -505,7 +498,10 @@ impl WindowView {
         use crate::drag_out::{self, DragItem};
         let name = d.name();
         let item = match d {
-            Download::Image(image) => {
+            Download::Image(picture) => {
+                let Some(image) = image_of(&picture) else {
+                    return;
+                };
                 // A file to drag, written as a download is (marked as
                 // downloaded from the internet).
                 let path = std::env::temp_dir().join("babysit-app-drag").join(&name);
@@ -553,6 +549,7 @@ impl WindowView {
 mod tests {
     use super::{Done, Download, done_notice, extension};
     use babysit_app_core::transport::SessionRef;
+    use babysit_app_core::ui::Picture;
     use gpui_kit::{Image, ImageFormat};
     use std::sync::Arc;
 
@@ -564,15 +561,17 @@ mod tests {
             cwd: None,
         };
         assert_eq!(file.name(), "main.rs");
-        let image = Arc::new(Image::from_bytes(ImageFormat::Jpeg, vec![1, 2, 3]));
-        let name = Download::Image(image.clone()).name();
+        let image = || {
+            let image = Image::from_bytes(ImageFormat::Jpeg, vec![1, 2, 3]);
+            Download::Image(Picture::new("image/jpeg", None, Arc::new(image)))
+        };
+        let name = image().name();
         assert!(
             name.starts_with("image-") && name.ends_with(".jpg"),
             "{name}"
         );
         // The same bytes, the same name.
-        let again = Arc::new(Image::from_bytes(ImageFormat::Jpeg, vec![1, 2, 3]));
-        assert_eq!(Download::Image(again).name(), name);
+        assert_eq!(image().name(), name);
         assert_eq!(extension(ImageFormat::Png), "png");
     }
 

@@ -355,7 +355,8 @@ impl WindowView {
             .child(render_node(&sidebar, env, cx));
         let layer = div().id("drawer").absolute().top_0().left_0().size_full();
         if resting {
-            // Over the layout, under its sheets (priority 1) and menus (2).
+            // Over the layout, under its sheets, layers and menus (see
+            // `interpret::priority`).
             return Some(deferred(layer.child(panel)).into_any_element());
         }
         // Under the page, which covers `covered` of it: it moves a little

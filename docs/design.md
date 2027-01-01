@@ -90,7 +90,7 @@ Decide details from these.
   shadow, 13 pt items 22 pt high, a rounded accent highlight with white
   text. A button's menu opens on mouse down, against the button's edge.
 - Standard keys: ⌘N new session, ⌘F filter, Esc closes a sheet, a menu or the
-  image preview, and otherwise, in the composer during a run, interrupts
+  layer (the image preview), and otherwise, in the composer during a run, interrupts
   it (as ⌘. does), ⌥↑ in the composer takes the queued messages back, ⌘C
   copies selected text, ⌘+ / ⌘- / ⌘0 text size, ⌘, Settings. ⌘N, ⌘F, ⌘., and the
   composer's Esc and ⌥↑ are bound by the built-in UI (see
@@ -304,7 +304,8 @@ Forward (see iOS below).
   its summary and, collapsed, the header alone; its command, other
   arguments and result are in the body. Images in a
   result (e.g. `read` of a screenshot) show below the header even while it
-  is collapsed, as in pi's TUI. Clicking an image opens a preview. On the
+  is collapsed, as in pi's TUI. Clicking an image opens a preview (the
+  Luau component `ImagePreview`). On the
   Mac it is a sheet: the image as large as fits the window inside a
   margin (its aspect kept) over a dimmed backdrop; a trackpad's pinch
   zooms it about the pointer, up to 8x; a double click toggles 2.5x at
@@ -441,7 +442,7 @@ Forward (see iOS below).
 ## Focus, selection and drops
 
 - **The composer has focus** whenever an open, live pi session shows it
-  and no sheet or preview is open: at launch, after opening a session,
+  and no sheet or layer (the image preview) is open: at launch, after opening a session,
   after sending, after a sheet closes and after a click outside text
   fields and controls (the transcript, its text, empty space). The Filter field, a
   sheet's field and a dialog's text field keep focus while the user is in them. A printable key

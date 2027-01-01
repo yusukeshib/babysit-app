@@ -4,19 +4,19 @@
 
 use babysit_app_core::engine::Action;
 use babysit_app_core::transport::SessionRef;
-use babysit_app_core::ui::ActionProp;
 use babysit_app_core::ui::action::{self as ui_action, LocalAction, Resolved};
 use babysit_app_core::ui::data::ViewNotice;
 use babysit_app_core::ui::path::Scope;
-use babysit_app_core::ui::script::{self, Acts, Reply, Request, Script};
+use babysit_app_core::ui::script::{self, Acts, Given, Reply, Request, Script};
+use babysit_app_core::ui::{ActionProp, Picture};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::WindowView;
 use super::stack::Move;
+use super::{Download, WindowView};
 
 /// What to do when the engine answers an action.
 pub(super) enum Then {
@@ -392,19 +392,12 @@ impl WindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let ActionProp::Handler(id) = prop {
-            let mut input = self.input_values(cx);
-            if let Some(item) = item {
-                input = self.item_input_values(input, item, cx);
-            }
-            let arg = drag
-                .cloned()
-                .unwrap_or_else(|| default_input.map_or(Value::Null, |id| input[id].clone()));
-            let script = script::current();
-            let acts = script.press(*id, &self.data, input, &arg);
-            // Its state may have changed.
-            cx.notify();
-            return self.run_acts(&script, acts, item, window, cx);
+        if matches!(prop, ActionProp::Handler(_)) {
+            let arg = drag.cloned().unwrap_or_else(|| {
+                let input = default_input.map(|id| self.input_values(cx)[id].clone());
+                input.unwrap_or_default()
+            });
+            return self.run_action_about(prop, item, (&arg).into(), window, cx);
         }
         let Some(spec) = prop.spec() else {
             let reason = prop.invalid_reason().unwrap_or_default();
@@ -483,6 +476,49 @@ impl WindowView {
         self.send_action(action, then, cx);
     }
 
+    /// [`Self::run_action`] where a handler gets `about` as its second
+    /// argument.
+    pub(super) fn run_action_about(
+        &mut self,
+        prop: &ActionProp,
+        item: Option<&Value>,
+        about: Given<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ActionProp::Handler(id) = prop else {
+            return self.run_action(prop, None, item, window, cx);
+        };
+        let mut input = self.input_values(cx);
+        if let Some(item) = item {
+            input = self.item_input_values(input, item, cx);
+        }
+        let script = script::current();
+        let acts = script.press(*id, &self.data, input, about);
+        // Its state may have changed.
+        cx.notify();
+        self.run_acts(&script, acts, item, window, cx);
+    }
+
+    /// A click on an image of an `images` node: its `action`, else the
+    /// image opens.
+    pub fn press_image(
+        &mut self,
+        action: Option<&ActionProp>,
+        picture: &Picture,
+        item: Option<&Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            Some(a) => self.run_action_about(a, item, Given::Picture(picture), window, cx),
+            None => {
+                script::current().open_image(picture);
+                cx.notify();
+            }
+        }
+    }
+
     /// Carries out a window-only action.
     pub(super) fn run_local(
         &mut self,
@@ -503,10 +539,7 @@ impl WindowView {
                 Some(d) => self.download(d, cx),
                 None => self.set_local_notice("download: no session is open", cx),
             },
-            LocalAction::DownloadImage { image } => match self.menu_image(&image) {
-                Some(d) => self.download(d, cx),
-                None => self.set_local_notice("download: no such image", cx),
-            },
+            LocalAction::DownloadImage { image } => self.download(Download::Image(image), cx),
             LocalAction::ScrollToEnd { list } => self.scroll_to_end(&list, cx),
             LocalAction::ShowList => self.open_drawer(cx),
             LocalAction::HideList => self.close_drawer(cx),

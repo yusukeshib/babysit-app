@@ -23,6 +23,7 @@ pub(super) const CONTAINERS: &[&str] = &[
     "toast_stack",
     "pressable",
     "collapsible",
+    "layer",
 ];
 
 type Checked<T = ()> = Result<T, String>;
@@ -60,6 +61,9 @@ struct Checker {
 fn props<T: DeserializeOwned + JsonSchema>(ty: &str, props: &Map<String, Value>) -> Checked<T> {
     serde_json::from_value::<T>(Value::Object(props.clone())).map_err(|e| {
         let mut allowed = prop_names::<T>();
+        if ty == "layer" {
+            allowed.push("background".into());
+        }
         let e = e.to_string();
         let near = match e.strip_prefix("unknown field `") {
             Some(rest) => hint(rest.split('`').next().unwrap_or(""), &allowed),
@@ -251,7 +255,22 @@ impl Checker {
             Value::Object(o) if o.is_empty() => {}
             _ => return Err(at("`children` must be a list of nodes".into())),
         }
-        let kind = self.kind(&ty, &own, &children).map_err(at)?;
+        let background = match (&*ty, own.remove("background")) {
+            ("layer", Some(Value::Null) | None) => false,
+            ("layer", Some(b)) => {
+                children.insert(0, self.node(&format!("{ptr}/background"), &b)?);
+                true
+            }
+            (_, Some(b)) => {
+                own.insert("background".into(), b);
+                false
+            }
+            (_, None) => false,
+        };
+        let mut kind = self.kind(&ty, &own, &children).map_err(at)?;
+        if let NodeKind::Layer(p) = &mut kind {
+            p.background = background;
+        }
         Ok(Node {
             id,
             pointer: ptr.to_owned(),
@@ -327,7 +346,28 @@ impl Checker {
                 NodeKind::VirtualList(t)
             }
             "raw_json" => NodeKind::RawJson(props(ty, p)?),
-            "images" => NodeKind::Images(props(ty, p)?),
+            "images" => {
+                let t: ImagesProps = props(ty, p)?;
+                opt_action(&t.action)?;
+                NodeKind::Images(t)
+            }
+            "image_viewer" => {
+                let t: ImageViewerProps = props(ty, p)?;
+                if !(t.margin.is_finite() && t.margin >= 0.) {
+                    return Err("`margin` must be 0 or more".into());
+                }
+                opt_action(&t.on_zoom)?;
+                opt_action(&t.on_tap)?;
+                NodeKind::ImageViewer(t)
+            }
+            "layer" => {
+                let t: LayerProps = props(ty, p)?;
+                if !(0. ..=1.).contains(&t.dim) {
+                    return Err("`dim` must be between 0 and 1".into());
+                }
+                opt_action(&t.dismiss)?;
+                NodeKind::Layer(t)
+            }
             "collapsible" => {
                 let t: CollapsibleProps = props(ty, p)?;
                 let Some(header) = children.first() else {
@@ -417,6 +457,28 @@ mod tests {
         .unwrap();
         assert!(!n.visible && n.children.len() == 2);
         assert_eq!(n.children[1].pointer, "/children/1");
+    }
+
+    #[test]
+    fn a_layers_background_is_its_first_child() {
+        use crate::ui::{NodeKind, Picture};
+        let picture = Picture::new("image/png", None, std::sync::Arc::new(()));
+        let n = check_node(&json!({"type": "layer", "id": "l",
+            "background": {"type": "image_viewer", "id": "i", "image": picture},
+            "children": [{"type": "text", "id": "t", "text": ""}],
+        }))
+        .unwrap();
+        let NodeKind::Layer(p) = &n.kind else {
+            panic!("{n:?}");
+        };
+        assert!(p.background && p.dismiss_outside && p.dim == 0.55);
+        assert_eq!(n.children[0].pointer, "/background");
+        let NodeKind::ImageViewer(p) = &n.children[0].kind else {
+            panic!("{n:?}");
+        };
+        assert_eq!(p.image, picture);
+        let n = check_node(&json!({"type": "layer", "id": "l"})).unwrap();
+        assert!(matches!(&n.kind, NodeKind::Layer(p) if !p.background));
     }
 
     #[test]
@@ -519,6 +581,27 @@ mod tests {
             (
                 json!({"type": "session_view", "id": "v", "session": "x"}),
                 "host/id",
+            ),
+            (json!({"type": "layer", "id": "l", "dim": 2}), "`dim` must"),
+            (
+                json!({"type": "layer", "id": "l", "background": text("l")}),
+                "duplicate id",
+            ),
+            (
+                json!({"type": "layer", "id": "l", "backgrond": text("b")}),
+                "did you mean `background`?",
+            ),
+            (
+                json!({"type": "row", "id": "r", "background": text("b")}),
+                "unknown field `background`",
+            ),
+            (
+                json!({"type": "image_viewer", "id": "i"}),
+                "missing field `image`",
+            ),
+            (
+                json!({"type": "image_viewer", "id": "i", "image": 0}),
+                "no such image",
             ),
         ] {
             let got = wrong(tree.clone());

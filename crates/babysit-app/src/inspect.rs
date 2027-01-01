@@ -352,7 +352,26 @@ impl Recorder {
                     .as_array()
                     .map_or(0, |a| a.iter().filter(|b| b["type"] == "image").count());
                 prop("images", json!(n));
+                if let Some(a) = &p.action {
+                    actions.push(self.action("click", a, env, None));
+                }
                 "images"
+            }
+            NodeKind::ImageViewer(p) => {
+                prop("type_of_image", json!(p.image.mime()));
+                if let Some((w, h)) = p.image.size() {
+                    prop("size", json!([w, h]));
+                }
+                for (on, a) in [("zoom", &p.on_zoom), ("tap", &p.on_tap)] {
+                    actions.extend(a.iter().map(|a| self.action(on, a, env, None)));
+                }
+                "image_viewer"
+            }
+            NodeKind::Layer(p) => {
+                if let Some(a) = &p.dismiss {
+                    actions.push(self.action("dismiss", a, env, None));
+                }
+                "layer"
             }
             NodeKind::Textarea(p) => {
                 let state = match &env.item {

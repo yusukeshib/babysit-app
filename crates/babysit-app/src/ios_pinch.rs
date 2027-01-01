@@ -2,7 +2,7 @@
 //! long presses but reports no pinch, so the app puts UIKit's pinch
 //! recognizer on the window's view and passes each step of the gesture to
 //! GPUI as a [`PinchEvent`], the event a Mac trackpad's pinch gives: the
-//! elements that zoom (the image preview) take both alike.
+//! elements that zoom (`image_viewer`) take both alike.
 //!
 //! The recognizer begins only with two fingers that pinch; it then cancels
 //! the touches GPUI was tracking, so a scroll or a tap does not run as well.

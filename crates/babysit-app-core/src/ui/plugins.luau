@@ -197,6 +197,7 @@ return function(host)
   registry.timers = timers
 
   local shown_view = host.cell("babysit/ui", "view", nil, false)
+  local shown_image = host.cell("babysit/ui", "image", nil, false)
 
   -- Stops the handler until the app has done it.
   local function wait(kind: string, args)
@@ -255,6 +256,14 @@ return function(host)
     end,
     close_view = function()
       shown_view.set(nil)
+    end,
+    -- Shows an image of `images` in the component `ImagePreview`, and
+    -- closes it.
+    open_image = function(image)
+      shown_image.set(host.image(image, shown_image.get()))
+    end,
+    close_image = function()
+      shown_image.set(nil)
     end,
     json = table.freeze { encode = host.encode, decode = host.decode },
   }, {
@@ -506,6 +515,9 @@ return function(host)
       end
       return nil
     end
+    -- The image `app.open_image` shows: the same value as long as it does,
+    -- and another one each time an image opens.
+    ui.shown_image = shown_image.get
     return ui
   end
 
