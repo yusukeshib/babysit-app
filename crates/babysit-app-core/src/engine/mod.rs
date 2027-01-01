@@ -561,6 +561,8 @@ impl Engine {
                 | Action::SetTextScale { .. }
                 | Action::SetFont { .. }
                 | Action::SetPluginHost { .. }
+                | Action::DisablePlugin { .. }
+                | Action::EnablePlugin { .. }
                 | Action::CheckForUpdates
                 | Action::ApplyUpdate
                 | Action::DismissUpdate
@@ -808,6 +810,14 @@ impl Engine {
                 Ok(())
             }
             Action::SetPluginHost { host } => self.set_plugin_host(host),
+            Action::DisablePlugin { plugin } => {
+                self.enable_plugin(plugin, false);
+                Ok(())
+            }
+            Action::EnablePlugin { plugin } => {
+                self.enable_plugin(plugin, true);
+                Ok(())
+            }
             Action::CheckForUpdates => {
                 self.check_for_updates();
                 Ok(())

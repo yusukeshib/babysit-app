@@ -67,6 +67,7 @@ pub fn run() {
         );
         let transport = SharedTransport::new(tailnet.clone());
         let first_errors = store.errors.clone();
+        let first_plugins = store.items.clone();
         let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
                 let dir = plugins::config_dir();
@@ -87,9 +88,8 @@ pub fn run() {
                 );
                 let mut v = WindowView::new(Some(engine), window, cx);
                 v.serve_platform(requests, cx);
-                if !first_errors.is_empty() {
-                    v.set_ui_errors(first_errors, cx);
-                }
+                v.set_ui_plugins(first_plugins);
+                v.set_ui_errors(first_errors, cx);
                 v.restore_session(cx);
                 v
             })
@@ -143,13 +143,19 @@ pub fn run() {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(500))
                             .await;
-                        if !store.poll() {
+                        let off = view.read_with(cx, |v, _| v.plugins_off());
+                        let turned = off.is_some_and(|off| store.set_off(off));
+                        if !store.poll() && !turned {
                             continue;
                         }
                         let errors = store.errors.clone();
+                        let plugins = store.items.clone();
                         let view = view.clone();
                         let shown = cx.update_window(handle, move |_, window, cx| {
-                            view.update(cx, |v, cx| v.plugins_changed(errors, window, cx))
+                            view.update(cx, |v, cx| {
+                                v.set_ui_plugins(plugins);
+                                v.plugins_changed(errors, window, cx)
+                            })
                         });
                         if shown.is_err() {
                             break;

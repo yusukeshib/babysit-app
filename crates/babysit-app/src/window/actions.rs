@@ -323,11 +323,20 @@ impl WindowView {
         let (of, item) = (Rc::downgrade(script), item.cloned());
         let (send, done) = futures::channel::oneshot::channel();
         let clock = cx.background_executor().clone();
+        // Plugins of a host (iOS): what they run and read is there.
+        let host = self.data["app"]["plugins"]["host"].as_str();
+        let remote = host
+            .zip(self.engine.as_ref())
+            .map(|(host, engine)| (engine.transport().clone(), host.to_owned()));
         cx.spawn_in(window, async move |this, cx| {
             let reply = match job.request {
                 Request::Sleep(t) => {
                     clock.timer(t).await;
                     Ok(Reply::Done)
+                }
+                request if remote.is_some() => {
+                    let (transport, host) = remote.expect("checked");
+                    clock.spawn(request.run_on(transport, host)).await
                 }
                 // A thread of its own: it may wait for long.
                 request => {

@@ -661,6 +661,7 @@ dependencies = [
  "async-io",
  "async-net",
  "async-process",
+ "base64 0.22.1",
  "event-listener",
  "futures",
  "libc",

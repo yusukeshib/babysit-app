@@ -45,8 +45,14 @@ true on an iPhone or iPad, and `ctx.view.compact` where the window is too
 narrow for the list beside the session. The header there is `NavBar`; it has
 the place `session.header` too, with room for a button or two. The commands
 of plugins are in a menu in it (`CommandMenu`), and their keys work with a
-keyboard. `app.exec` fails: iOS starts no programs. `ui.saved` values are
-each device's own.
+keyboard. What a plugin runs, requests and reads (`app.exec`, `app.fetch`, `app.fs`)
+is on that Mac, `~` too, so it needs the Mac to be reachable; the Mac's
+babysit keeps each as an ended session with its output. Nothing is tried
+twice: after an error on the way it may have been done. `ui.saved` values
+are each device's own.
+
+Settings lists the plugins, with what is wrong with them, and turns single
+ones off: on that device only, on the Mac too.
 
 ```sh
 babysit-app ui default                 # the built-in components: read, copy
@@ -118,7 +124,7 @@ The components (`babysit-app ui default` shows what each does):
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
-| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `PluginHostSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
+| Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `PluginHostSetting`, `PluginsSetting`, `AskSheet`, `SheetBar`, `ImagePreview` |
 | Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `ImageLine`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
 | Added parts | `Place` |
 

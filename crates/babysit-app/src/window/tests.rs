@@ -353,6 +353,18 @@ impl Transport for Fake {
             .ok_or_else(|| anyhow::anyhow!("no such file"))?
             .into_bytes())
     }
+    /// What the Mac's `babysit-app plugin-request` does.
+    async fn host_run(
+        &self,
+        host: &str,
+        command: &[String],
+        stdin: Vec<u8>,
+        _: Duration,
+    ) -> Result<Vec<u8>> {
+        assert_eq!(host, "ts://mac");
+        assert_eq!(command, ["/Mac/babysit-app", "plugin-request"]);
+        Ok(babysit_app_core::ui::script::serve_request(&stdin).into_bytes())
+    }
     /// The text is its own digest.
     async fn host_digest(&self, host: &str, path: &str) -> Result<(String, u64)> {
         let text = String::from_utf8(self.host_file(host, path).await?)?;
@@ -8119,4 +8131,75 @@ fn a_plugin_reaches_the_touch_header(cx: &mut TestAppContext) {
     redraw(cx, &view);
     label(cx, "n2");
     script::install(std::rc::Rc::new(Script::builtin()));
+}
+
+/// What a plugin runs on an iPhone or iPad runs on the host it is from.
+/// Settings turns a plugin off and says what is wrong with it.
+#[gpui_kit::test]
+fn a_followed_plugin_runs_programs_on_its_host(cx: &mut TestAppContext) {
+    use babysit_app_core::ui::data::PluginItem;
+    use babysit_app_core::ui::script::{self, Plugin, Problem, Script};
+    let root = std::env::temp_dir().join(format!("babysit-app-remote-{}", std::process::id()));
+    let fake = Fake::new();
+    let snapshot = json!({"format": 1, "app": "/Mac/babysit-app", "files": {}});
+    *fake.plugins.lock().unwrap() = Some(snapshot.to_string());
+    let (view, cx) = open_window_with(cx, &fake, None, None, true);
+    view.update(cx, |v, _| {
+        let platform = v.test_platform.as_ref().unwrap();
+        platform.take_plugins_into(root.join("plugins"));
+    });
+    let choose = json!({"name": "set_plugin_host", "value": "ts://mac"});
+    action(cx, &view, choose, None);
+    settle(cx, &view, "the plugins", |v, _| {
+        v.data()["app"]["plugins"]["state"]["kind"] == "followed"
+    });
+    let code = r#"
+        local ui = require("babysit/ui")
+        local said = ui.state("said", "nothing")
+        ui.add("session.header", { id = "ask", view = function()
+          return button { id = "ask", label = said.get(), on_press = function(app)
+            local r = app.exec { "/bin/sh", "-c", "echo hello; exit 4" }
+            said.set(`{r.stdout:gsub("%s", "")} {r.code}`)
+          end }
+        end })
+    "#;
+    let plugin = Plugin::new("ask.luau", code);
+    script::install(std::rc::Rc::new(Script::load(&[plugin], None)));
+    let error = Problem {
+        plugin: "ask.luau".into(),
+        what: None,
+        message: "it is broken".into(),
+    };
+    let item = PluginItem {
+        name: "ask.luau".into(),
+        on: true,
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_ui_plugins(vec![item]);
+            v.plugins_changed(vec![error], window, cx)
+        })
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(844.)));
+    click_on(cx, &view, "ask");
+    settle(cx, &view, "the answer", |v, _| {
+        format!("{:?}", v.layout).contains("\"hello 4\"")
+    });
+
+    action(cx, &view, json!("show_settings"), None);
+    redraw(cx, &view);
+    let layout = view.read_with(cx, |v, _| format!("{:?}", v.layout));
+    for text in ["header-ui-error", "it is broken", "Turn Off"] {
+        assert!(layout.contains(text), "{text}");
+    }
+    let off = json!({"name": "disable_plugin", "plugin": "ask.luau"});
+    action(cx, &view, off, None);
+    settle(cx, &view, "off", |v, _| {
+        v.plugins_off() == Some(vec!["ask.luau".to_owned()])
+    });
+    let on = json!({"name": "enable_plugin", "plugin": "ask.luau"});
+    action(cx, &view, on, None);
+    settle(cx, &view, "on", |v, _| v.plugins_off() == Some(Vec::new()));
+    script::install(std::rc::Rc::new(Script::builtin()));
+    let _ = std::fs::remove_dir_all(&root);
 }

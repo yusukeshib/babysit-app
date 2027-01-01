@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use babysit_app_core::ui::data::PluginItem;
 use babysit_app_core::ui::script::snapshot::Snapshot;
 use babysit_app_core::ui::script::{self, Problem, SavedFiles, Script, Stamp};
 use serde_json::{Value, json};
@@ -35,6 +36,14 @@ pub fn status_path_for(path: &Path) -> PathBuf {
     let mut name = path.file_stem().unwrap_or_default().to_os_string();
     name.push(".status.json");
     path.with_file_name(name)
+}
+
+/// The plugins turned off, as the engine saved them: known before it runs,
+/// so none of them starts.
+fn plugins_off(config: &Path) -> Vec<String> {
+    let text = std::fs::read(config.join("state.json")).unwrap_or_default();
+    let state: Value = serde_json::from_slice(&text).unwrap_or_default();
+    serde_json::from_value(state["settings"]["plugins_off"].clone()).unwrap_or_default()
 }
 
 /// The app's state file.
@@ -109,6 +118,10 @@ pub struct PluginStore {
     /// What is wrong now: plugins that did not load, and parts that failed
     /// (empty when all is well).
     pub errors: Vec<Problem>,
+    /// The plugins there are, also those turned off.
+    pub items: Vec<PluginItem>,
+    /// The names of those turned off.
+    off: Vec<String>,
     script: Rc<Script>,
     stamp: Stamp,
     write_status: bool,
@@ -129,6 +142,8 @@ impl PluginStore {
         let mut s = Self {
             path,
             errors: Vec::new(),
+            items: Vec::new(),
+            off: plugins_off(&config),
             script: Rc::new(Script::builtin()),
             stamp: Stamp::new(),
             write_status,
@@ -153,9 +168,28 @@ impl PluginStore {
         false
     }
 
+    /// Runs the plugins but those in `off`. Returns whether that changed.
+    pub fn set_off(&mut self, off: Vec<String>) -> bool {
+        if off == self.off {
+            return false;
+        }
+        self.off = off;
+        self.reload();
+        true
+    }
+
     fn reload(&mut self) {
         self.stamp = script::stamp(&self.path);
-        let plugins = script::read_plugins(&self.path);
+        let mut plugins = script::read_plugins(&self.path);
+        let on = |name: &str| !self.off.iter().any(|o| o == name);
+        self.items = plugins
+            .iter()
+            .map(|p| PluginItem {
+                name: p.name.clone(),
+                on: on(&p.name),
+            })
+            .collect();
+        plugins.retain(|p| on(&p.name));
         // What the version before saved last is read again from there.
         self.script.save();
         let files = saved_files(&self.config, &self.path);
@@ -203,7 +237,11 @@ impl PluginStore {
     /// last one, and is reported: the other device would not know.
     fn write_snapshot(&mut self) {
         let path = self.path.with_extension("snapshot.json");
-        let text = Snapshot::read(&self.path).and_then(|s| s.to_json());
+        let app = std::env::current_exe().map(|p| p.to_string_lossy().into_owned());
+        let text = Snapshot::read(&self.path).and_then(|s| {
+            let app = app.ok();
+            Snapshot { app, ..s }.to_json()
+        });
         self.snapshot_error = text.as_ref().err().map(|e| Problem {
             plugin: "plugins.snapshot.json".into(),
             what: None,
@@ -346,10 +384,13 @@ mod tests {
         std::fs::write(plugins.join("b/init.luau"), "").unwrap();
         let read = || Snapshot::parse(&std::fs::read(dir.join("plugins.snapshot.json")).unwrap());
         let mut store = PluginStore::load_in(dir.clone(), plugins.clone(), true);
-        assert_eq!(read(), Snapshot::read(&plugins));
+        assert_eq!(
+            read().unwrap().files,
+            Snapshot::read(&plugins).unwrap().files
+        );
+        assert!(read().unwrap().app.is_some());
         std::fs::write(plugins.join("a.luau"), "= 1").unwrap();
         assert!(store.poll());
-        assert_eq!(read(), Snapshot::read(&plugins));
         assert_eq!(read().unwrap().files.len(), 2);
         let snapshot_errors = |store: &PluginStore| {
             let of = |p: &&super::Problem| p.plugin == "plugins.snapshot.json";
@@ -369,6 +410,35 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         PluginStore::load_in(dir.clone(), other, true);
         assert!(!dir.join("other.snapshot.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One turned off does not run, from the start too, and is listed.
+    #[test]
+    fn a_plugin_turned_off_does_not_run() {
+        let dir = std::env::temp_dir().join(format!("babysit-app-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugins = dir.join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        for name in ["a.luau", "b.luau"] {
+            std::fs::write(plugins.join(name), "").unwrap();
+        }
+        let state = r#"{"settings": {"plugins_off": ["a.luau"]}}"#;
+        std::fs::write(dir.join("state.json"), state).unwrap();
+        let mut store = PluginStore::load_in(dir.clone(), plugins, false);
+        let items = |s: &PluginStore| -> Vec<(String, bool)> {
+            s.items.iter().map(|p| (p.name.clone(), p.on)).collect()
+        };
+        assert_eq!(store.script.running(), ["b.luau"]);
+        assert_eq!(
+            items(&store),
+            [("a.luau".into(), false), ("b.luau".into(), true)]
+        );
+        assert!(!store.set_off(vec!["a.luau".into()]), "as it was");
+        assert!(store.set_off(vec!["b.luau".into()]));
+        assert_eq!(store.script.running(), ["a.luau"]);
+        assert!(store.set_off(Vec::new()));
+        assert_eq!(store.script.running(), ["a.luau", "b.luau"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

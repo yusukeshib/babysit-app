@@ -1182,6 +1182,46 @@ impl Transport for TailnetTransport {
         super::parse_digest(&self.output(host, args::host_digest(path)).await?)
     }
 
+    async fn host_run(
+        &self,
+        host: &str,
+        command: &[String],
+        stdin: Vec<u8>,
+        limit: Duration,
+    ) -> Result<Vec<u8>> {
+        let run = async {
+            let stream = self.connect(host).await?;
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            // `_cancel` lives as long as this call: never cancelled.
+            let (_cancel, cancelled) = oneshot::channel::<()>();
+            let code = exec(
+                stream,
+                &args::host_run(command, limit),
+                Stdin::Piped(futures::io::Cursor::new(stdin)),
+                &mut stdout,
+                &mut stderr,
+                cancelled,
+            )
+            .await?
+            .ok_or_else(|| anyhow!("cancelled"))?;
+            if code != 0 {
+                // With pipes, babysit prints the command's stderr there too.
+                let said = if stdout.is_empty() { &stderr } else { &stdout };
+                return Err(ProcessFailed {
+                    command: "babysit run".to_owned(),
+                    code: Some(code),
+                    stderr: String::from_utf8_lossy(said).trim().to_owned(),
+                }
+                .into());
+            }
+            Ok(stdout)
+        };
+        // babysit ends the command at `limit`; a little more to say so.
+        with_timeout(run, limit + CALL_TIMEOUT)
+            .await
+            .unwrap_or_else(|| bail!("babysit run on {host} timed out"))
+    }
+
     /// `babysit put` with `data` as its stdin, on the caller's task. No
     /// [`CALL_TIMEOUT`]: an upload takes as long as its size needs; a
     /// silent host ends it after [`KEEPALIVE_TIMEOUT`].

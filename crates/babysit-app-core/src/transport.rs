@@ -113,6 +113,16 @@ pub(crate) mod args {
         owned(&["digest", "--json", "--", path])
     }
 
+    /// A command run to its end with pipes, of no session's. It takes its
+    /// stdin from the caller and leaves an ended session.
+    pub fn host_run(command: &[String], limit: std::time::Duration) -> Vec<String> {
+        let mut a = owned(&["run", "--no-tty", "--no-parent", "--timeout"]);
+        a.push(format!("{}s", limit.as_secs().max(1)));
+        a.push("--".to_owned());
+        a.extend(command.iter().cloned());
+        a
+    }
+
     /// `babysit cat --size`: the size of the file [`cat`] prints.
     pub fn cat_size(s: &SessionRef, path: &str) -> Vec<String> {
         owned(&["cat", "--size", "-s", &s.id, "--", path])
@@ -880,6 +890,19 @@ pub trait Transport: Send + Sync + 'static {
         let _ = path;
         async move { bail!("no files on {host}") }
     }
+    /// Runs `command` on `host` with `stdin`, at most `limit` long, and
+    /// returns what it printed (`babysit run`). Failing is an error.
+    fn host_run(
+        &self,
+        host: &str,
+        command: &[String],
+        stdin: Vec<u8>,
+        limit: std::time::Duration,
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send {
+        let host = host.to_owned();
+        let _ = (command, stdin, limit);
+        async move { bail!("no commands on {host}") }
+    }
     /// Writes what `data` reads to a new file named `name` (a plain file
     /// name) for the session on its host (`babysit put`, babysit 0.27.0)
     /// and returns the absolute path written there:
@@ -1044,6 +1067,13 @@ trait DynTransport: Send + Sync + 'static {
     fn dyn_file_size<'a>(&'a self, session: &'a SessionRef, path: &'a str) -> BoxFuture<'a, u64>;
     fn dyn_host_file<'a>(&'a self, host: &'a str, path: &'a str) -> BoxFuture<'a, Vec<u8>>;
     fn dyn_host_digest<'a>(&'a self, host: &'a str, path: &'a str) -> BoxFuture<'a, (String, u64)>;
+    fn dyn_host_run<'a>(
+        &'a self,
+        host: &'a str,
+        command: &'a [String],
+        stdin: Vec<u8>,
+        limit: std::time::Duration,
+    ) -> BoxFuture<'a, Vec<u8>>;
     fn dyn_write_file<'a>(
         &'a self,
         session: &'a SessionRef,
@@ -1119,6 +1149,15 @@ impl<T: Transport> DynTransport for T {
     }
     fn dyn_host_digest<'a>(&'a self, host: &'a str, path: &'a str) -> BoxFuture<'a, (String, u64)> {
         Box::pin(self.host_digest(host, path))
+    }
+    fn dyn_host_run<'a>(
+        &'a self,
+        host: &'a str,
+        command: &'a [String],
+        stdin: Vec<u8>,
+        limit: std::time::Duration,
+    ) -> BoxFuture<'a, Vec<u8>> {
+        Box::pin(self.host_run(host, command, stdin, limit))
     }
     fn dyn_write_file<'a>(
         &'a self,
@@ -1235,6 +1274,15 @@ impl Transport for SharedTransport {
     }
     async fn host_digest(&self, host: &str, path: &str) -> Result<(String, u64)> {
         self.0.dyn_host_digest(host, path).await
+    }
+    async fn host_run(
+        &self,
+        host: &str,
+        command: &[String],
+        stdin: Vec<u8>,
+        limit: std::time::Duration,
+    ) -> Result<Vec<u8>> {
+        self.0.dyn_host_run(host, command, stdin, limit).await
     }
     async fn write_file(
         &self,

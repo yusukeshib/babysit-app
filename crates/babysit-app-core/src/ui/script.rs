@@ -23,7 +23,7 @@ use mlua::{
 };
 use serde_json::{Map, Value};
 
-pub use self::jobs::{Reply, Request};
+pub use self::jobs::{Reply, Request, serve as serve_request};
 pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
 pub use self::saved::SavedFiles;
 use super::action::{ActionProp, HANDLER};

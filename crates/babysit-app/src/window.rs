@@ -105,6 +105,8 @@ pub struct WindowView {
     /// (see `refresh_layout`).
     layout: Rc<Node>,
     ui_errors: Vec<Problem>,
+    /// The plugins there are.
+    ui_plugins: Vec<babysit_app_core::ui::data::PluginItem>,
     /// `None` in `ui render`: data is set directly.
     engine: Option<EngineHandle>,
     window_handle: AnyWindowHandle,
@@ -317,6 +319,7 @@ impl WindowView {
         let mut view = Self {
             layout: layout::empty_window(),
             ui_errors: Vec::new(),
+            ui_plugins: Vec::new(),
             engine: engine.clone(),
             window_handle: window.window_handle(),
             data: Rc::new(json!({})),
@@ -575,6 +578,20 @@ impl WindowView {
         cx.notify();
     }
 
+    /// The names of the plugins turned off here, once the engine said.
+    pub fn plugins_off(&self) -> Option<Vec<String>> {
+        let settings = self.data["app"]["settings"].as_object()?;
+        let names = settings.get("plugins_off").and_then(Value::as_array);
+        let names = names.into_iter().flatten().filter_map(Value::as_str);
+        Some(names.map(str::to_owned).collect())
+    }
+
+    /// The plugins there are, shown with the next [`Self::plugins_changed`]
+    /// or [`Self::set_ui_errors`].
+    pub fn set_ui_plugins(&mut self, plugins: Vec<babysit_app_core::ui::data::PluginItem>) {
+        self.ui_plugins = plugins;
+    }
+
     /// Shows what is wrong with the plugins now.
     pub fn set_ui_errors(&mut self, errors: Vec<Problem>, cx: &mut Context<Self>) {
         self.ui_errors = errors;
@@ -789,7 +806,7 @@ impl WindowView {
         let width = self.text_width();
         let view = ViewData {
             toasts: said.collect(),
-            ui: UiData::new(self.ui_errors.clone()),
+            ui: UiData::new(self.ui_errors.clone(), self.ui_plugins.clone()),
             touch: self.touch,
             compact: self.compact,
             narrow: width.is_some_and(|w| w < NARROW_WIDTH),

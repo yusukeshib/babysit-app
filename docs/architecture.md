@@ -291,6 +291,10 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   one is chosen, another choice first removes those there are, and a
   snapshot that is too large, of a newer format or with a path out of the
   folder is refused whole: those read last stay, and `$.app.plugins` says why.
+  What a handler waits for (`script::jobs`) is done on that host:
+  `babysit run` starts the app named in the snapshot as `babysit-app
+  plugin-request`, which takes the request as JSON, does it with the code the
+  Mac's own plugins use, and prints the reply as its last line.
 
 No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 `async-io`).
@@ -1076,7 +1080,8 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   13 by default, 10 to 20), `text_scale` (iOS: a percentage of the Dynamic Type
   sizes, 85 to 150; 100 by default), `ui_font` and `mono_font` (the
   chosen families; absent for the system's), `plugin_host` (iOS: the host
-  whose plugins run; absent for none). Each value is read on its
+  whose plugins run; absent for none), `plugins_off` (the names of the
+  plugins turned off; absent for none). Each value is read on its
   own, a missing or invalid one being its default, and saved with the
   rest of `state.json`. Earlier apps kept them in `settings.json` (and
   an older Mac app the text size in `window.json`, taken out of there by

@@ -22,8 +22,8 @@ use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transcript::{NoticeAbout, Transcript};
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NewSessionData, NoticeKind, PluginsData, PluginsState, SettingsData,
-    Shape, SheetsData, TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData,
+    AppData, AppSettings, NewSessionData, NoticeKind, PluginItem, PluginsData, PluginsState,
+    SettingsData, Shape, SheetsData, TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData,
     UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::script::Problem;
@@ -39,7 +39,7 @@ const CLIENT_KEYS: [&str; 2] = ["$.input", "$.drag"];
 fn view_states() -> Vec<ViewData> {
     let none = ViewData {
         toasts: Vec::new(),
-        ui: UiData::new(Vec::new()),
+        ui: UiData::new(Vec::new(), Vec::new()),
         touch: false,
         compact: false,
         width: None,
@@ -64,7 +64,13 @@ fn view_states() -> Vec<ViewData> {
                 })
                 .toast(),
             ],
-            ui: UiData::new(vec![problem]),
+            ui: UiData::new(
+                vec![problem],
+                vec![PluginItem {
+                    name: "a.luau".into(),
+                    on: false,
+                }],
+            ),
             ..none.clone()
         },
         ViewData {
@@ -127,6 +133,7 @@ fn app_states() -> Vec<AppData> {
             ui_font: Some("Lato".into()),
             mono_font: Some("Menlo".into()),
             plugin_host: Some("ts://mac".into()),
+            plugins_off: vec!["a.luau".into()],
             ..AppSettings::default()
         },
         ..none.clone()

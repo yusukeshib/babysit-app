@@ -72,6 +72,10 @@ enum Command {
         #[arg(long)]
         no_restart: bool,
     },
+    /// What a plugin asks for on an iPhone or iPad that runs this Mac's
+    /// plugins (`app.exec`, `app.fetch`, `app.fs`): reads the request from
+    /// stdin as JSON, does it, and prints the reply.
+    PluginRequest,
     /// Tools for UI plugins.
     Ui {
         #[command(subcommand)]
@@ -149,6 +153,17 @@ pub fn main() -> ExitCode {
             no_restart,
             json,
         ))),
+        Some(Command::PluginRequest) => {
+            // `babysit serve` may have launchd's `PATH`.
+            adopt_login_shell_path();
+            let mut text = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut text)
+                .map(|_| {
+                    println!("{}", ui::script::serve_request(&text));
+                    ExitCode::SUCCESS
+                })
+                .map_err(Into::into)
+        }
         Some(Command::Ui {
             command: UiCommand::Check { file },
         }) => ui_check(&file, json),
@@ -561,14 +576,20 @@ fn run_window(
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
-                if !store.poll() {
+                let off = view.read_with(cx, |v, _| v.plugins_off());
+                let turned = off.is_some_and(|off| store.set_off(off));
+                if !store.poll() && !turned {
                     continue;
                 }
                 let errors = store.errors.clone();
+                let plugins = store.items.clone();
                 let view = view.clone();
                 let result = cx.update_window(handle, move |_, window, cx| {
                     // The plugins that run, with what is wrong now.
-                    view.update(cx, |v, cx| v.plugins_changed(errors, window, cx))
+                    view.update(cx, |v, cx| {
+                        v.set_ui_plugins(plugins);
+                        v.plugins_changed(errors, window, cx)
+                    })
                 });
                 if result.is_err() {
                     break; // window closed

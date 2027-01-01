@@ -1629,7 +1629,11 @@ ui.define("NavBar", function(_, ctx)
             min_width = 48,
             align = "center",
             justify = "end",
-            children = { place("session.header", ctx), component("CommandMenu") },
+            children = {
+              has(at(ctx.view.ui, "errors")) and ui.call("UiErrors", ctx.view.ui.errors, ctx),
+              place("session.header", ctx),
+              component("CommandMenu"),
+            },
           },
         },
       },
@@ -1712,7 +1716,7 @@ ui.define("Header", function(_, ctx)
 end)
 
 -- What is wrong with the UI, in a menu; an entry copies its error.
-ui.define("UiErrors", function(errors)
+ui.define("UiErrors", function(errors, ctx)
   local items, own = {}, true
   for i, e in errors do
     own = own and e.plugin:sub(1, 8) == "babysit/"
@@ -1725,7 +1729,9 @@ ui.define("UiErrors", function(errors)
   table.insert(items, 1, { header = "Choose an Error to Copy It" })
   return menu_button {
     id = "header-ui-error",
-    text = if own then "Babysit's UI has errors" else "A plugin has errors",
+    -- A touch screen's header has no room for words.
+    icon = if ctx.view.touch then "warning" else nil,
+    text = if ctx.view.touch then nil elseif own then "Babysit's UI has errors" else "A plugin has errors",
     style = "error",
     items = items,
   }
@@ -2968,6 +2974,43 @@ ui.define("HiddenHostsSetting", function(_, ctx)
   return column { id = "settings-hidden-hosts", gap = 8, children = children }
 end)
 
+-- The plugins there are: each can be turned off on this device.
+ui.define("PluginsSetting", function(_, ctx)
+  local plugins = at(ctx.view.ui, "plugins")
+  if not has(plugins) then
+    return nil
+  end
+  local children = { text { id = "settings-plugin-list-label", text = "Plugins", truncate = true } }
+  for i, p in plugins do
+    local id = `settings-plugin-{i - 1}`
+    table.insert(children, row {
+      id = `{id}-row`,
+      gap = 8,
+      align = "center",
+      children = {
+        text { id = `{id}-label`, text = p.name, style = if p.on then "body" else "secondary", truncate = true },
+        row { id = `{id}-gap`, grow = true },
+        button {
+          id = `{id}-switch`,
+          label = if p.on then "Turn Off" else "Turn On",
+          variant = "tinted",
+          action = { name = if p.on then "disable_plugin" else "enable_plugin", plugin = p.name },
+        },
+      },
+    })
+    for n, e in at(ctx.view.ui, "errors") or {} do
+      if e.plugin == p.name then
+        table.insert(children, text {
+          id = `{id}-error-{n - 1}`,
+          text = if e.what then `{e.what}: {e.message}` else e.message,
+          style = "error",
+        })
+      end
+    end
+  end
+  return column { id = "settings-plugin-list", gap = 8, children = children }
+end)
+
 -- The plugins of a Mac, where the app has no folder for them (iOS).
 ui.define("PluginHostSetting", function(_, ctx)
   local plugins = at(ctx.data.app, "plugins")
@@ -3044,6 +3087,7 @@ ui.define("SettingsSheet", function(_, ctx)
       component("QuietRecordsSetting"),
       component("HiddenHostsSetting"),
       component("PluginHostSetting"),
+      component("PluginsSetting"),
       place("settings.sections", ctx, { column = true }),
       not touch and row {
         id = "settings-buttons",

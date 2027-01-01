@@ -286,6 +286,9 @@ pub struct AppSettings {
     /// for none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_host: Option<String>,
+    /// The names of the plugins that do not run here (`disable_plugin`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plugins_off: Vec<String>,
 }
 
 /// `$.app.plugins`: the plugins an app without a folder of its own (iOS)
@@ -342,6 +345,7 @@ impl Default for AppSettings {
             ui_font: None,
             mono_font: None,
             plugin_host: None,
+            plugins_off: Vec::new(),
         }
     }
 }
@@ -1227,14 +1231,26 @@ pub struct UiData {
     status: String,
     /// Errors of the last failed load.
     errors: Vec<Problem>,
+    /// The plugins there are, in the order they load.
+    plugins: Vec<PluginItem>,
+}
+
+/// An element of `$.view.ui.plugins`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PluginItem {
+    /// Its file or folder, as in an error's `plugin`.
+    pub name: String,
+    /// False: turned off on this device (`disable_plugin`).
+    pub on: bool,
 }
 
 impl UiData {
-    /// The status after a load with `errors` (none: it loaded).
-    pub fn new(errors: Vec<Problem>) -> Self {
+    /// The status after a load of `plugins` with `errors` (none: it loaded).
+    pub fn new(errors: Vec<Problem>, plugins: Vec<PluginItem>) -> Self {
         UiData {
             status: if errors.is_empty() { "ok" } else { "error" }.into(),
             errors,
+            plugins,
         }
     }
 }

@@ -26,6 +26,10 @@ pub const REMOTE_PATH: &str = "~/.config/babysit-app/plugins.snapshot.json";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub format: u32,
+    /// The program of the app that wrote it: it does there what the
+    /// plugins ask for on the other device (`plugin-request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     pub files: BTreeMap<String, String>,
 }
 
@@ -53,6 +57,7 @@ impl Snapshot {
         }
         Ok(Self {
             format: FORMAT,
+            app: None,
             files,
         })
     }
