@@ -104,8 +104,8 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   <key>`), `action` is resolved as running it now would resolve it
   (`{"name": ..., ...}`), and `kind` is `engine` (an action the socket's
   `action` runs too), `local` (only the window carries it out: `send_prompt` from a text
-  field, `dismiss_toast`, `attach_files`, `show_list`, `hide_list`, a
-  menu's `download` or `select`), `function` (a function of a plugin or of the built-in UI, which
+  field, `dismiss_toast`, `attach_files`, `download`, `scroll_to_end`, `show_list`,
+  `hide_list`, a menu's `select`), `function` (a function of a plugin or of the built-in UI, which
   only the window runs), `none` (it does nothing now), `error`
   or `invalid`. `enabled` and `reason` are the `$.actions` entry of the
   engine action it comes to (a text field's `send_prompt` is the
@@ -113,7 +113,8 @@ A line that is not a request gets `{"id": n or null, "error": ...}`.
   window runs nothing for it, and draws its node disabled (`disabled`)
   whatever the component says (see Handlers in
   [plugins.md](plugins.md)). A `virtual_list` has the rows drawn on screen only, each
-  with its `index`, and `rows: {first, last, count}`. `shortcuts` are the
+  with its `index`, and `rows: {first, last, count}`. What is drawn
+  over the rows (`JumpToEnd`) follows them, without an `index`. `shortcuts` are the
   commands' keys, `context_menu` an open context menu. With `node`
   (an id, else an element id), the result's `root` is that node's
   subtree (an error when no such node is drawn); with `all`, the nodes

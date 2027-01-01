@@ -238,6 +238,10 @@ impl WindowView {
     pub(super) fn sync_lists(&mut self, ops: &[Op], full: bool, new_session: bool) {
         let data = self.data.clone();
         let eval = |items_path: &str| items_at(items_path, &data);
+        // A file's menu names a path on the session it was opened in.
+        if new_session && self.context_menu.as_ref().is_some_and(|m| m.of_session) {
+            self.context_menu = None;
+        }
         for entry in self.lists.values_mut() {
             let pointer = list_pointer(&entry.items_path);
             // A list of a session's output (its transcript, a log) counts
@@ -331,6 +335,20 @@ impl WindowView {
             }
             entry.reach_applied(self.rev);
         }
+    }
+
+    /// Scrolls `list` to its end (`scroll_to_end`); one that follows its
+    /// tail does so again.
+    pub(super) fn scroll_to_end(&mut self, list: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.lists.get(list) else {
+            return self.set_local_notice(format!("scroll_to_end: no list `{list}`"), cx);
+        };
+        if entry.follow_tail {
+            entry.state.set_follow_mode(FollowMode::Tail);
+        } else {
+            entry.state.scroll_to_end();
+        }
+        cx.notify();
     }
 
     /// Measures item `ix` of `list` again at the next draw.

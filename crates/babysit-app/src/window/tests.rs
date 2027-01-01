@@ -974,7 +974,6 @@ fn tool_links_in_the_header_open_without_toggling(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_tool_file_path_downloads_from_its_context_menu(cx: &mut TestAppContext) {
     use super::Download;
-    use crate::menu::MenuCommand;
     use gpui_kit::base::test_support::find;
     use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent};
     let fake = Fake::new();
@@ -1011,13 +1010,20 @@ fn a_tool_file_path_downloads_from_its_context_menu(cx: &mut TestAppContext) {
     redraw(cx, &view);
     view.read_with(cx, |v, _| {
         let menu = v.context_menu.as_ref().expect("a context menu");
-        assert!(menu.entries.is_empty(), "the app's own menu");
-        match menu.commands.as_slice() {
-            [(label, MenuCommand::Download(Download::File { session, path, .. }))] => {
-                assert_eq!(label, "Download");
+        assert!(menu.commands.is_empty(), "the menu of `DownloadMenu`");
+        let [entry] = menu.entries.as_slice() else {
+            panic!("one Download item");
+        };
+        assert_eq!(entry.label.as_deref(), Some("Download"));
+        assert_eq!(
+            serde_json::to_value(&entry.action).unwrap(),
+            json!({"name": "download", "file": "src/a.txt"})
+        );
+        match v.session_file("src/a.txt") {
+            Some(Download::File { session, path, .. }) => {
                 assert_eq!((session.id.as_str(), path.as_str()), ("s1", "src/a.txt"));
             }
-            _ => panic!("one Download item"),
+            _ => panic!("a file of the open session"),
         }
     });
     // A press outside the menu only closes it (nothing under the menu
@@ -4851,6 +4857,222 @@ fn a_scrolled_back_list_jumps_to_its_end(cx: &mut TestAppContext) {
     redraw(cx, &view);
     assert!(following(cx));
     assert!(button(cx).is_none());
+}
+
+/// A plugin's `JumpToEnd` takes the place of the built-in one: another
+/// control, also at the end, whose handler scrolls the list named.
+#[gpui_kit::test]
+fn a_plugin_replaces_the_button_to_a_lists_end(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    ui_of(
+        r#"ui.replace("App", function(_, ctx)
+            return column { id = "root", grow = true, children = {
+                virtual_list { id = "list", items = ctx.data.sessions, follow_tail = true },
+                virtual_list { id = "top", items = ctx.data.sessions, follow_tail = false },
+            } }
+        end)
+        ui.replace("RawRow", function(item)
+            return column { id = "row", children = { text { id = "t", text = item.text } } }
+        end)
+        ui.replace("JumpToEnd", function(p)
+            return row { id = "over", overlay = true, children = {
+                button {
+                    id = if p.at_end then "there" else "latest",
+                    label = "Latest",
+                    on_press = function(app)
+                        app.scroll_to_end { list = p.list }
+                        app.scroll_to_end { list = "top" }
+                    end,
+                },
+            } }
+        end)"#,
+    );
+    let (view, cx) = bare_window(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.show_data(
+                json!({"sessions": rows(0..200, "r")}),
+                Default::default(),
+                window,
+                cx,
+            )
+        })
+    });
+    redraw(cx, &view);
+    let drawn = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, _| find(window, &[], &id.into()).map(|b| b.bounds()))
+    };
+    assert!(drawn(cx, "list-there").is_some());
+    assert!(drawn(cx, "top-there").is_none() && drawn(cx, "top-latest").is_none());
+    scroll(cx, &view, "list", 0, 0.);
+    redraw(cx, &view);
+    assert!(drawn(cx, "list-jump-to-end").is_none());
+    let b = drawn(cx, "list-latest").expect("the plugin's button");
+    cx.simulate_click(b.center(), gpui_kit::Modifiers::none());
+    redraw(cx, &view);
+    view.read_with(cx, |v, _| {
+        assert!(v.lists["list"].state.is_following_tail());
+        let top = &v.lists["top"].state;
+        assert!(!top.is_following_tail(), "it does not follow its end");
+        assert!(top.logical_scroll_top().item_ix > 0, "it went there");
+    });
+    assert!(drawn(cx, "list-there").is_some());
+}
+
+/// The button to a list's end is where it was, and as large: 16 pt from
+/// the corner, 32 pt, and 40 on a touch screen.
+#[gpui_kit::test]
+fn the_button_to_a_lists_end_is_in_its_corner(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    ui_of(
+        r#"ui.replace("App", function(_, ctx)
+            return column { id = "root", grow = true, children = {
+                virtual_list { id = "list", items = ctx.data.sessions, follow_tail = true },
+            } }
+        end)"#,
+    );
+    let (view, cx) = bare_window(cx);
+    for (touch, size) in [(false, 32.), (true, 40.)] {
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.touch = touch;
+                v.show_data(
+                    json!({"sessions": rows(0..200, "r")}),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+        });
+        redraw(cx, &view);
+        scroll(cx, &view, "list", 0, 0.);
+        redraw(cx, &view);
+        let b = cx.update(|window, _| {
+            find(window, &[], &"list-jump-to-end".into())
+                .expect("it shows")
+                .bounds()
+        });
+        let list = view.read_with(cx, |v, _| v.lists["list"].state.viewport_bounds());
+        assert_eq!(b.size, gpui_kit::size(px(size), px(size)));
+        assert_eq!(list.right() - b.right(), px(16.));
+        assert_eq!(list.bottom() - b.bottom(), px(16.));
+    }
+}
+
+/// The menu of an image is `DownloadMenu`'s: the built-in entry saves that
+/// image, a plugin changes the entries or leaves the menu out.
+#[gpui_kit::test]
+fn a_plugin_replaces_the_download_menu(cx: &mut TestAppContext) {
+    use super::Download;
+    let image = |byte: u8| {
+        std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            vec![byte],
+        ))
+    };
+    let labels = |v: &WindowView| -> Vec<String> {
+        v.context_menu
+            .iter()
+            .flat_map(|m| &m.entries)
+            .filter_map(|e| e.label.clone())
+            .collect()
+    };
+    let (view, cx) = bare_window(cx);
+    let open = |cx: &mut VisualTestContext, byte: u8| {
+        view.update(cx, |v, cx| {
+            v.context_menu = None;
+            v.open_download_menu(Default::default(), Download::Image(image(byte)), cx);
+        });
+    };
+    open(cx, 1);
+    view.read_with(cx, |v, _| {
+        assert_eq!(labels(v), ["Download"]);
+        let action = v.context_menu.as_ref().unwrap().entries[0].action.as_ref();
+        let action = serde_json::to_value(action).unwrap();
+        let name = action["image"].as_str().unwrap();
+        match v.menu_image(name) {
+            Some(Download::Image(i)) => assert_eq!(i.id, image(1).id),
+            _ => panic!("the image"),
+        }
+        assert!(v.menu_image("other").is_none());
+    });
+    ui_of(
+        r#"ui.replace("DownloadMenu", function(p, ctx, original)
+            if p.image then return nil end
+            local all = original()
+            all[1].label = "Save"
+            table.insert(all, { label = "Copy Path", on_press = function(app)
+                app.copy_text { text = p.file }
+            end })
+            return all
+        end)"#,
+    );
+    open(cx, 2);
+    view.read_with(cx, |v, _| assert!(v.context_menu.is_none(), "no menu"));
+    view.update(cx, |v, cx| {
+        let file = Download::File {
+            session: SessionRef::new("local", "s1"),
+            path: "a.txt".into(),
+            cwd: None,
+        };
+        v.open_download_menu(Default::default(), file, cx);
+        assert_eq!(labels(v), ["Save", "Copy Path"]);
+        // Its path is one of the session shown.
+        v.sync_lists(&[], true, true);
+        assert!(v.context_menu.is_none());
+    });
+}
+
+/// On a touch screen `attach_files` asks where from with the entries of
+/// `AttachMenu`, which a plugin replaces; elsewhere the picker opens.
+#[gpui_kit::test]
+fn a_plugin_replaces_the_attach_menu(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    let attach = json!({"name": "attach_files", "value": "input"});
+    let entries = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            let menu = v.context_menu.as_ref().expect("the menu");
+            menu.entries
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .map(|e| (e["label"].clone(), e["action"].clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    view.update(cx, |v, cx| {
+        v.touch = true;
+        v.compose();
+        cx.notify();
+    });
+    redraw(cx, &view);
+    action(cx, &view, attach.clone(), None);
+    let from = |from: &str| json!({"name": "attach_files", "value": "input", "from": from});
+    assert_eq!(
+        entries(cx),
+        [
+            (json!("Photo Library"), from("photos")),
+            (json!("Files"), from("files"))
+        ]
+    );
+    assert!(!cx.did_prompt_for_paths());
+    view.update(cx, |v, cx| v.close_context_menu(cx));
+    // A source named opens its picker at once.
+    action(cx, &view, from("files"), None);
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+
+    ui_of(
+        r#"ui.replace("AttachMenu", function(p)
+            return { { label = "Notes", on_press = function(app) end } }
+        end)"#,
+    );
+    redraw(cx, &view);
+    action(cx, &view, attach, None);
+    let entries = entries(cx);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].0, "Notes");
 }
 
 /// A second Return before the engine answered sends nothing more, and

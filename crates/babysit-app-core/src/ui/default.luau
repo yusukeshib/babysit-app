@@ -1279,6 +1279,32 @@ ui.define("Transcript", function(_, ctx)
   }
 end)
 
+-- Drawn over each list that follows its end: `p.list` is the list's id, and
+-- `p.at_end` whether it is there now.
+ui.define("JumpToEnd", function(p)
+  return not p.at_end and row {
+    id = "jump",
+    overlay = true,
+    padding = 16,
+    align = "end",
+    justify = "end",
+    children = {
+      button {
+        id = "jump-to-end",
+        icon = "arrow_down",
+        variant = "floating",
+        action = { name = "scroll_to_end", list = p.list },
+      },
+    },
+  }
+end)
+
+-- The context menu of what can be saved: `p.file`, the path of a file on the
+-- session's host, or `p.image`.
+ui.define("DownloadMenu", function(p)
+  return { { label = "Download", action = { name = "download", file = p.file, image = p.image } } }
+end)
+
 ui.define("ProcessCommand", function(_, ctx)
   local session = ctx.data.session
   local command = at(session, "is_process") and session.command
@@ -1466,6 +1492,16 @@ ui.define("ReadOnlyNote", function(_, ctx)
     justify = "center",
     children = { text { id = id, text = why, style = "tertiary" } },
   }
+end)
+
+-- Where files attached to the text field `p.input` come from. Nil: no menu,
+-- the file picker opens at once.
+ui.define("AttachMenu", function(p, ctx)
+  return ctx.view.touch
+    and {
+      { label = "Photo Library", action = { name = "attach_files", value = p.input, from = "photos" } },
+      { label = "Files", action = { name = "attach_files", value = p.input, from = "files" } },
+    }
 end)
 
 -- The buttons at the text field on a touch screen.

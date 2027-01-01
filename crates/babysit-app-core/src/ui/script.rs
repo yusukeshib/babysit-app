@@ -25,7 +25,7 @@ use serde_json::{Map, Value};
 pub use self::jobs::{Reply, Request};
 pub use self::plugin::{Plugin, Stamp, read_plugins, stamp};
 use super::action::{ActionProp, HANDLER};
-use super::{COMPONENT, Node, NodeKind, path, shortcut};
+use super::{COMPONENT, MenuEntry, Node, NodeKind, path, shortcut};
 use crate::sessions::{ListRules, RuleGroup, SessionRule};
 use saved::Saved;
 use std::cmp::Ordering;
@@ -421,6 +421,14 @@ struct Slot {
 enum Props<'a> {
     Item(&'a Rc<Value>),
     Slot(&'a Slot),
+}
+
+/// What a component returns.
+#[derive(Clone, Copy)]
+enum Gives {
+    Node,
+    /// The entries of a menu, kept as a `menu_button` with them.
+    Entries,
 }
 
 /// Whether two props are the same: scalars, functions and proxies, and one
@@ -1611,8 +1619,22 @@ impl Script {
         self.tree(component, key, Props::Item(item), 0)
     }
 
+    /// The entries of the menu that `component` gives for `about`; none when
+    /// it gives nothing, or also the built-in one failed.
+    pub fn menu(&self, component: &str, about: &Value, data: &Rc<Value>) -> Vec<MenuEntry> {
+        self.data.set(data);
+        // Each thing its own: a handler may read what it is about later.
+        let key = format!("menu {component} {about}");
+        let about = Rc::new(about.clone());
+        let drawn = self.draw_one(component, &key, Props::Item(&about), Gives::Entries);
+        match drawn.as_ref().map(|(node, _)| &node.kind) {
+            Some(NodeKind::MenuButton(p)) => p.items.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     fn tree(&self, component: &str, key: &str, props: Props<'_>, depth: usize) -> Option<Rc<Node>> {
-        let (node, slots) = self.draw_one(component, key, props)?;
+        let (node, slots) = self.draw_one(component, key, props, Gives::Node)?;
         if slots.is_empty() {
             return Some(node);
         }
@@ -1653,6 +1675,7 @@ impl Script {
         component: &str,
         key: &str,
         props: Props<'_>,
+        gives: Gives,
     ) -> Option<(Rc<Node>, Rc<Vec<Slot>>)> {
         let mut stats = self.stats.get();
         let old = {
@@ -1696,7 +1719,7 @@ impl Script {
             }
         };
         *self.recorder.key.borrow_mut() = Some(key.to_owned());
-        let result = self.run(component, &given);
+        let result = self.run(component, &given, gives);
         *self.recorder.key.borrow_mut() = None;
         let reads = std::mem::take(&mut *self.recorder.reads.borrow_mut());
         stats.runs += 1;
@@ -1767,7 +1790,7 @@ impl Script {
         around.read(&self.lua, Seg::Index(0))
     }
 
-    fn run(&self, component: &str, props: &LuaValue) -> Option<(Node, Built)> {
+    fn run(&self, component: &str, props: &LuaValue, gives: Gives) -> Option<(Node, Built)> {
         let call = |level: Option<usize>| -> mlua::Result<(usize, String, LuaValue)> {
             self.recorder.reads.borrow_mut().clear();
             self.watch.allow(self.watch.budget.get());
@@ -1783,8 +1806,11 @@ impl Script {
                         first_handler: self.next_handler.get(),
                         ..Built::default()
                     };
-                    let node = to_node(&out, &mut built, 0)
-                        .and_then(|tree| super::check::check_node(&tree));
+                    let tree = match gives {
+                        Gives::Node => to_node(&out, &mut built, 0),
+                        Gives::Entries => to_menu(&out, &mut built),
+                    };
+                    let node = tree.and_then(|tree| super::check::check_node(&tree));
                     match node {
                         Ok(node) => return Some((node, built)),
                         Err(e) => {
@@ -1971,6 +1997,19 @@ fn to_node(v: &LuaValue, built: &mut Built, depth: usize) -> Result<Value, Strin
         out.insert(prop_name(k), json);
     }
     Ok(Value::Object(out))
+}
+
+/// The entries of a menu a component returned, as a node that has them.
+fn to_menu(v: &LuaValue, built: &mut Built) -> Result<Value, String> {
+    let items = match v {
+        LuaValue::Nil | LuaValue::Boolean(false) => Value::Array(Vec::new()),
+        LuaValue::Table(t) if t.is_empty() => Value::Array(Vec::new()),
+        LuaValue::Table(t) if is_list(t) => built.prop(v, 0)?,
+        _ => return Err("it must return a list of menu entries".into()),
+    };
+    Ok(serde_json::json!({
+        "type": "menu_button", "id": "menu", "icon": "ellipsis", "items": items
+    }))
 }
 
 /// What the UI calls prop `k`.

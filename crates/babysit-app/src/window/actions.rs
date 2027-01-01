@@ -498,7 +498,16 @@ impl WindowView {
         match action {
             LocalAction::SendPrompt { input } => self.send_prompt(&input, cx),
             LocalAction::DismissToast { key } => self.close_toast(&key, cx),
-            LocalAction::AttachFiles { input } => self.attach_files(&input, window, cx),
+            LocalAction::AttachFiles { input, from } => self.attach_files(&input, from, window, cx),
+            LocalAction::DownloadFile { path } => match self.session_file(&path) {
+                Some(d) => self.download(d, cx),
+                None => self.set_local_notice("download: no session is open", cx),
+            },
+            LocalAction::DownloadImage { image } => match self.menu_image(&image) {
+                Some(d) => self.download(d, cx),
+                None => self.set_local_notice("download: no such image", cx),
+            },
+            LocalAction::ScrollToEnd { list } => self.scroll_to_end(&list, cx),
             LocalAction::ShowList => self.open_drawer(cx),
             LocalAction::HideList => self.close_drawer(cx),
         }

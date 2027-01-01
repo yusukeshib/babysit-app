@@ -461,6 +461,61 @@ fn a_failing_component_gives_way_to_the_one_before() {
     }
 }
 
+/// A component that gives a menu: entries with handlers, nothing, or a
+/// mistake, which gives way to the menu before.
+#[test]
+fn plugins_replace_menus() {
+    let data = Rc::new(json!({"view": {"touch": true}}));
+    let labels = |s: &Script, name: &str, about: Value| -> Vec<String> {
+        let entries = s.menu(name, &about, &data);
+        entries.iter().filter_map(|e| e.label.clone()).collect()
+    };
+    let file = || json!({"file": "a.txt"});
+    let built_in = load(&[]);
+    assert_eq!(labels(&built_in, "DownloadMenu", file()), ["Download"]);
+    assert_eq!(
+        labels(&built_in, "AttachMenu", json!({"input": "input"})),
+        ["Photo Library", "Files"]
+    );
+    let s = plugin(
+        r#"ui.replace("DownloadMenu", function(p, ctx, original)
+            local all = original()
+            table.insert(all, { label = "Path", on_press = function(app)
+                app.copy_text { text = p.file }
+            end })
+            return all
+        end)
+        ui.replace("AttachMenu", function() return {} end)"#,
+    );
+    assert!(labels(&s, "AttachMenu", json!({"input": "input"})).is_empty());
+    let entries = s.menu("DownloadMenu", &file(), &data);
+    // Another thing's menu since does not change what it is about.
+    s.menu("DownloadMenu", &json!({"file": "b.txt"}), &data);
+    let Some(ActionProp::Handler(id)) = entries[1].action else {
+        panic!("a handler");
+    };
+    let acts = s.press(id, &data, Value::Null, &Value::Null);
+    assert_eq!(
+        serde_json::to_value(&acts.actions).unwrap(),
+        json!([{"name": "copy_text", "text": "a.txt"}])
+    );
+    for (wrong, said) in [
+        (r#"text { id = "t", text = "" }"#, "a list of menu entries"),
+        (r#"{ { label = "x", action = "downlod" } }"#, "`download`?"),
+    ] {
+        let s = load(&[(
+            "t.luau",
+            &format!(
+                r#"local ui = require("babysit/ui")
+                ui.replace("DownloadMenu", function() return {wrong} end)"#
+            ),
+        )]);
+        assert_eq!(labels(&s, "DownloadMenu", file()), ["Download"]);
+        let problems = s.problems();
+        assert!(problems[0].message.contains(said), "{problems:?}");
+    }
+}
+
 #[test]
 fn a_bad_part_does_not_take_the_row_down() {
     // The row is the built-in one; what makes it invalid is a plugin's.

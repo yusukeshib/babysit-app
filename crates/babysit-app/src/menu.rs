@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::interpret::Env;
 use crate::style::{Palette, ui_font};
-use crate::window::{Download, WindowView};
+use crate::window::WindowView;
 
 /// An open context menu.
 pub struct ContextMenuState {
@@ -33,13 +33,15 @@ pub struct ContextMenuState {
     pub item: Option<Rc<Value>>,
     /// The highlighted row (pointer or arrow keys).
     pub highlighted: Option<usize>,
-    /// The app's own items, before the UI's `entries` (Download
-    /// on an image or a file).
+    /// The options of a select, in place of `entries`.
     pub commands: Vec<(String, MenuCommand)>,
     /// A searchable menu's filter (what was typed; `None`: not
     /// searchable). While it is not empty, only the items whose label has
     /// it (any case) show, under their group's header.
     pub filter: Option<String>,
+    /// It is about a file of the open session: it closes when another
+    /// session opens.
+    pub of_session: bool,
 }
 
 /// What a menu item does.
@@ -47,8 +49,6 @@ pub struct ContextMenuState {
 pub enum MenuCommand {
     /// A plugin's action, run with the item's list item.
     Action(ActionProp),
-    /// Download an image or a file (to ~/Downloads).
-    Download(Download),
     /// Choose `value` in select `id` (a pop-up button's menu on a touch
     /// screen); `current`: it is chosen now (checked).
     Select {
@@ -56,20 +56,6 @@ pub enum MenuCommand {
         value: String,
         current: bool,
     },
-    /// Attach files to textarea `input` from `from` (the attach button's
-    /// menu on iOS).
-    #[cfg(target_os = "ios")]
-    Attach { input: String, from: AttachFrom },
-}
-
-/// Where the attach button's menu on iOS attaches files from.
-#[cfg(target_os = "ios")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachFrom {
-    /// The photo library (PhotosUI's picker, [`crate::ios_photos`]).
-    Photos,
-    /// The Files app (the document picker, [`crate::ios_files`]).
-    Files,
 }
 
 /// A row of the menu, its entries resolved.
@@ -100,6 +86,7 @@ pub fn entry_rows(entries: &[MenuEntry], item: Option<Rc<Value>>, env: &Env) -> 
         highlighted: None,
         commands: Vec::new(),
         filter: None,
+        of_session: false,
     }
     .all_rows(env)
 }

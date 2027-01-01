@@ -92,12 +92,13 @@ The components (`babysit-app ui default` shows what each does):
 |---|---|
 | Window | `App`, `Sidebar`, `Main`, `View`, `Toasts`, `Toast`, `Sheets` |
 | Tool row | `ToolRow`, `ToolHeader`, `ToolBody`, `ToolName`, `ToolSymbol`, `ToolStatus`, `ToolSummary`, `ToolPreview`, `Code`, `Duration` |
-| Transcript | `Transcript`, `UserRow`, `AssistantRow`, `MessageRow`, `NoticeRow`, `RawRow`, `TextRow`, `DialogRow`, `DialogAnswer`, `EarlierRow` |
+| Transcript | `Transcript`, `UserRow`, `AssistantRow`, `MessageRow`, `NoticeRow`, `RawRow`, `TextRow`, `DialogRow`, `DialogAnswer`, `EarlierRow`, `JumpToEnd` |
 | Session list | `SessionList`, `SessionRow`, `SessionMenu`, `HostRow`, `GroupRow`, `SectionRow`, `SectionParentRow`, `SpaceRow`, `ListHeading`, `SidebarActions`, `FilterBar`, `FilterMenu`, `NoHosts`, `ListState`, `ListBusy` |
 | Which sessions show | `SessionFilter`, `SessionOrder`, `SessionGroup` |
 | Header | `Header`, `NavBar`, `ViewSwitch` |
 | Process views | `ProcessCommand`, `LogView`, `LogRow`, `LogEarlierRow`, `ScreenView` |
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
+| Menus | `DownloadMenu`, `AttachMenu` |
 | Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
 | Sheets | `RenameSheet`, `RenameHostSheet`, `NewSectionSheet`, `RenameSectionSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `AskSheet`, `SheetBar` |
 | Added parts | `Place` |
@@ -426,9 +427,17 @@ What the props in `ui types` do not say:
   `file` does.
 - **Code.** A `language` is a file's name; it decides how code is
   highlighted. Text over 256 KB, or with a line over 4096 bytes, is plain.
-- **Lists.** A `virtual_list` with `follow_tail` stays at its end, and shows
-  a button to go back there. `on_reach_start` runs when the first item comes
-  into view.
+- **Lists.** A `virtual_list` with `follow_tail` stays at its end, and
+  `JumpToEnd` is drawn over it, with the list's id as `list` and whether it
+  is at its end as `at_end`. It should return a container with `overlay`.
+  `scroll_to_end { list = id }` goes to the end of any list. `on_reach_start`
+  runs when the first item comes into view.
+- **Menus of the app.** `DownloadMenu` and `AttachMenu` return a list of
+  menu entries, as `menu_button.items` takes, and not a node.
+  `DownloadMenu` is the context menu of a file's name (`props.file`, its
+  path) or of an image (`props.image`, for `download` alone) on the Mac; nil
+  opens none. `AttachMenu` is what `attach_files` asks without a `from`
+  (`props.input`, the text field's id); nil opens the file picker at once.
 - **Scrolls.** A `scroll` shows a scrollbar, as a `virtual_list` does, when
   its children are taller than it. Its background and separators stay in
   place.
