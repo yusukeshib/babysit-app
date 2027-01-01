@@ -892,7 +892,7 @@ impl AllOrder {
 /// What plugins say of a session of the list (`SessionFilter`,
 /// `SessionOrder` and `SessionGroup` of the UI), instead of the filter and
 /// the order chosen.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRule {
     pub host: String,
@@ -910,14 +910,14 @@ pub struct SessionRule {
 }
 
 /// A section plugins made.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RuleGroup {
     pub id: String,
     pub title: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ListRules {
     pub sessions: Vec<SessionRule>,
