@@ -3811,6 +3811,102 @@ fn last_header(
     }
 }
 
+/// A window that does not take its events for a while (its main thread is
+/// busy, the app is in the background) has a bounded number waiting,
+/// whatever five hosts report meanwhile, and ends up with the state of the
+/// engine once it takes them; so does a pane. A subscription without the
+/// bound shows how many there were.
+#[test]
+fn a_window_that_falls_behind_catches_up() {
+    let fake = Fake::new();
+    let deck = Deck::new(&fake);
+    deck.open("local", "s1");
+    let mut all = deck.h.subscribe();
+    let pane = Some(SessionRef::new("local", "s2"));
+    let mut windows = [None, pane].map(|s| (deck.h.window_events(s.clone()), s, Value::Null, 0));
+    let mut seed = 7_u64;
+    let mut next = move |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    let take = |w: &mut super::WindowEvents, data: &mut Value, last: &mut u64| {
+        let mut n = 0;
+        while let Some(e) = w.try_next() {
+            n += 1;
+            match e {
+                Event::Snapshot { rev, data: d, .. } => {
+                    assert!(rev >= *last);
+                    (*data, *last) = (d, rev);
+                }
+                Event::Patch { rev, ops, .. } => {
+                    assert_eq!(rev, *last + 1);
+                    *last = rev;
+                    for op in &ops {
+                        patch::apply(data, op).unwrap();
+                    }
+                }
+            }
+        }
+        n
+    };
+    let (mut most, mut snapshots) = (0, 0);
+    for round in 0..6 {
+        // Hundreds of rows from five hosts at once, as after a long
+        // suspension, then many small changes.
+        for i in 0..150 {
+            let big = i == 0 && round % 2 == 1;
+            let (a, b, c) = (next(40), next(5), next(1000));
+            deck.h.with(move |e| {
+                let mut rows: Vec<Arc<SessionInfo>> = e.list.sessions.to_vec();
+                let n = if big { 100 } else { 1 };
+                for k in 0..n {
+                    for h in 0..if big { 5 } else { 1 } {
+                        let id = format!("r{}", if big { k } else { a });
+                        let host = format!("ts://w{}", if big { h } else { b });
+                        rows.retain(|r| big || r.id != id || r.host != host);
+                        if big || c % 4 != 0 {
+                            rows.push(Arc::new(
+                                SessionInfo::from_value(json!({"id": id, "host": host,
+                                    "state": "running", "title": format!("t{c}"),
+                                    "started_at": "2020-01-01T00:00:00Z", "cmd": ["sh"]}))
+                                .unwrap(),
+                            ));
+                        }
+                    }
+                }
+                if !big && c % 50 == 0 {
+                    rows.truncate(60);
+                }
+                let mut seen = HashSet::new();
+                rows.retain(|r| seen.insert((r.host.clone(), r.id.clone())));
+                e.set_sessions(rows, true, &std::collections::BTreeSet::new());
+                e.publish();
+            });
+        }
+        for (w, session, data, last) in &mut windows {
+            let waited = take(w, data, last);
+            most = most.max(waited);
+            wait_for("the window to catch up", || {
+                snapshots += take(w, data, last);
+                let now = futures::executor::block_on(deck.h.call(Method::State {
+                    uses: None,
+                    min_rev: None,
+                    session: session.clone(),
+                }));
+                *data == now.unwrap()["value"]
+            });
+        }
+    }
+    let mut unbounded = 0;
+    while all.try_recv().is_ok() {
+        unbounded += 1;
+    }
+    eprintln!("waiting: {most} at most, {unbounded} without the bound");
+    assert!(unbounded > 600, "{unbounded}");
+    assert!(most <= super::events::MAX_EVENTS + 1, "{most}");
+    assert!(snapshots > 0);
+}
+
 /// Every event carries the header of its revision: clients learn the open
 /// session from it, not from `$`.
 #[test]
@@ -7058,7 +7154,7 @@ fn the_stale_text_tells_how_old_a_disconnected_transcript_is() {
     // The clock publishes it again only when it reads differently.
     let (texts, patches) = deck.h.with(|e| {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        e.subscribe(0, tx, None);
+        e.subscribe(0, tx, None, None);
         let now = e.clock;
         e.shown_conn_mut().unwrap().seen.set_at(now - 58);
         e.mark();

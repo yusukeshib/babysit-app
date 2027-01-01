@@ -380,6 +380,14 @@ No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
   itself (an old babysit, which is polled) are replaced by each report
   and not swept.
 
+  A window that does not take its events (its main thread is busy, the app
+  is in the background) has at most 64 waiting, and no more once their
+  patches hold 5,000 list items (`engine/events.rs`). Once it took those, one
+  snapshot of the state at that time replaces what it missed. Nothing is
+  lost: a window applies all that waits as one batch, and its toasts and
+  plugin events come from comparing states. Subscriptions of the control
+  socket are not bounded; they get every revision.
+
   A session the rows do not have is found one way, whatever needs it (an
   open, a link, a restore, or the open session whose stored row this
   run's list does not have): first its host's ended rows are wanted (as
