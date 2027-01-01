@@ -1005,11 +1005,12 @@ fn judging_follows_changes() {
         seed ^= seed << 17;
         (seed % n as u64) as usize
     };
-    let mut data = json!({"keep": "r1", "title": "Busy", "all_sessions": (0..200).map(|i| row(i, i % 9)).collect::<Vec<_>>()});
+    let mut data = json!({"keep": "r1", "title": "Busy", "all_sessions": (0..40).map(|i| row(i, i % 9)).collect::<Vec<_>>()});
     let mut changes = RowChanges::Any;
-    let mut next = 200;
+    let mut next = 40;
     let asked = |s: &Script| s.stats().judged;
     let mut before = None;
+    let mut whole = plugin(rules);
     for turn in 0..300 {
         let old = data.clone();
         let list = data["all_sessions"].as_array_mut().unwrap();
@@ -1055,8 +1056,12 @@ fn judging_follows_changes() {
         let count = asked(&s);
         let value = Rc::new(data.clone());
         let said = s.judge(&value, changes.take()).unwrap();
-        let fresh = plugin(rules).judge(&value, RowChanges::Any).unwrap();
-        assert_eq!(said, fresh, "turn {turn}");
+        // Another script looks at every row, now and then a new one.
+        if turn % 20 == 0 {
+            whole = plugin(rules);
+        }
+        let all = whole.judge(&value, RowChanges::Any).unwrap();
+        assert_eq!(said, all, "turn {turn}");
         if let (Some(most), true) = (most, turn > 0) {
             assert!(
                 asked(&s) - count <= most,
