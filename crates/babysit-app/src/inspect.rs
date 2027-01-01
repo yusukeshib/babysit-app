@@ -341,7 +341,11 @@ impl Recorder {
             NodeKind::RawJson(p) => {
                 prop(
                     "text",
-                    json!(pretty_json(p.value.eval(env.scope()), p.max_lines)),
+                    json!(pretty_json(
+                        p.value.eval(env.scope()),
+                        p.max_lines,
+                        p.more_lines.as_deref()
+                    )),
                 );
                 "raw_json"
             }
@@ -624,7 +628,7 @@ fn rows_actions(rec: &Recorder, on: &str, rows: &[Row], env: &Env) -> Vec<Value>
             None => json!({"on": on, "kind": "none"}),
         };
         a["label"] = json!(label);
-        if *checked {
+        if checked.is_some() {
             a["checked"] = json!(true);
         }
         out.push(a);

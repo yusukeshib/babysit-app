@@ -8,7 +8,7 @@
 //! suspended or the machine slept) confirms nothing, and ticks confirm
 //! nothing more until the connection delivers again: a connection that
 //! died meanwhile is only noticed later, and its data is as old as the
-//! last moment the app ran with it working. The texts change at most once
+//! last moment the app ran with it working. The ages change at most once
 //! a minute (an hour, a day), and `$` is published again only then.
 
 /// A tick of the engine's clock later than this many seconds after the one
@@ -48,15 +48,14 @@ impl Seen {
         }
     }
 
-    /// `updated 3 min ago` (from when it last worked to `now`); empty when
-    /// it never worked, and under a minute ago: what it shows is current
-    /// enough (a reconnect at start or resume takes seconds), and the red
-    /// dot already says the connection is down.
-    pub(super) fn updated_text(&self, now: u64) -> String {
-        match self.at.map(|at| now.saturating_sub(at)) {
-            Some(age) if age >= 60 => format!("updated {}", ago(age)),
-            _ => String::new(),
-        }
+    /// How many seconds ago it last worked at `now`, in whole minutes,
+    /// hours or days ([`whole`]); `None` when it never worked, and under a
+    /// minute ago: what it shows is current enough (a reconnect at start
+    /// or resume takes seconds), and the red dot already says the
+    /// connection is down.
+    pub(super) fn age(&self, now: u64) -> Option<u64> {
+        let age = self.at.map(|at| now.saturating_sub(at))?;
+        (age >= MIN).then(|| whole(age))
     }
 
     /// When it last worked.
@@ -71,12 +70,31 @@ impl Seen {
     }
 }
 
+const MIN: u64 = 60;
+const HOUR: u64 = 60 * MIN;
+const DAY: u64 = 24 * HOUR;
+
+/// `secs` without what its words leave out: whole minutes under an hour,
+/// whole hours under a day, then whole days. An age changes (and `$` is
+/// published again) only when the words made of it do.
+fn whole(secs: u64) -> u64 {
+    let unit = match secs {
+        s if s < HOUR => MIN,
+        s if s < DAY => HOUR,
+        _ => DAY,
+    };
+    secs - secs % unit
+}
+
+/// `updated 3 min ago` of an age ([`Seen::age`]); empty without one.
+pub(super) fn updated_text(age: Option<u64>) -> String {
+    age.map(|age| format!("updated {}", ago(age)))
+        .unwrap_or_default()
+}
+
 /// `secs` as a short age: `just now` under a minute, then whole minutes,
 /// hours and days (`3 min ago`, `2 h ago`, `4 d ago`).
 pub(super) fn ago(secs: u64) -> String {
-    const MIN: u64 = 60;
-    const HOUR: u64 = 60 * MIN;
-    const DAY: u64 = 24 * HOUR;
     match secs {
         s if s < MIN => "just now".to_owned(),
         s if s < HOUR => format!("{} min ago", s / MIN),
@@ -104,7 +122,7 @@ mod tests {
     #[test]
     fn ticks_confirm_a_connection_until_the_clock_jumps() {
         let mut s = Seen::default();
-        assert_eq!(s.updated_text(100), "");
+        assert_eq!(s.age(100), None);
         // Ticks confirm nothing before the connection worked once.
         s.tick(100, true, false);
         assert_eq!(s.at(), None);
@@ -114,9 +132,12 @@ mod tests {
         // Down: the time stays.
         s.tick(102, false, false);
         assert_eq!(s.at(), Some(101));
-        assert_eq!(s.updated_text(101 + 59), "", "under a minute: nothing");
-        assert_eq!(s.updated_text(101 + 60), "updated 1 min ago");
-        assert_eq!(s.updated_text(101 + 180), "updated 3 min ago");
+        assert_eq!(s.age(101 + 59), None, "under a minute: nothing");
+        assert_eq!(s.age(101 + 60), Some(60));
+        assert_eq!(s.age(101 + 239), Some(180), "whole minutes");
+        assert_eq!(updated_text(s.age(101 + 239)), "updated 3 min ago");
+        assert_eq!(s.age(101 + 2 * 3600 + 3599), Some(2 * 3600));
+        assert_eq!(s.age(101 + 4 * 24 * 3600 + 5), Some(4 * 24 * 3600));
         // Up again, then suspended for an hour: the tick after the gap
         // and those after it confirm nothing until it delivers again.
         s.confirmed(200);

@@ -1078,7 +1078,7 @@ fn one_line_and_caps() {
     assert_eq!(one_line("abcdef", 3), "abc…");
     assert_eq!(one_line("abc", 3), "abc");
     let long: String = (0..300).map(|i| format!("l{i}\n")).collect();
-    let capped = cap_lines(&long, 200, 100_000);
+    let capped = cap_lines(&long, 200, 100_000).0;
     assert!(capped.ends_with("… (100 more lines)"));
     assert_eq!(format_duration(107), "107 ms");
     assert_eq!(format_duration(6012), "6.0 s");
@@ -1194,12 +1194,12 @@ fn optional_fields_are_left_out_unless_used() {
 fn cap_lines_cuts_a_long_first_line_instead_of_dropping_it() {
     // A 30,000-character one-line result (minified JSON, a long log line).
     let long = "a".repeat(30_000);
-    let out = cap_lines(&long, 200, 20_000);
+    let out = cap_lines(&long, 200, 20_000).0;
     assert_eq!(out.len(), 20_000 + '…'.len_utf8());
     assert!(out.ends_with('…'));
     assert!(!out.contains("more lines"));
     // With more lines after it, the note counts them.
-    let out = cap_lines(&format!("{long}\nsecond\nthird"), 200, 20_000);
+    let out = cap_lines(&format!("{long}\nsecond\nthird"), 200, 20_000).0;
     assert!(out.starts_with(&"a".repeat(20_000)));
     assert!(
         out.ends_with("… (2 more lines)"),
@@ -1208,13 +1208,13 @@ fn cap_lines_cuts_a_long_first_line_instead_of_dropping_it() {
     );
     // The cut stays on a character boundary.
     let wide = "é".repeat(15_000);
-    let out = cap_lines(&wide, 200, 20_001);
+    let out = cap_lines(&wide, 200, 20_001).0;
     assert!(out.ends_with('…'));
     assert_eq!(out.chars().filter(|c| *c == 'é').count(), 10_000);
     // Short text is unchanged; later long lines still end the text.
-    assert_eq!(cap_lines("a\nb", 200, 20_000), "a\nb");
+    assert_eq!(cap_lines("a\nb", 200, 20_000).0, "a\nb");
     assert_eq!(
-        cap_lines(&format!("a\n{long}"), 200, 20_000),
+        cap_lines(&format!("a\n{long}"), 200, 20_000).0,
         "a\n… (1 more lines)"
     );
 }

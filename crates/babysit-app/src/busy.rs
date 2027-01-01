@@ -28,14 +28,14 @@ pub const FRAMES: [&[u8]; 3] = [
     br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>"#,
 ];
 
-/// The number of dots (1 to 3) `elapsed` after the clock's start, and how
-/// long until the next step.
+/// How many steps are over `elapsed` after the clock's start, and how long
+/// until the next one.
 pub fn step(elapsed: Duration) -> (usize, Duration) {
     let step = STEP.as_nanos();
     let at = elapsed.as_nanos();
-    let dots = (at / step % 3) as usize + 1;
+    let over = (at / step) as usize;
     let left = step - at % step;
-    (dots, Duration::from_nanos(left as u64))
+    (over, Duration::from_nanos(left as u64))
 }
 
 /// A window's clock for its busy icons, and the redraw it has asked for.
@@ -56,8 +56,8 @@ impl Ticker {
         }
     }
 
-    /// The number of dots to draw at `now`.
-    pub fn dots(&self, now: Instant) -> usize {
+    /// The step to draw at `now`, counted from the clock's start.
+    pub fn step(&self, now: Instant) -> usize {
         step(now.saturating_duration_since(self.start)).0
     }
 
@@ -95,14 +95,14 @@ mod tests {
     use super::{FRAMES, STEP, step};
 
     #[test]
-    fn the_dots_step_from_one_to_three_three_times_a_second() {
+    fn it_steps_three_times_a_second() {
         let ms = Duration::from_millis;
-        assert_eq!(step(ms(0)), (1, STEP));
-        assert_eq!(step(ms(100)), (1, STEP - ms(100)));
-        assert_eq!(step(STEP), (2, STEP));
-        assert_eq!(step(STEP * 2 + ms(1)), (3, STEP - ms(1)));
-        assert_eq!(step(STEP * 3), (1, STEP), "again from one");
-        assert_eq!(step(STEP * 3001 + ms(5)).0, 2);
+        assert_eq!(step(ms(0)), (0, STEP));
+        assert_eq!(step(ms(100)), (0, STEP - ms(100)));
+        assert_eq!(step(STEP), (1, STEP));
+        assert_eq!(step(STEP * 2 + ms(1)), (2, STEP - ms(1)));
+        assert_eq!(step(STEP * 3), (3, STEP));
+        assert_eq!(step(STEP * 3001 + ms(5)).0, 3001);
         // About three steps a second.
         let per_second = 1000. / STEP.as_millis() as f64;
         assert!((2.5..=3.5).contains(&per_second), "{per_second}");

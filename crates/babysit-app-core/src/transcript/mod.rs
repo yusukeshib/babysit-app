@@ -262,8 +262,12 @@ impl ToolItem {
 pub(crate) struct ArgsDerived {
     /// `args` as pretty JSON, capped (empty for `Null`).
     pub(crate) args_text: String,
+    /// The lines it leaves out.
+    pub(crate) args_more_lines: usize,
     /// An edit's changes ([`data::edit_diff`]), capped; empty for others.
     pub(crate) diff_text: String,
+    /// The lines it leaves out.
+    pub(crate) diff_more_lines: usize,
     /// There is a diff.
     pub(crate) has_diff: bool,
 }
@@ -276,9 +280,13 @@ impl ArgsDerived {
             serde_json::to_string_pretty(args).unwrap_or_default()
         };
         let diff = data::edit_diff(args);
+        let (args_text, args_more_lines) = data::cap_lines(&pretty, 200, 20_000);
+        let (diff_text, diff_more_lines) = data::cap_lines(&diff, 200, 20_000);
         Self {
-            args_text: data::cap_lines(&pretty, 200, 20_000),
-            diff_text: data::cap_lines(&diff, 200, 20_000),
+            args_text,
+            args_more_lines,
+            diff_text,
+            diff_more_lines,
             has_diff: !diff.is_empty(),
         }
     }

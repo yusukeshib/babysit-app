@@ -1243,10 +1243,13 @@ impl Engine {
             return self.fail_reply(reply, "cannot add hosts here (no transport)");
         };
         if let Some(busy) = &self.busy {
-            let text = format!("busy: {busy}");
+            let text = format!("busy: {}", busy.text());
             return self.fail_reply(reply, text);
         }
-        self.busy = Some(format!("connecting to {host}…"));
+        self.busy = Some(super::data::Started::new(
+            super::data::StartedKind::Connect,
+            &host,
+        ));
         self.mark();
         self.spawn_task(|weak| async move {
             let r = transport.list(&host, SessionScope::ALL).await;

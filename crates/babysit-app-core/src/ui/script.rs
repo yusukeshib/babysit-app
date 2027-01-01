@@ -1196,19 +1196,28 @@ impl Script {
     /// title, gives way to the one before it; `None` when also the built-in
     /// one failed.
     pub fn toast_text(&self, notice: &Notice, data: &Rc<Value>) -> Option<(String, String)> {
+        let about = serde_json::to_value(notice).expect("a notice serializes");
+        self.words("ToastText", &about, data)
+    }
+
+    /// The window's title, from `WindowTitle`, as [`Self::toast_text`].
+    pub fn window_title(&self, data: &Rc<Value>) -> Option<String> {
+        self.words("WindowTitle", &Value::Null, data)
+            .map(|(title, _)| title)
+    }
+
+    /// What `component` says of `about`, and the detail (`""`: none).
+    fn words(&self, component: &str, about: &Value, data: &Rc<Value>) -> Option<(String, String)> {
         self.data.set(data);
         self.watch.allow(self.watch.budget.get());
-        let said = serde_json::to_value(notice)
-            .map_err(mlua::Error::external)
-            .and_then(|n| self.given(Given::Data(&n)))
-            .and_then(|n| {
-                let say = self.registry.get::<Function>("toast_text")?;
-                say.call::<(Option<String>, Option<String>)>((n, &self.ctx))
-            });
+        let said = self.given(Given::Data(about)).and_then(|about| {
+            let say = self.registry.get::<Function>("words")?;
+            say.call::<(Option<String>, Option<String>)>((component, about, &self.ctx))
+        });
         match said {
-            Ok((title, detail)) => Some((title?, detail.unwrap_or_default())),
+            Ok((text, detail)) => Some((text?, detail.unwrap_or_default())),
             Err(e) => {
-                self.watch.failed(BUILTIN, "ToastText", &e.to_string());
+                self.watch.failed(BUILTIN, component, &e.to_string());
                 None
             }
         }

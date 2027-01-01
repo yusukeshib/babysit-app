@@ -344,6 +344,8 @@ pub enum Symbol {
     Minus,
     Filter,
     Search,
+    /// A checkmark (a checked menu item).
+    Check,
     /// Back (e.g. to the parent session).
     ChevronLeft,
     /// Forward, or a closed section.
@@ -727,6 +729,14 @@ pub struct SelectProps {
     /// lists, such as fonts). Ignored on a touch screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub searchable: bool,
+    /// Hint in the empty search field of a `searchable` select (default
+    /// `Search...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_placeholder: Option<String>,
+    /// What a `searchable` select says when no option has what was typed
+    /// (default: an inbox symbol, no words).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_results: Option<String>,
     /// Action run when the user picks a value (the new value is
     /// `$.input.<id>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -825,6 +835,11 @@ pub struct IconProps {
     /// (e.g. a connection being made).
     #[serde(default)]
     pub pulse: bool,
+    /// Symbols shown one after the other, again and again, each a third of
+    /// a second, in place of `symbol`. They step with the `busy` symbol (its
+    /// own are one, two, then three dots), without running any Luau.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<Symbol>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -862,6 +877,14 @@ pub struct CollapsibleProps {
     /// child).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle: Option<String>,
+    /// The symbol before the header while it is closed (default
+    /// `chevron_right`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_icon: Option<Symbol>,
+    /// The symbol before the header while it is open (default
+    /// `chevron_down`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_icon: Option<Symbol>,
     /// The user's toggle is kept per session (by the node's id) in the
     /// app's state file, so the session's page shows it so again, after a
     /// restart too (`$.session.collapsibles`). Only for one in the
@@ -931,6 +954,10 @@ pub struct TextareaProps {
     /// Look (default `field`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<TextareaVariant>,
+    /// The symbol before the text of the `search` variant (default
+    /// `search`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Symbol>,
     /// Action run on Enter (Shift+Enter inserts a newline). Its `input` defaults
     /// to this textarea.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1050,6 +1077,9 @@ pub struct MenuEntry {
     /// Whether it has a checkmark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
+    /// The symbol of its checkmark (default `check`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_icon: Option<Symbol>,
     /// False leaves the entry out of the menu (e.g.
     /// Stop only for a session that can be stopped).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1083,6 +1113,17 @@ pub struct MenuButtonProps {
     /// long lists, such as models). Ignored on a touch screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub searchable: bool,
+    /// Hint in the empty search field of a `searchable` menu (default
+    /// `Type to search`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_placeholder: Option<String>,
+    /// What a `searchable` menu says when nothing in it has what was typed
+    /// (default `No Results`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_results: Option<String>,
+    /// The symbol of the search field (default `search`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_icon: Option<Symbol>,
     /// Help tag shown on hover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tooltip: Option<String>,
@@ -1132,6 +1173,12 @@ pub struct ToastProps {
     /// Action run by the close button (✕); without one there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismiss: Option<ActionProp>,
+    /// Help tag of the close button (default `Close`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_label: Option<String>,
+    /// The close button's symbol (default: a cross).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_icon: Option<Symbol>,
     /// Space between children (default 10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<Length>,
@@ -1200,6 +1247,10 @@ pub struct RawJsonProps {
     /// Show at most this many lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_lines: Option<u32>,
+    /// The line after a value cut at `max_lines`; `{n}` in it is how many
+    /// lines are left out (default `… ({n} more lines)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_lines: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

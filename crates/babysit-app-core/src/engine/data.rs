@@ -18,6 +18,7 @@ use super::open::{Body, OpenSession, ProcessView};
 /// whether earlier output is loading.
 pub(super) type LogRevision = ((u64, u64), Option<u64>, bool);
 use super::protocol::{EngineNotice, Status};
+use super::stale::updated_text;
 use super::{Connection, Engine, Options, SessionHeader, View};
 use crate::agent::{AgentData, SessionClass};
 use crate::driver::{ConnState, NoticeLevel, exit_text};
@@ -168,6 +169,12 @@ pub struct SessionData {
     link_waiting: bool,
     link_failed: bool,
     link_ended: bool,
+    /// How much of the history is read, in percent, while `loading`.
+    loading_percent: Option<u64>,
+    /// How old what the session shows is, as `stale_text` says it, in
+    /// seconds: whole minutes under an hour, whole hours under a day, then
+    /// whole days; absent while `stale_text` is empty.
+    stale_secs: Option<u64>,
     /// How old what the session shows is while its connection does not
     /// work (reconnecting, connecting again, error) after it worked:
     /// `updated 3 min ago`, `updated 2 h ago`, from when it was last known
@@ -250,6 +257,8 @@ impl SessionData {
             link_waiting: false,
             link_failed: false,
             link_ended: false,
+            loading_percent: None,
+            stale_secs: None,
             stale_text: String::new(),
             connection_note: String::new(),
             outbox: Vec::new(),
@@ -344,6 +353,11 @@ impl Connection {
             link_ended: status == Status::Exited,
             status,
             status_text,
+            loading_percent: match status {
+                Status::Loading => self.loading_percent(),
+                _ => None,
+            },
+            stale_secs: None,
             stale_text: String::new(),
             connection_note: self.note.clone().unwrap_or_default(),
             outbox: Vec::new(),
@@ -450,6 +464,58 @@ impl<'a> ScreenData<'a> {
     }
 }
 
+/// A started action in progress (`$.deck.busy_with`).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(super) struct Started {
+    /// Which action.
+    pub(super) kind: StartedKind,
+    /// The host it is on, as babysit names it.
+    pub(super) host: String,
+    /// `start`: the agent it starts, e.g. `pi`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) agent: Option<&'static str>,
+    /// `stop`: the session it stops.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum StartedKind {
+    /// A session is being started.
+    Start,
+    /// A session is being stopped.
+    Stop,
+    /// A host that is not followed yet is asked for its sessions.
+    Connect,
+}
+
+impl Started {
+    pub(super) fn new(kind: StartedKind, host: &str) -> Self {
+        Self {
+            kind,
+            host: host.to_owned(),
+            agent: None,
+            id: None,
+        }
+    }
+
+    /// It in plain words (`$.deck.busy`, and why another action is
+    /// refused, which the CLI prints too).
+    pub(super) fn text(&self) -> String {
+        let host = &self.host;
+        match self.kind {
+            StartedKind::Start => {
+                format!("starting {} on {host}…", self.agent.unwrap_or("a session"))
+            }
+            StartedKind::Stop => {
+                format!("stopping {} on {host}…", self.id.as_deref().unwrap_or(""))
+            }
+            StartedKind::Connect => format!("connecting to {host}…"),
+        }
+    }
+}
+
 /// `$.deck`: the session list's and the actions' status.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DeckData<'a> {
@@ -468,6 +534,10 @@ pub struct DeckData<'a> {
     /// host's are still being read (each host's are read once, when first
     /// needed).
     ended_loading: bool,
+    /// How old the rows are, as `list_stale_text` says it, in seconds:
+    /// whole minutes under an hour, whole hours under a day, then whole
+    /// days; absent while `list_stale_text` is empty.
+    list_stale_secs: Option<u64>,
     /// While the list has rows but no host's list is followed (every
     /// stream failed): how old the rows are, from when a host's list was
     /// last known to be followed, e.g. `list updated 3 min ago` (the
@@ -475,7 +545,9 @@ pub struct DeckData<'a> {
     /// Empty otherwise.
     list_stale_text: String,
     /// A started action is in progress (e.g. starting a session).
-    busy: Option<&'a str>,
+    busy: Option<String>,
+    /// What `busy` says: which action, and of what.
+    busy_with: Option<&'a Started>,
     /// The outcomes of the user's actions (started, stopped, a failure),
     /// newest first, at most 3, until dismissed (`dismiss_toast`); the
     /// window shows them as toasts in `$.view.toasts`.
@@ -768,41 +840,36 @@ impl Engine {
             session.show_transcript = session.view_transcript;
         }
         session.needs_attention = attention_of(open).is_some();
-        session.stale_text = self.session_stale_text(Some(open));
+        session.stale_secs = self.session_age(open);
+        session.stale_text = updated_text(session.stale_secs);
         session.outbox = self.outbox_data(&open.session);
         session
     }
 
-    /// `$.session.stale_text` of the connection `open`.
-    fn session_stale_text(&self, open: Option<&OpenSession>) -> String {
-        let Some(open) = open else {
-            return String::new();
-        };
+    /// `$.session.stale_secs` of the connection `open`.
+    fn session_age(&self, open: &OpenSession) -> Option<u64> {
         let current = open.conn.is_live() && !open.shows_stored();
         if current || matches!(open.conn.state, ConnState::Exited(_)) {
-            return String::new();
+            return None;
         }
-        open.seen.updated_text(self.clock)
+        open.seen.age(self.clock)
     }
 
-    /// `$.deck.list_stale_text`.
-    fn list_stale_text(&self) -> String {
+    /// `$.deck.list_stale_secs`.
+    fn list_age(&self) -> Option<u64> {
         if self.list.up || self.list.sessions.is_empty() {
-            return String::new();
+            return None;
         }
-        match self.list.seen.updated_text(self.clock) {
-            t if t.is_empty() => t,
-            t => format!("list {t}"),
-        }
+        self.list.seen.age(self.clock)
     }
 
-    /// `$.session.stale_text` and `$.deck.list_stale_text`: the clock
+    /// `$.session.stale_secs` and `$.deck.list_stale_secs`: the clock
     /// publishes `$` again when they change.
     /// (Those of every session a client displays.)
-    pub(super) fn stale_texts(&self) -> Vec<String> {
+    pub(super) fn ages(&self) -> Vec<Option<u64>> {
         self.displayed_conns()
-            .map(|o| self.session_stale_text(Some(o)))
-            .chain([self.list_stale_text()])
+            .map(|o| self.session_age(o))
+            .chain([self.list_age()])
             .collect()
     }
 
@@ -974,8 +1041,13 @@ impl Engine {
             hosts_error: self.list.hosts_error.as_deref(),
             list_loaded: self.list.list_loaded,
             ended_loading: self.list.ended_loading(),
-            list_stale_text: self.list_stale_text(),
-            busy: self.busy.as_deref(),
+            list_stale_secs: self.list_age(),
+            list_stale_text: match self.list_age() {
+                None => String::new(),
+                age => format!("list {}", updated_text(age)),
+            },
+            busy: self.busy.as_ref().map(Started::text),
+            busy_with: self.busy.as_ref(),
             notices: self.notices.iter().rev().map(NoticeData::new).collect(),
             confirm_stop: self.pending_stop.as_ref().map(|p| ConfirmStopData {
                 host: &p.session.host,

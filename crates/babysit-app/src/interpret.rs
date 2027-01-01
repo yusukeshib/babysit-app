@@ -390,7 +390,7 @@ const SUMMARY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const PAPERCLIP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg>"#;
 const STOP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>"#;
 
-fn symbol_icon(s: Symbol) -> Icon {
+pub(crate) fn symbol_icon(s: Symbol) -> Icon {
     match s {
         Symbol::Agent => Icon::new(IconName::Bot),
         Symbol::Subagent => Icon::default().data(SUBAGENT_SVG),
@@ -398,6 +398,7 @@ fn symbol_icon(s: Symbol) -> Icon {
         Symbol::Laptop => Icon::default().data(LAPTOP_SVG),
         Symbol::Globe => Icon::new(IconName::Globe),
         Symbol::Plus => Icon::new(IconName::Plus),
+        Symbol::Check => Icon::new(IconName::Check),
         Symbol::Close => Icon::new(IconName::Close),
         Symbol::Minus => Icon::default().data(MINUS_SVG),
         Symbol::Filter => Icon::default().data(FILTER_SVG),
@@ -851,18 +852,17 @@ fn shown_or_recorded(node: &Node, env: &Env, cx: &App) -> bool {
     s
 }
 
-pub(crate) fn pretty_json(v: &Value, max_lines: Option<u32>) -> String {
+pub(crate) fn pretty_json(v: &Value, max_lines: Option<u32>, more: Option<&str>) -> String {
     let text = serde_json::to_string_pretty(v).unwrap_or_default();
     match max_lines {
         Some(max) => {
             let lines: Vec<&str> = text.lines().collect();
             let max = max as usize;
             if lines.len() > max {
-                format!(
-                    "{}\n… ({} more lines)",
-                    lines[..max].join("\n"),
-                    lines.len() - max
-                )
+                let more = more
+                    .unwrap_or("… ({n} more lines)")
+                    .replace("{n}", &(lines.len() - max).to_string());
+                format!("{}\n{more}", lines[..max].join("\n"))
             } else {
                 text
             }
@@ -875,6 +875,7 @@ fn raw_json(
     id: SharedString,
     v: &Value,
     max_lines: Option<u32>,
+    more: Option<&str>,
     env: &Env,
     cx: &App,
 ) -> AnyElement {
@@ -882,7 +883,7 @@ fn raw_json(
     // The raw record is set a step under code, at the Caption step
     // (monospaced), on every platform.
     let size = crate::style::type_size(crate::style::type_scale::CAPTION);
-    let text = pretty_json(v, max_lines);
+    let text = pretty_json(v, max_lines, more);
     let d = div()
         .font_family(mono_font())
         .text_size(env.size(size))
@@ -1182,9 +1183,9 @@ fn collapsible(
 ) -> AnyElement {
     let p = Palette::global(cx);
     let symbol = if open {
-        Symbol::ChevronDown
+        props.open_icon.unwrap_or(Symbol::ChevronDown)
     } else {
-        Symbol::ChevronRight
+        props.closed_icon.unwrap_or(Symbol::ChevronRight)
     };
     let size = 11. * env.scale;
     // The chevron's button, and the indent of the body under it.
@@ -1274,6 +1275,7 @@ fn unknown_item(item: &Value, env: &Env, cx: &App) -> AnyElement {
                 env.element_id("unknown_item-json"),
                 item,
                 Some(40),
+                None,
                 env,
                 cx,
             )]
@@ -2092,12 +2094,17 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
     let upward = p.upward;
     // Typing filters a searchable menu on the Mac (no keyboard on a touch
     // screen).
-    let searchable = p.searchable && !touch;
+    let search = (p.searchable && !touch).then(|| crate::menu::Search::of(p));
     // Space or Return on the focused button opens the menu under it, as
     // a press does (a mouse press opens it on mouse down, below).
     let keyboard = {
-        let (bounds, entries, item, view) =
-            (bounds.clone(), entries.clone(), item.clone(), view.clone());
+        let (bounds, entries, item, view, search) = (
+            bounds.clone(),
+            entries.clone(),
+            item.clone(),
+            view.clone(),
+            search.clone(),
+        );
         move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
             if !e.is_keyboard() {
                 return;
@@ -2107,7 +2114,7 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             let (entries, item) = (entries.clone(), item.clone());
             let _ = view.update(cx, |v, cx| {
                 v.open_menu_at(at, corner, entries, item, cx);
-                v.set_menu_searchable(searchable, cx);
+                v.set_menu_searchable(search.clone(), cx);
             });
         }
     };
@@ -2129,7 +2136,7 @@ fn menu_button(node: &Node, p: &MenuButtonProps, env: &Env, cx: &App) -> AnyElem
             let (entries, item) = (entries.clone(), item.clone());
             let _ = view.update(cx, |v, cx| {
                 v.open_menu_at(at, corner, entries, item, cx);
-                v.set_menu_searchable(searchable, cx);
+                v.set_menu_searchable(search.clone(), cx);
             });
         });
     b.into_any_element()
@@ -2583,6 +2590,16 @@ pub fn find_toast_stack(node: &Node) -> Option<&Node> {
     node.children.iter().find_map(find_toast_stack)
 }
 
+/// What a select's menu says when no option has what was typed.
+fn select_empty(words: String, cx: &App) -> Div {
+    div()
+        .flex()
+        .justify_center()
+        .py_6()
+        .text_color(Palette::global(cx).tertiary)
+        .child(words)
+}
+
 /// A `toast_stack`: its toasts one under the other, floating at the top
 /// center of its parent (absolutely placed, so it takes no room).
 fn toast_stack(node: &Node, p: &ToastStackProps, env: &Env, cx: &App) -> AnyElement {
@@ -2632,6 +2649,10 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
         .occlude()
         .children(children(node, env, cx));
     if let Some(a) = &p.dismiss {
+        let label: SharedString = p
+            .close_label
+            .clone()
+            .map_or_else(|| "Close".into(), Into::into);
         let mut close = div()
             .id(env.element_id(&format!("{}-dismiss", node.id)))
             .flex_none()
@@ -2643,12 +2664,12 @@ fn toast(node: &Node, p: &ToastProps, env: &Env, cx: &App) -> AnyElement {
             .bg(pal.quaternary)
             .hover(move |s| s.bg(pal.tertiary))
             .child(
-                Icon::default()
-                    .data(CLOSE_SVG)
+                p.close_icon
+                    .map_or_else(|| Icon::default().data(CLOSE_SVG), symbol_icon)
                     .with_size(env.size(9.))
                     .text_color(pal.label),
             )
-            .tooltip(|window, cx| Tooltip::new("Close").build(window, cx));
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx));
         if let Some(h) = env.on_action(a) {
             close = close.cursor_pointer().on_click(h);
         }
@@ -3153,29 +3174,32 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         .with_size(px(size)),
                 )
                 .into_any_element()
-            } else if symbol == Symbol::Busy {
-                // One, two, then three dots, stepped by the window's
-                // clock; drawing it asks for the redraw at the next step.
-                let dots = env.busy.dots(cx.background_executor().now());
+            } else if symbol == Symbol::Busy || !p.frames.is_empty() {
+                // One, two, then three dots, or its own frames, stepped by
+                // the window's clock; drawing it asks for the redraw at the
+                // next step.
+                let step = env.busy.step(cx.background_executor().now());
+                let (icon, dots) = if p.frames.is_empty() {
+                    let at = step % crate::busy::FRAMES.len();
+                    (Icon::default().data(crate::busy::FRAMES[at]), at + 1)
+                } else {
+                    let at = step % p.frames.len();
+                    (symbol_icon(p.frames[at]), at + 1)
+                };
                 let ticker = env.busy.clone();
-                d.child(
-                    Icon::default()
-                        .data(crate::busy::FRAMES[dots - 1])
-                        .with_size(px(size))
-                        .text_color(color),
-                )
-                .child(
-                    canvas(
-                        move |_, window, cx| ticker.redraw_at_next_step(window, cx),
-                        |_, _, _, _| {},
+                d.child(icon.with_size(px(size)).text_color(color))
+                    .child(
+                        canvas(
+                            move |_, window, cx| ticker.redraw_at_next_step(window, cx),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_0(),
                     )
-                    .absolute()
-                    .size_0(),
-                )
-                // The step in the id, for window tests.
-                .id(env.element_id(&format!("{}-{dots}", node.id)))
-                .test_support()
-                .into_any_element()
+                    // The step in the id, for window tests.
+                    .id(env.element_id(&format!("{}-{dots}", node.id)))
+                    .test_support()
+                    .into_any_element()
             } else if p.pulse {
                 // Breathing, as long as it shows.
                 d.child(icon_el(symbol, color, size))
@@ -3296,6 +3320,7 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             env.element_id(&format!("{}-json", node.id)),
             p.value.eval(env.scope()),
             p.max_lines,
+            p.more_lines.as_deref(),
             env,
             cx,
         ),
@@ -3362,7 +3387,11 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
                         .pl(env.size(6.))
                         .rounded(px(RADIUS))
                         .bg(pal.quaternary.opacity(0.6))
-                        .child(icon_el(Symbol::Search, pal.secondary, 13. * env.scale))
+                        .child(icon_el(
+                            p.icon.unwrap_or(Symbol::Search),
+                            pal.secondary,
+                            13. * env.scale,
+                        ))
                         .child(div().flex_1().min_w_0().child({
                             let f = field.appearance(false).bordered(false);
                             if env.touch {
@@ -3383,6 +3412,12 @@ fn render_shown(node: &Node, env: &Env, cx: &App) -> AnyElement {
             (true, Some(state)) if env.touch => popup_row(node, p, state, env, cx),
             (true, Some(state)) => {
                 let mut s = Select::new(state).id(env.element_id(&node.id));
+                if let Some(hint) = &p.search_placeholder {
+                    s = s.search_placeholder(hint.clone());
+                }
+                if let Some(none) = p.no_results.clone() {
+                    s = s.empty(move |_, cx| select_empty(none.clone(), cx));
+                }
                 // A touch screen: a 44 pt control, as the system's.
                 if env.touch {
                     s = s.large();

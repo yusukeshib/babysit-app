@@ -6864,6 +6864,55 @@ fn set_activity(fake: &Fake, id: &str, activity: Option<&str>) {
     fake.changed("local");
 }
 
+/// A plugin's symbols step as the busy dots do, without running any Luau,
+/// and the window has the title it says.
+#[gpui_kit::test]
+fn a_plugin_animates_an_icon_and_titles_the_window(cx: &mut TestAppContext) {
+    use babysit_app_core::ui::script::{Plugin, Script, install};
+    use gpui_kit::base::test_support::find;
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    redraw(cx, &view);
+    assert_eq!(view.read_with(cx, |v, _| v.title_shown.clone()), "Babysit");
+    let script = std::rc::Rc::new(Script::load(
+        &[Plugin::new(
+            "t.luau",
+            r#"local ui = require("babysit/ui")
+            ui.add("sidebar.bottom", { id = "mine", view = function(ctx)
+                return icon { id = "mine-turn", symbol = "dot", frames = { "plus", "minus" } }
+            end })
+            ui.replace("WindowTitle", function(_, ctx) return `{#(ctx.data.sessions or {})} sessions` end)"#,
+        )],
+        None,
+    ));
+    cx.update(|window, cx| {
+        install(script.clone());
+        view.update(cx, |v, cx| v.plugins_changed(Vec::new(), window, cx));
+    });
+    redraw(cx, &view);
+    let frames = |cx: &mut VisualTestContext| -> Vec<usize> {
+        cx.update(|window, _| {
+            (1..=3)
+                .filter(|n| find(window, &[], &format!("mine-turn-{n}").into()).is_some())
+                .collect()
+        })
+    };
+    let first = frames(cx);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let runs = script.stats().runs;
+    cx.executor().advance_clock(crate::busy::STEP);
+    cx.run_until_parked();
+    assert_eq!(frames(cx), [3 - first[0]]);
+    cx.executor().advance_clock(crate::busy::STEP);
+    cx.run_until_parked();
+    assert_eq!(frames(cx), first);
+    assert_eq!(script.stats().runs, runs, "no Luau for a step");
+    let title = view.read_with(cx, |v, _| v.title_shown.clone());
+    assert!(title.ends_with(" sessions"), "{title}");
+    assert_eq!(script.problems(), []);
+    install(std::rc::Rc::new(Script::builtin()));
+}
+
 /// A busy session's row draws the busy dots at its trailing edge and keeps
 /// its kind icon (the session's kind shows while it works), one
 /// more dot at each step ([`crate::busy::STEP`]) by a redraw the window asks
