@@ -108,6 +108,7 @@ mod atomic;
 mod cache;
 mod conns;
 pub(crate) mod data;
+mod events;
 pub(crate) mod guard;
 mod handle;
 mod history;
@@ -142,6 +143,7 @@ use publish::Publishing;
 
 pub use actions::{CONFIRM_DELAY, MAX_NOTICES};
 pub use data::render_data;
+pub use events::WindowEvents;
 pub use guard::{ActionKind, ActionsData, Availability};
 pub use handle::EngineHandle;
 pub use open::{Connection, View};

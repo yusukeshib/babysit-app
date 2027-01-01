@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
+
+use super::events::{Backlog, WindowEvents};
 use serde_json::Value;
 
 use super::{Action, Actor, Engine, Event, Method, Options, Request, Response, StateFile};
@@ -50,7 +52,14 @@ impl Drop for Client {
 
 enum Msg {
     Request(ClientId, Request, oneshot::Sender<Response>),
-    Subscribe(ClientId, mpsc::UnboundedSender<Event>, Option<SessionRef>),
+    Subscribe(
+        ClientId,
+        mpsc::UnboundedSender<Event>,
+        Option<SessionRef>,
+        Option<Backlog>,
+    ),
+    /// A window that fell behind took all that waited for it.
+    CaughtUp,
     /// The client's last handle was dropped.
     Forget(ClientId),
     /// Runs a closure on the engine (tests: inspecting it, or applying
@@ -101,8 +110,26 @@ impl EngineHandle {
         let (tx, rx) = mpsc::unbounded();
         let _ = self
             .tx
-            .unbounded_send(Msg::Subscribe(self.client.id, tx, session));
+            .unbounded_send(Msg::Subscribe(self.client.id, tx, session, None));
         rx
+    }
+
+    /// [`Self::subscribe_to`] for a window, which may take the events later
+    /// than they come: only so many wait, then a snapshot of the state at
+    /// the time replaces what it missed.
+    pub fn window_events(&self, session: Option<SessionRef>) -> WindowEvents {
+        let (tx, rx) = mpsc::unbounded();
+        let backlog = Backlog::default();
+        let subscribe = Msg::Subscribe(self.client.id, tx, session, Some(backlog.clone()));
+        let _ = self.tx.unbounded_send(subscribe);
+        // Weak: the engine stops with its last handle, not with this.
+        let client = Arc::downgrade(&self.client);
+        let ask = Box::new(move || {
+            if let Some(client) = client.upgrade() {
+                let _ = client.tx.unbounded_send(Msg::CaughtUp);
+            }
+        });
+        WindowEvents { rx, backlog, ask }
     }
 
     /// Sends `method` as the human at the window, with a fresh id: its
@@ -239,7 +266,10 @@ fn run_thread(transport: SharedTransport, options: Options, mut rx: mpsc::Unboun
                 let mut e = engine.borrow_mut();
                 match msg {
                     Msg::Request(client, request, tx) => e.handle(client, request, tx),
-                    Msg::Subscribe(client, tx, session) => e.subscribe(client, tx, session),
+                    Msg::Subscribe(client, tx, session, backlog) => {
+                        e.subscribe(client, tx, session, backlog);
+                    }
+                    Msg::CaughtUp => e.catch_up(),
                     Msg::Forget(client) => e.forget_client(client),
                     #[cfg(test)]
                     Msg::With(f) => f(&mut e),

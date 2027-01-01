@@ -591,7 +591,8 @@ pub enum Event {
         actors: Vec<Actor>,
     },
     /// The changes that make revision `rev` from the one before. A
-    /// subscriber gets every revision, also one that changes nothing it
+    /// subscriber (but a window that fell behind, which gets a new
+    /// [`Self::Snapshot`] instead) gets every revision, also one that changes nothing it
     /// has (one only fields it leaves out changed, see [`Method::Uses`]):
     /// `ops` is empty then.
     Patch {

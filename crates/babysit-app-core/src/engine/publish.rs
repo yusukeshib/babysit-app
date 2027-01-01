@@ -27,6 +27,7 @@ use futures::channel::mpsc;
 use serde_json::{Value, json};
 
 use super::data::RowId;
+use super::events::Backlog;
 use super::handle::ClientId;
 use super::open::OpenSession;
 use super::{Actor, Engine, Event, Op, Reply, SessionHeader, patch};
@@ -93,11 +94,24 @@ pub(super) struct Subscriber {
     /// patch goes from these to those.
     uses: DataUses,
     tx: mpsc::UnboundedSender<Event>,
+    /// What waits for it, when it is a window (see [`super::events`]).
+    backlog: Option<Backlog>,
     /// The session it names (shown or not), and what it got last:
     /// its `$` speaks of that session (see [`Engine::data_for`]).
     session: Option<SessionRef>,
     /// What it got last, when it names a session.
     view: Option<View>,
+}
+
+impl Subscriber {
+    /// Sends `patch`, unless it is a window with too much waiting already
+    /// (see [`Engine::catch_up`]). False when it has ended.
+    fn send(&self, patch: Event) -> bool {
+        if self.backlog.as_ref().is_some_and(|b| !b.admit(&patch)) {
+            return !self.tx.is_closed();
+        }
+        self.tx.unbounded_send(patch).is_ok()
+    }
 }
 
 impl Publishing {
@@ -403,15 +417,12 @@ impl Engine {
         subscribers.retain_mut(|s| {
             if let Some((ops, header)) = named.next().flatten() {
                 s.uses = self.client_uses(s.client);
-                return s
-                    .tx
-                    .unbounded_send(Event::Patch {
-                        rev,
-                        ops,
-                        header: header.clone(),
-                        actors: actors.clone(),
-                    })
-                    .is_ok();
+                return s.send(Event::Patch {
+                    rev,
+                    ops,
+                    header: header.clone(),
+                    actors: actors.clone(),
+                });
             }
             let uses = self.client_uses(s.client);
             let i = self
@@ -425,13 +436,12 @@ impl Engine {
                 _ => ops[i].clone(),
             };
             s.uses = uses;
-            s.tx.unbounded_send(Event::Patch {
+            s.send(Event::Patch {
                 rev,
                 ops,
                 header: header.clone(),
                 actors: actors.clone(),
             })
-            .is_ok()
         });
         self.publishing.subscribers = subscribers;
         self.answer_waiting();
@@ -447,6 +457,7 @@ impl Engine {
         client: ClientId,
         tx: mpsc::UnboundedSender<Event>,
         session: Option<SessionRef>,
+        backlog: Option<Backlog>,
     ) {
         self.publish();
         let uses = self.client_uses(client);
@@ -456,6 +467,7 @@ impl Engine {
             client,
             uses,
             tx,
+            backlog,
             session: session.clone(),
             view: None,
         });
@@ -496,6 +508,31 @@ impl Engine {
             if let Some(s) = &session {
                 self.hold_connection(s, false);
             }
+        }
+    }
+
+    /// Sends the windows that fell behind, and took all that waited for
+    /// them, the state now.
+    pub(super) fn catch_up(&mut self) {
+        self.publish();
+        for s in &self.publishing.subscribers {
+            if !s.backlog.as_ref().is_some_and(Backlog::caught_up) {
+                continue;
+            }
+            let data = match &s.view {
+                Some(view) => view.value.clone(),
+                None => {
+                    let i = self.publishing.view(s.uses).expect("a view of its fields");
+                    self.publishing.views[i].value.clone()
+                }
+            };
+            // A closed one goes at the next publish.
+            let _ = s.tx.unbounded_send(Event::Snapshot {
+                rev: self.publishing.rev,
+                data,
+                header: self.header_of(self.viewed_conn(s.session.as_ref())),
+                actors: self.publishing.actors.clone(),
+            });
         }
     }
 

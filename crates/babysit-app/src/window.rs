@@ -414,7 +414,7 @@ impl WindowView {
         if let Some(engine) = engine {
             // Before subscribing: the snapshot has only the fields in use.
             engine.set_uses(view.uses);
-            let mut rx = engine.subscribe();
+            let mut rx = engine.window_events(None);
             // The snapshot comes at once. Data first: textareas take their
             // initial `value` from it.
             match futures::executor::block_on(rx.next()) {
@@ -469,7 +469,7 @@ impl WindowView {
     /// engine stopped), says so.
     fn follow_events(
         &mut self,
-        mut rx: futures::channel::mpsc::UnboundedReceiver<Event>,
+        mut rx: babysit_app_core::engine::WindowEvents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -481,7 +481,7 @@ impl WindowView {
             while let Some(e) = rx.next().await {
                 // Apply everything available as one batch.
                 let mut batch = vec![e];
-                while let Ok(e) = rx.try_recv() {
+                while let Some(e) = rx.try_next() {
                     batch.push(e);
                 }
                 let current = this.update_in(cx, |v, window, cx| {
@@ -508,7 +508,7 @@ impl WindowView {
     /// engine's).
     fn resubscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(engine) = &self.engine else { return };
-        let rx = engine.subscribe_to(self.pane.as_ref().map(|p| p.session.clone()));
+        let rx = engine.window_events(self.pane.as_ref().map(|p| p.session.clone()));
         // Replaces (and so ends) the task that follows the old stream.
         self.follow_events(rx, window, cx);
     }

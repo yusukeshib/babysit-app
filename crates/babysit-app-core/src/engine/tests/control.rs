@@ -458,7 +458,7 @@ fn subscribers_learn_who_acted_and_agents_actions_show_notices() {
     assert_eq!(data["deck"]["notices"][0]["level"], "info");
     // The human's actions show no notice, and name the human.
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    deck.h.with(move |e| e.subscribe(0, tx, None));
+    deck.h.with(move |e| e.subscribe(0, tx, None, None));
     futures::executor::block_on(deck.h.action(crate::engine::Action::ToggleHost {
         host: "local".into(),
     }))
