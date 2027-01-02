@@ -33,13 +33,24 @@ end)
 
 ### In the app
 
-Settings > Plugins lists the plugins of this device and makes, edits and
-deletes them, on the Mac, iPhone and iPad. Save (⌘S) applies the text at once
+Settings > Plugins lists the plugins of this device and turns them off and on.
+On the Mac it also makes, edits and deletes them. Save (⌘S) applies the text at once
 and shows what is wrong with it. A file that changed elsewhere meanwhile is
 replaced only after a question. New makes a plugin of one file; of a folder,
 the files there are can be edited. Turn Off stops one on this device.
 
-Each device has its own plugins; nothing is copied between them.
+### On your other devices
+
+The Mac app copies `~/.config/babysit-app/plugins/` to your iPhone and iPad
+with iCloud, while it runs and all use the same Apple Account. It is one way:
+what the Mac sent last replaces what is there, deleted plugins included. With
+several Macs, the one whose plugins changed last wins. Only the `.luau` files
+are copied, up to about 900 KB, and not the plugins of `--ui PATH`. Which are
+turned off, and the values of `ui.saved`, stay with each device. Settings >
+Plugins shows when they were sent, or why not.
+
+What an iPhone or iPad had before the first copy is kept beside the folder, in
+`plugins.before-sync`.
 
 When a plugin breaks the window so that Settings cannot be reached, open
 `babysit://plugins` (`open babysit://plugins` on the Mac; on an iPhone or iPad
@@ -55,7 +66,8 @@ no plugin running, and they run again when it closes.
   (`CommandMenu`), and their keys work with a keyboard.
 - `app.exec` fails: an iOS app cannot start programs. `app.fetch` works, and
   `app.fs` reads and writes in the app's own container, where `~` is.
-- Text not saved is lost when iOS ends the app.
+- The plugins come from the Mac. Settings turns them off and on there; it does
+  not make, edit or delete them.
 
 ```sh
 babysit-app ui default                 # the built-in components: read, copy

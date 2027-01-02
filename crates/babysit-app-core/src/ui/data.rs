@@ -1209,6 +1209,33 @@ pub struct PluginsData {
     /// None runs until Settings closes: the app was opened to mend them
     /// (`babysit://plugins`).
     pub paused: bool,
+    /// Their copy in iCloud; null where the app keeps none (Linux, or
+    /// plugins named with `--ui PATH`).
+    pub sync: Option<PluginsSync>,
+}
+
+/// `$.view.ui.sync`: the Mac sends its plugins, an iPhone or iPad puts them
+/// in place of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PluginsSync {
+    /// When the plugins last sent or received were sent.
+    pub at_unix_ms: Option<u64>,
+    /// Why they are not copied now.
+    pub problem: Option<SyncProblem>,
+}
+
+/// `$.view.ui.sync.problem`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncProblem {
+    /// This build may not use iCloud.
+    Unavailable,
+    /// The plugins are more than iCloud's store holds.
+    TooLarge,
+    /// A plugin's file, or what was received, cannot be read.
+    Unreadable,
+    /// This device could not write its files.
+    NotSaved,
 }
 
 /// An element of `$.view.ui.plugins`.

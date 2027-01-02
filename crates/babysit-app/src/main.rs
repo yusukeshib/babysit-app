@@ -15,6 +15,10 @@ mod cli;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod drag_out;
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+// Linux has no iCloud; its tests cover the rules.
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+mod plugin_sync;
 mod plugins;
 // The control socket's `view` and `screenshot` (no socket on iOS).
 #[cfg_attr(target_os = "ios", allow(dead_code))]

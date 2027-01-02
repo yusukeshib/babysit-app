@@ -22,9 +22,9 @@ use babysit_app_core::host_labels::HostLabels;
 use babysit_app_core::transcript::{NoticeAbout, Transcript};
 use babysit_app_core::transport::SessionRef;
 use babysit_app_core::ui::data::{
-    AppData, AppSettings, NewSessionData, NoticeKind, PluginItem, PluginsData, SettingsData, Shape,
-    SheetsData, TextSizeData, UiAction, UiData, UiRequest, UpdateCheckData, UpdateCheckStage,
-    UpdateData, UpdateStage, ViewData, ViewNotice, shape,
+    AppData, AppSettings, NewSessionData, NoticeKind, PluginItem, PluginsData, PluginsSync,
+    SettingsData, Shape, SheetsData, SyncProblem, TextSizeData, UiAction, UiData, UiRequest,
+    UpdateCheckData, UpdateCheckStage, UpdateData, UpdateStage, ViewData, ViewNotice, shape,
 };
 use babysit_app_core::ui::script::Problem;
 use common::engine_states;
@@ -74,6 +74,10 @@ fn view_states() -> Vec<ViewData> {
                     }],
                     folder: Some("/home/plugins".into()),
                     paused: false,
+                    sync: Some(PluginsSync {
+                        at_unix_ms: Some(1),
+                        problem: Some(SyncProblem::TooLarge),
+                    }),
                 },
             ),
             ..none.clone()

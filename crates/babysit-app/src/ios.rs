@@ -26,6 +26,7 @@ use babysit_app_core::link;
 use babysit_app_core::transport::{SharedTransport, TailnetTransport};
 use gpui_kit::*;
 
+use crate::plugin_sync::{self, Direction, ICloud, PluginSync};
 use crate::plugins::{self, PluginStore};
 use crate::style;
 use crate::window::{self, WindowView};
@@ -123,6 +124,7 @@ pub fn run() {
                         }
                         if phase == AppLifecyclePhase::Foreground {
                             view.update(cx, |v, cx| v.reconnect(cx));
+                            plugin_sync::refresh();
                             // The text size setting may have changed meanwhile.
                             if style::dynamic_type::refresh() {
                                 cx.refresh_windows();
@@ -136,11 +138,19 @@ pub fn run() {
             cx.spawn({
                 let view = view.clone();
                 let store = std::rc::Rc::new(std::cell::RefCell::new(store));
+                let mut sync = PluginSync::new(
+                    Box::new(ICloud::new()),
+                    Direction::Receive,
+                    &plugins::config_dir(),
+                );
                 async move |cx| {
                     loop {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(500))
                             .await;
+                        if let Some(state) = sync.poll() {
+                            store.borrow_mut().set_sync(state);
+                        }
                         let (view, store) = (view.clone(), store.clone());
                         let shown = cx.update_window(handle, move |_, window, cx| {
                             view.update(cx, |v, cx| store.borrow_mut().follow(v, window, cx))

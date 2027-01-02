@@ -49,7 +49,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-core-foundation = "0.3.2"
 objc2-app-kit = { version = "0.3.2", features = ["block2", "objc2-uniform-type-identifiers", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSFilePromiseProvider", "NSGraphics", "NSImage", "NSPasteboard", "NSResponder", "NSView", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", features = ["block2", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSOperation", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3.2", features = ["block2", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSOperation", "NSString", "NSURL", "NSUbiquitousKeyValueStore"] }
 objc2-uniform-type-identifiers = { version = "0.3.2", features = ["UTType"] }
 raw-window-handle = "0.6"
 

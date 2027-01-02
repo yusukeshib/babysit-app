@@ -301,12 +301,13 @@ that platform):
 | --- | --- |
 | `MACOS_CERTIFICATE` | base64 of the Developer ID Application `.p12` (certificate and private key) |
 | `MACOS_CERTIFICATE_PASSWORD` | the `.p12` password |
+| `MACOS_PROVISIONING_PROFILE` | base64 of the Developer ID provisioning profile for `dev.yusukeshib.babysit`, with iCloud key-value storage |
 | `APPLE_API_KEY` | base64 of an App Store Connect API key (`AuthKey_….p8`) |
 | `APPLE_API_KEY_ID` | that key's ID |
 | `APPLE_API_ISSUER_ID` | the issuer ID of the App Store Connect team |
 | `IOS_CERTIFICATE` | base64 of the Apple Distribution `.p12` (certificate and private key) |
 | `IOS_CERTIFICATE_PASSWORD` | that `.p12`'s password |
-| `IOS_PROVISIONING_PROFILE` | base64 of the App Store provisioning profile for `dev.yusukeshib.babysit.ios` |
+| `IOS_PROVISIONING_PROFILE` | base64 of the App Store provisioning profile for `dev.yusukeshib.babysit.ios`, with iCloud key-value storage |
 
 The TestFlight upload uses the same API key as notarization; its role
 must allow uploading builds (App Manager, Developer or Admin in App Store

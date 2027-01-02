@@ -282,12 +282,19 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   `layout` (drawing `App` and queries over its tree). `interpret.rs` turns nodes into GPUI elements, and `plugins.rs` follows the plugins' files.
 - **Editing plugins**: Settings (`PluginsSetting`, `PluginSheet`) is Luau over
   `app.fs` and `$.view.ui` (`plugins`, `folder`, `paused`), as a plugin could
-  be. `plugins_off` in the engine's settings names those turned off; the
+  be. On iOS it only turns them off and on. `plugins_off` in the engine's settings names those turned off; the
   window loads the others. `babysit://plugins`, which the iOS app's Home Screen
   quick action opens too, has the window load none until Settings closes, so
-  no plugin can keep the user from mending it. `app.fetch` uses curl on the Mac
+  no plugin can keep the user from mending it or turning it off. `app.fetch` uses curl on the Mac
   and `NSURLSession` on iOS (`script/fetch_apple.rs`); the iOS app allows plain
   `http` for it (`NSAllowsArbitraryLoads`).
+
+- **Copying plugins** (`plugin_sync.rs`): the Mac sends the text of all its
+  plugins as one value of iCloud's key-value store, so a device never has a
+  part of them; iOS swaps its folder for them. A Mac sends only after its files
+  changed from what it sent last (`plugins.synced.json`), so two do not take
+  turns. Both apps name one store in their entitlements, which takes a
+  provisioning profile on the Mac too; a build without it says so in Settings.
 
 No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 `async-io`).

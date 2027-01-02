@@ -37,6 +37,9 @@
 #   keychain that is deleted on exit.
 #   BABYSIT_APP_SIGN_IDENTITY: an identity already in your keychains (name or
 #   SHA-1), for local use.
+# iCloud (the copy of the plugins):
+#   MACOS_PROVISIONING_PROFILE: base64 of a Developer ID provisioning profile
+#   for the app with iCloud key-value storage.
 # Notarization, one of:
 #   APPLE_API_KEY (base64 .p8), APPLE_API_KEY_ID, APPLE_API_ISSUER_ID
 #   (App Store Connect API key; preferred).
@@ -75,7 +78,7 @@ esac
 team_id=${BABYSIT_APP_TEAM_ID:-4TZUUASNPN}
 
 # Every variable that carries a signing or notarization secret.
-secret_vars=(MACOS_CERTIFICATE MACOS_CERTIFICATE_PASSWORD
+secret_vars=(MACOS_CERTIFICATE MACOS_CERTIFICATE_PASSWORD MACOS_PROVISIONING_PROFILE
   APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER_ID
   APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID)
 
@@ -90,6 +93,7 @@ check_credentials() {
     set_ MACOS_CERTIFICATE || missing="$missing MACOS_CERTIFICATE"
     set_ MACOS_CERTIFICATE_PASSWORD || missing="$missing MACOS_CERTIFICATE_PASSWORD"
   fi
+  set_ MACOS_PROVISIONING_PROFILE || missing="$missing MACOS_PROVISIONING_PROFILE"
   if set_ APPLE_API_KEY || set_ APPLE_API_KEY_ID || set_ APPLE_API_ISSUER_ID; then
     notary=api
     for v in APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
@@ -260,11 +264,18 @@ setup_identity
 
 # --- Sign the app -------------------------------------------------------------
 
-# Hardened runtime, no entitlements: Metal compiles GPUI's shaders in
+# The one entitlement is iCloud's key-value store, shared with the iOS app;
+# the embedded profile allows it. None for the hardened runtime: Metal compiles GPUI's shaders in
 # Apple's own compiler service, and the app needs no JIT, unsigned
 # executable memory, DYLD variables or third-party libraries.
 step "Signing Babysit.app (Developer ID, hardened runtime)"
-codesign --force --options runtime --timestamp --sign "$identity" "$app"
+profile="$app/Contents/embedded.provisionprofile"
+printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 --decode > "$profile" ||
+  die "MACOS_PROVISIONING_PROFILE is not valid base64"
+scripts/entitlements.sh mac "$profile" dev.yusukeshib.babysit > "$work/entitlements.plist" ||
+  die "MACOS_PROVISIONING_PROFILE does not fit the app"
+codesign --force --options runtime --timestamp --sign "$identity" \
+  --entitlements "$work/entitlements.plist" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 details=$(codesign --display --verbose=2 "$app" 2>&1)
 grep -q '^Authority=Developer ID Application:' <<<"$details" ||

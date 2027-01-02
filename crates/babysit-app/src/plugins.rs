@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use babysit_app_core::ui::data::{PluginItem, PluginsData};
+use babysit_app_core::ui::data::{PluginItem, PluginsData, PluginsSync};
 use babysit_app_core::ui::script::{self, Problem, SavedFiles, Script, Stamp};
 use gpui_kit::{Context, Window};
 use serde_json::{Value, json};
@@ -129,6 +129,9 @@ pub struct PluginStore {
     write_status: bool,
     /// None runs, whatever is on.
     paused: bool,
+    /// Their copy in iCloud.
+    sync: Option<PluginsSync>,
+    sync_changed: bool,
     /// The app's configuration directory.
     config: PathBuf,
 }
@@ -150,6 +153,8 @@ impl PluginStore {
             stamp: Stamp::new(),
             write_status,
             paused: false,
+            sync: None,
+            sync_changed: false,
             config,
         };
         s.reload();
@@ -180,6 +185,16 @@ impl PluginStore {
             plugins: self.items.clone(),
             folder: (!one).then(|| self.path.display().to_string()),
             paused: self.paused,
+            sync: self.sync.clone(),
+        }
+    }
+
+    /// What `plugin_sync` did; the window shows it at the next `follow`.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    pub fn set_sync(&mut self, sync: PluginsSync) {
+        if self.sync.as_ref() != Some(&sync) {
+            self.sync = Some(sync);
+            self.sync_changed = true;
         }
     }
 
@@ -193,6 +208,7 @@ impl PluginStore {
     ) {
         let paused = view.plugins_paused();
         let mut changed = view.plugins_off().is_some_and(|off| self.set_off(off));
+        changed |= std::mem::take(&mut self.sync_changed);
         if paused != self.paused {
             self.paused = paused;
             self.reload();

@@ -8047,26 +8047,70 @@ fn a_plugin_reaches_the_touch_header(cx: &mut TestAppContext) {
     script::install(std::rc::Rc::new(Script::builtin()));
 }
 
-/// A plugin is made, edited, turned off and deleted in Settings, on any
-/// device; nothing is lost or replaced without a question.
+/// On an iPhone or iPad, Settings turns plugins on and off, and does not
+/// make, edit or delete them; one that broke the window is turned off there.
 #[gpui_kit::test]
-fn plugins_are_made_and_edited_in_settings(cx: &mut TestAppContext) {
-    for touch in [false, true] {
-        edit_plugins(touch, cx);
-    }
-}
-
-fn edit_plugins(touch: bool, cx: &mut TestAppContext) {
+fn on_touch_plugins_are_only_turned_on_and_off(cx: &mut TestAppContext) {
     use crate::plugins::PluginStore;
     use babysit_app_core::ui::script::{self, Script};
-    let name = format!("babysit-app-edit-{touch}-{}", std::process::id());
+    let name = format!("babysit-app-touch-plugins-{}", std::process::id());
+    let root = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = PluginStore::load_in(root.clone(), dir.clone(), false);
+    let fake = Fake::new();
+    let (view, cx) = open_window_with(cx, &fake, None, None, true);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(1000.)));
+    view.update(cx, |v, _| v.set_ui_plugins(store.data()));
+    let mut follow = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.update(cx, |v, cx| store.follow(v, window, cx)));
+        redraw(cx, &view);
+    };
+    let shows = |cx: &mut VisualTestContext, what: &str| {
+        redraw(cx, &view);
+        view.read_with(cx, |v, _| format!("{:?}", v.layout).contains(what))
+    };
+    follow(cx);
+    action(cx, &view, json!("show_settings"), None);
+    settle(cx, &view, "Settings", |v, _| {
+        format!("{:?}", v.layout).contains("settings-sheet")
+    });
+    // Without any there is nothing to do.
+    assert!(!shows(cx, "settings-plugins"));
+    action(cx, &view, json!("hide_settings"), None);
+
+    let bad = "require(\"babysit/ui\").replace(\"App\", function() return nil end)";
+    std::fs::write(dir.join("mine.luau"), bad).unwrap();
+    follow(cx);
+    view.update(cx, |v, cx| {
+        v.follow_link(babysit_app_core::link::Link::Plugins, cx)
+    });
+    follow(cx);
+    settle(cx, &view, "Settings without it", |v, _| {
+        format!("{:?}", v.layout).contains("settings-plugins-paused")
+    });
+    assert!(shows(cx, "settings-plugin-0-switch"));
+    assert!(!shows(cx, "settings-plugins-new"));
+    assert!(!shows(cx, "settings-plugin-0-edit"));
+    script::install(std::rc::Rc::new(Script::builtin()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A plugin is made, edited, turned off and deleted in Settings on the Mac;
+/// nothing is lost or replaced without a question.
+#[gpui_kit::test]
+fn plugins_are_made_and_edited_in_settings(cx: &mut TestAppContext) {
+    use crate::plugins::PluginStore;
+    use babysit_app_core::ui::script::{self, Script};
+    let name = format!("babysit-app-edit-{}", std::process::id());
     let root = std::env::temp_dir().join(name);
     let _ = std::fs::remove_dir_all(&root);
     let dir = root.join("plugins");
     let file = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
     let mut store = PluginStore::load_in(root.clone(), dir.clone(), false);
     let fake = Fake::new();
-    let (view, cx) = open_window_with(cx, &fake, None, None, touch);
+    let (view, cx) = open_window_with(cx, &fake, None, None, false);
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(1000.)));
     view.update(cx, |v, _| v.set_ui_plugins(store.data()));
     let mut follow = |cx: &mut VisualTestContext| {

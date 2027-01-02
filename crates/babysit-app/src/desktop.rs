@@ -263,6 +263,16 @@ fn run_window(
 ) {
     crate::syntax::preload();
     adopt_login_shell_path();
+    // Plugins named for this run are not the user's for every device.
+    #[cfg(target_os = "macos")]
+    let mut sync = ui_path.is_none().then(|| {
+        use crate::plugin_sync::{Direction, ICloud, PluginSync};
+        PluginSync::new(
+            Box::new(ICloud::new()),
+            Direction::Send,
+            &plugins::config_dir(),
+        )
+    });
     let store = PluginStore::load(ui_path.unwrap_or_else(plugins::default_ui_path), true);
     if !store.errors.is_empty() {
         eprintln!(
@@ -561,6 +571,10 @@ fn run_window(
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
+                #[cfg(target_os = "macos")]
+                if let Some(state) = sync.as_mut().and_then(|s| s.poll()) {
+                    store.borrow_mut().set_sync(state);
+                }
                 let (view, store) = (view.clone(), store.clone());
                 let shown = cx.update_window(handle, move |_, window, cx| {
                     view.update(cx, |v, cx| store.borrow_mut().follow(v, window, cx))
