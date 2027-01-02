@@ -33,8 +33,8 @@ end)
 
 ### In the app
 
-Settings > Plugins lists the plugins of this device and makes, edits and
-deletes them, on the Mac, iPhone and iPad. Save (⌘S) applies the text at once
+Settings > Plugins lists the plugins of this device and turns them off and on.
+On the Mac it also makes, edits and deletes them. Save (⌘S) applies the text at once
 and shows what is wrong with it. A file that changed elsewhere meanwhile is
 replaced only after a question. New makes a plugin of one file; of a folder,
 the files there are can be edited. Turn Off stops one on this device.
@@ -55,7 +55,8 @@ no plugin running, and they run again when it closes.
   (`CommandMenu`), and their keys work with a keyboard.
 - `app.exec` fails: an iOS app cannot start programs. `app.fetch` works, and
   `app.fs` reads and writes in the app's own container, where `~` is.
-- Text not saved is lost when iOS ends the app.
+- Settings turns plugins off and on there; it does not make, edit or delete
+  them, and shows nothing of them where there are none.
 
 ```sh
 babysit-app ui default                 # the built-in components: read, copy

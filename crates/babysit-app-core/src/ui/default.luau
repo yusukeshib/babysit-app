@@ -3035,6 +3035,11 @@ end
 
 ui.define("PluginsSetting", function(_, ctx)
   local plugins, folder = at(ctx.view.ui, "plugins"), at(ctx.view.ui, "folder")
+  -- On an iPhone or iPad they are only turned on and off.
+  local edits = folder and not ctx.view.touch
+  if ctx.view.touch and not has(plugins) then
+    return nil
+  end
   local children = {
     row {
       id = "settings-plugins-heading",
@@ -3042,7 +3047,7 @@ ui.define("PluginsSetting", function(_, ctx)
       align = "center",
       children = {
         text { id = "settings-plugins-label", text = "Plugins", grow = true, truncate = true },
-        folder and button {
+        edits and button {
           id = "settings-plugins-new",
           label = "New",
           variant = "tinted",
@@ -3054,7 +3059,9 @@ ui.define("PluginsSetting", function(_, ctx)
     },
     at(ctx.view.ui, "paused") and text {
       id = "settings-plugins-paused",
-      text = "None runs now, so that one that broke the app can be mended or deleted. They run again when Settings closes.",
+      text = if edits
+        then "None runs now, so that one that broke the app can be mended or deleted. They run again when Settings closes."
+        else "None runs now, so that one that broke the app can be turned off. The others run again when Settings closes.",
       style = "error",
     },
   }
@@ -3070,7 +3077,7 @@ ui.define("PluginsSetting", function(_, ctx)
           grow = true,
           children = { text { id = `{id}-label`, text = p.name, style = if p.on then "body" else "secondary", truncate = true } },
         },
-        folder and p.files[1] and button {
+        edits and p.files[1] and button {
           id = `{id}-edit`,
           label = "Edit",
           variant = "tinted",
@@ -3110,7 +3117,6 @@ ui.define("PluginSheet", function(_, ctx)
   if not e then
     return nil
   end
-  local touch = ctx.view.touch
   local folder = at(ctx.view.ui, "folder") or ""
   local field, name_field = `plugin-text-{e.key}-{e.file or ""}`, `plugin-name-{e.key}`
   if not e.plugin or ctx.input[`plugin-text-{e.key}-`] ~= nil then
@@ -3218,7 +3224,7 @@ ui.define("PluginSheet", function(_, ctx)
   local save_button = button {
     id = "plugin-save",
     label = "Save",
-    variant = if touch then "tinted" else "bordered",
+    variant = "bordered",
     shortcut = "cmd-s",
     disabled = not readable or ask ~= nil or (e.plugin ~= nil and not changed),
     on_press = function(app)
@@ -3228,7 +3234,7 @@ ui.define("PluginSheet", function(_, ctx)
   local close_button = button {
     id = "plugin-close",
     label = "Close",
-    variant = if touch then "tinted" else "bordered",
+    variant = "bordered",
     on_press = close,
   }
   local delete_button = e.plugin and not ask and button {
@@ -3240,9 +3246,7 @@ ui.define("PluginSheet", function(_, ctx)
     end,
   }
   local children = {
-    if touch
-      then ui.call("SheetBar", { id = "plugin", title = title, cancel = close_button, confirm = save_button }, ctx)
-      else text { id = "plugin-title", text = title, style = "title" },
+    text { id = "plugin-title", text = title, style = "title" },
     ask and column {
       id = "plugin-ask",
       gap = 8,
@@ -3292,8 +3296,8 @@ ui.define("PluginSheet", function(_, ctx)
     children = {
       delete_button,
       row { id = "plugin-buttons-gap", grow = true },
-      not touch and close_button,
-      not touch and save_button,
+      close_button,
+      save_button,
     },
   })
   return sheet {
