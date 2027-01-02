@@ -59,8 +59,9 @@ no plugin running, and they run again when it closes.
 
 ### On an iPhone or iPad
 
-- `ctx.view.touch` is true there, and `ctx.view.compact` where the window is
-  too narrow for the list beside the session.
+- `ctx.view.touch` is true there. Use it for what a finger needs (no hover, no
+  right click, larger targets); what depends on room goes by `ctx.view.compact`
+  and `ctx.view.narrow`, which narrow windows on the Mac have too.
 - The header is `NavBar`; it has the place `session.header` too, with room for
   a button or two. The commands of plugins are in a menu in it
   (`CommandMenu`), and their keys work with a keyboard.
@@ -138,10 +139,23 @@ The components (`babysit-app ui default` shows what each does):
 | Process views | `ProcessCommand`, `LogView`, `LogRow`, `LogEarlierRow`, `ScreenView` |
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
-| Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
+| Status line | `StatusLine`, `ModelStatus`, `NarrowModelStatus`, `ContextStatus` |
 | Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `PluginsSetting`, `PluginSheet`, `AskSheet`, `SheetBar`, `ImagePreview` |
 | Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `ImageLine`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
+| Room | `Compact`, `Narrow` |
 | Added parts | `Place` |
+
+`Compact` and `Narrow` get a width and return a boolean. `Compact` decides
+`ctx.view.compact` from the window's width (built in: under 700 points): the
+list is then a page under the session, which the action `show_list` uncovers.
+`Narrow` decides `ctx.view.narrow` from the width of the session's column (under
+600 points at the default text size). Other limits:
+
+```lua
+ui.replace("Compact", function(width)
+  return width < 900
+end)
+```
 
 Each component of the row "Words" returns a string:
 

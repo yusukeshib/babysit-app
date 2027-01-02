@@ -1,4 +1,5 @@
-//! The session list in a compact window (an iPhone), as Slack shows its
+//! The session list in a compact window (an iPhone, a narrow window on the
+//! Mac), as Slack shows its
 //! channel list: the list is the bottom layer and the session's page lies
 //! over it, filling the window. Opening a session from the list slides its
 //! page in from the right over the list, which moves a little to the left
@@ -6,7 +7,7 @@
 //! ⌘[, `show_list`) slides the page out to the right and uncovers the list
 //! (a pop); the swipe from the leading edge does the same under the finger,
 //! and slides on to either end when released. A swipe toward the leading
-//! edge on the list (or `hide_list`) slides the page back over it. While no
+//! edge on the list (or `hide_list`, Esc) slides the page back over it. While no
 //! session is shown, the list is the page.
 //!
 //! Resting, the shown list is drawn over the page (as the "drawer" layer);
@@ -345,7 +346,9 @@ impl WindowView {
             .w(width)
             .flex()
             .flex_col()
-            .bg(p.sidebar)
+            // Opaque: the Mac's sidebar lets the window show through, where
+            // the page is now.
+            .bg(p.window.blend(p.sidebar))
             .pt(insets.safe_area.top)
             .pl(insets.safe_area.left)
             .pr(insets.safe_area.right)
@@ -354,6 +357,9 @@ impl WindowView {
             // UIKit's recognizer (GPUI's iOS drag is a scroll).
             .child(render_node(&sidebar, env, cx));
         let layer = div().id("drawer").absolute().top_0().left_0().size_full();
+        // The pointer does not reach the page behind it. On a touch screen
+        // the window under the finger takes the end of a swipe.
+        let layer = layer.when(!self.touch, |d| d.occlude());
         if resting {
             // Over the layout, under its sheets, layers and menus (see
             // `interpret::priority`).

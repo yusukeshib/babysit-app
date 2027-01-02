@@ -263,6 +263,25 @@ return function(host)
     return nil
   end
 
+  -- What the last `name` that gives a boolean decides about `about`; false
+  -- when none does.
+  function registry.decides(name: string, about, ctx): boolean
+    local list = implementations(name)
+    local i = #list
+    while i > 0 do
+      local ok, used, said = pcall(run, name, list, i, about, ctx)
+      if not ok then
+        return false
+      end
+      if type(said) == "boolean" then
+        return said
+      end
+      host.failed(list[used].plugin, name, `it must return a boolean, not {type(said)}`)
+      i = used - 1
+    end
+    return false
+  end
+
   registry.watches = watches
   registry.timers = timers
 

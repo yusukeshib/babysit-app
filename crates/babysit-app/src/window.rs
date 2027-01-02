@@ -180,10 +180,12 @@ pub struct WindowView {
     applied: Option<AppSettings>,
     /// On a touch screen (the iOS app): `$.view.touch`.
     touch: bool,
-    /// Touch and narrower than [`COMPACT_WIDTH`]: the session fills the
-    /// window and the list is a drawer (`$.view.compact`), measured at each
-    /// frame.
+    /// The session fills the window and the list is a drawer
+    /// (`$.view.compact`): what the component `Compact` says of
+    /// `window_width`.
     compact: bool,
+    /// How wide the window was at the last frame (`None` in a pane).
+    window_width: Option<f32>,
     /// How wide the session column (node `main`) is drawn, in real points
     /// (see [`Self::text_width`]).
     main_width: Option<f32>,
@@ -264,13 +266,6 @@ pub struct WindowView {
     script_timers: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
-
-/// A touch window narrower than this shows the list and the session one
-/// at a time (an iPhone, an iPad in a narrow split view).
-const COMPACT_WIDTH: f32 = 700.;
-/// Below this width, at the default text size, the session column is narrow
-/// (`$.view.narrow`).
-const NARROW_WIDTH: f32 = 600.;
 
 /// How long the window's bounds stay unchanged before they are saved.
 const SAVE_BOUNDS_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
@@ -361,6 +356,7 @@ impl WindowView {
             applied: None,
             touch: cfg!(target_os = "ios"),
             compact: false,
+            window_width: None,
             main_width: None,
             drawer: Drawer::default(),
             stack: Stack::default(),
@@ -822,13 +818,18 @@ impl WindowView {
                     Some((title, detail)) => t.say(title, detail),
                     None => t,
                 });
+        let toasts = said.collect();
         let width = self.text_width();
+        let narrow = width.is_some_and(|w| script.narrow(w, &self.data));
+        self.compact = self
+            .window_width
+            .is_some_and(|w| script.compact(w, &self.data));
         let view = ViewData {
-            toasts: said.collect(),
+            toasts,
             ui: UiData::new(self.ui_errors.clone(), self.ui_plugins.clone()),
             touch: self.touch,
             compact: self.compact,
-            narrow: width.is_some_and(|w| w < NARROW_WIDTH),
+            narrow,
             width,
             // A compact window shows the list only in its drawer.
             hide_list: self.compact,
@@ -1466,9 +1467,9 @@ impl Render for WindowView {
             return self.render_pane(window, cx).into_any_element();
         }
         self.settle_toasts(cx);
-        let compact = self.touch && window.viewport_size().width < px(COMPACT_WIDTH);
-        if compact != self.compact {
-            self.compact = compact;
+        let width = Some(f32::from(window.viewport_size().width));
+        if width != self.window_width {
+            self.window_width = width;
             self.compose();
         }
         self.refresh_layout(window, cx);

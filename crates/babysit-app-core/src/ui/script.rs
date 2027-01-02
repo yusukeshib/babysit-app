@@ -1208,6 +1208,36 @@ impl Script {
             .map(|(title, _)| title)
     }
 
+    /// Whether the session list has no room beside the session in a window
+    /// `width` points wide, from `Compact` (`$.view.compact`).
+    pub fn compact(&self, width: f32, data: &Rc<Value>) -> bool {
+        self.decides("Compact", width, data)
+    }
+
+    /// Whether a session column `width` points wide (at the default text
+    /// size) is narrow, from `Narrow` (`$.view.narrow`).
+    pub fn narrow(&self, width: f32, data: &Rc<Value>) -> bool {
+        self.decides("Narrow", width, data)
+    }
+
+    /// What `component`, one that returns a boolean, decides for `width`.
+    /// One that fails gives way to the one before it; false when also the
+    /// built-in one failed.
+    fn decides(&self, component: &str, width: f32, data: &Rc<Value>) -> bool {
+        self.data.set(data);
+        self.watch.allow(self.watch.budget.get());
+        let said = self
+            .given(Given::Data(&Value::from(width)))
+            .and_then(|width| {
+                let decide = self.registry.get::<Function>("decides")?;
+                decide.call::<bool>((component, width, &self.ctx))
+            });
+        said.unwrap_or_else(|e| {
+            self.watch.failed(BUILTIN, component, &e.to_string());
+            false
+        })
+    }
+
     /// What `component`, one that returns a text, says of `about`, and the
     /// detail (`""`: none).
     pub fn words(

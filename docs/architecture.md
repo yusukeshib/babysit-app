@@ -218,8 +218,9 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   no command line, updater or
   processes; `ios_pinch` adds UIKit's pinch recognizer, whose steps reach
   GPUI as `PinchEvent`s, which its iOS platform does not report). The desktop parts stay compiled on iOS, unused. On iOS the
-  window sets `$.view.touch` (and `compact`, `hide_list` for narrow
-  windows, whose list is a drawer, and where a session opened from within
+  window sets `$.view.touch`. On every device the component `Compact` decides
+  from the window's width whether it is `compact` (and `hide_list`): then the
+  list is a drawer, and a session opened from within
   the one shown slides in as a push and Back slides it out as a pop: view
   state only, from the page left's data and copies of its lists), pads its content by the window's safe-area and
   keyboard insets, sends `reconnect` when the app comes back to the

@@ -1756,6 +1756,47 @@ fn state(session: Value, deck: Value) -> Rc<Value> {
     }))
 }
 
+/// `Compact` and `Narrow` decide by a width; a plugin can decide otherwise,
+/// and one that gives no boolean gives way.
+#[test]
+fn luau_decides_what_is_compact_and_narrow() {
+    let data = state(json!({}), json!({}));
+    let s = Script::builtin();
+    assert!(s.compact(699., &data) && !s.compact(700., &data));
+    assert!(s.narrow(599., &data) && !s.narrow(600., &data));
+    let s = plugin(r#"ui.replace("Compact", function(width) return width < 900 end)"#);
+    assert!(s.compact(899., &data) && !s.compact(900., &data));
+    assert_eq!(s.problems(), []);
+    let s = plugin(r#"ui.replace("Compact", function() return "yes" end)"#);
+    assert!(s.compact(699., &data) && !s.compact(700., &data));
+    assert_eq!(s.problems().len(), 1);
+}
+
+/// A narrow session column folds a tool's diff at first, whatever the device.
+#[test]
+fn a_narrow_column_folds_diffs() {
+    let s = Script::builtin();
+    let item = Rc::new(
+        json!({"key": "k", "tool_name": "edit", "args": {}, "status": "done",
+        "description": "", "summary": "a.rs", "args_text": "", "args_more_lines": 0,
+        "result_text": "", "result_more_lines": 0, "has_diff": true,
+        "diff_text": "+a", "diff_more_lines": 0}),
+    );
+    for touch in [false, true] {
+        for narrow in [false, true] {
+            let data = Rc::new(json!({"session": {}, "deck": {}, "actions": {}, "app": {},
+                "view": {"touch": touch, "narrow": narrow}}));
+            let node = s.draw("ToolRow", "ToolRow", &item, &data).expect("a row");
+            let NodeKind::Collapsible(block) = &node.children[0].kind else {
+                panic!("the tool's block");
+            };
+            let open = block.open == Some(true);
+            assert_eq!(open, !narrow, "touch {touch}, narrow {narrow}");
+        }
+    }
+    assert_eq!(s.problems(), []);
+}
+
 /// Every text and help tag of what `component` draws of `item`.
 fn said(s: &Script, component: &str, item: Value, data: &Rc<Value>) -> Vec<String> {
     let d = s.draw(component, component, &Rc::new(item), data);

@@ -619,7 +619,8 @@ the same on both. The UI names the differing ones by role
 
 ### Components
 
-- **Layout**: on iPhone (compact width) the session fills the screen and
+- **Layout**: in a compact width (an iPhone, a narrow iPad window; a narrow
+  window on the Mac too, see below) the session fills the screen and
   the list is a drawer: a swipe to the right from the leading edge slides
   it in from the left over the whole screen (280 ms), as in Slack.
   Opening a session or a swipe to the left on it closes it (UIKit's pan
@@ -627,7 +628,9 @@ the same on both. The UI names the differing ones by role
   taps). The open session's row is highlighted in the accent color, as on
   the Mac. While no session is shown, the drawer is open. iPad in
   a regular width shows both side by side, as the Mac does, with iOS
-  values.
+  values. On the Mac a button in the header (beside the window's buttons)
+  shows the list, ⌘F shows it at the Filter, and a click on a session or Esc
+  goes back to the session.
 - **Stack navigation (iPhone)**: a session opened from within the one
   shown (a `babysit://open` link in the transcript, a tool's link, a
   child session's row) is a push, as in `UINavigationController`: its
@@ -636,7 +639,7 @@ the same on both. The UI names the differing ones by role
   parent session (the button, ⌘[, the leading edge swipe) is a pop: the
   page shown slides out to the right over the parent's. 300 ms, ease-out; nothing takes
   a tap meanwhile. The page left is drawn from what it showed (its
-  fields and menus as plain shapes). Opening a session from the list, iPad in a regular width and the Mac switch at once; so does
+  fields and menus as plain shapes). Opening a session from the list, and a regular width switch at once; so does
   everything when the system asks for reduced motion. Only the view
   moves: the engine is as without it.
 - **List (the drawer on iPhone)**: a bar with the gear (tint) at the

@@ -1,5 +1,7 @@
 //! The text and icons that Rust may show, each with its reason.
 
+use super::choices::By;
+
 /// Text or icons allowed in a function.
 pub struct Allowed {
     /// Under `crates/`.
@@ -142,4 +144,346 @@ pub const ALLOWED: &[Allowed] = &[
 
     allow("babysit-app-core/src/transcript/data.rs", "result_content_text", &["[image {mime_type}]"], PLAIN),
     allow("babysit-app-core/src/ui/data.rs", "SettingsData::new", &["System Font"], PLAIN),
+];
+
+/// What a function may decide by the device or a width.
+pub struct Choice {
+    /// Under `crates/`.
+    pub file: &'static str,
+    /// As the test names it (`Type::name`, or `name`).
+    pub function: &'static str,
+    pub by: &'static [By],
+    pub why: &'static str,
+}
+
+const INPUT: &str = "how a finger, a pointer or a keyboard works";
+const HOVER: &str = "a touch screen has no hover";
+const CONTROL: &str = "how a control of the system looks and how large a finger's target is";
+const PLACE: &str = "keeps something inside the window";
+const PICTURE: &str = "the size of a picture";
+const SHEET: &str = "the form of a sheet on iOS: the whole screen of a phone, a card on an iPad";
+const SYSTEM: &str = "what iOS lets an app do, and where its files are";
+const FONT: &str = "the fonts there are, and the text size of iOS";
+const TOLD: &str = "makes `ctx.view.touch`";
+const BACK: &str = "Back is the history on the Mac, the parent session on iOS";
+const ENGINE: &str = "tells the engine what the window is on";
+const INSETS: &str = "what is behind the status bar and the home indicator";
+const MOVES: &str = "moves the pages of a compact window, once `Compact` in Luau says it is one";
+const OTHER: &str = "another thing of the same name, not how the UI looks";
+
+const fn choice(
+    file: &'static str,
+    function: &'static str,
+    by: &'static [By],
+    why: &'static str,
+) -> Choice {
+    Choice {
+        file,
+        function,
+        by,
+        why,
+    }
+}
+
+pub const CHOICES: &[Choice] = &[
+    choice(
+        "babysit-app-core/src/ui/script/jobs.rs",
+        "Request::run",
+        &[By::Ios],
+        SYSTEM,
+    ),
+    choice(
+        "babysit-app/src/cli/mod.rs",
+        "print_json",
+        &[By::Shape],
+        OTHER,
+    ),
+    choice(
+        "babysit-app/src/drag_out.rs",
+        "thumbnail_size",
+        &[By::Width],
+        PICTURE,
+    ),
+    choice(
+        "babysit-app/src/inspect.rs",
+        "Recorder::describe",
+        &[By::Touch],
+        HOVER,
+    ),
+    choice("babysit-app/src/inspect.rs", "tree", &[By::Width], OTHER),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "button",
+        &[By::Touch],
+        CONTROL,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "floating_button",
+        &[By::Touch],
+        CONTROL,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "keyboard_control",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "menu_button",
+        &[By::Touch],
+        CONTROL,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "menu_placement",
+        &[By::Touch, By::Width],
+        PLACE,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "overlay_button",
+        &[By::Touch],
+        CONTROL,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "render_shown",
+        &[By::Touch],
+        CONTROL,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "render_shown",
+        &[By::Shape],
+        OTHER,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "round_button",
+        &[By::Touch],
+        CONTROL,
+    ),
+    choice(
+        "babysit-app/src/interpret.rs",
+        "sheet",
+        &[By::Touch, By::Shape],
+        SHEET,
+    ),
+    choice(
+        "babysit-app/src/ios_text_selection.rs",
+        "sync",
+        &[By::Width],
+        PLACE,
+    ),
+    choice("babysit-app/src/menu.rs", "(none)", &[By::Ios], CONTROL),
+    choice(
+        "babysit-app/src/menu.rs",
+        "header_text",
+        &[By::Ios],
+        CONTROL,
+    ),
+    choice("babysit-app/src/menu.rs", "menu_text", &[By::Ios], CONTROL),
+    choice("babysit-app/src/menu.rs", "render", &[By::Touch], PLACE),
+    choice(
+        "babysit-app/src/platform.rs",
+        "AppPlatform::navigates_by_history",
+        &[By::Touch],
+        BACK,
+    ),
+    choice(
+        "babysit-app/src/platform.rs",
+        "AppPlatform::starts_given_host_at_once",
+        &[By::Touch],
+        ENGINE,
+    ),
+    choice(
+        "babysit-app/src/platform.rs",
+        "AppPlatform::text_unit",
+        &[By::Touch],
+        ENGINE,
+    ),
+    choice(
+        "babysit-app/src/plugins.rs",
+        "config_dir",
+        &[By::Ios],
+        SYSTEM,
+    ),
+    choice(
+        "babysit-app/src/style.rs",
+        "Accent::from_system",
+        &[By::Ios],
+        SYSTEM,
+    ),
+    choice("babysit-app/src/style.rs", "mac_scale", &[By::Ios], FONT),
+    choice("babysit-app/src/style.rs", "text_step", &[By::Ios], FONT),
+    choice(
+        "babysit-app/src/window.rs",
+        "WindowView::build",
+        &[By::Ios],
+        TOLD,
+    ),
+    choice(
+        "babysit-app/src/window.rs",
+        "WindowView::go_back",
+        &[By::Touch, By::Shape],
+        BACK,
+    ),
+    choice(
+        "babysit-app/src/window.rs",
+        "WindowView::overlays",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/window.rs",
+        "WindowView::render",
+        &[By::Touch],
+        INSETS,
+    ),
+    choice(
+        "babysit-app/src/window.rs",
+        "WindowView::swipe_from_leading_edge",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/downloads.rs",
+        "WindowView::save_download",
+        &[By::Ios],
+        SYSTEM,
+    ),
+    choice(
+        "babysit-app/src/window/downloads.rs",
+        "open_dir",
+        &[By::Ios],
+        SYSTEM,
+    ),
+    choice(
+        "babysit-app/src/window/downloads.rs",
+        "open_file",
+        &[By::Ios],
+        SYSTEM,
+    ),
+    choice(
+        "babysit-app/src/window/drawer.rs",
+        "WindowView::drawer_drag_allowed",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/drawer.rs",
+        "WindowView::drawer_shown",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/drawer.rs",
+        "WindowView::list_swipe",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/drawer.rs",
+        "WindowView::open_drawer",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/drawer.rs",
+        "WindowView::render_drawer",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/window/drawer.rs",
+        "WindowView::render_drawer",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/drawer.rs",
+        "WindowView::render_drawer_shield",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/drawer.rs",
+        "WindowView::render_page_layer",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/focus.rs",
+        "WindowView::focus_to_return",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/window/focus.rs",
+        "WindowView::keep_composer_focus",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/window/keys.rs",
+        "WindowView::on_bound_key",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/overlays.rs",
+        "WindowView::focus_shown_sheets",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/window/stack.rs",
+        "WindowView::arm_move",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/stack.rs",
+        "WindowView::coming_move",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/stack.rs",
+        "WindowView::render_page",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/stack.rs",
+        "WindowView::stack_drag_allowed",
+        &[By::Shape],
+        MOVES,
+    ),
+    choice(
+        "babysit-app/src/window/viewer.rs",
+        "Viewer::pinch",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/window/viewer.rs",
+        "Viewer::touch",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/window/viewer.rs",
+        "picture",
+        &[By::Touch],
+        INPUT,
+    ),
+    choice(
+        "babysit-app/src/window_state.rs",
+        "parse",
+        &[By::Width],
+        OTHER,
+    ),
 ];

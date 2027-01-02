@@ -359,7 +359,7 @@ fn run_window(
                     traffic_light_position: Some(point(px(18.), px(18.))),
                 }),
                 window_background: WindowBackgroundAppearance::Blurred,
-                window_min_size: Some(size(px(640.), px(400.))),
+                window_min_size: Some(size(px(400.), px(400.))),
                 window_bounds: Some(window_bounds),
                 ..Default::default()
             },

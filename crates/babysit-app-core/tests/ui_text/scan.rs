@@ -200,6 +200,11 @@ impl Sources {
         Sources(files.into_iter().map(parse).collect())
     }
 
+    /// Their names and syntax trees.
+    pub fn files(&self) -> impl Iterator<Item = (&str, &syn::File)> {
+        self.0.iter().map(|f| (f.name.as_str(), &f.ast))
+    }
+
     pub fn find(&self) -> Vec<Found> {
         let mut index = Index {
             functions: Vec::new(),
@@ -291,7 +296,7 @@ fn position(span: Span) -> Pos {
     (span.start().line, span.start().column)
 }
 
-fn is_test(attrs: &[syn::Attribute]) -> bool {
+pub fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         let last = a.path().segments.last().map(|s| s.ident.to_string());
         last.as_deref() == Some("test")
@@ -316,7 +321,7 @@ fn derives(attrs: &[syn::Attribute], what: &str) -> bool {
 
 /// The last two names of a path, `Self` being `owner`; macros made calls
 /// have their `!` back.
-fn path_name(path: &syn::Path, owner: Option<&str>) -> String {
+pub fn path_name(path: &syn::Path, owner: Option<&str>) -> String {
     let names: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
     let name = |s: &String| match (s.as_str(), owner) {
         ("Self", Some(owner)) => owner.to_owned(),
@@ -332,7 +337,7 @@ fn path_name(path: &syn::Path, owner: Option<&str>) -> String {
     }
 }
 
-fn type_name(ty: &syn::Type) -> Option<String> {
+pub fn type_name(ty: &syn::Type) -> Option<String> {
     match ty {
         syn::Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
         _ => None,

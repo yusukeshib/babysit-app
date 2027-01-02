@@ -1,13 +1,16 @@
 //! Words, icons and layout are Luau's (docs/architecture.md): this fails
-//! when Rust gains text or an icon that the user sees. `scan` finds them,
-//! `allowed` lists the exceptions.
+//! when Rust gains text or an icon that the user sees (`scan` finds them),
+//! or decides something by the device or a width (`choices`). `allowed`
+//! lists the exceptions.
 
 mod allowed;
+mod choices;
 mod scan;
 
 use std::path::{Path, PathBuf};
 
-use allowed::{ALLOWED, ANY, Allowed};
+use allowed::{ALLOWED, ANY, Allowed, CHOICES};
+use choices::{By, Choices};
 use scan::{Found, Place, Sources};
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -25,8 +28,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// What the Rust code of both crates shows.
-fn shown() -> Vec<Found> {
+/// The Rust code of both crates.
+fn rust() -> Sources {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
     for name in ["babysit-app", "babysit-app-core"] {
@@ -38,7 +41,12 @@ fn shown() -> Vec<Found> {
         (name.to_owned(), std::fs::read_to_string(f).unwrap())
     };
     let files: Vec<(String, String)> = files.iter().map(read).collect();
-    Sources::parse(files.iter().map(|(n, s)| (n.as_str(), s.as_str()))).find()
+    Sources::parse(files.iter().map(|(n, s)| (n.as_str(), s.as_str())))
+}
+
+/// What it shows.
+fn shown() -> Vec<Found> {
+    rust().find()
 }
 
 /// Whether `a` allows `f` by its entry `shows`.
@@ -226,4 +234,80 @@ fn leaves_what_is_not_shown() {
         #[cfg(test)] mod tests { fn f() { div().child("Close"); } }"#),
         none
     );
+}
+
+/// How the UI looks by device and width is Luau's to decide
+/// (`ctx.view.touch`, `compact`, `narrow`), so that plugins can change it.
+#[test]
+fn rust_decides_nothing_by_width_or_device() {
+    let found = choices::find(&rust());
+    let allowed = |file: &str, function: &str, by: By| {
+        CHOICES
+            .iter()
+            .any(|c| (c.file, c.function) == (file, function) && c.by.contains(&by))
+    };
+    let mut problems = String::new();
+    for ((file, function, by), line) in &found {
+        if !allowed(file, function, *by) {
+            problems += &format!("  crates/{file}:{line} {by:?} in `{function}`\n");
+        }
+    }
+    if !problems.is_empty() {
+        problems = format!(
+            "\nRust decides by the device or a width. What shows, and how it is laid out, is \
+             decided in Luau (crates/babysit-app-core/src/ui/default.luau) by `ctx.view`:\n\
+             {problems}\nIf it is about input, drawing or the system, allow it, with the reason, \
+             in `CHOICES` of crates/babysit-app-core/tests/ui_text/allowed.rs.\n"
+        );
+    }
+    for c in CHOICES {
+        for by in c.by {
+            let key = (c.file.to_owned(), c.function.to_owned(), *by);
+            if !found.contains_key(&key) {
+                problems += &format!(
+                    "\nRemove from `CHOICES` of tests/ui_text/allowed.rs: {} `{}` no longer \
+                     decides by {by:?} ({}).\n",
+                    c.file, c.function, c.why
+                );
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems}");
+}
+
+#[test]
+fn finds_what_is_decided_by_width_or_device() {
+    let by = |source: &str| -> Vec<By> {
+        let found: Choices = choices::find(&Sources::parse([("a.rs", source)]));
+        found.into_keys().map(|(_, _, by)| by).collect()
+    };
+    for (body, want) in [
+        ("if self.touch { a() }", vec![By::Touch]),
+        ("let b = !(env.touch && open);", vec![By::Touch]),
+        ("match (touch, x) { _ => {} }", vec![By::Touch]),
+        (
+            "match a { Some(_) if self.touch => {} _ => {} }",
+            vec![By::Touch],
+        ),
+        ("d.when(!env.touch, f)", vec![By::Touch]),
+        ("env.compact.then(f)", vec![By::Shape]),
+        (
+            "let c = window.viewport_size().width < px(700.);",
+            vec![By::Width],
+        ),
+        ("let c = w < NARROW_WIDTH;", vec![By::Width]),
+        (
+            "let s = if cfg!(target_os = \"ios\") { 1 } else { 2 };",
+            vec![By::Ios],
+        ),
+        ("vec![cfg!(not(target_os = \"ios\"))]", vec![By::Ios]),
+        // Passed on.
+        (
+            "let touch = env.touch; draw(d, touch, Env { touch })",
+            vec![],
+        ),
+        ("if touches(v) { a() }", vec![]),
+    ] {
+        assert_eq!(by(&format!("fn f() {{ {body} }}")), want, "{body}");
+    }
 }

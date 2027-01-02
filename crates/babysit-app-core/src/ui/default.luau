@@ -350,7 +350,7 @@ ui.define("ToolRow", function(item, ctx)
     id = "tool-preview-slot",
     visible = preview ~= nil,
     children = {
-      preview and not ctx.view.touch and code("tool-preview", {
+      preview and not ctx.view.narrow and code("tool-preview", {
         preview.above and text { id = "tool-preview-hint-above", text = preview.above, style = "code_tertiary" },
         text {
           id = "tool-preview-text",
@@ -372,7 +372,7 @@ ui.define("ToolRow", function(item, ctx)
       collapsible {
         id = "tool-block",
         gap = 6,
-        open = item.has_diff,
+        open = item.has_diff and not ctx.view.narrow,
         preview = 1,
         toggle = "tool-name",
         children = children,
@@ -981,6 +981,18 @@ ui.define("ConnectionText", function(session): string
     return `error: {session.error}`
   end
   return ""
+end)
+
+-- Whether a window `width` points wide has no room for the session list
+-- beside the session: the list is then a page under it (`ctx.view.compact`).
+ui.define("Compact", function(width: number): boolean
+  return width < 700
+end)
+
+-- Whether a session column `width` points wide (at the default text size) is
+-- narrow (`ctx.view.narrow`): shorter forms, and less open at first.
+ui.define("Narrow", function(width: number): boolean
+  return width < 600
 end)
 
 -- The title of the window (in Mission Control and the Window menu).
@@ -1667,6 +1679,10 @@ ui.define("Header", function(_, ctx)
         gap = 2,
         align = "center",
         children = {
+          -- Room for the window's buttons, which the list has above it.
+          ctx.view.compact and row { id = "window-buttons", width = px(64) },
+          ctx.view.compact
+            and button { id = "show-list", icon = "sidebar", variant = "borderless", tooltip = "Sessions", action = "show_list" },
           button {
             id = "go-back",
             icon = "chevron_left",
@@ -1685,8 +1701,6 @@ ui.define("Header", function(_, ctx)
           },
         },
       },
-      ctx.view.compact
-        and button { id = "show-list", icon = "chevron_left", variant = "borderless", tooltip = "Sessions", action = "show_list" },
       at(session, "open") and column {
         id = "header-titles",
         grow = true,
@@ -1729,9 +1743,9 @@ ui.define("UiErrors", function(errors, ctx)
   table.insert(items, 1, { header = "Choose an Error to Copy It" })
   return menu_button {
     id = "header-ui-error",
-    -- A touch screen's header has no room for words.
-    icon = if ctx.view.touch then "warning" else nil,
-    text = if ctx.view.touch then nil elseif own then "Babysit's UI has errors" else "A plugin has errors",
+    -- A narrow header has no room for words.
+    icon = if ctx.view.narrow then "warning" else nil,
+    text = if ctx.view.narrow then nil elseif own then "Babysit's UI has errors" else "A plugin has errors",
     style = "error",
     items = items,
   }
@@ -1866,7 +1880,7 @@ ui.define("ChildSessions", function(_, ctx)
   for i, c in list do
     table.insert(children, component("ChildSession", { child = c }, `child-{i - 1}`))
   end
-  return collapsible { id = "children", gap = 2, open = not ctx.view.touch, remember = true, children = children }
+  return collapsible { id = "children", gap = 2, open = not ctx.view.narrow, remember = true, children = children }
 end)
 
 ui.define("ChildSession", function(p, ctx)
@@ -2183,14 +2197,14 @@ ui.define("ModelStatus", function(_, ctx)
   }
 end)
 
--- On a touch screen: both in one menu.
-ui.define("TouchModelStatus", function(_, ctx)
+-- In a narrow session column: both in one menu.
+ui.define("NarrowModelStatus", function(_, ctx)
   local current = ctx.data.current
   local stats = at(current, "stats")
   local said = model_text(stats, ctx)
   if not can(ctx, "set_model") then
     return at(stats, "available")
-      and text { id = "status-touch-model", text = said, style = "numeric", truncate = true }
+      and text { id = "status-narrow-model", text = said, style = "numeric", truncate = true }
   end
   local settings = at(current, "model_settings")
   local menu = {}
@@ -2204,40 +2218,41 @@ ui.define("TouchModelStatus", function(_, ctx)
   for _, entry in model_entries(settings) do
     table.insert(menu, entry)
   end
-  return menu_button { id = "status-touch-model-menu", text = said, style = "numeric", upward = true, items = menu }
+  return menu_button { id = "status-narrow-model-menu", text = said, style = "numeric", upward = true, items = menu }
 end)
 
--- How full the context is, and what the session cost.
+-- In a narrow session column: how full the context is, and what the session
+-- cost.
 ui.define("ContextStatus", function(_, ctx)
   local stats = at(ctx.data.current, "stats")
   local percent, cost = at(stats, "context_percent_text"), at(stats, "cost_text")
-  local id, tint = "status-touch-percent", nil
+  local id, tint = "status-narrow-percent", nil
   if at(stats, "context_error") then
-    id, tint = "status-touch-percent-error", "red"
+    id, tint = "status-narrow-percent-error", "red"
   elseif at(stats, "context_warning") then
-    id, tint = "status-touch-percent-warning", "orange"
+    id, tint = "status-narrow-percent-warning", "orange"
   end
   return row {
-    id = "status-touch-stats",
+    id = "status-narrow-stats",
     gap = 6,
     align = "center",
     children = {
       if has(percent)
         then row {
-          id = "status-touch-context",
+          id = "status-narrow-context",
           gap = 4,
           align = "center",
           children = {
             text { id = id, text = percent, style = "numeric", tint = tint },
-            text { id = "status-touch-context-label", text = "context", style = "tertiary" },
+            text { id = "status-narrow-context-label", text = "context", style = "tertiary" },
           },
         }
         else text {
-          id = "status-touch-context-tokens",
+          id = "status-narrow-context-tokens",
           text = if stats then ui.call("ContextText", stats, ctx) else "",
           style = "numeric",
         },
-      has(cost) and text { id = "status-touch-cost", text = cost, style = "numeric" },
+      has(cost) and text { id = "status-narrow-cost", text = cost, style = "numeric" },
     },
   }
 end)
@@ -2263,13 +2278,33 @@ local function footer_spans(ctx)
   return out
 end
 
+-- What extensions say: the footer's spans after the cost and the context,
+-- which `ContextStatus` shows.
+local function extension_spans(ctx)
+  local current = ctx.data.current
+  local stats = at(current, "stats")
+  local own = { [at(stats, "cost_text") or ""] = true, [at(stats, "context_text") or ""] = true }
+  local out = {}
+  for _, s in at(current, "footer", "spans") or {} do
+    local said = string.match(s.text, "^%s*(.-)%s*$")
+    if #out > 0 or not (own[said] or said == "·") then
+      table.insert(out, s)
+    end
+  end
+  return out
+end
+
 ui.define("StatusLine", function(_, ctx)
+  local narrow = ctx.view.narrow
   local children
-  if ctx.view.touch then
+  if narrow then
+    local said = extension_spans(ctx)
     children = {
       component("ContextStatus"),
-      row { id = "status-touch-gap", grow = true },
-      component("TouchModelStatus"),
+      if #said > 0
+        then spans { id = "status-narrow-spans", value = said, style = "numeric", grow = true }
+        else row { id = "status-narrow-gap", grow = true },
+      component("NarrowModelStatus"),
     }
   else
     children = {
@@ -2281,7 +2316,7 @@ ui.define("StatusLine", function(_, ctx)
   table.insert(children, place("status.right", ctx) or false)
   return row {
     id = "status-line",
-    gap = if ctx.view.touch then 6 else 12,
+    gap = if narrow then 6 else 12,
     align = "center",
     children = children,
   }
