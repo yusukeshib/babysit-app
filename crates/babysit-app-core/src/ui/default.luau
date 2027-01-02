@@ -3033,11 +3033,19 @@ local function plugin_errors(id: string, name: string, ctx)
   return out
 end
 
+local SYNC_PROBLEMS = {
+  unavailable = "This build of the app cannot use iCloud.",
+  too_large = "The plugins are too large for iCloud (1 MB at most).",
+  unreadable = "A plugin cannot be read.",
+  not_saved = "The plugins could not be saved on this device.",
+}
+
 ui.define("PluginsSetting", function(_, ctx)
   local plugins, folder = at(ctx.view.ui, "plugins"), at(ctx.view.ui, "folder")
   -- On an iPhone or iPad they are only turned on and off.
   local edits = folder and not ctx.view.touch
-  if ctx.view.touch and not has(plugins) then
+  local sync = at(ctx.view.ui, "sync")
+  if ctx.view.touch and not has(plugins) and not sync then
     return nil
   end
   local children = {
@@ -3105,10 +3113,25 @@ ui.define("PluginsSetting", function(_, ctx)
   table.insert(children, text {
     id = "settings-plugins-help",
     text = if ctx.view.touch
-      then "Code in Luau that changes this app, on this device only. If one breaks the app, hold its icon on the Home Screen and choose Plugins."
-      else `Code in Luau that changes this app, on this Mac only{if folder then `: {folder}` else ""}. If one breaks the app, open babysit://plugins.`,
+      then "Code in Luau that changes this app, copied from your Mac with iCloud. If one breaks the app, hold its icon on the Home Screen and choose Plugins."
+      else `Code in Luau that changes this app{if folder then `, in {folder}` else ""}.{if sync
+        then " iCloud copies it to your iPhone and iPad."
+        else ""} If one breaks the app, open babysit://plugins.`,
     style = "secondary",
   })
+  if sync then
+    local problem = at(sync, "problem")
+    local when = at(sync, "at_unix_ms")
+    table.insert(children, text {
+      id = "settings-plugins-sync",
+      text = if problem
+        then `Not synced: {SYNC_PROBLEMS[problem] or problem}`
+        elseif when then `{if ctx.view.touch then "Sent from the Mac" else "Sent to iCloud"}: {os.date("%Y-%m-%d %H:%M", when // 1000)}`
+        elseif ctx.view.touch then "Nothing has come from the Mac yet."
+        else "Nothing has been sent to iCloud yet.",
+      style = if problem then "error" else "secondary",
+    })
+  end
   return column { id = "settings-plugin-list", gap = 8, children = children }
 end)
 

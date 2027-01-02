@@ -289,6 +289,13 @@ check with `ui check` and `ui render`, which renders recorded data or, with
   and `NSURLSession` on iOS (`script/fetch_apple.rs`); the iOS app allows plain
   `http` for it (`NSAllowsArbitraryLoads`).
 
+- **Copying plugins** (`plugin_sync.rs`): the Mac sends the text of all its
+  plugins as one value of iCloud's key-value store, so a device never has a
+  part of them; iOS swaps its folder for them. A Mac sends only after its files
+  changed from what it sent last (`plugins.synced.json`), so two do not take
+  turns. Both apps name one store in their entitlements, which takes a
+  provisioning profile on the Mac too; a build without it says so in Settings.
+
 No tokio: the GPUI process uses runtime-agnostic futures (`async-process`,
 `async-io`).
 
