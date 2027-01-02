@@ -1189,11 +1189,12 @@ impl ActionSpec {
     /// engine allows, never widen it. The guard does not depend on the
     /// action's arguments, so one answer serves every row of a list.
     ///
-    /// One exception, the window's own: Back in a compact window with a
-    /// session open opens the session list's drawer where the engine has
+    /// One exception, the window's own: Back in a compact window on a
+    /// touch screen with a session open opens the session list's drawer where the engine has
     /// no parent to go to, so it is not refused there.
     pub fn refusal(&self, data: &Value) -> Option<String> {
         if matches!(self, ActionSpec::GoBack {})
+            && data["view"]["touch"] == true
             && data["view"]["compact"] == true
             && data["session"]["open"] == true
         {

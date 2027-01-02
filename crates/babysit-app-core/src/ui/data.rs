@@ -357,14 +357,15 @@ pub struct ViewData {
     /// hover and there is no right click, so what the built-in UI
     /// puts there needs a visible control too.
     pub touch: bool,
-    /// A touch window too narrow to show the session list beside the
-    /// session (narrower than 700 pt): the session fills it and the list
-    /// is a drawer over it.
+    /// The window is too narrow to show the session list beside the
+    /// session, on any device: the session fills it and the list is a page
+    /// under it, which `show_list` uncovers. The component `Compact`
+    /// decides it from the window's width (built in: under 700 pt).
     pub compact: bool,
-    /// The session column (the node with id `main`) is drawn narrower
-    /// than 600 pt at the default text size (see `width`), on any device
-    /// (the Mac too): the built-in UI
-    /// shows tools as icons instead of names and a shorter status line.
+    /// The session column (the node with id `main`) is narrow, on any
+    /// device. The component `Narrow` decides it from `width` (built in:
+    /// under 600 pt): the built-in UI then shows tools as icons instead of
+    /// names and a shorter status line, and folds diffs at first.
     pub narrow: bool,
     /// How wide the session column is drawn, in points at the default text
     /// size, as the lengths of nodes: with larger text the same column is

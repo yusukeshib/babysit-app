@@ -30,9 +30,10 @@ impl WindowView {
     }
 
     /// The composer (the first `autofocus` textarea) while it can take
-    /// focus: shown and enabled, with no sheet and no layer over it.
+    /// focus: shown and enabled, with no sheet, no layer and no session
+    /// list over it.
     fn composer(&self, cx: &App) -> Option<Entity<TextareaState>> {
-        if self.layer_shown() {
+        if self.layer_shown() || self.drawer_shown() {
             return None;
         }
         let input = self.input_values(cx);
@@ -188,6 +189,10 @@ impl WindowView {
             && let Some(list) = self.drawer_page()
         {
             shown_textareas(&list, &mut shown);
+            // And covers the composer.
+            if self.composer_state().as_ref() == Some(&focused) {
+                return true;
+            }
         }
         shown_textareas(&self.layout, &mut shown);
         !shown

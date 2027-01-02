@@ -2939,11 +2939,7 @@ pub(crate) fn collapsible_open(node: &Node, p: &CollapsibleProps, env: &Env) -> 
                 .as_ref()
                 .and_then(|id| env.data["session"]["collapsibles"][id.as_str()].as_bool())
         })
-        // A phone screen is too small for transcript blocks open by
-        // default (an edit's diff): on a touch screen every block in a
-        // list starts closed and opens on a tap. One in the layout (the
-        // running children, closed on a touch screen too) follows `open`.
-        .unwrap_or_else(|| !(env.touch && env.list_item.is_some()) && p.open == Some(true))
+        .unwrap_or(p.open == Some(true))
 }
 
 /// Whether `node` takes the remaining room of its row or column.

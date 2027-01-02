@@ -350,7 +350,7 @@ ui.define("ToolRow", function(item, ctx)
     id = "tool-preview-slot",
     visible = preview ~= nil,
     children = {
-      preview and not ctx.view.touch and code("tool-preview", {
+      preview and not ctx.view.narrow and code("tool-preview", {
         preview.above and text { id = "tool-preview-hint-above", text = preview.above, style = "code_tertiary" },
         text {
           id = "tool-preview-text",
@@ -372,7 +372,7 @@ ui.define("ToolRow", function(item, ctx)
       collapsible {
         id = "tool-block",
         gap = 6,
-        open = item.has_diff,
+        open = item.has_diff and not ctx.view.narrow,
         preview = 1,
         toggle = "tool-name",
         children = children,
@@ -981,6 +981,18 @@ ui.define("ConnectionText", function(session): string
     return `error: {session.error}`
   end
   return ""
+end)
+
+-- Whether a window `width` points wide has no room for the session list
+-- beside the session: the list is then a page under it (`ctx.view.compact`).
+ui.define("Compact", function(width: number): boolean
+  return width < 700
+end)
+
+-- Whether a session column `width` points wide (at the default text size) is
+-- narrow (`ctx.view.narrow`): shorter forms, and less open at first.
+ui.define("Narrow", function(width: number): boolean
+  return width < 600
 end)
 
 -- The title of the window (in Mission Control and the Window menu).
@@ -1667,6 +1679,10 @@ ui.define("Header", function(_, ctx)
         gap = 2,
         align = "center",
         children = {
+          -- Room for the window's buttons, which the list has above it.
+          ctx.view.compact and row { id = "window-buttons", width = px(64) },
+          ctx.view.compact
+            and button { id = "show-list", icon = "sidebar", variant = "borderless", tooltip = "Sessions", action = "show_list" },
           button {
             id = "go-back",
             icon = "chevron_left",
@@ -1685,8 +1701,6 @@ ui.define("Header", function(_, ctx)
           },
         },
       },
-      ctx.view.compact
-        and button { id = "show-list", icon = "chevron_left", variant = "borderless", tooltip = "Sessions", action = "show_list" },
       at(session, "open") and column {
         id = "header-titles",
         grow = true,

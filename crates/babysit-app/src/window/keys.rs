@@ -441,6 +441,8 @@ impl WindowView {
         } else if let Some(dismiss) = sheet_dismiss(&self.layout) {
             // Another: its `dismiss` action closes it.
             self.run_action(&dismiss, None, None, window, cx);
+        } else if self.drawer_shown() && self.current_session().is_some() {
+            self.close_drawer(cx);
         } else {
             cx.propagate();
         }
@@ -552,14 +554,27 @@ impl WindowView {
             let root = sheets.last().copied().unwrap_or(&self.layout);
             shown_nodes(root, &mut shown);
         }
-        for node in shown {
+        // The list under the page of a compact window: its keys (⌘F)
+        // uncover it.
+        let list = (self.compact && !overlay && sheets.is_empty())
+            .then(|| self.drawer_page())
+            .flatten();
+        let page = shown.len();
+        if let Some(list) = &list {
+            shown_nodes(list, &mut shown);
+        }
+        for (at, node) in shown.into_iter().enumerate() {
             match &node.kind {
                 NodeKind::Button(p) if binds(&p.shortcut) && !p.is_disabled(scope) => {
                     let action = p.action.clone();
                     return self.run_action(&action, None, None, window, cx);
                 }
                 NodeKind::Textarea(p) if binds(&p.shortcut) && !p.is_disabled(scope) => {
-                    if let Some(state) = self.inputs.get(&node.id).cloned() {
+                    let state = self.inputs.get(&node.id).cloned();
+                    if at >= page {
+                        self.open_drawer(cx);
+                    }
+                    if let Some(state) = state {
                         state.update(cx, |s, cx| s.focus(window, cx));
                     }
                     return;

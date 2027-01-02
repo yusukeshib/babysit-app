@@ -5983,7 +5983,7 @@ fn the_accent_color_follows_the_system(cx: &mut TestAppContext) {
     assert_ne!(cx.update(|_, cx| Palette::global(cx).accent), before);
 }
 
-/// `$.view` flags of the iOS layout (`compact`, `hide_list`,
+/// `$.view` flags of a compact window (`compact`, `hide_list`,
 /// `hide_session`), and whether the list drawer is shown.
 fn pages(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> (bool, bool, bool, bool) {
     let v = &data(cx, view)["view"];
@@ -5996,25 +5996,27 @@ fn pages(cx: &mut VisualTestContext, view: &Entity<WindowView>) -> (bool, bool, 
     (flags.0, flags.1, flags.2, drawer)
 }
 
-/// A narrow window on a touch screen shows the session, with the list in a
-/// drawer: shown while no session is, closed by opening one, opened by
-/// `show_list`. A wide one shows both. Without touch (the Mac) a narrow
-/// window keeps both.
+/// A narrow window shows the session, with the list in a drawer: shown while
+/// no session is, closed by opening one, opened by `show_list`. A wide one
+/// shows both. The same on a touch screen and on the Mac.
 #[gpui_kit::test]
-fn a_narrow_touch_window_shows_the_list_in_a_drawer(cx: &mut TestAppContext) {
+fn a_narrow_window_shows_the_list_in_a_drawer(cx: &mut TestAppContext) {
+    for touch in [false, true] {
+        narrow_window(&mut cx.clone(), touch);
+    }
+}
+
+fn narrow_window(cx: &mut TestAppContext, touch: bool) {
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
     let redraw = |cx: &mut VisualTestContext| {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     };
+    view.update(cx, |v, _| v.touch = touch);
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
     redraw(cx);
-    assert_eq!(pages(cx, &view), (false, false, false, false), "the Mac");
-    assert_eq!(data(cx, &view)["view"]["touch"], false);
-
-    view.update(cx, |v, _| v.touch = true);
-    redraw(cx);
+    assert_eq!(data(cx, &view)["view"]["touch"], touch);
     assert_eq!(
         pages(cx, &view),
         (true, true, false, true),
@@ -6040,6 +6042,57 @@ fn a_narrow_touch_window_shows_the_list_in_a_drawer(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1024.), gpui_kit::px(768.)));
     redraw(cx);
     assert_eq!(pages(cx, &view), (false, false, false, false), "wide: both");
+}
+
+/// The Mac's narrow window: a button in the header, clear of the window's
+/// buttons, shows the list, which has the keys (not the composer under it);
+/// Esc or the click on a session goes back, and ⌘F shows it at the Filter.
+#[gpui_kit::test]
+fn a_narrow_window_on_the_mac_has_its_list_at_hand(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    cx.update(|_, cx| super::bind_keys(cx));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(420.), gpui_kit::px(700.)));
+    live_s1(cx, &view, &fake);
+    let wait = |cx: &mut VisualTestContext| {
+        redraw(cx, &view);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        redraw(cx, &view);
+        redraw(cx, &view);
+    };
+    let list = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.drawer_shown());
+    wait(cx);
+    assert!(!list(cx));
+    assert!(focused(cx, &view, "input"));
+    let button = drawn(cx, "show-list").expect("the button");
+    assert!(
+        button.left() >= px(76.),
+        "clear of the window's: {button:?}"
+    );
+
+    cx.simulate_click(button.center(), Default::default());
+    wait(cx);
+    assert!(list(cx), "the button");
+    assert!(!focused(cx, &view, "input"), "the composer is covered");
+    cx.simulate_keystrokes("a");
+    wait(cx);
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.input_values(cx)["input"].clone()),
+        ""
+    );
+    cx.simulate_keystrokes("escape");
+    wait(cx);
+    assert!(!list(cx), "Esc");
+    assert!(focused(cx, &view, "input"), "the composer again");
+
+    cx.simulate_keystrokes("cmd-f");
+    wait(cx);
+    assert!(list(cx), "⌘F");
+    assert!(focused(cx, &view, "filter-query"));
+    cx.simulate_keystrokes("escape");
+    wait(cx);
+    assert!(!list(cx), "Esc in the Filter");
+    assert!(focused(cx, &view, "input"));
 }
 
 /// A sheet taller than an iPhone's window keeps its top (the Settings
@@ -6644,9 +6697,12 @@ fn the_nav_title_is_centered_and_takes_the_room_it_needs(cx: &mut TestAppContext
     use gpui_kit::base::test_support::find;
     let fake = Fake::new();
     let (view, cx) = open_window(cx, &fake, None);
-    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
     view.update(cx, |v, _| v.touch = true);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)));
     live_s1(cx, &view, &fake);
+    redraw(cx, &view);
+    // Its page slides in over the list.
+    cx.executor().advance_clock(Duration::from_secs(1));
     redraw(cx, &view);
     let titles = |cx: &mut VisualTestContext| {
         cx.update(|window, _| {
