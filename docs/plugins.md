@@ -138,7 +138,7 @@ The components (`babysit-app ui default` shows what each does):
 | Process views | `ProcessCommand`, `LogView`, `LogRow`, `LogEarlierRow`, `ScreenView` |
 | Composer | `Composer`, `ComposerField`, `ComposerButtons`, `Queue`, `Outbox`, `OutboxEntry`, `ExtensionWidgets`, `ChildSessions`, `ChildSession`, `ChildCount`, `ReadOnlyNote` |
 | Menus | `DownloadMenu`, `AttachMenu` |
-| Status line | `StatusLine`, `ModelStatus`, `TouchModelStatus`, `ContextStatus` |
+| Status line | `StatusLine`, `ModelStatus`, `NarrowModelStatus`, `ContextStatus` |
 | Sheets | `RenameSheet`, `RenameHostSheet`, `FolderSheet`, `StopSheet`, `NewSessionSheet`, `SettingsSheet`, `TextSizeSetting`, `FontSetting`, `QuietRecordsSetting`, `HiddenHostsSetting`, `PluginsSetting`, `PluginSheet`, `AskSheet`, `SheetBar`, `ImagePreview` |
 | Words | `ConnectionText`, `Ago`, `BusyText`, `HostName`, `HostLabel`, `GroupLabel`, `MoreLines`, `ImageLine`, `WindowTitle`, `NoticeText`, `DialogEnd`, `OutboxText`, `QueuedMessage`, `ContextText`, `ModelText`, `ThinkingText` |
 | Added parts | `Place` |

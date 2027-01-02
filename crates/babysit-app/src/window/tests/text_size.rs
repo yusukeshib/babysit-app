@@ -301,3 +301,64 @@ fn the_image_preview_follows_the_text_size(cx: &mut TestAppContext) {
         near(image.1, room[3] - 2. * margin, &format!("{at}: the image"));
     }
 }
+
+/// The session column's width, not the device, decides what the status line
+/// shortens; what extensions say stays in both.
+#[gpui_kit::test]
+fn the_status_line_follows_the_width_on_any_device(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (view, cx) = open_window(cx, &fake, None);
+    live_s1(cx, &view, &fake);
+    let id = fake.log(|l| {
+        l.writes
+            .iter()
+            .rfind(|w| w["type"] == "get_session_stats")
+            .map(|w| w["id"].clone())
+    });
+    for line in [
+        json!({"type": "extension_ui_request", "id": "w1", "method": "setStatus",
+            "statusKey": "s", "statusText": "status text that an extension made long enough for a line"}),
+        json!({"type": "response", "command": "get_session_stats", "id": id, "success": true,
+            "data": {"tokens": {"input": 10, "output": 20}, "cost": 0.25,
+                "contextUsage": {"contextWindow": 200_000, "percent": 25.07}}}),
+    ] {
+        fake.output(&line);
+    }
+    settle(cx, &view, "the footer", |v, _| {
+        let text = v.data()["current"]["footer"]["text"].as_str();
+        text.is_some_and(|t| t.contains("25.1%") && t.contains("status text"))
+    });
+    for (touch, window, narrow) in [
+        (false, 1300., false),
+        (true, 1300., false),
+        (false, 760., true),
+        (true, 760., true),
+        (true, 390., true),
+    ] {
+        let at = format!("touch {touch}, {window} wide");
+        view.update(cx, |v, _| v.touch = touch);
+        cx.simulate_resize(gpui_kit::size(px(window), px(800.)));
+        redraw(cx, &view);
+        redraw(cx, &view);
+        assert_eq!(data(cx, &view)["view"]["narrow"], narrow, "{at}");
+        let tree = drawn_tree(cx, &view);
+        let nodes = nodes_of(&tree);
+        let has = |id: &str| nodes.iter().any(|n| n["id"] == id);
+        assert_eq!(has("status-narrow-stats"), narrow, "{at}");
+        assert_eq!(has("status-spans"), !narrow, "{at}");
+        let spans = if narrow {
+            "status-narrow-spans"
+        } else {
+            "status-spans"
+        };
+        let said = nodes
+            .iter()
+            .find(|n| n["id"] == spans)
+            .expect(&at)
+            .to_string();
+        assert!(said.contains("status text"), "{at}: {said}");
+        assert_eq!(said.contains("25.1%"), !narrow, "{at}: said once: {said}");
+        let line = place(&tree, "status-line");
+        assert!(line[3] < 50., "{at}: one line, not {line:?}");
+    }
+}

@@ -364,7 +364,7 @@ pub struct ViewData {
     /// The session column (the node with id `main`) is drawn narrower
     /// than 600 pt at the default text size (see `width`), on any device
     /// (the Mac too): the built-in UI
-    /// shows tools as icons instead of names.
+    /// shows tools as icons instead of names and a shorter status line.
     pub narrow: bool,
     /// How wide the session column is drawn, in points at the default text
     /// size, as the lengths of nodes: with larger text the same column is
